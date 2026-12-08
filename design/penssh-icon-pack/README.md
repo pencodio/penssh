@@ -1,6 +1,6 @@
 # PenSSH icon pack
 
-Icon: 02 "PenDevo twin" (`>` pencil `_` on cream). Two sources in `svg/`:
+Icon: 02 "PenDevo twin" (`>` and the pencil as cursor, on cream). Two sources in `svg/`:
 - `penssh-icon.svg`: sketch version (wobble filter + colored-pencil hatching), for 128 px and up.
 - `penssh-icon-small.svg`: simplified version (solid fills, thicker lines, no wobble), for 96 px and below.
 
