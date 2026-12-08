@@ -1,0 +1,59 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+penssh-core = { path = "crates/core" }
+# Pinned exactly: Slint 1.x still changes behaviour between minor releases. unstable-winit-030
+# gives access to winit's file drop events, which Slint's DropArea does not get on Windows
+# (docs/brief.md, "Known Slint limits"). Used under the Slint Royalty-free License 2.0.
+slint = { version = "=1.19.1", features = ["unstable-winit-030"] }
+slint-build = "=1.19.1"
+
+[workspace.lints.clippy]
+# No unwrap(), expect() or panic!() outside tests.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+# Every suppression says why it is needed.
+allow_attributes_without_reason = "deny"
+
+# Every unsafe block explains itself with a // SAFETY: comment and does one unsafe thing.
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+# Casts with `as` can silently cut or flip a value: lossless casts use From,
+# risky ones use TryFrom or say why the value always fits.
+cast_lossless = "deny"
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_sign_loss = "deny"
+
+# Leftovers and small waste.
+dbg_macro = "deny"
+todo = "deny"
+redundant_clone = "deny"
+rc_buffer = "deny"
+string_add = "deny"
+wildcard_imports = "deny"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+# Optimise dependencies in debug builds so Slint stays smooth; our own crates stay fast to compile.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true

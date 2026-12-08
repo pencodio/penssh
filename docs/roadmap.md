@@ -1,0 +1,19 @@
+# Roadmap
+
+Milestones in order. Details for each are in `docs/brief.md`; the full behaviour goes to
+`docs/spec.md` as each milestone is planned.
+
+1. **Skeleton** (done): workspace, `penssh-core` and `penssh` crates, placeholder window with
+   About / `AboutSlint`, licences.
+2. **Design**: `design/tokens.json` and the HTML screens listed in the brief; the user approves
+   them.
+3. **UI prototype**: the screens in Slint with fixture data, preview mode
+   (`--preview <screen> --screenshot <png>`) compared against the mockups.
+4. **Profiles and terminals**: profile store, `~/.ssh/config` reading and import, opening
+   terminals (wt / pwsh / powershell).
+5. **Keys**: built-in agent (keys in RAM, named pipe for the current user only), Keys screen,
+   Credential Manager for passwords and passphrases.
+6. **SFTP**: connect (host keys, auth, ProxyJump, keepalive, reconnect), browse, file operations.
+7. **Transfers**: queue, file-exists dialog, mtime kept, tar stream for many small files,
+   pipelined parallel uploads, open/edit remote file.
+8. **Release**: CI on Windows, `cargo deny`, `cargo-about` notices, installer or portable zip.
