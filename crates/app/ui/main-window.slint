@@ -8,6 +8,9 @@ export component MainWindow inherits Window {
     in property <string> app-version;
 
     title: root.app-name;
+    // The simplified 64 px icon: Windows shrinks it to 16–32 px for the title bar and taskbar,
+    // and the sketch version (128 px and up) blurs at that size.
+    icon: @image-url("../assets/penssh-64.png");
     preferred-width: 640px;
     preferred-height: 420px;
 
@@ -24,6 +27,11 @@ export component MainWindow inherits Window {
     VerticalLayout {
         alignment: center;
         spacing: 8px;
+        Image {
+            source: @image-url("../assets/penssh-64.png");
+            height: 64px;
+            image-fit: contain;
+        }
         Text {
             text: root.app-name + " " + root.app-version;
             font-size: 20px;
@@ -50,10 +58,20 @@ export component MainWindow inherits Window {
             VerticalLayout {
                 padding: 16px;
                 spacing: 8px;
-                Text {
-                    text: root.app-name + " " + root.app-version;
-                    font-size: 16px;
-                    font-weight: 600;
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    Image {
+                        source: @image-url("../assets/penssh-64.png");
+                        width: 48px;
+                        height: 48px;
+                    }
+                    Text {
+                        text: root.app-name + " " + root.app-version;
+                        font-size: 16px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
                 }
                 Text {
                     text: "MIT License. SSH/SFTP code based on e-sh by Nexetry (MIT).";

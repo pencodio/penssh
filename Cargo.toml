@@ -16,6 +16,8 @@ penssh-core = { path = "crates/core" }
 # (docs/brief.md, "Known Slint limits"). Used under the Slint Royalty-free License 2.0.
 slint = { version = "=1.19.1", features = ["unstable-winit-030"] }
 slint-build = "=1.19.1"
+# The app icon and version info in penssh.exe, as pendevo does it.
+winresource = "0.1.34"
 
 [workspace.lints.clippy]
 # No unwrap(), expect() or panic!() outside tests.
