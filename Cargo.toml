@@ -57,6 +57,9 @@ russh-sftp = "4.0"
 # The engine thread, the agent's named pipe, and transfers' local files (`fs`, docs/spec.md
 # Milestone 7: "spawn_blocking or tokio's file").
 tokio = { version = "1.53", features = ["rt", "net", "io-util", "sync", "time", "macros", "fs"] }
+# The tar stream of many small files (docs/spec.md, Milestone 7, "Tar stream"). No `xattr`: it is
+# for Unix only.
+tar = { version = "0.4.46", default-features = false }
 # Passphrases are wiped from memory after use.
 zeroize = "1.9"
 # The Browse… file picker of Edit profile.

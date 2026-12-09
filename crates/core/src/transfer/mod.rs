@@ -1,6 +1,7 @@
 //! Transfers of an SFTP window (docs/spec.md, Milestone 7): the queue and its rows
 //! (`queue.rs`), one file up or down with pipelined SFTP requests (`pipelined.rs`), clashes and
-//! the file-exists question (`conflict.rs`) and walking the source trees (`walk.rs`).
+//! the file-exists question (`conflict.rs`), walking the source trees (`walk.rs`) and many small
+//! files as one tar stream (`tar_stream.rs`).
 //!
 //! The queue is plain state without I/O: the window's task (`sftp/transfers.rs`) asks it what to
 //! start, runs that on the engine thread, and tells it what finished. So the rules (parallel
@@ -9,6 +10,7 @@
 pub mod conflict;
 pub mod pipelined;
 pub mod queue;
+pub mod tar_stream;
 pub mod walk;
 
 /// Which way a transfer goes.

@@ -32,8 +32,9 @@ pub struct PensshApp {
     pub root_sftp: Option<SftpWindow>,
     /// Wakes the UI when core changes something (an SFTP window, the agent).
     repaint: Option<egui::Context>,
-    /// The engine thread (the agent's pipe). Declared last, so it stops after the windows are
-    /// gone; stopping it wipes the unlocked keys.
+    /// The engine thread (the agent's pipe, the SFTP windows' tasks). Declared last, so it stops
+    /// after the windows are gone and waits for their clean-up; stopping it wipes the unlocked
+    /// keys.
     _engine: Option<Engine>,
 }
 
@@ -149,11 +150,14 @@ impl PensshApp {
         }
     }
 
-    /// Closes the main window, which ends the app.
+    /// Closes the SFTP windows and the main window, which ends the app. Dropping a window ends
+    /// its task in core, which stops its transfers and removes their unfinished files; the
+    /// engine waits for that (a few seconds at most) before the app exits.
     ///
     /// @param ctx the egui context of the main window.
     fn quit_now(&mut self, ctx: &egui::Context) {
         self.quit_confirmed = true;
+        self.sftp_windows.clear();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 

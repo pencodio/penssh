@@ -15,17 +15,20 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use penssh_core::agent::{AgentCommand, KeyAgent};
-use penssh_core::engine::Engine;
+use penssh_core::engine::{Engine, QUIT_WAIT};
 use penssh_core::entry::Entry;
 use penssh_core::sftp::{Folder, ListKind, SftpCommand, SftpHandle, SftpSnapshot};
+use penssh_core::ssh::connect::{self, Attempt, Live};
 use penssh_core::ssh::plan::{self, LoginPlan, Plan};
-use penssh_core::ssh::{Prompt, PromptAnswer, Settings};
+use penssh_core::ssh::{Answers, Prompt, PromptAnswer, Settings, SharedAnswers, Talk};
 use penssh_core::transfer::conflict::ClashAnswer;
 use penssh_core::transfer::queue::RowState;
+use penssh_core::transfer::tar_stream::{self, StreamEnd, StreamFile};
 
 /// The server the tests work on.
 const HOST: &str = "cayhost-buondua";
@@ -36,11 +39,12 @@ const OLD_TIME: u64 = 1_614_834_367;
 /// The same time as a listing gives it.
 const OLD_SIGNED: i64 = 1_614_834_367;
 
-/// A connected test window, its engine and agent, and its folders.
+/// A connected test window, its engine and agent, and its folders. The handle is dropped
+/// before the engine, as in the app: the engine waits for the window's clean-up.
 struct Window {
-    _engine: Engine,
-    _agent: KeyAgent,
     handle: SftpHandle,
+    agent: KeyAgent,
+    _engine: Engine,
     /// `~/tmp/penssh-test-<random>` on the server.
     remote: Folder,
     /// A temporary local folder.
@@ -141,36 +145,32 @@ fn wait_for(
     }
 }
 
-/// Opens a window on the test server, makes the remote test folder and a local temp folder.
+/// The settings of a test window.
 ///
+/// @param known_hosts the temporary `known_hosts` file.
 /// @param settings_file a `settings.toml` for the window, or None for the defaults.
-/// @return the window.
-fn open_window(settings_file: Option<PathBuf>) -> Window {
-    let ssh_dir = penssh_core::paths::ssh_dir().unwrap();
-    let engine = Engine::start().unwrap();
-    let id = penssh_core::profiles::new_id(&[]);
-    let pipe = format!(r"\\.\pipe\penssh-test-transfer-{id}");
-    let mut agent = KeyAgent::start_with_pipe(&engine, None, &pipe, Arc::new(|| {}));
-    agent.send(AgentCommand::AddAndUnlock(ssh_dir.join("servers_rsa")));
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while agent.snapshot().unlocked_count() != 1 {
-        assert!(Instant::now() < deadline, "servers_rsa did not unlock");
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let known_hosts = std::env::temp_dir().join(format!("penssh-test-known-hosts-{id}"));
-    let settings = Settings {
-        known_hosts: known_hosts.clone(),
+/// @param tar_stream use the tar stream when the server has tar.
+/// @return the settings.
+fn test_settings(known_hosts: &Path, settings_file: Option<PathBuf>, tar_stream: bool) -> Settings {
+    Settings {
+        known_hosts: known_hosts.to_path_buf(),
         credentials: false,
         home: penssh_core::paths::home_dir(),
         settings_file,
-    };
-    let mut handle = SftpHandle::start(
-        &engine,
-        test_plan(),
-        agent.keys(),
-        settings,
-        Arc::new(|| {}),
-    );
+        tar_stream,
+    }
+}
+
+/// Starts a window's task on an engine and waits until it is connected (trusting a new host
+/// key).
+///
+/// @param engine the engine.
+/// @param agent the agent with the unlocked key.
+/// @param settings the settings.
+/// @return the handle and the folder of its first listing.
+fn start_handle(engine: &Engine, agent: &KeyAgent, settings: Settings) -> (SftpHandle, Folder) {
+    let mut handle =
+        SftpHandle::start(engine, test_plan(), agent.keys(), settings, Arc::new(|| {}));
     let asked = wait_for(
         &handle,
         30,
@@ -187,7 +187,30 @@ fn open_window(settings_file: Option<PathBuf>) -> Window {
     let listed = wait_for(&handle, 30, "the start folder", |snapshot| {
         snapshot.remote.listing.is_some()
     });
-    let home = listed.remote.listing.unwrap().folder;
+    let folder = listed.remote.listing.unwrap().folder;
+    (handle, folder)
+}
+
+/// Opens a window on the test server, makes the remote test folder and a local temp folder.
+///
+/// @param settings_file a `settings.toml` for the window, or None for the defaults.
+/// @param tar_stream use the tar stream when the server has tar.
+/// @return the window.
+fn open_window(settings_file: Option<PathBuf>, tar_stream: bool) -> Window {
+    let ssh_dir = penssh_core::paths::ssh_dir().unwrap();
+    let engine = Engine::start().unwrap();
+    let id = penssh_core::profiles::new_id(&[]);
+    let pipe = format!(r"\\.\pipe\penssh-test-transfer-{id}");
+    let mut agent = KeyAgent::start_with_pipe(&engine, None, &pipe, Arc::new(|| {}));
+    agent.send(AgentCommand::AddAndUnlock(ssh_dir.join("servers_rsa")));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while agent.snapshot().unlocked_count() != 1 {
+        assert!(Instant::now() < deadline, "servers_rsa did not unlock");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let known_hosts = std::env::temp_dir().join(format!("penssh-test-known-hosts-{id}"));
+    let settings = test_settings(&known_hosts, settings_file, tar_stream);
+    let (mut handle, home) = start_handle(&engine, &agent, settings);
     let mut tmp = home;
     tmp.parts.push("tmp".to_owned());
     let name = format!("penssh-test-{id}");
@@ -201,9 +224,9 @@ fn open_window(settings_file: Option<PathBuf>) -> Window {
     let local = std::env::temp_dir().join(format!("penssh-test-transfer-{id}"));
     std::fs::create_dir_all(&local).unwrap();
     let mut window = Window {
-        _engine: engine,
-        _agent: agent,
         handle,
+        agent,
+        _engine: engine,
         remote,
         local,
         known_hosts,
@@ -351,7 +374,7 @@ fn make_tree(root: &Path) -> (PathBuf, PathBuf) {
 #[test]
 #[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
 fn uploads_and_downloads_keep_sizes_and_times() {
-    let mut window = open_window(None);
+    let mut window = open_window(None, true);
     let up = window.local.join("up");
     std::fs::create_dir_all(&up).unwrap();
     let (file, folder) = make_tree(&up);
@@ -474,7 +497,7 @@ fn upload_and_answer(window: &mut Window, file: &Path, answer: ClashAnswer) {
 #[test]
 #[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
 fn a_clash_is_answered_with_each_choice() {
-    let mut window = open_window(None);
+    let mut window = open_window(None, true);
     let file = window.local.join("one.bin");
     write_file(&file, 10_000, OLD_TIME);
     let remote = window.remote.clone();
@@ -540,7 +563,7 @@ fn a_clash_is_answered_with_each_choice() {
 #[test]
 #[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
 fn a_cancelled_upload_leaves_no_part_file() {
-    let mut window = open_window(None);
+    let mut window = open_window(None, true);
     let big = window.local.join("big.bin");
     write_file(&big, BIG, OLD_TIME);
     let remote = window.remote.clone();
@@ -618,7 +641,7 @@ fn speed(seconds: f64) -> f64 {
 #[test]
 #[ignore = "needs ~/.ssh/servers_rsa, scp.exe and the cayhost-buondua server"]
 fn prints_the_speed_of_64_mib_next_to_scp() {
-    let mut window = open_window(None);
+    let mut window = open_window(None, true);
     let big = window.local.join("big.bin");
     write_file(&big, BIG, OLD_TIME);
     let remote = window.remote.clone();
@@ -666,4 +689,266 @@ fn prints_the_speed_of_64_mib_next_to_scp() {
         speed(scp_up),
         speed(scp_down)
     );
+}
+
+/// Makes a local folder of small files with old times, one second apart.
+///
+/// @param root where to make it.
+/// @param name the folder's name.
+/// @param count how many files.
+/// @param size the size of each.
+/// @return the folder.
+fn make_many(root: &Path, name: &str, count: usize, size: usize) -> PathBuf {
+    let folder = root.join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    for index in 0..count {
+        write_file(
+            &folder.join(format!("f{index:03}.bin")),
+            size,
+            OLD_TIME + index as u64,
+        );
+    }
+    set_time_of_folder(&folder, OLD_TIME - 1_000);
+    folder
+}
+
+/// Sets a local folder's modified time.
+///
+/// @param folder the folder.
+/// @param modified seconds since 1970.
+fn set_time_of_folder(folder: &Path, modified: u64) {
+    penssh_core::local::set_folder_time(folder, UNIX_EPOCH + Duration::from_secs(modified))
+        .unwrap();
+}
+
+/// Uploads a folder through a window and gives the seconds until its row is done.
+///
+/// @param window the window.
+/// @param folder the local folder.
+/// @return the seconds.
+fn upload_folder_seconds(window: &mut Window, folder: &Path) -> f64 {
+    let remote = window.remote.clone();
+    let started = Instant::now();
+    send(
+        window,
+        SftpCommand::Upload {
+            paths: vec![folder.to_path_buf()],
+            to: remote,
+        },
+    );
+    wait_done(window, 3_600);
+    started.elapsed().as_secs_f64()
+}
+
+#[test]
+#[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
+fn a_folder_of_500_small_files_goes_as_a_tar_stream_faster_than_one_by_one() {
+    let mut window = open_window(None, true);
+    let folder = make_many(&window.local, "many", 500, 20 * 1024);
+    let tar_seconds = upload_folder_seconds(&mut window, &folder);
+    let snapshot = window.handle.snapshot();
+    assert_eq!(snapshot.queue[0].name, "many/ (500 files, tar stream)");
+    let log: Vec<&str> = snapshot.log.iter().map(|line| line.text.as_str()).collect();
+    assert!(log.contains(&"tar found on the server"), "{log:#?}");
+    assert!(
+        log.contains(&"Upload many/ as a tar stream (500 files, 9.8 MB)"),
+        "{log:#?}"
+    );
+    assert!(
+        log.iter()
+            .any(|line| line.starts_with("Done the tar stream of many/ in ")),
+        "{log:#?}"
+    );
+    let mut many = window.remote.clone();
+    many.parts.push("many".to_owned());
+    let listed = list_remote(&mut window, &many);
+    assert_eq!(listed.len(), 500);
+    for index in 0..500_i64 {
+        let found = entry(&listed, &format!("f{index:03}.bin"));
+        assert_eq!(found.size, 20 * 1024);
+        assert_eq!(found.modified, Some(OLD_SIGNED + index));
+    }
+    let remote = window.remote.clone();
+    let top = list_remote(&mut window, &remote);
+    assert_eq!(
+        entry(&top, "many").modified,
+        Some(OLD_SIGNED - 1_000),
+        "the folder keeps its time"
+    );
+
+    // The same folder with one slot and without tar takes longer.
+    let settings = window.local.join("settings.toml");
+    std::fs::write(&settings, "[transfers]\nparallel = 1\n").unwrap();
+    let mut slow = open_window(Some(settings), false);
+    let folder = make_many(&slow.local, "many", 500, 20 * 1024);
+    let one_by_one_seconds = upload_folder_seconds(&mut slow, &folder);
+    let snapshot = slow.handle.snapshot();
+    assert_eq!(snapshot.queue[0].name, "many/ (500 files)");
+    assert!(
+        snapshot
+            .log
+            .iter()
+            .all(|line| !line.text.contains("tar stream"))
+    );
+    println!(
+        "500 x 20 KiB  tar stream {tar_seconds:.1} s, one by one with parallel = 1 \
+         {one_by_one_seconds:.1} s"
+    );
+    assert!(tar_seconds < one_by_one_seconds);
+}
+
+/// Connects to the test server outside a window, with the window's agent and `known_hosts`.
+///
+/// @param window the window.
+/// @param runtime the runtime to run on.
+/// @return the connection.
+fn connect_live(window: &Window, runtime: &tokio::runtime::Runtime) -> Live {
+    let settings = test_settings(&window.known_hosts, None, true);
+    let answers: SharedAnswers = Arc::new(Mutex::new(Answers::default()));
+    let (sender, _events) = tokio::sync::mpsc::unbounded_channel();
+    let talk = Talk::new(sender, 1);
+    let keys = window.agent.keys();
+    let plan = test_plan();
+    let attempt = Attempt {
+        plan: &plan,
+        settings: &settings,
+        agent: &keys,
+        answers: &answers,
+        talk: &talk,
+    };
+    match runtime.block_on(connect::connect(&attempt)) {
+        Ok(live) => live,
+        Err(failure) => panic!("could not connect: {}", failure.reason),
+    }
+}
+
+#[test]
+#[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
+fn tar_keeps_a_file_that_is_already_there() {
+    let mut window = open_window(None, true);
+    let old = window.local.join("keep.txt");
+    std::fs::write(&old, b"old").unwrap();
+    let remote = window.remote.clone();
+    send(
+        &mut window,
+        SftpCommand::Upload {
+            paths: vec![old],
+            to: remote.clone(),
+        },
+    );
+    wait_done(&window, 60);
+
+    // A newer keep.txt and a new other.txt, straight into tar.
+    let newer = window.local.join("newer");
+    std::fs::create_dir_all(&newer).unwrap();
+    std::fs::write(newer.join("keep.txt"), b"new content").unwrap();
+    std::fs::write(newer.join("other.txt"), b"other").unwrap();
+    let files = vec![
+        StreamFile {
+            relative: vec!["keep.txt".to_owned()],
+            source: newer.join("keep.txt").display().to_string(),
+            size: 11,
+            modified: Some(OLD_SIGNED),
+        },
+        StreamFile {
+            relative: vec!["other.txt".to_owned()],
+            source: newer.join("other.txt").display().to_string(),
+            size: 5,
+            modified: Some(OLD_SIGNED),
+        },
+    ];
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let live = connect_live(&window, &runtime);
+    let handle = live.handles.last().unwrap().clone();
+    let result = runtime.block_on(tar_stream::send(
+        &handle,
+        &remote.text(),
+        Vec::new(),
+        files,
+        Arc::new(AtomicU64::new(0)),
+        std::future::pending(),
+    ));
+    drop(handle);
+    drop(live);
+    drop(runtime);
+    let StreamEnd::Failed(reason) = result.end else {
+        panic!("tar must fail on the kept file: {:?}", result.end);
+    };
+    println!("tar said: {reason}");
+    assert!(reason.contains("keep.txt"), "{reason}");
+    let listed = list_remote(&mut window, &remote);
+    assert_eq!(entry(&listed, "keep.txt").size, 3, "the old file stays");
+    assert_eq!(entry(&listed, "other.txt").size, 5);
+    assert_eq!(entry(&listed, "other.txt").modified, Some(OLD_SIGNED));
+}
+
+#[test]
+#[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
+fn quitting_during_transfers_leaves_no_part_file() {
+    let mut window = open_window(None, true);
+    let remote = window.remote.clone();
+    let big = window.local.join("big.bin");
+    write_file(&big, BIG, OLD_TIME);
+    send(
+        &mut window,
+        SftpCommand::Upload {
+            paths: vec![big],
+            to: remote.clone(),
+        },
+    );
+    wait_done(&window, 600);
+
+    // The app quits: a window of its own engine is dropped, then the engine, while an upload
+    // and a download run.
+    let engine = Engine::start().unwrap();
+    let (mut handle, _) = start_handle(
+        &engine,
+        &window.agent,
+        test_settings(&window.known_hosts, None, true),
+    );
+    let second = window.local.join("second.bin");
+    write_file(&second, BIG, OLD_TIME);
+    let down = window.local.join("down");
+    std::fs::create_dir_all(&down).unwrap();
+    handle.send(SftpCommand::Upload {
+        paths: vec![second],
+        to: remote.clone(),
+    });
+    handle.send(SftpCommand::Download {
+        from: remote.clone(),
+        names: vec!["big.bin".to_owned()],
+        to: Folder::from_local_path(&down).unwrap(),
+    });
+    wait_for(
+        &handle,
+        120,
+        "the upload and the download to move",
+        |snapshot| {
+            snapshot.queue.len() == 2
+                && snapshot
+                    .queue
+                    .iter()
+                    .all(|row| row.state == RowState::Running && row.bytes_done > 1_000_000)
+        },
+    );
+    assert!(down.join("big.bin.penssh-part").exists());
+    let started = Instant::now();
+    drop(handle);
+    drop(engine);
+    let waited = started.elapsed();
+    println!("quitting waited {waited:?}");
+    assert!(waited < QUIT_WAIT + Duration::from_secs(2));
+
+    let local_left: Vec<_> = std::fs::read_dir(&down)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|item| item.file_name())
+        .collect();
+    assert!(local_left.is_empty(), "{local_left:?}");
+    let listed = list_remote(&mut window, &remote);
+    let names: Vec<&str> = listed.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(names, ["big.bin"]);
 }

@@ -384,7 +384,9 @@ pub struct SftpHandle {
 }
 
 impl SftpHandle {
-    /// Starts connecting a window on the engine thread.
+    /// Starts connecting a window on the engine thread. Dropping the handle closes the window:
+    /// its task stops the transfers and removes their unfinished files, and a stopping engine
+    /// waits for that (at most [`crate::engine::QUIT_WAIT`]).
     ///
     /// @param engine the engine thread.
     /// @param plan what to connect to.
@@ -404,7 +406,7 @@ impl SftpHandle {
             snapshot: SftpSnapshot::starting(&plan),
         }));
         let (sender, receiver) = mpsc::unbounded_channel();
-        engine.handle().spawn(task::run(
+        engine.spawn_kept(task::run(
             task::Setup {
                 plan,
                 agent,

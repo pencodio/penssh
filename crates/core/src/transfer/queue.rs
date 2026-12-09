@@ -16,6 +16,7 @@ use super::Direction;
 use super::conflict::{
     self, ClashAnswer, DestEntry, FileExistsQuestion, Planned, Resolution, same_size_and_time,
 };
+use super::tar_stream::{self, StreamEnd, StreamFile, StreamFolder};
 use crate::sftp::Folder;
 use crate::ssh::LogLevel;
 
@@ -197,6 +198,61 @@ pub enum Work {
         direction: Direction,
         times: Vec<(String, i64)>,
     },
+    /// Send many files of an upload row as one tar stream (one slot).
+    Tar(TarJob),
+    /// Delete the half copies a stopped tar stream left, before the row's files go one by one.
+    TarCleanup {
+        job: JobId,
+        row: RowId,
+        /// (full remote path, size of the source) of the stream's files.
+        files: Vec<(String, u64)>,
+    },
+}
+
+/// Many files of an upload row as one tar stream, as the window's task runs it.
+#[derive(Debug, Clone)]
+pub struct TarJob {
+    pub job: JobId,
+    pub row: RowId,
+    /// The remote folder the archive's paths are below.
+    pub destination: String,
+    /// The row's new folders, parents first (empty ones included).
+    pub folders: Vec<StreamFolder>,
+    pub files: Vec<StreamFile>,
+    /// The folders of the files that existed at Checking (full paths): listed again before the
+    /// stream, so a file that appeared since then goes through the dialog instead.
+    pub existing_folders: Vec<String>,
+    /// File bytes written into the channel so far; the job sets it.
+    pub progress: Arc<AtomicU64>,
+}
+
+impl TarJob {
+    /// The full remote path of one of the stream's files.
+    ///
+    /// @param file the file.
+    /// @return the path.
+    pub fn remote_path(&self, file: &StreamFile) -> String {
+        let mut path = self.destination.trim_end_matches('/').to_owned();
+        for part in &file.relative {
+            path.push('/');
+            path.push_str(part);
+        }
+        path
+    }
+}
+
+/// How a tar stream ended, as the window's task reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TarOutcome {
+    pub end: StreamEnd,
+    /// Files that the destination had before the stream started (index in the job's files and
+    /// what is there): they go one by one through the dialog.
+    pub clashes: Vec<(usize, DestEntry)>,
+    /// Files that could not be opened (index in the job's files, reason).
+    pub unreadable: Vec<(usize, String)>,
+    /// After an early stop, the files that arrived whole (indexes in the job's files); the
+    /// others were deleted. None when the clean-up could not run (it runs again later).
+    pub whole: Option<HashSet<usize>>,
 }
 
 /// How one file ended.
@@ -283,6 +339,27 @@ enum Step {
     Done,
 }
 
+/// Whether a row goes as a tar stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TarStep {
+    /// Decided when the row's files are first started.
+    Undecided,
+    /// Every file goes one by one.
+    Off,
+    Running(JobId),
+    /// The stream ended; the rest goes one by one.
+    Over,
+}
+
+/// Deleting the half copies of a tar stream that stopped early.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Cleanup {
+    Nothing,
+    /// (full remote path, size of the source) of the stream's files.
+    Todo(Vec<(String, u64)>),
+    Running(JobId, Vec<(String, u64)>),
+}
+
 /// A row of the queue.
 #[derive(Debug, Clone)]
 struct Row {
@@ -302,8 +379,16 @@ struct Row {
     same_answer: Option<ClashAnswer>,
     /// Known after Checking.
     file_count: Option<usize>,
-    /// Sent as a tar stream (milestone 7 step 4 sets it).
+    /// Sent as a tar stream (the name says so).
     tar: bool,
+    tar_step: TarStep,
+    /// The item indexes of the running stream's files.
+    tar_items: Vec<usize>,
+    /// The file bytes the running stream wrote into the channel.
+    tar_progress: Option<Arc<AtomicU64>>,
+    /// When the stream started, for its end line.
+    tar_started: Option<Instant>,
+    tar_cleanup: Cleanup,
     /// Bytes moved by finished jobs (for the speed; restarts count again).
     moved_finished: u64,
     samples: VecDeque<(Instant, u64)>,
@@ -358,37 +443,51 @@ impl Row {
             && self.items.iter().all(Item::finished)
             && self.folders_step == Step::Done
             && self.times_step == Step::Done
+            && self.tar_cleanup == Cleanup::Nothing
+            && !matches!(self.tar_step, TarStep::Running(_))
     }
 
     /// Tells whether any of the row's work runs.
     ///
-    /// @return true while a file, folder or time job runs.
+    /// @return true while a file, folder, time, tar stream or clean-up job runs.
     fn running(&self) -> bool {
         matches!(self.folders_step, Step::Running(_))
             || matches!(self.times_step, Step::Running(_))
+            || matches!(self.tar_cleanup, Cleanup::Running(..))
             || self
                 .items
                 .iter()
                 .any(|item| matches!(item.state, ItemState::Running(_)))
     }
 
+    /// The file bytes the running tar stream wrote so far.
+    ///
+    /// @return the bytes, 0 without a stream.
+    fn stream_bytes(&self) -> u64 {
+        self.tar_progress
+            .as_ref()
+            .map_or(0, |progress| progress.load(Ordering::Relaxed))
+    }
+
     /// Bytes moved so far, restarts included.
     ///
     /// @return the bytes.
     fn moved(&self) -> u64 {
-        self.moved_finished.saturating_add(saturating_sum(
-            self.items
-                .iter()
-                .filter(|item| matches!(item.state, ItemState::Running(_)))
-                .map(Item::running_bytes),
-        ))
+        self.moved_finished
+            .saturating_add(self.stream_bytes())
+            .saturating_add(saturating_sum(
+                self.items
+                    .iter()
+                    .filter(|item| matches!(item.state, ItemState::Running(_)))
+                    .map(Item::running_bytes),
+            ))
     }
 
     /// The bytes done and in all, for the bar.
     ///
     /// @return (done, total).
     fn bytes(&self) -> (u64, u64) {
-        let mut done: u64 = 0;
+        let mut done: u64 = self.stream_bytes();
         let mut total = 0;
         for item in &self.items {
             total = item.size.saturating_add(total);
@@ -398,7 +497,24 @@ impl Row {
                 _ => 0,
             });
         }
-        (done, total)
+        (done.min(total), total)
+    }
+
+    /// The full remote path and source size of each of the given items, for a clean-up.
+    ///
+    /// @param indexes the item indexes.
+    /// @return (path, size) per item.
+    fn stream_files(&self, indexes: &[usize]) -> Vec<(String, u64)> {
+        indexes
+            .iter()
+            .filter_map(|index| self.items.get(*index))
+            .map(|item| {
+                (
+                    self.folder_of(&item.relative).path_of(&item.name),
+                    item.size,
+                )
+            })
+            .collect()
     }
 
     /// The average speed over the last 3 s.
@@ -442,6 +558,17 @@ impl Row {
     }
 }
 
+/// What a row's tar stream needs now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TarPlan {
+    /// The files go one by one.
+    OneByOne,
+    /// The stream runs, or the probe has not answered yet: the row's files wait.
+    Wait,
+    /// Start the stream with these items.
+    Start(Vec<usize>),
+}
+
 /// The transfer queue of one window.
 #[derive(Debug)]
 pub struct Queue {
@@ -459,6 +586,10 @@ pub struct Queue {
     /// Running jobs and their rows.
     jobs: HashMap<JobId, RowId>,
     logs: Vec<(LogLevel, String)>,
+    /// Whether the server has tar: None until the probe answers.
+    tar_found: Option<bool>,
+    /// Half copies of cancelled rows' tar streams that still need their clean-up.
+    cleanups: Vec<Vec<(String, u64)>>,
 }
 
 impl Queue {
@@ -478,7 +609,32 @@ impl Queue {
             last_answer: ClashAnswer::OverwriteIfNewer,
             jobs: HashMap::new(),
             logs: Vec::new(),
+            tar_found: None,
+            cleanups: Vec::new(),
         }
+    }
+
+    /// The probe of the connection answered (or a new connection has not probed yet).
+    ///
+    /// @param found whether the server has tar; None while the probe runs.
+    pub fn set_tar_found(&mut self, found: Option<bool>) {
+        self.tar_found = found;
+    }
+
+    /// Takes the half copies of cancelled rows' tar streams that the window must still delete
+    /// (see [`tar_stream::clean_up`]).
+    ///
+    /// @return (full remote path, size of the source) per stream.
+    pub fn take_cleanups(&mut self) -> Vec<Vec<(String, u64)>> {
+        std::mem::take(&mut self.cleanups)
+    }
+
+    /// Tells whether a row is still in the queue.
+    ///
+    /// @param row the row.
+    /// @return true when it is.
+    pub fn has_row(&self, row: RowId) -> bool {
+        self.index_of(row).is_some()
     }
 
     /// Takes a new id.
@@ -547,6 +703,11 @@ impl Queue {
             same_answer: None,
             file_count,
             tar: false,
+            tar_step: TarStep::Undecided,
+            tar_items: Vec::new(),
+            tar_progress: None,
+            tar_started: None,
+            tar_cleanup: Cleanup::Nothing,
             moved_finished: 0,
             samples: VecDeque::new(),
             started: None,
@@ -572,6 +733,32 @@ impl Queue {
         self.jobs.clear();
         let stop_check = self.checking.take().is_some();
         for row in &mut self.rows {
+            if let TarStep::Running(_) = row.tar_step {
+                // The stream's half copies are deleted after reconnecting; then its files go
+                // one by one (the same-size-and-time rule finds the whole ones).
+                let items = std::mem::take(&mut row.tar_items);
+                let moved = row
+                    .tar_progress
+                    .take()
+                    .map_or(0, |progress| progress.load(Ordering::Relaxed));
+                row.moved_finished = row.moved_finished.saturating_add(moved);
+                row.tar_step = TarStep::Over;
+                row.tar_cleanup = Cleanup::Todo(row.stream_files(&items));
+                if row.folders_step == Step::Done {
+                    row.folders_step = Step::Todo;
+                }
+                self.logs.push((
+                    LogLevel::Warning,
+                    format!(
+                        "Stopped the tar stream of {}: the rest goes one by one after reconnecting.",
+                        row.short_label()
+                    ),
+                ));
+            }
+            if let Cleanup::Running(_, files) = &row.tar_cleanup {
+                row.tar_cleanup = Cleanup::Todo(files.clone());
+                row.paused = true;
+            }
             if row.phase == Phase::Checking {
                 row.phase = Phase::NeedsCheck;
                 row.paused = true;
@@ -659,6 +846,36 @@ impl Queue {
             return free;
         }
         let row_id = row.id;
+        // A stopped stream's half copies go before anything else of the row.
+        match &row.tar_cleanup {
+            Cleanup::Running(..) => return free,
+            Cleanup::Todo(files) => {
+                let files = files.clone();
+                let job = self.new_id();
+                if let Some(row) = self.rows.get_mut(index) {
+                    row.tar_cleanup = Cleanup::Running(job, files.clone());
+                }
+                self.jobs.insert(job, row_id);
+                work.push(Work::TarCleanup {
+                    job,
+                    row: row_id,
+                    files,
+                });
+                return free - 1;
+            }
+            Cleanup::Nothing => {}
+        }
+        match self.tar_plan(index) {
+            TarPlan::Wait => return free,
+            TarPlan::Start(items) => {
+                work.push(self.start_tar(index, &items, now));
+                return free - 1;
+            }
+            TarPlan::OneByOne => {}
+        }
+        let Some(row) = self.rows.get(index) else {
+            return free;
+        };
         if row.folders_step == Step::Todo {
             let folders: Vec<(Vec<String>, String)> = row
                 .folders
@@ -737,7 +954,6 @@ impl Queue {
             self.start_row(index, now);
             free -= 1;
         }
-        // Step 4 (tar stream) puts a row's stream here, ahead of its one-by-one files.
         let Some(row) = self.rows.get(index) else {
             return free;
         };
@@ -771,6 +987,145 @@ impl Queue {
             }
         }
         free
+    }
+
+    /// Decides whether a row's files go as a tar stream: an upload of a folder or of many
+    /// files, whose files without a clash are many and small enough ([`tar_stream::worth_it`]),
+    /// to a server that has tar. The clashing files go one by one after the stream.
+    ///
+    /// @param index the row's index.
+    /// @return what to do now.
+    fn tar_plan(&mut self, index: usize) -> TarPlan {
+        let tar_found = self.tar_found;
+        let Some(row) = self.rows.get_mut(index) else {
+            return TarPlan::OneByOne;
+        };
+        match row.tar_step {
+            TarStep::Running(_) => return TarPlan::Wait,
+            TarStep::Off | TarStep::Over => return TarPlan::OneByOne,
+            TarStep::Undecided => {}
+        }
+        let many = matches!(
+            row.request.label,
+            RowLabel::One { folder: true, .. } | RowLabel::Files(_)
+        );
+        let candidates: Vec<usize> = row
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                item.state == ItemState::Pending && item.existing.is_none() && !item.recheck
+            })
+            .map(|(item_index, _)| item_index)
+            .collect();
+        let sizes: Vec<u64> = candidates
+            .iter()
+            .filter_map(|item_index| row.items.get(*item_index))
+            .map(|item| item.size)
+            .collect();
+        if row.request.direction != Direction::Upload || !many || !tar_stream::worth_it(&sizes) {
+            row.tar_step = TarStep::Off;
+            return TarPlan::OneByOne;
+        }
+        match tar_found {
+            None => TarPlan::Wait,
+            Some(false) => {
+                row.tar_step = TarStep::Off;
+                TarPlan::OneByOne
+            }
+            Some(true) => TarPlan::Start(candidates),
+        }
+    }
+
+    /// Starts a row's tar stream. The stream makes the row's new folders itself.
+    ///
+    /// @param index the row's index.
+    /// @param items the item indexes of the stream's files.
+    /// @param now the time.
+    /// @return the work.
+    fn start_tar(&mut self, index: usize, items: &[usize], now: Instant) -> Work {
+        let job = self.new_id();
+        let progress = Arc::new(AtomicU64::new(0));
+        let mut tar_job = TarJob {
+            job,
+            row: 0,
+            destination: String::new(),
+            folders: Vec::new(),
+            files: Vec::new(),
+            existing_folders: Vec::new(),
+            progress: progress.clone(),
+        };
+        let mut line = None;
+        if let Some(row) = self.rows.get_mut(index) {
+            tar_job.row = row.id;
+            tar_job.destination = row.request.destination.text();
+            let new_folders: HashSet<&Vec<String>> = row
+                .folders
+                .iter()
+                .filter(|(_, _, create)| *create)
+                .map(|(relative, _, _)| relative)
+                .collect();
+            tar_job.folders = row
+                .folders
+                .iter()
+                .filter(|(_, _, create)| *create)
+                .map(|(relative, modified, _)| StreamFolder {
+                    relative: relative.clone(),
+                    modified: *modified,
+                })
+                .collect();
+            let mut existing_folders: Vec<String> = Vec::new();
+            for item in items
+                .iter()
+                .filter_map(|item_index| row.items.get(*item_index))
+            {
+                tar_job.files.push(StreamFile {
+                    relative: item.relative.clone(),
+                    source: item.source.clone(),
+                    size: item.size,
+                    modified: item.modified,
+                });
+                let parent: Vec<String> = item
+                    .relative
+                    .split_last()
+                    .map(|(_, parent)| parent.to_vec())
+                    .unwrap_or_default();
+                if !new_folders.contains(&parent) {
+                    let folder = row.folder_of(&item.relative).text();
+                    if !existing_folders.contains(&folder) {
+                        existing_folders.push(folder);
+                    }
+                }
+            }
+            tar_job.existing_folders = existing_folders;
+            for item_index in items {
+                if let Some(item) = row.items.get_mut(*item_index) {
+                    item.state = ItemState::Running(job);
+                    item.progress = None;
+                }
+            }
+            let bytes = saturating_sum(tar_job.files.iter().map(|file| file.size));
+            line = Some(format!(
+                "Upload {} as a tar stream ({}, {})",
+                row.short_label(),
+                files_text(tar_job.files.len()),
+                format_size(bytes)
+            ));
+            row.tar = true;
+            row.tar_step = TarStep::Running(job);
+            row.tar_items = items.to_vec();
+            row.tar_progress = Some(progress);
+            row.tar_started = Some(now);
+            if row.folders_step == Step::Todo {
+                row.folders_step = Step::Done;
+            }
+            self.jobs.insert(job, row.id);
+        }
+        if let Some(line) = line {
+            self.logs.push((LogLevel::Info, line));
+        }
+        self.start_row(index, now);
+        Work::Tar(tar_job)
     }
 
     /// Readies a pending file to start: applies the row's "do the same" answer to a clash, or
@@ -1295,6 +1650,142 @@ impl Queue {
         self.end_row(index, now);
     }
 
+    /// A tar stream ended. Its whole files are done; after an early stop the others fail with
+    /// the stream's reason (Retry sends them one by one), or wait for the clean-up when it could
+    /// not run. Files that appeared since Checking go through the dialog.
+    ///
+    /// @param job the stream's job.
+    /// @param outcome how it ended.
+    /// @param now the time.
+    /// @return false when the job or its row is gone (cancelled, or stopped by a disconnect).
+    pub fn tar_finished(&mut self, job: JobId, outcome: TarOutcome, now: Instant) -> bool {
+        let Some(row_id) = self.jobs.remove(&job) else {
+            return false;
+        };
+        let Some(index) = self.index_of(row_id) else {
+            return false;
+        };
+        let Some(row) = self.rows.get_mut(index) else {
+            return false;
+        };
+        let items = std::mem::take(&mut row.tar_items);
+        let moved = row
+            .tar_progress
+            .take()
+            .map_or(0, |progress| progress.load(Ordering::Relaxed));
+        row.moved_finished = row.moved_finished.saturating_add(moved);
+        row.tar_step = TarStep::Over;
+        let clashes: HashMap<usize, DestEntry> = outcome.clashes.into_iter().collect();
+        let unreadable: HashMap<usize, String> = outcome.unreadable.into_iter().collect();
+        let reason = match &outcome.end {
+            StreamEnd::Finished => None,
+            StreamEnd::Failed(reason) => Some(reason.clone()),
+            StreamEnd::Stopped => Some(tar_stream::stopped_text("it was stopped")),
+        };
+        let mut lines = Vec::new();
+        let mut not_cleaned = Vec::new();
+        for (position, item_index) in items.iter().enumerate() {
+            let Some(item) = row.items.get_mut(*item_index) else {
+                continue;
+            };
+            if item.state != ItemState::Running(job) {
+                continue;
+            }
+            if let Some(entry) = clashes.get(&position) {
+                if entry.folder {
+                    lines.push(format!("{}: {}", item.source, conflict::FOLDER_EXISTS));
+                    item.state = ItemState::Failed(conflict::FOLDER_EXISTS.to_owned());
+                } else {
+                    item.existing = Some(entry.clone());
+                    item.resolved = false;
+                    item.state = ItemState::Pending;
+                }
+                continue;
+            }
+            if let Some(failure) = unreadable.get(&position) {
+                lines.push(format!("{}: {failure}", item.source));
+                item.state = ItemState::Failed(failure.clone());
+                continue;
+            }
+            item.state = match (&reason, &outcome.whole) {
+                (None, _) => ItemState::Done,
+                (Some(_), Some(whole)) if whole.contains(&position) => ItemState::Done,
+                (Some(reason), Some(_)) => ItemState::Failed(reason.clone()),
+                (Some(_), None) => {
+                    item.recheck = true;
+                    not_cleaned.push(*item_index);
+                    ItemState::Pending
+                }
+            };
+        }
+        if !not_cleaned.is_empty() {
+            row.tar_cleanup = Cleanup::Todo(row.stream_files(&not_cleaned));
+        }
+        let name = row.short_label();
+        match reason {
+            None => {
+                // tar gave the new folders their times; later files would change them.
+                if row.items.iter().all(Item::finished) && row.times_step == Step::Todo {
+                    row.times_step = Step::Done;
+                }
+                let elapsed = row.tar_started.map_or(Duration::ZERO, |started| {
+                    now.saturating_duration_since(started)
+                });
+                let millis = u64::try_from(elapsed.as_millis())
+                    .unwrap_or(u64::MAX)
+                    .max(1);
+                self.logs.push((
+                    LogLevel::Info,
+                    format!(
+                        "Done the tar stream of {name} in {} ({})",
+                        format_duration(elapsed),
+                        format_speed(moved.saturating_mul(1000) / millis)
+                    ),
+                ));
+            }
+            Some(reason) => {
+                // The one-by-one files need the folders the stream may not have made.
+                row.folders_step = Step::Todo;
+                self.logs.push((
+                    LogLevel::Error,
+                    format!("Failed the tar stream of {name}: {reason}"),
+                ));
+            }
+        }
+        for line in lines {
+            self.logs.push((LogLevel::Error, line));
+        }
+        self.end_row(index, now);
+        true
+    }
+
+    /// The clean-up of a stopped tar stream ended.
+    ///
+    /// @param job the clean-up's job.
+    /// @param done false when the server could not be reached (it runs again).
+    /// @param now the time.
+    pub fn tar_cleaned(&mut self, job: JobId, done: bool, now: Instant) {
+        let Some(row_id) = self.jobs.remove(&job) else {
+            return;
+        };
+        let Some(index) = self.index_of(row_id) else {
+            return;
+        };
+        let Some(row) = self.rows.get_mut(index) else {
+            return;
+        };
+        if let Cleanup::Running(running, files) = &row.tar_cleanup
+            && *running == job
+        {
+            row.tar_cleanup = if done {
+                Cleanup::Nothing
+            } else {
+                Cleanup::Todo(files.clone())
+            };
+        }
+        self.end_row(index, now);
+    }
+
     /// Cancel: stops the row's work and removes it. Finished files stay.
     ///
     /// @param row the row.
@@ -1303,6 +1794,12 @@ impl Queue {
     pub fn cancel(&mut self, row: RowId) -> Option<(Vec<JobId>, bool)> {
         let index = self.index_of(row)?;
         let removed = self.rows.remove(index);
+        // A running stream deletes its own half copies when it stops; a stopped one's are
+        // left to the window.
+        match &removed.tar_cleanup {
+            Cleanup::Todo(files) | Cleanup::Running(_, files) => self.cleanups.push(files.clone()),
+            Cleanup::Nothing => {}
+        }
         let jobs: Vec<JobId> = self
             .jobs
             .iter()
@@ -1757,14 +2254,16 @@ pub fn busy_counts(rows: &[QueueRow]) -> BusyCounts {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
+    use crate::transfer::tar_stream::StreamEnd;
+
     use super::{
-        FileJob, FileOutcome, Queue, QueueRow, RowButton, RowLabel, RowRequest, RowState, Work,
-        busy_counts, format_duration, format_queue_time_left, format_size, format_speed,
-        format_time_left, fraction, summarize,
+        FileJob, FileOutcome, Queue, QueueRow, RowButton, RowLabel, RowRequest, RowState, TarJob,
+        TarOutcome, Work, busy_counts, format_duration, format_queue_time_left, format_size,
+        format_speed, format_time_left, fraction, summarize,
     };
     use crate::sftp::Folder;
     use crate::ssh::LogLevel;
@@ -1839,7 +2338,7 @@ mod tests {
                         queue.times_set(job, now);
                         handled_jobs = true;
                     }
-                    Work::Check { .. } => {}
+                    Work::Check { .. } | Work::Tar(_) | Work::TarCleanup { .. } => {}
                 }
             }
             if !handled_jobs {
@@ -2361,5 +2860,306 @@ mod tests {
         let busy = busy_counts(&edit_rows);
         assert_eq!(busy.editing, vec!["config.php".to_owned()]);
         assert_eq!((busy.running, busy.waiting), (2, 1));
+    }
+
+    /// The first tar stream of some work.
+    fn tar_job(work: &[Work]) -> Option<TarJob> {
+        work.iter().find_map(|work| match work {
+            Work::Tar(job) => Some(job.clone()),
+            _ => None,
+        })
+    }
+
+    /// A queue with tar found and one checked folder row of `count` files of `size` bytes.
+    fn tar_queue(count: usize, size: u64) -> (Queue, Instant) {
+        let now = Instant::now();
+        let mut queue = Queue::new(4);
+        queue.set_online(true);
+        queue.set_tar_found(Some(true));
+        queue.add(request("Holiday", true));
+        check_row(&mut queue, folder_plan("Holiday", count, size), now);
+        (queue, now)
+    }
+
+    /// A tar outcome.
+    fn outcome(
+        end: StreamEnd,
+        clashes: Vec<(usize, DestEntry)>,
+        unreadable: Vec<(usize, String)>,
+        whole: Option<HashSet<usize>>,
+    ) -> TarOutcome {
+        TarOutcome {
+            end,
+            clashes,
+            unreadable,
+            whole,
+        }
+    }
+
+    #[test]
+    fn the_tar_choice_needs_fifty_files_of_at_most_one_mib_on_average() {
+        let (mut queue, now) = tar_queue(49, 20_000);
+        assert_eq!(start(&mut queue, now).len(), 4, "one by one, four at once");
+        assert!(!row_of(&queue, now, 0).name.contains("tar stream"));
+
+        let (mut queue, now) = tar_queue(50, 20_000);
+        let work = queue.next_work(now);
+        let job = tar_job(&work).expect("a tar stream");
+        assert_eq!(job.files.len(), 50);
+        assert_eq!(job.destination, "/srv");
+        assert_eq!(job.folders.len(), 1, "the stream makes the new folder");
+        assert!(
+            job.existing_folders.is_empty(),
+            "a new folder needs no listing"
+        );
+        assert_eq!(work.len(), 1, "no folder job, no one-by-one file meanwhile");
+        assert_eq!(queue.running_jobs(), 1, "the stream takes one slot");
+        let row = row_of(&queue, now, 0);
+        assert_eq!(row.name, "Holiday/ (50 files, tar stream)");
+        assert_eq!(row.state, RowState::Running);
+        assert!(queue.take_logs().contains(&(
+            LogLevel::Info,
+            "Upload Holiday/ as a tar stream (50 files, 976.6 KB)".to_owned()
+        )));
+
+        // An average of exactly 1 MiB still goes as a stream; one byte more does not.
+        let (mut queue, now) = tar_queue(50, 1024 * 1024);
+        assert!(tar_job(&queue.next_work(now)).is_some());
+        let (mut queue, now) = tar_queue(50, 1024 * 1024 + 1);
+        assert!(tar_job(&queue.next_work(now)).is_none());
+    }
+
+    #[test]
+    fn clashing_files_are_taken_out_of_the_stream_and_go_after_it() {
+        let clash = DestEntry {
+            name: "f0".to_owned(),
+            folder: false,
+            size: 5,
+            modified: Some(1),
+        };
+        // 52 files, 3 clash: 49 are left, so they go one by one.
+        let mut few = folder_plan("Holiday", 52, 1_000);
+        for file in few.files.iter_mut().take(3) {
+            file.existing = Some(clash.clone());
+        }
+        let now = Instant::now();
+        let mut queue = Queue::new(4);
+        queue.set_online(true);
+        queue.set_tar_found(Some(true));
+        queue.add(request("Holiday", true));
+        check_row(&mut queue, few, now);
+        assert!(tar_job(&queue.next_work(now)).is_none());
+
+        // 53 files, 3 clash: 50 go in the stream, the 3 ask afterwards.
+        let mut many = folder_plan("Holiday", 53, 1_000);
+        for file in many.files.iter_mut().take(3) {
+            file.existing = Some(clash.clone());
+        }
+        many.folders[0].create = false;
+        let mut queue = Queue::new(4);
+        queue.set_online(true);
+        queue.set_tar_found(Some(true));
+        queue.add(request("Holiday", true));
+        check_row(&mut queue, many, now);
+        let job = tar_job(&queue.next_work(now)).expect("a tar stream");
+        assert_eq!(job.files.len(), 50);
+        let clashing = ["f0", "f1", "f2"];
+        assert!(
+            job.files
+                .iter()
+                .all(|file| !clashing.contains(&file.relative[1].as_str()))
+        );
+        assert_eq!(job.existing_folders, vec!["/srv/Holiday".to_owned()]);
+        assert!(
+            queue.question().is_none(),
+            "nothing asks while the stream runs"
+        );
+        job.progress.store(25_000, Ordering::Relaxed);
+        assert_eq!(row_of(&queue, now, 0).bytes_done, 25_000);
+        assert!(queue.tar_finished(
+            job.job,
+            outcome(StreamEnd::Finished, Vec::new(), Vec::new(), None),
+            now + Duration::from_secs(2),
+        ));
+        assert!(queue.take_logs().contains(&(
+            LogLevel::Info,
+            "Done the tar stream of Holiday/ in 2 s (12.2 KB/s)".to_owned()
+        )));
+        let _ = queue.next_work(now);
+        let question = queue.question().expect("the clashes ask now");
+        assert_eq!(question.others, 2);
+        queue.answer(question.serial, ClashAnswer::Overwrite, true);
+        let after = start(&mut queue, now);
+        assert_eq!(after.len(), 3);
+        assert!(after.iter().all(|job| job.overwrite));
+    }
+
+    #[test]
+    fn a_file_that_appeared_before_the_stream_asks_instead() {
+        let (mut queue, now) = tar_queue(50, 1_000);
+        let job = tar_job(&queue.next_work(now)).expect("a tar stream");
+        let appeared = DestEntry {
+            name: "f7".to_owned(),
+            folder: false,
+            size: 3,
+            modified: Some(1),
+        };
+        queue.tar_finished(
+            job.job,
+            outcome(
+                StreamEnd::Finished,
+                vec![(7, appeared)],
+                vec![(8, "Permission denied.".to_owned())],
+                None,
+            ),
+            now,
+        );
+        let _ = queue.next_work(now);
+        let question = queue.question().expect("the new clash asks");
+        assert_eq!(question.name, "f7");
+        assert!(queue.take_logs().contains(&(
+            LogLevel::Error,
+            "D:\\Photos\\Holiday\\f8: Permission denied.".to_owned()
+        )));
+    }
+
+    #[test]
+    fn no_tar_without_the_probe_and_never_for_downloads() {
+        // The probe has not answered: the row waits.
+        let now = Instant::now();
+        let mut queue = Queue::new(4);
+        queue.set_online(true);
+        queue.add(request("Holiday", true));
+        check_row(&mut queue, folder_plan("Holiday", 60, 1_000), now);
+        assert!(queue.next_work(now).is_empty());
+        assert_eq!(row_of(&queue, now, 0).state, RowState::Waiting);
+        // No tar on the server: one by one.
+        queue.set_tar_found(Some(false));
+        let work = queue.next_work(now);
+        assert!(tar_job(&work).is_none());
+        assert!(!work.is_empty());
+        assert!(!row_of(&queue, now, 0).name.contains("tar stream"));
+
+        let mut queue = Queue::new(4);
+        queue.set_online(true);
+        queue.set_tar_found(Some(true));
+        let mut download = request("Holiday", true);
+        download.direction = Direction::Download;
+        download.destination = Folder::local("D:", vec!["Photos".to_owned()]);
+        queue.add(download);
+        check_row(&mut queue, folder_plan("Holiday", 60, 1_000), now);
+        assert!(tar_job(&queue.next_work(now)).is_none());
+    }
+
+    #[test]
+    fn a_failed_stream_keeps_the_whole_files_and_retry_sends_the_rest_one_by_one() {
+        let (mut queue, now) = tar_queue(50, 1_000);
+        let job = tar_job(&queue.next_work(now)).expect("a tar stream");
+        let reason = "tar: f30: Cannot write: No space left on device";
+        queue.tar_finished(
+            job.job,
+            outcome(
+                StreamEnd::Failed(reason.to_owned()),
+                Vec::new(),
+                Vec::new(),
+                Some((0..30).collect()),
+            ),
+            now,
+        );
+        // The folder step runs again for the one-by-one files, then the row fails.
+        let _ = start(&mut queue, now);
+        let row = row_of(&queue, now, 0);
+        assert_eq!(row.state, RowState::Failed);
+        assert_eq!(row.note, format!("20 of 50 files failed: {reason}"));
+        assert!(queue.take_logs().contains(&(
+            LogLevel::Error,
+            format!("Failed the tar stream of Holiday/: {reason}")
+        )));
+
+        queue.retry(row.id);
+        let mut again = folder_plan("Holiday", 50, 1_000);
+        again.folders[0].create = false;
+        for file in again.files.iter_mut().take(30) {
+            file.existing = Some(DestEntry {
+                name: file.relative[1].clone(),
+                folder: false,
+                size: 1_000,
+                modified: Some(1_000),
+            });
+        }
+        check_row(&mut queue, again, now);
+        let work = queue.next_work(now);
+        assert!(tar_job(&work).is_none(), "the rest goes one by one");
+        let sent = files(&work);
+        assert_eq!(sent.len(), 4);
+        assert_eq!(sent[0].name, "f30");
+        assert_eq!(row_of(&queue, now, 0).bytes_done, 30_000);
+    }
+
+    #[test]
+    fn a_disconnect_during_the_stream_cleans_up_first_then_goes_one_by_one() {
+        let (mut queue, now) = tar_queue(50, 1_000);
+        let job = tar_job(&queue.next_work(now)).expect("a tar stream");
+        let (stopped, _) = queue.set_online(false);
+        assert_eq!(stopped, vec![job.job]);
+        assert_eq!(row_of(&queue, now, 0).state, RowState::Paused);
+        // The stopped stream's late answer changes nothing.
+        assert!(!queue.tar_finished(
+            job.job,
+            outcome(StreamEnd::Stopped, Vec::new(), Vec::new(), None),
+            now,
+        ));
+
+        queue.set_online(true);
+        let work = queue.next_work(now);
+        let Some(Work::TarCleanup {
+            job: cleanup,
+            files,
+            ..
+        }) = work.first().cloned()
+        else {
+            panic!("the clean-up goes first: {work:?}");
+        };
+        assert_eq!(files.len(), 50);
+        assert_eq!(files[0], ("/srv/Holiday/f0".to_owned(), 1_000));
+        assert_eq!(work.len(), 1);
+        assert!(
+            queue.next_work(now).is_empty(),
+            "the row waits for its clean-up"
+        );
+        // The server could not be reached: it runs again.
+        queue.tar_cleaned(cleanup, false, now);
+        let Some(Work::TarCleanup { job: cleanup, .. }) = queue.next_work(now).first().cloned()
+        else {
+            panic!("the clean-up runs again");
+        };
+        queue.tar_cleaned(cleanup, true, now);
+        let restarted = start(&mut queue, now);
+        assert_eq!(restarted.len(), 4);
+        assert!(restarted.iter().all(|job| job.recheck));
+        assert_eq!(
+            row_of(&queue, now, 0).name,
+            "Holiday/ (50 files, tar stream)"
+        );
+    }
+
+    #[test]
+    fn cancel_hands_a_pending_clean_up_to_the_window() {
+        let (mut queue, now) = tar_queue(50, 1_000);
+        let job = tar_job(&queue.next_work(now)).expect("a tar stream");
+        let row = row_of(&queue, now, 0).id;
+        // Cancel while the stream runs: the stream cleans up itself.
+        let (stopped, _) = queue.cancel(row).expect("the row");
+        assert_eq!(stopped, vec![job.job]);
+        assert!(queue.take_cleanups().is_empty());
+
+        let (mut queue, now) = tar_queue(50, 1_000);
+        let _ = queue.next_work(now);
+        let row = row_of(&queue, now, 0).id;
+        let _ = queue.set_online(false);
+        let _ = queue.cancel(row).expect("the row");
+        let cleanups = queue.take_cleanups();
+        assert_eq!(cleanups.len(), 1);
+        assert_eq!(cleanups[0].len(), 50);
     }
 }

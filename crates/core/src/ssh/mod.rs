@@ -183,6 +183,9 @@ pub struct Settings {
     /// `settings.toml` (the parallel transfers), read when a window opens; None means the
     /// defaults.
     pub settings_file: Option<PathBuf>,
+    /// Send many small files of an upload as one tar stream when the server has tar (off only in
+    /// tests that time the one-by-one way).
+    pub tar_stream: bool,
 }
 
 impl Settings {
@@ -199,6 +202,7 @@ impl Settings {
             credentials: true,
             home,
             settings_file: crate::paths::settings_file(),
+            tar_stream: true,
         }
     }
 }

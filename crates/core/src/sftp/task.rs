@@ -87,6 +87,11 @@ struct Core {
 
 /// Without transfers moving, the timer publishes (the reconnect countdown) this often.
 const QUIET_PUBLISH: Duration = Duration::from_millis(500);
+/// When the window closes, its stopped transfers get this long to delete their part files
+/// (and a tar stream its half copies) on the server.
+pub(crate) const CLOSE_JOBS_WAIT: Duration = Duration::from_secs(5);
+/// Saying goodbye to the servers of a closing window may take this long.
+const GOODBYE_WAIT: Duration = Duration::from_secs(1);
 
 /// Runs a window until its handle is dropped.
 ///
@@ -106,6 +111,7 @@ pub(crate) async fn run(
     if let Some(warning) = settings.warning.as_deref() {
         snapshot.add_log(LogLevel::Warning, warning);
     }
+    let tar_stream = setup.settings.tar_stream;
     let mut core = Core {
         setup,
         shared,
@@ -123,7 +129,7 @@ pub(crate) async fn run(
         latest_remote: 0,
         serial: 0,
         remote_folder: None,
-        transfers: Transfers::new(settings.transfers.parallel, transfer_done),
+        transfers: Transfers::new(settings.transfers.parallel, tar_stream, transfer_done),
         last_tick_publish: Instant::now(),
     };
     core.begin();
@@ -157,7 +163,7 @@ pub(crate) async fn run(
             core.publish();
         }
     }
-    core.close();
+    core.close().await;
 }
 
 impl Core {
@@ -196,32 +202,51 @@ impl Core {
         (self.setup.notify)();
     }
 
-    /// Ends the connection and forgets this window's answers. Running transfers stop and
-    /// delete their part files before the connection says goodbye.
-    fn close(&mut self) {
+    /// Ends the connection and forgets this window's answers (the window closed, or the app
+    /// quits). Running transfers stop and delete their part files before the connection says
+    /// goodbye; this waits for them at most [`CLOSE_JOBS_WAIT`], and the local part files of
+    /// downloads are removed in any case. The engine waits for this before it stops.
+    async fn close(&mut self) {
         if let Some(attempt) = self.attempt.take() {
             attempt.abort();
         }
-        let jobs = self.transfers.stop_all();
-        self.drop_live(jobs);
         if let Ok(mut answers) = self.answers.lock() {
             *answers = Answers::default();
         }
+        let local_parts = self.transfers.local_parts();
+        let mut jobs = self.transfers.stop_all();
+        let _ = tokio::time::timeout(CLOSE_JOBS_WAIT, async {
+            for job in &mut jobs {
+                let _ = job.await;
+            }
+        })
+        .await;
+        for job in &jobs {
+            job.abort();
+        }
+        let _ = tokio::task::spawn_blocking(move || {
+            for part in local_parts {
+                // Usually gone already: its job removed it, or it got its real name.
+                let _ = std::fs::remove_file(part);
+            }
+        })
+        .await;
+        if let Some(live) = self.live.take() {
+            let _ = tokio::time::timeout(GOODBYE_WAIT, async {
+                for handle in live.handles.iter().rev() {
+                    let _ = handle
+                        .disconnect(russh::Disconnect::ByApplication, "", "en")
+                        .await;
+                }
+            })
+            .await;
+        }
     }
 
-    /// Drops the live connection, saying goodbye to the server.
-    ///
-    /// @param first transfer jobs to let end first (at most 5 s), so they can delete their
-    ///   part files on the server.
-    fn drop_live(&mut self, first: Vec<JoinHandle<()>>) {
+    /// Drops the live connection after it was lost, saying goodbye to the server.
+    fn drop_live(&mut self) {
         if let Some(live) = self.live.take() {
             tokio::spawn(async move {
-                let _ = tokio::time::timeout(Duration::from_secs(5), async {
-                    for job in first {
-                        let _ = job.await;
-                    }
-                })
-                .await;
                 for handle in live.handles.iter().rev() {
                     let _ = handle
                         .disconnect(russh::Disconnect::ByApplication, "", "en")
@@ -548,7 +573,7 @@ impl Core {
             return;
         }
         self.transfers.disconnected();
-        self.drop_live(Vec::new());
+        self.drop_live();
         self.link
             .lost(Instant::now(), &crate::time::local_hours_minutes(), reason);
         self.log(LogLevel::Warning, &format!("Connection lost: {reason}"));
