@@ -427,6 +427,9 @@ var MAIN_CSS = [
   ".addr{font:12px 'Noto Sans Mono',monospace;color:#4E4E4A;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
   ".acts{display:flex;gap:6px;justify-content:flex-end}",
   "mark{background:#FBF1D9;color:inherit;border-radius:3px;padding:0}",
+  ".banner{display:flex;align-items:center;gap:10px;padding:6px 6px 6px 12px;border-radius:8px;font-size:13px}",
+  ".input.err{border:1.5px solid #C2372B}",
+  ".hint.err{color:#A3301F}",
   ".krow{display:grid;grid-template-columns:minmax(0,1fr) 150px 140px;gap:10px;align-items:center;min-height:52px;padding:6px 12px;border-top:1px solid #EFEEE8;box-sizing:border-box}"
 ].join('\n');
 
@@ -440,7 +443,7 @@ var PROFILES = [
 var CONFIG_HOSTS = [
   ['bastion', 'ops@bastion.example.com', '22', ['', icon('key', 12) + 'ops_rsa'], ''],
   ['build-runner', 'ci@build.example.com', '22', ['', 'via bastion'], ''],
-  ['pi-home', 'pi@192.168.1.40', '22', ['', 'Password'], '']
+  ['pi-home', 'pi@192.168.1.40', '22', ['', 'Default'], '']
 ];
 
 /**
@@ -468,7 +471,7 @@ function hostRow(h, fromConfig, cls, highlight) {
 
 /**
  * Builds the main window.
- * @param {object} o - page ('hosts' or 'keys'), search (text or ''), overlay, menuOpen.
+ * @param {object} o - page ('hosts' or 'keys'), search (text or ''), banner (HTML or ''), overlay, menuOpen.
  * @returns {string} HTML of the window.
  */
 function mainWindow(o) {
@@ -482,7 +485,7 @@ function mainWindow(o) {
 
   var main;
   if (o.page === 'hosts') {
-    main = hostsPage(o.search);
+    main = hostsPage(o.search, o.banner || '');
   } else {
     main = keysPage();
   }
@@ -492,9 +495,10 @@ function mainWindow(o) {
 /**
  * Builds the Hosts page.
  * @param {string} search - search text, or '' for no search.
+ * @param {string} banner - HTML of an error banner above the cards, or ''.
  * @returns {string} HTML of the page.
  */
-function hostsPage(search) {
+function hostsPage(search, banner) {
   var searchBox = search
     ? '<span class="input focus" style="width:240px;height:32px">' + icon('search', 14, '#6B6B66') + '<span>' + search + '</span><span style="width:1px;height:16px;background:#2B2B28;margin-left:-5px"></span><span style="flex:1"></span>' + icon('x', 14, '#6B6B66') + '</span>'
     : '<span class="input" style="width:240px;height:32px">' + icon('search', 14, '#6B6B66') + '<span class="ph">Search hosts</span><span style="flex:1"></span><span class="small ph">Ctrl+F</span></span>';
@@ -513,7 +517,7 @@ function hostsPage(search) {
   var profileCard = '<div class="card"><div class="card-head">Profiles <span class="muted">· ' + profiles.length + (search ? ' of ' + PROFILES.length : '') + '</span></div>' + cols + profileRows + '</div>';
   var configCard = '<div class="card"><div class="card-head">From ~/.ssh/config <span class="muted">· ' + hosts.length + (search ? ' of ' + CONFIG_HOSTS.length : '') + ' · read only, Import makes a profile</span></div>' +
     (hosts.length ? cols + hostRows : '<div class="empty hatch" style="height:64px;margin:8px"><span>No host in ~/.ssh/config matches "' + search + '".</span></div>') + '</div>';
-  return toolbar + '<div class="content">' + profileCard + configCard + '</div>';
+  return toolbar + '<div class="content">' + banner + profileCard + configCard + '</div>';
 }
 
 /**
@@ -564,6 +568,16 @@ screens.push({
   css: MAIN_CSS, body: mainWindow({ page: 'hosts', search: 'st' })
 });
 
+var terminalErrorBanner = '<div class="banner note-err">' + icon('warn', 16, '#C2372B') +
+  '<span><b style="font-weight:600">Could not open a terminal for web-01.</b> Windows Terminal (wt.exe) was not found. Pick another terminal in Edit profile.</span>' +
+  '<span style="flex:1"></span><span class="btn btn-t btn-i" style="width:24px;background:transparent;border-color:transparent" aria-label="Dismiss">' + icon('x', 14, '#A3301F') + '</span></div>';
+
+screens.push({
+  number: '1.1c', file: '1.1c-main-error.html', title: 'Main window · Hosts, error', size: [900, 600],
+  description: 'Hosts page with an error banner: a terminal that could not start. Errors reading or saving profiles.toml and reading ~/.ssh/config use the same banner. The x dismisses it.',
+  css: MAIN_CSS, body: mainWindow({ page: 'hosts', search: '', banner: terminalErrorBanner })
+});
+
 /**
  * Builds a labelled form field.
  * @param {string} label - field label.
@@ -575,16 +589,27 @@ function field(label, control, hint) {
   return '<div class="field"><label>' + label + '</label>' + control + (hint ? '<div class="hint">' + hint + '</div>' : '') + '</div>';
 }
 
-var profileForm =
-  '<div style="display:grid;grid-template-columns:1fr;gap:12px">' +
-  field('Name', '<span class="input focus">shop-staging</span>', '') +
-  '<div style="display:grid;grid-template-columns:1fr 80px;gap:10px">' + field('Host', '<span class="input mono small">staging.shop.example.com</span>', '') + field('Port', '<span class="input mono small">2222</span>', '') + '</div>' +
-  '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' + field('User', '<span class="input">deploy</span>', '') +
-  field('Login with', '<div class="seg" style="height:32px"><span class="on">Key</span><span>Password</span><span>Agent</span></div>', '') + '</div>' +
-  field('Key file', '<div style="display:flex;gap:6px"><span class="input mono small" style="flex:1">~/.ssh/servers_ed25519</span><span class="btn">Browse…</span></div>', 'PenSSH reads the key where it is and never copies it. .ppk files work as they are.') +
-  field('ProxyJump', '<span class="input"><span class="ph">none</span></span>', '') +
-  '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' + field('Terminal', '<span class="input" style="justify-content:space-between">Windows Terminal' + icon('chevron', 14, '#6B6B66') + '</span>', '') +
-  field('Remote folder', '<span class="input mono small">/var/www/shop</span>', '') + '</div></div>';
+/**
+ * Builds the fields of the profile dialog.
+ * @param {object} f - name, host, port, user, hostError, portError (error texts or '').
+ * @returns {string} HTML of the form.
+ */
+function profileForm(f) {
+  var hostInput = f.host ? '<span class="input mono small' + (f.hostError ? ' err' : '') + '">' + f.host + '</span>'
+    : '<span class="input' + (f.hostError ? ' err' : '') + '"></span>';
+  var portInput = '<span class="input mono small' + (f.portError ? ' err' : '') + '">' + f.port + '</span>';
+  var errors = [f.hostError, f.portError].filter(function (error) { return error; });
+  var hostErrors = errors.length ? '<div class="hint err" style="margin-top:-7px">' + errors.join(' ') + '</div>' : '';
+  return '<div style="display:grid;grid-template-columns:1fr;gap:12px">' +
+    field('Name', '<span class="input' + (errors.length ? '' : ' focus') + '">' + f.name + '</span>', '') +
+    '<div style="display:grid;grid-template-columns:1fr 80px;gap:10px">' + field('Host', hostInput, '') + field('Port', portInput, '') + '</div>' + hostErrors +
+    '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' + field('User', '<span class="input">' + f.user + '</span>', '') +
+    field('Login with', '<div class="seg" style="height:32px"><span class="on">Key</span><span>Password</span><span>Agent</span></div>', '') + '</div>' +
+    field('Key file', '<div style="display:flex;gap:6px"><span class="input mono small" style="flex:1">~/.ssh/servers_ed25519</span><span class="btn">Browse…</span></div>', 'PenSSH reads the key where it is and never copies it. .ppk files work as they are.') +
+    field('ProxyJump', '<span class="input"><span class="ph">none</span></span>', '') +
+    '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' + field('Terminal', '<span class="input" style="justify-content:space-between">Windows Terminal' + icon('chevron', 14, '#6B6B66') + '</span>', '') +
+    field('Remote folder', '<span class="input mono small">/var/www/shop</span>', '') + '</div></div>';
+}
 
 screens.push({
   number: '1.2', file: '1.2-profile-edit.html', title: 'Edit profile', size: [900, 600],
@@ -594,8 +619,40 @@ screens.push({
     page: 'hosts', search: '',
     overlay: dialog({
       title: 'Edit profile', subtitle: 'Saved in %APPDATA%\\penssh\\profiles.toml. No password or passphrase is stored there.',
-      body: profileForm, width: 500,
+      body: profileForm({ name: 'shop-staging', host: 'staging.shop.example.com', port: '2222', user: 'deploy', hostError: '', portError: '' }), width: 500,
       foot: '<span class="btn btn-d">' + icon('trash', 14) + 'Delete profile</span><span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Save</span>'
+    })
+  })
+});
+
+screens.push({
+  number: '1.2b', file: '1.2b-profile-new-error.html', title: 'New profile with errors', size: [900, 600],
+  description: 'New profile dialog after Save with a missing host and a wrong port: the fields are marked and nothing is saved. A new profile has no Delete button.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    page: 'hosts', search: '',
+    overlay: dialog({
+      title: 'New profile', subtitle: 'Saved in %APPDATA%\\penssh\\profiles.toml. No password or passphrase is stored there.',
+      body: profileForm({ name: 'web-02', host: '', port: '22x', user: 'deploy', hostError: 'Enter a host name or address.', portError: 'The port is a number from 1 to 65535.' }), width: 500,
+      foot: '<span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Save</span>'
+    })
+  })
+});
+
+var deleteProfileBody =
+  '<div>The profile is removed from profiles.toml.</div>' +
+  '<div class="hint">Key files and ~/.ssh/config are not changed.</div>';
+
+screens.push({
+  number: '1.2c', file: '1.2c-profile-delete.html', title: 'Delete profile', size: [900, 600],
+  description: 'Confirmation after Delete profile in Edit profile. Cancel is the default and goes back to Edit profile.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    page: 'hosts', search: '',
+    overlay: dialog({
+      title: 'Delete profile web-01?', icon: icon('trash', 20, '#C2372B'), iconBg: '#FBEAE7', width: 420,
+      body: deleteProfileBody,
+      foot: '<span class="btn btn-dp">Delete</span><span style="flex:1"></span><span class="btn btn-p">Cancel</span>'
     })
   })
 });

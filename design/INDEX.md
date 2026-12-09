@@ -13,7 +13,10 @@ The files in `screens/` are built by `build-screens.js`. Change the script, then
 |---|---|---|---|
 | 1.1 | Hosts: profiles and ~/.ssh/config hosts, first profile selected | [`screens/1.1-main.html`](screens/1.1-main.html) | `crates/app/src/main_window.rs` |
 | 1.1b | Hosts while searching "st" | [`screens/1.1b-main-search.html`](screens/1.1b-main-search.html) | `crates/app/src/main_window.rs` |
+| 1.1c | Hosts with an error banner (terminal not started, profiles.toml or ~/.ssh/config error) | [`screens/1.1c-main-error.html`](screens/1.1c-main-error.html) | `crates/app/src/main_window.rs` |
 | 1.2 | Edit profile dialog | [`screens/1.2-profile-edit.html`](screens/1.2-profile-edit.html) | `crates/app/src/main_window.rs`, `crates/app/src/ui/dialog.rs` |
+| 1.2b | New profile after Save with a missing host and a wrong port | [`screens/1.2b-profile-new-error.html`](screens/1.2b-profile-new-error.html) | `crates/app/src/main_window.rs`, `crates/app/src/ui/dialog.rs` |
+| 1.2c | Delete profile confirmation (Cancel is the default) | [`screens/1.2c-profile-delete.html`](screens/1.2c-profile-delete.html) | `crates/app/src/main_window.rs`, `crates/app/src/ui/dialog.rs` |
 | 1.3 | Keys: built-in agent, two keys unlocked, one locked with a warning | [`screens/1.3-keys.html`](screens/1.3-keys.html) | `crates/app/src/main_window.rs` |
 | 1.4 | About dialog | [`screens/1.4-about.html`](screens/1.4-about.html) | `crates/app/src/main_window.rs`, `crates/app/src/ui/dialog.rs` |
 

@@ -1,0 +1,351 @@
+//! `%APPDATA%\penssh\profiles.toml`: reading, saving and watching the profile store.
+//!
+//! The file holds no secrets. It is written to a `.tmp` file first and then renamed over the old
+//! one. A file that cannot be read is never overwritten.
+
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
+
+use super::Profile;
+
+/// The first lines of the file.
+const HEADER: &str =
+    "# PenSSH profiles. Written by PenSSH; no passwords or passphrases are kept here.\n\n";
+
+/// The file as TOML sees it.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct ProfileFile {
+    #[serde(default, rename = "profile")]
+    profiles: Vec<Profile>,
+}
+
+/// Why the store could not be read or saved.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StoreError {
+    /// The file exists but could not be read or parsed.
+    #[error("{path} could not be read: {message}")]
+    Read { path: String, message: String },
+    /// The file could not be written.
+    #[error("{path} could not be saved: {message}")]
+    Write { path: String, message: String },
+    /// A save was refused because the file on disk could not be read.
+    #[error(
+        "{path} could not be read, so PenSSH does not overwrite it. Fix or move the file first."
+    )]
+    Broken { path: String },
+}
+
+/// The profiles and where they live.
+#[derive(Debug)]
+pub struct ProfileStore {
+    /// The file, or None for a store that only lives in memory (fixtures, tests).
+    path: Option<PathBuf>,
+    profiles: Vec<Profile>,
+    /// The error of the last read, while the file cannot be read.
+    load_error: Option<StoreError>,
+    /// The file's modified time at the last read or write, to notice changes made by hand.
+    seen: Option<SystemTime>,
+}
+
+impl ProfileStore {
+    /// Opens the store file and reads it. A missing file is an empty store.
+    ///
+    /// @param path the file: `%APPDATA%\penssh\profiles.toml`.
+    /// @return the store; check `load_error` for a file that could not be read.
+    pub fn open(path: PathBuf) -> ProfileStore {
+        let mut store = ProfileStore {
+            path: Some(path),
+            profiles: Vec::new(),
+            load_error: None,
+            seen: None,
+        };
+        store.read();
+        store
+    }
+
+    /// A store kept in memory only: saving changes the list and writes nothing.
+    ///
+    /// @param profiles the profiles.
+    /// @return the store.
+    pub fn in_memory(profiles: Vec<Profile>) -> ProfileStore {
+        ProfileStore {
+            path: None,
+            profiles,
+            load_error: None,
+            seen: None,
+        }
+    }
+
+    /// The profiles in their saved order.
+    ///
+    /// @return the profiles.
+    pub fn profiles(&self) -> &[Profile] {
+        &self.profiles
+    }
+
+    /// The error of the last read, while the file cannot be read.
+    ///
+    /// @return the error, or None when the file was read (or does not exist).
+    pub fn load_error(&self) -> Option<&StoreError> {
+        self.load_error.as_ref()
+    }
+
+    /// Adds a profile, or replaces the profile with the same id, and saves the file.
+    ///
+    /// @param profile the profile.
+    /// @return an error when the file could not be written; the list is then unchanged.
+    pub fn save_profile(&mut self, profile: Profile) -> Result<(), StoreError> {
+        let mut profiles = self.profiles.clone();
+        match profiles.iter_mut().find(|old| old.id == profile.id) {
+            Some(old) => *old = profile,
+            None => profiles.push(profile),
+        }
+        self.write(profiles)
+    }
+
+    /// Removes a profile and saves the file.
+    ///
+    /// @param id the profile id.
+    /// @return an error when the file could not be written; the list is then unchanged.
+    pub fn delete_profile(&mut self, id: &str) -> Result<(), StoreError> {
+        let profiles = self
+            .profiles
+            .iter()
+            .filter(|profile| profile.id != id)
+            .cloned()
+            .collect();
+        self.write(profiles)
+    }
+
+    /// Reads the file again when its modified time changed since the last read or write.
+    ///
+    /// @return true when the file was read again.
+    pub fn reload_if_changed(&mut self) -> bool {
+        let Some(path) = self.path.as_ref() else {
+            return false;
+        };
+        if modified_time(path) == self.seen {
+            return false;
+        }
+        self.read();
+        true
+    }
+
+    /// Reads the file into the list.
+    fn read(&mut self) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        self.seen = modified_time(&path);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.profiles.clear();
+                self.load_error = None;
+                return;
+            }
+            Err(error) => {
+                self.fail_read(&path, &error.to_string());
+                return;
+            }
+        };
+        match toml::from_str::<ProfileFile>(&text) {
+            Ok(file) => {
+                self.profiles = file.profiles;
+                self.load_error = None;
+            }
+            Err(error) => {
+                let message = match error.span() {
+                    Some(span) => {
+                        let line = text
+                            .get(..span.start)
+                            .map_or(0, |before| before.matches('\n').count())
+                            + 1;
+                        format!("line {line}: {}", error.message())
+                    }
+                    None => error.message().to_owned(),
+                };
+                self.fail_read(&path, &message);
+            }
+        }
+    }
+
+    /// Records a read error and empties the list.
+    ///
+    /// @param path the file.
+    /// @param message what went wrong.
+    fn fail_read(&mut self, path: &Path, message: &str) {
+        self.profiles.clear();
+        self.load_error = Some(StoreError::Read {
+            path: path.display().to_string(),
+            message: message.trim().to_owned(),
+        });
+    }
+
+    /// Writes a new list to the file and keeps it when that worked.
+    ///
+    /// @param profiles the new list.
+    /// @return an error when the file could not be written.
+    fn write(&mut self, profiles: Vec<Profile>) -> Result<(), StoreError> {
+        let Some(path) = self.path.clone() else {
+            self.profiles = profiles;
+            return Ok(());
+        };
+        if self.load_error.is_some() {
+            return Err(StoreError::Broken {
+                path: path.display().to_string(),
+            });
+        }
+        let write_error = |message: String| StoreError::Write {
+            path: path.display().to_string(),
+            message,
+        };
+        let file = ProfileFile { profiles };
+        let body = toml::to_string(&file).map_err(|error| write_error(error.to_string()))?;
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder).map_err(|error| write_error(error.to_string()))?;
+        }
+        let mut temporary = path.clone().into_os_string();
+        temporary.push(".tmp");
+        let temporary = PathBuf::from(temporary);
+        std::fs::write(&temporary, format!("{HEADER}{body}"))
+            .map_err(|error| write_error(error.to_string()))?;
+        if let Err(error) = std::fs::rename(&temporary, &path) {
+            // Best effort: the old file is still in place, only the temporary one is left over.
+            let _ = std::fs::remove_file(&temporary);
+            return Err(write_error(error.to_string()));
+        }
+        self.profiles = file.profiles;
+        self.seen = modified_time(&path);
+        Ok(())
+    }
+}
+
+/// The modified time of a file.
+///
+/// @param path the file.
+/// @return the time, or None when the file does not exist or cannot be checked.
+pub(crate) fn modified_time(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ProfileStore, StoreError};
+    use crate::profiles::{Login, Profile};
+    use crate::terminal::TerminalKind;
+
+    /// A fresh folder under the system temp folder, removed when dropped.
+    struct TempFolder(std::path::PathBuf);
+
+    impl TempFolder {
+        fn new(name: &str) -> TempFolder {
+            let path = std::env::temp_dir().join(format!(
+                "penssh-test-{name}-{}",
+                crate::profiles::new_id(&[])
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            TempFolder(path)
+        }
+    }
+
+    impl Drop for TempFolder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn profile(id: &str, name: &str) -> Profile {
+        Profile {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            host: format!("{name}.example.com"),
+            port: 22,
+            user: "deploy".to_owned(),
+            login: Login::Key,
+            key_file: "~/.ssh/id_ed25519".to_owned(),
+            proxy_jump: String::new(),
+            terminal: Some(TerminalKind::WindowsTerminal),
+            remote_folder: "/srv".to_owned(),
+        }
+    }
+
+    #[test]
+    fn saves_reads_and_deletes() {
+        let folder = TempFolder::new("store");
+        let path = folder.0.join("sub").join("profiles.toml");
+        let mut store = ProfileStore::open(path.clone());
+        assert!(store.profiles().is_empty());
+        assert!(store.load_error().is_none());
+
+        store.save_profile(profile("a", "web-01")).unwrap();
+        store.save_profile(profile("b", "web-02")).unwrap();
+        let mut renamed = profile("a", "web-01b");
+        renamed.port = 2222;
+        store.save_profile(renamed).unwrap();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# PenSSH profiles."));
+        assert!(text.contains("[[profile]]"));
+        assert!(text.contains("terminal = \"windows-terminal\""));
+
+        let again = ProfileStore::open(path.clone());
+        let names: Vec<&str> = again.profiles().iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["web-01b", "web-02"]);
+        assert_eq!(again.profiles()[0].port, 2222);
+
+        store.delete_profile("a").unwrap();
+        assert_eq!(ProfileStore::open(path).profiles().len(), 1);
+    }
+
+    #[test]
+    fn missing_fields_take_defaults() {
+        let folder = TempFolder::new("defaults");
+        let path = folder.0.join("profiles.toml");
+        std::fs::write(
+            &path,
+            "[[profile]]\nid = \"x\"\nname = \"pi\"\nhost = \"10.0.0.2\"\nextra = 1\n",
+        )
+        .unwrap();
+        let store = ProfileStore::open(path);
+        let pi = &store.profiles()[0];
+        assert_eq!(pi.port, 22);
+        assert_eq!(pi.login, Login::Agent);
+        assert_eq!(pi.terminal, None);
+    }
+
+    #[test]
+    fn a_broken_file_is_never_overwritten() {
+        let folder = TempFolder::new("broken");
+        let path = folder.0.join("profiles.toml");
+        std::fs::write(&path, "[[profile]\nname = ").unwrap();
+        let mut store = ProfileStore::open(path.clone());
+        assert!(matches!(store.load_error(), Some(StoreError::Read { .. })));
+        assert!(matches!(
+            store.save_profile(profile("a", "web-01")),
+            Err(StoreError::Broken { .. })
+        ));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[[profile]\nname = "
+        );
+
+        // Fixed by hand: the next check reads it again.
+        std::fs::write(&path, "").unwrap();
+        // Make sure the modified time differs even on coarse clocks.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        assert!(store.reload_if_changed());
+        assert!(store.load_error().is_none());
+        store.save_profile(profile("a", "web-01")).unwrap();
+    }
+}

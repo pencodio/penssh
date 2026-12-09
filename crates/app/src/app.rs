@@ -27,9 +27,23 @@ impl PensshApp {
     /// The app with the fixture data of the design screens.
     ///
     /// @return the app.
+    #[cfg(any(test, feature = "design-preview"))]
     pub fn with_fixtures() -> PensshApp {
         PensshApp {
             main: MainWindow::with_fixtures(),
+            sftp_windows: Vec::new(),
+            opened: 0,
+            #[cfg(feature = "design-preview")]
+            root_sftp: None,
+        }
+    }
+
+    /// The app with the user's profiles and `~/.ssh/config`.
+    ///
+    /// @return the app.
+    pub fn load() -> PensshApp {
+        PensshApp {
+            main: MainWindow::load(),
             sftp_windows: Vec::new(),
             opened: 0,
             #[cfg(feature = "design-preview")]
@@ -56,21 +70,14 @@ impl PensshApp {
     /// @return false when there is no such screen.
     #[cfg(feature = "design-preview")]
     pub fn show_screen(&mut self, ctx: &egui::Context, screen: &str) -> bool {
-        use crate::main_window::{MainDialog, Page};
-        match screen {
-            "1.1" => {}
-            "1.1b" => "st".clone_into(&mut self.main.search),
-            "1.2" => self.main.open_dialog(MainDialog::Profile),
-            "1.3" => self.main.page = Page::Keys,
-            "1.4" => self.main.open_dialog(MainDialog::About),
-            _ => {
-                let mut window = SftpWindow::with_fixtures("web-01");
-                if !window.show_screen(ctx, screen) {
-                    return false;
-                }
-                self.root_sftp = Some(window);
-            }
+        if self.main.show_screen(screen) {
+            return true;
         }
+        let mut window = SftpWindow::with_fixtures("web-01");
+        if !window.show_screen(ctx, screen) {
+            return false;
+        }
+        self.root_sftp = Some(window);
         true
     }
 

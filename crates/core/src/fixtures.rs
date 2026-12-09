@@ -4,6 +4,9 @@
 //! real photo folder (about 10 500 entries) so sorting and scrolling are tested at that size.
 
 use crate::entry::{Entry, EntryKind, sort_by_name};
+use crate::profiles::ssh_config::ConfigHost;
+use crate::profiles::{Login, Profile};
+use crate::terminal::TerminalKind;
 use crate::time::{format_minutes, unix_time};
 
 /// Number of entries in the local fixture folder.
@@ -167,93 +170,110 @@ pub fn remote_folder(path: &[&str]) -> Option<Vec<Entry>> {
     Some(entries)
 }
 
-/// How a fixture host logs in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoginKind {
-    /// A key file (through the built-in agent or a passphrase prompt).
-    Key,
-    /// A password from Credential Manager or a prompt.
-    Password,
-    /// Something else, shown as plain text ("via bastion").
-    Other,
+/// Builds one fixture profile.
+///
+/// @param name the profile name, also its id.
+/// @param user_host `user@host`.
+/// @param port the port.
+/// @param login how it logs in.
+/// @param key_file the key file for `Login::Key`, else empty.
+/// @param terminal the terminal.
+/// @return the profile.
+fn profile(
+    name: &str,
+    user_host: &str,
+    port: u16,
+    login: Login,
+    key_file: &str,
+    terminal: TerminalKind,
+) -> Profile {
+    let (user, host) = user_host.split_once('@').unwrap_or(("", user_host));
+    Profile {
+        id: name.to_owned(),
+        name: name.to_owned(),
+        host: host.to_owned(),
+        port,
+        user: user.to_owned(),
+        login,
+        key_file: key_file.to_owned(),
+        proxy_jump: String::new(),
+        terminal: Some(terminal),
+        remote_folder: if name == "shop-staging" {
+            "/var/www/shop".to_owned()
+        } else {
+            String::new()
+        },
+    }
 }
 
-/// One host of the main window (screen 1.1).
-#[derive(Debug, Clone, Copy)]
-pub struct HostFixture {
-    /// The profile or `Host` name.
-    pub name: &'static str,
-    /// `user@host`.
-    pub address: &'static str,
-    /// The port.
-    pub port: u16,
-    /// How it logs in.
-    pub login: LoginKind,
-    /// The key file name, or the text for `LoginKind::Other`.
-    pub login_text: &'static str,
-}
-
-/// Builds the app's own fixture profiles.
+/// Builds the app's own fixture profiles (screen 1.1).
 ///
 /// @return four profiles.
-pub fn profiles() -> Vec<HostFixture> {
+pub fn profiles() -> Vec<Profile> {
     vec![
-        HostFixture {
-            name: "web-01",
-            address: "deploy@web-01.example.com",
-            port: 22,
-            login: LoginKind::Key,
-            login_text: "servers_ed25519",
-        },
-        HostFixture {
-            name: "shop-staging",
-            address: "deploy@staging.shop.example.com",
-            port: 2222,
-            login: LoginKind::Key,
-            login_text: "servers_ed25519",
-        },
-        HostFixture {
-            name: "db-backup",
-            address: "backup@10.0.4.17",
-            port: 22,
-            login: LoginKind::Password,
-            login_text: "",
-        },
-        HostFixture {
-            name: "storage",
-            address: "files@storage.example.net",
-            port: 22,
-            login: LoginKind::Key,
-            login_text: "storage.ppk",
-        },
+        profile(
+            "web-01",
+            "deploy@web-01.example.com",
+            22,
+            Login::Key,
+            "~/.ssh/servers_ed25519",
+            TerminalKind::WindowsTerminal,
+        ),
+        profile(
+            "shop-staging",
+            "deploy@staging.shop.example.com",
+            2222,
+            Login::Key,
+            "~/.ssh/servers_ed25519",
+            TerminalKind::WindowsTerminal,
+        ),
+        profile(
+            "db-backup",
+            "backup@10.0.4.17",
+            22,
+            Login::Password,
+            "",
+            TerminalKind::Pwsh,
+        ),
+        profile(
+            "storage",
+            "files@storage.example.net",
+            22,
+            Login::Key,
+            r"D:\keys\storage.ppk",
+            TerminalKind::WindowsTerminal,
+        ),
     ]
 }
 
-/// Builds the fixture hosts of `~/.ssh/config`.
+/// Builds the fixture hosts of `~/.ssh/config` (screen 1.1).
 ///
 /// @return three hosts.
-pub fn config_hosts() -> Vec<HostFixture> {
+pub fn config_hosts() -> Vec<ConfigHost> {
     vec![
-        HostFixture {
-            name: "bastion",
-            address: "ops@bastion.example.com",
-            port: 22,
-            login: LoginKind::Key,
-            login_text: "ops_rsa",
+        ConfigHost {
+            name: "bastion".to_owned(),
+            host_name: Some("bastion.example.com".to_owned()),
+            user: Some("ops".to_owned()),
+            port: None,
+            identity_file: Some("~/.ssh/ops_rsa".to_owned()),
+            proxy_jump: None,
         },
-        HostFixture {
-            name: "build-runner",
-            address: "ci@build.example.com",
-            port: 22,
-            login: LoginKind::Other,
-            login_text: "via bastion",
+        ConfigHost {
+            name: "build-runner".to_owned(),
+            host_name: Some("build.example.com".to_owned()),
+            user: Some("ci".to_owned()),
+            port: None,
+            identity_file: None,
+            proxy_jump: Some("bastion".to_owned()),
         },
-        HostFixture {
-            name: "pi-home",
-            address: "pi@192.168.1.40",
-            port: 22,
-            login: LoginKind::Password,
-            login_text: "",
+        ConfigHost {
+            name: "pi-home".to_owned(),
+            host_name: Some("192.168.1.40".to_owned()),
+            user: Some("pi".to_owned()),
+            port: None,
+            identity_file: None,
+            proxy_jump: None,
         },
     ]
 }

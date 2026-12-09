@@ -27,6 +27,12 @@ egui_kittest = { version = "=0.37.0" }
 # Win32 calls the UI needs: the pointer position while files are dragged in from Explorer (winit's
 # drop events carry no position), and the local time for the Log tab.
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_SystemInformation"] }
+# profiles.toml, read and written by penssh-core.
+serde = { version = "1.0.229", features = ["derive"] }
+toml = { version = "1.2.3", features = ["preserve_order"] }
+thiserror = "2.0.21"
+# The Browse… file picker of Edit profile.
+rfd = { version = "0.15", default-features = false }
 # The app icon and version info in penssh.exe, as pendevo does it.
 winresource = "0.1.34"
 

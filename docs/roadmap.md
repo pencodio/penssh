@@ -5,11 +5,11 @@ Milestones in order. Details for each are in `docs/brief.md`; the full behaviour
 
 1. **Skeleton** (done): workspace, `penssh-core` and `penssh` crates, placeholder window with
    About, licences.
-2. **Design**: `design/tokens.json` and the HTML screens listed in the brief; the user approves
+2. **Design** (done): `design/tokens.json` and the HTML screens listed in the brief; the user approves
    them.
-3. **UI prototype**: the screens in egui with fixture data, preview mode
+3. **UI prototype** (done): the screens in egui with fixture data, preview mode
    (`--preview <screen> --screenshot <png>`) compared against the mockups.
-4. **Profiles and terminals**: profile store, `~/.ssh/config` reading and import, opening
+4. **Profiles and terminals** (spec in `docs/spec.md`): profile store, `~/.ssh/config` reading and import, opening
    terminals (wt / pwsh / powershell).
 5. **Keys**: built-in agent (keys in RAM, named pipe for the current user only), Keys screen,
    Credential Manager for passwords and passphrases.

@@ -12,6 +12,7 @@ penssh-core.workspace = true
 eframe.workspace = true
 egui_extras.workspace = true
 windows-sys.workspace = true
+rfd.workspace = true
 
 [features]
 # `--preview <screen> [--screenshot <png>]`: opens a design screen with fixture data

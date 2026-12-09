@@ -696,6 +696,8 @@ pub struct InputStyle {
     pub icon: Option<Icon>,
     /// 12 pt text and 8 points of padding (the filter box of the panes).
     pub small: bool,
+    /// A red frame for a field that failed its check (`.input.err`, screen 1.2b).
+    pub error: bool,
 }
 
 impl Default for InputStyle {
@@ -706,6 +708,7 @@ impl Default for InputStyle {
             password: false,
             icon: None,
             small: false,
+            error: false,
         }
     }
 }
@@ -733,6 +736,14 @@ pub fn text_input(
     let id = ui.scope_id().with(id_salt);
     let focused = ui.memory(|memory| memory.has_focus(id));
     paint_input_frame(ui, rect, focused);
+    if style.error && !focused {
+        ui.painter().rect_stroke(
+            rect,
+            theme.corner(theme.radius_input),
+            Stroke::new(1.5, theme.error_dot),
+            StrokeKind::Inside,
+        );
+    }
     let font = if style.mono {
         theme.mono(12.0)
     } else if style.small {

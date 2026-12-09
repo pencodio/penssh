@@ -1,0 +1,87 @@
+//! Where PenSSH finds the user's folders: the Windows user folder (`~`), `~/.ssh` and
+//! `%APPDATA%\penssh`.
+
+use std::path::{Path, PathBuf};
+
+/// The Windows user folder (`%USERPROFILE%`), which `~` stands for.
+///
+/// @return the folder, or None when `USERPROFILE` is not set.
+pub fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The folder of the ssh files: `~/.ssh`.
+///
+/// @return the folder, or None when the user folder is unknown.
+pub fn ssh_dir() -> Option<PathBuf> {
+    home_dir().map(|home| home.join(".ssh"))
+}
+
+/// The ssh client config: `~/.ssh/config`.
+///
+/// @return the file path, or None when the user folder is unknown.
+pub fn ssh_config_file() -> Option<PathBuf> {
+    ssh_dir().map(|dir| dir.join("config"))
+}
+
+/// PenSSH's own settings folder: `%APPDATA%\penssh`.
+///
+/// @return the folder, or None when `APPDATA` is not set.
+pub fn app_data_dir() -> Option<PathBuf> {
+    std::env::var_os("APPDATA")
+        .filter(|value| !value.is_empty())
+        .map(|value| PathBuf::from(value).join(crate::APP_NAME))
+}
+
+/// The profile store: `%APPDATA%\penssh\profiles.toml`.
+///
+/// @return the file path, or None when `APPDATA` is not set.
+pub fn profiles_file() -> Option<PathBuf> {
+    app_data_dir().map(|dir| dir.join("profiles.toml"))
+}
+
+/// Turns a path that starts with `~` into one under the user folder.
+///
+/// @param path a path as the user typed it: `~/.ssh/id_ed25519`, `D:\keys\a.ppk`.
+/// @param home the user folder, or None when it is unknown.
+/// @return the full path; paths without `~`, and all paths when `home` is None, come back as they
+///   are.
+pub fn expand_tilde(path: &str, home: Option<&Path>) -> PathBuf {
+    let Some(home) = home else {
+        return PathBuf::from(path);
+    };
+    if path == "~" {
+        return home.to_path_buf();
+    }
+    match path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        Some(rest) => home.join(rest.replace('/', "\\")),
+        None => PathBuf::from(path),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::expand_tilde;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn tilde_is_the_user_folder() {
+        let home = Path::new(r"C:\Users\dev");
+        assert_eq!(
+            expand_tilde("~/.ssh/id_ed25519", Some(home)),
+            PathBuf::from(r"C:\Users\dev\.ssh\id_ed25519")
+        );
+        assert_eq!(
+            expand_tilde(r"~\keys\a.ppk", Some(home)),
+            home.join(r"keys\a.ppk")
+        );
+        assert_eq!(expand_tilde("~", Some(home)), home.to_path_buf());
+        assert_eq!(
+            expand_tilde(r"D:\keys\a.ppk", Some(home)),
+            PathBuf::from(r"D:\keys\a.ppk")
+        );
+        assert_eq!(expand_tilde("~/x", None), PathBuf::from("~/x"));
+    }
+}

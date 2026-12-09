@@ -6,6 +6,9 @@
 
 pub mod entry;
 pub mod fixtures;
+pub mod paths;
+pub mod profiles;
+pub mod terminal;
 pub mod time;
 
 /// The app's name for per-user folders, pipes and the exe (`%APPDATA%\penssh`).

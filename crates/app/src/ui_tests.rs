@@ -255,3 +255,105 @@ fn every_design_screen_draws() {
         harness.run_steps(STEPS);
     }
 }
+
+#[test]
+fn every_main_screen_draws() {
+    for screen in ["1.1", "1.1b", "1.1c", "1.2", "1.2b", "1.2c", "1.3", "1.4"] {
+        let mut harness = main_window();
+        assert!(harness.state_mut().show_screen(screen), "screen {screen}");
+        harness.run_steps(STEPS);
+    }
+}
+
+#[test]
+fn save_with_errors_keeps_the_new_profile_dialog_open() {
+    let mut harness = main_window();
+    harness.state_mut().show_screen("1.2b");
+    harness.run_steps(STEPS);
+    let errors = harness.state().profile.errors.clone();
+    assert_eq!(
+        errors.host.as_deref(),
+        Some("Enter a host name or address.")
+    );
+    assert_eq!(
+        errors.port.as_deref(),
+        Some("The port is a number from 1 to 65535.")
+    );
+    assert_eq!(harness.state().dialog, Some(MainDialog::Profile));
+    assert_eq!(harness.state().store.profiles().len(), 4);
+    assert!(harness.query_by_label("Delete profile").is_none());
+
+    "web-02.example.com".clone_into(&mut harness.state_mut().profile.fields.host);
+    "22".clone_into(&mut harness.state_mut().profile.fields.port);
+    harness.get_by_label("Save").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog, None);
+    let profiles = harness.state().store.profiles();
+    assert_eq!(profiles.len(), 5);
+    assert_eq!(profiles[4].name, "web-02");
+    assert_eq!(
+        harness.state().selected.as_deref(),
+        Some(profiles[4].id.as_str())
+    );
+}
+
+#[test]
+fn delete_profile_asks_first() {
+    let mut harness = main_window();
+    harness.state_mut().show_screen("1.2c");
+    harness.run_steps(STEPS);
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog, Some(MainDialog::Profile));
+    harness.get_by_label("Delete profile").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog, Some(MainDialog::DeleteProfile));
+    harness.get_by_label("Delete").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog, None);
+    let names: Vec<&str> = harness
+        .state()
+        .store
+        .profiles()
+        .iter()
+        .map(|profile| profile.name.as_str())
+        .collect();
+    assert_eq!(names, ["shop-staging", "db-backup", "storage"]);
+}
+
+#[test]
+fn import_and_terminal_buttons() {
+    let mut harness = main_window();
+    harness.run_steps(STEPS);
+    harness.get_all_by_label("Import").next().unwrap().click();
+    harness.run_steps(STEPS);
+    let imported = harness.state().store.profiles().last().unwrap().clone();
+    assert_eq!(imported.name, "bastion");
+    assert_eq!(imported.key_file, "~/.ssh/ops_rsa");
+
+    harness.get_all_by_label("Terminal").next().unwrap().click();
+    harness.run_steps(STEPS);
+    let launched = &harness.state().launched;
+    assert_eq!(launched.len(), 1);
+    assert_eq!(launched[0].program, "wt.exe");
+    let args = &launched[0].args;
+    assert_eq!(args[..4], ["new-tab", "--title", "web-01", "ssh"]);
+    assert!(args.contains(&"IdentitiesOnly=yes".to_owned()));
+    assert_eq!(
+        args.last().map(String::as_str),
+        Some("deploy@web-01.example.com")
+    );
+}
+
+#[test]
+fn the_error_banner_closes() {
+    let mut harness = main_window();
+    harness.state_mut().show_screen("1.1c");
+    harness.run_steps(STEPS);
+    click_at(
+        &mut harness,
+        Pos2::new(870.0, 113.0),
+        PointerButton::Primary,
+    );
+    assert_eq!(harness.state().banner, None);
+}
