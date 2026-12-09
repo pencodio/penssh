@@ -1,6 +1,6 @@
 ---
 name: penssh-coder
-description: Implements one planned penssh roadmap step (Rust core, egui UI, fixtures, design screens and previews, tests), checks it and commits it. Use for coding work once the step is agreed in docs/roadmap.md and docs/spec.md.
+description: Implements one planned penssh roadmap step (Rust core, egui UI, fixtures, design screens and previews, tests), checks it and commits it. Use for the hard steps once the step is agreed in docs/spec.md: SSH, auth, host keys, the agent, secrets, transfer engines, concurrency, reconnect, or where the spec leaves judgement to the coder. Routine steps go to penssh-coder-sonnet.
 model: claude-opus-5-5
 effort: medium
 color: blue
