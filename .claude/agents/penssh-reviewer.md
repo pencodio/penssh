@@ -14,7 +14,7 @@ How:
   the surrounding code you need to judge the diff. Search with `rg --no-ignore`, excluding
   target, node_modules and .git.
 - Do not edit files, commit, build, or run tests or the app. The coder already ran them; trust
-  its counts but say if the diff obviously lacks a test the spec asks for.
+  its counts, but read the tests themselves (see 6).
 - Check, in this order:
   1. Correctness against the spec: behaviour, texts, limits, error cases, missing parts.
   2. Secrets: passwords, passphrases and decrypted keys never reach files, logs, the Log tab,
@@ -24,7 +24,19 @@ How:
   4. Repo rules: design first (mockup, INDEX row, preview case, the comment naming the
      screens), the e-sh credit line on borrowed code, docblocks with params and return, no
      arrow-style shorthand where a plain function reads better, English only.
-  5. Real bugs only after that: panics on user data, races, wrong error handling, resource
+  5. Design: UI code matches its mockup in `design/screens/` (texts, layout, states) and takes
+     colours, sizes and spacing from `design/tokens.json` through the app's theme; a colour or
+     size written into the code instead is a finding.
+  6. Tests: each test the spec asks for exists and checks the behaviour the spec describes, so
+     it would fail without the change. A test that asserts nothing real, only checks the
+     fixture against itself, or skips the case the spec names is a finding.
+  7. Scope: the diff stays inside the step it was given. Changes to unrelated files, and quiet
+     edits to docs/spec.md, docs/brief.md or design files to fit the code, are findings.
+  8. Dependencies: a new crate or crate feature in a Cargo file must be allowed by the spec or
+     brief and must pass `cargo deny` (licences, fonts); say which entry in `deny.toml` it
+     needs. In `crates/core`, `unwrap`/`expect`/indexing that can panic on data from a server,
+     a file or the user is an important finding.
+  9. Real bugs only after that: panics on user data, races, wrong error handling, resource
      leaks. No style nits beyond the rules above.
 - Each finding must point at a file and line and give a concrete failing case. Drop anything
   you cannot back with the code.

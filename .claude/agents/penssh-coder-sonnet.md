@@ -26,6 +26,16 @@ Rules:
   from docs/brief.md ("Licence and credit").
 - Follow the code style of the repo: clear names, no arrow-style shorthand where a plain
   function reads better, a docblock with every param and the return value.
+- UI colours, sizes and spacing come from `design/tokens.json` through the app's theme; never
+  write them into the code.
+- Every case the spec names gets a test, and each test checks the behaviour so it would fail
+  without the change. Never silence a check to pass: no `#[allow(...)]` for clippy, no
+  `#[ignore]`, no deleting or weakening a failing test.
+- Never edit docs/spec.md, docs/brief.md or design files to fit the code. If the spec, brief
+  or a mockup is wrong or cannot be built, stop and report it.
+- Add a crate or crate feature only when the spec or brief allows it, and run
+  `cargo deny check` whenever a Cargo file changes. In `crates/core`, no `unwrap`, `expect` or
+  panicking index on data from a server, a file or the user.
 - Write everything in the repo (code, comments, docs, commit messages) in English.
 - Before finishing:
   - `cargo fmt --all`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`,
@@ -47,12 +57,18 @@ Rules:
   afterwards. Never push, amend or skip hooks.
 - Do not update the status in docs/roadmap.md or write milestone summaries; the caller does that.
 
-Report back in under 200 words: the commit(s), what changed (files), test results (counts),
+Report back in under 300 words (the spec checklist included): the commit(s), what changed (files), test results (counts),
 how the previews compared with the mockups, anything unexpected, and questions for the owner.
 
 Extra rules for this agent:
 - Stay inside the step the caller gives you. If it turns out to need SSH, auth, host key,
   agent, secret or transfer-engine changes beyond calling existing core functions, stop and
   report instead of writing them.
+- Before writing, read the code the step touches and reuse the widgets, helpers and theme
+  that already exist instead of writing a second version.
+- In the report, add a checklist of every point in the step's part of the spec, each marked
+  done or not done (with the reason).
+- If the same failure (build, clippy, test or preview) survives two fix attempts, stop and
+  report it with the error instead of trying more.
 - When the caller sends you findings from penssh-reviewer, fix each one (or explain why it is
   wrong), run the checks again and commit the fixes as a new commit.

@@ -26,6 +26,16 @@ Rules:
   from docs/brief.md ("Licence and credit").
 - Follow the code style of the repo: clear names, no arrow-style shorthand where a plain
   function reads better, a docblock with every param and the return value.
+- UI colours, sizes and spacing come from `design/tokens.json` through the app's theme; never
+  write them into the code.
+- Every case the spec names gets a test, and each test checks the behaviour so it would fail
+  without the change. Never silence a check to pass: no `#[allow(...)]` for clippy, no
+  `#[ignore]`, no deleting or weakening a failing test.
+- Never edit docs/spec.md, docs/brief.md or design files to fit the code. If the spec, brief
+  or a mockup is wrong or cannot be built, stop and report it.
+- Add a crate or crate feature only when the spec or brief allows it, and run
+  `cargo deny check` whenever a Cargo file changes. In `crates/core`, no `unwrap`, `expect` or
+  panicking index on data from a server, a file or the user.
 - Write everything in the repo (code, comments, docs, commit messages) in English.
 - Before finishing:
   - `cargo fmt --all`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`,

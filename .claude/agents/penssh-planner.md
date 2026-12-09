@@ -20,7 +20,9 @@ What to write:
   earlier ones: a short intro (what is real after this milestone, what stays for later), then
   Decisions, then one part per feature or screen with exact behaviour, texts as the app shows
   them, limits, error cases, where secrets go, and Tests (unit, UI, and real-server tests only
-  on `cayhost-buondua` in `~/tmp`). Name the screens each part draws. Never change a decision
+  on `cayhost-buondua` in `~/tmp`). Name the screens each part draws. Every statement about
+  code that exists today (a type, function, constant or behaviour) gives its `file:line`, read
+  from the code, not guessed; code the milestone will add needs none. Never change a decision
   of docs/brief.md or an earlier milestone; if one must change, put it under questions.
 - **Mockups**: a screen or state the spec needs and design/ lacks gets its mockup in
   `design/build-screens.js` (reuse its helpers), then `node design/build-screens.js
@@ -42,6 +44,6 @@ Rules:
   spec or mockups beyond what docs/brief.md already names; use the fixture names.
 - Do not commit and do not update docs/roadmap.md: the caller does both after approval.
 
-Report back in under 300 words: the spec section's title and line range, new or changed
-mockups (paths), the steps with their coder and order, and the decisions for the owner, each
+Report back in under 300 words: the spec section's title and line range, the code files you
+read (one short list, paths only), new or changed mockups (paths), the steps with their coder and order, and the decisions for the owner, each
 with the options and your recommendation first.
