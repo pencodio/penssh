@@ -669,6 +669,51 @@ var aboutBody =
   '<div class="note note-info" style="font-size:12px;display:block">Contains code based on e-sh (github.com/Nexetry/e-sh), Copyright (c) 2026 Nexetry, MIT License. Built with egui (MIT or Apache-2.0). Fonts: Noto Sans, SIL Open Font License 1.1.</div>' +
   '<div style="display:flex;gap:14px;font-size:12px"><a style="color:#2E54B8">Third-party licences</a><a style="color:#2E54B8">github.com/trananhmanh89/penssh</a></div>';
 
+/**
+ * Builds the body of the Unlock key dialog.
+ * @param {string} error - the message under the passphrase, or '' for none.
+ * @returns {string} HTML of the body.
+ */
+function unlockBody(error) {
+  var input = error
+    ? '<span class="input err"></span>'
+    : '<span class="input focus" style="letter-spacing:2px">••••••••••••<span style="width:1px;height:16px;background:#2B2B28;margin-left:1px"></span></span>';
+  return field('Passphrase', input, '') +
+    (error ? '<div class="hint err" style="margin-top:-7px">' + error + '</div>' : '') +
+    '<div class="check"><span class="box">' + '</span>Remember in Windows Credential Manager</div>' +
+    '<div class="hint" style="margin-top:-6px;padding-left:24px">Then Unlock works without asking. Remove forgets it.</div>';
+}
+
+screens.push({
+  number: '1.3b', file: '1.3b-unlock-key.html', title: 'Unlock key', size: [900, 600],
+  description: 'Unlock key dialog over the Keys page, after Unlock key… picked a key file with a passphrase (or Unlock on a locked key).',
+  css: MAIN_CSS,
+  body: mainWindow({
+    page: 'keys',
+    overlay: dialog({
+      title: 'Unlock work_ed25519', icon: icon('unlock', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 420,
+      subtitle: '<span class="mono small">~/.ssh/work_ed25519</span> · ED25519',
+      body: unlockBody(''),
+      foot: '<span class="btn">Cancel</span><span style="flex:1"></span><span class="btn btn-p">Unlock</span>'
+    })
+  })
+});
+
+screens.push({
+  number: '1.3c', file: '1.3c-unlock-wrong.html', title: 'Unlock key, wrong passphrase', size: [900, 600],
+  description: 'Unlock key after a wrong passphrase: the field is marked and emptied, the dialog stays open.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    page: 'keys',
+    overlay: dialog({
+      title: 'Unlock work_ed25519', icon: icon('unlock', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 420,
+      subtitle: '<span class="mono small">~/.ssh/work_ed25519</span> · ED25519',
+      body: unlockBody('Wrong passphrase. Try again.'),
+      foot: '<span class="btn">Cancel</span><span style="flex:1"></span><span class="btn btn-p">Unlock</span>'
+    })
+  })
+});
+
 screens.push({
   number: '1.4', file: '1.4-about.html', title: 'About PenSSH', size: [900, 600],
   description: 'About dialog, opened from Help in the menu bar, over the main window.',
