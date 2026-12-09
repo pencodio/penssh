@@ -415,18 +415,28 @@ page and one connection shared by windows of the same host stay for later (brief
   most one window per round trip. On `cayhost-buondua` (~210 ms) a 64 MiB download went from
   4.3 to 9.1 MB/s (scp.exe 5.4 MB/s). Requests: 32 in flight of 128 KiB, so the unacknowledged
   data of one file stays near 4 MiB. Only SFTP windows use `ssh/connect.rs`.
-- **Never a half file under the real name**: an upload writes `.<name>.penssh-part` in the
-  destination folder, a download writes `<name>.penssh-part` (hidden attribute) in the local
+- **Never a half file under the real name**: an upload writes `<random>.penssh-part` in the
+  server temp folder when a rename from there into the destination folder works (tried once per
+  destination folder with an empty file and remembered for the connection; it fails when the
+  two are on different file systems), otherwise `.<name>.penssh-part` in the destination
+  folder; a download writes `<name>.penssh-part` (hidden attribute) in the local
   folder; the part file gets its name only when it is complete and its time is set. For an
   agreed overwrite the existing file's permission bits are copied to the part file first, then
   the part file replaces it (`posix-rename@openssh.com` when the server has it, otherwise remove
   and rename). A part file is deleted when its transfer fails or is cancelled. A rename that
   would replace a file the user did not agree to replace fails instead.
-- **Tar stream** as the brief says, with `-k` added so tar never replaces a file:
-  `mkdir -p -- '<dest>' && tar -xokf - -C '<dest>'` (paths in single quotes, `'` written as
-  `'\''`). The tar is built in Rust with the `tar` crate (MIT or Apache-2.0; check with
-  `cargo deny check`) in `spawn_blocking` and streamed into an exec channel. The probe
-  (`tar --version`, exit 0) runs once per connection, after the SFTP session opens.
+- **Tar batches** (changed by the owner after step 4; replaces the single stream of the brief):
+  small files go in tar batches that are uploaded whole to a temporary file on the server and
+  only then unpacked, so a stop during the upload never leaves a cut file under its real name.
+  Unpacking: `mkdir -p -- '<dest>' && tar -xokf '<temp>' -C '<dest>' && rm -f -- '<temp>'`
+  (paths in single quotes, `'` written as `'\''`; `-k` so tar never replaces a file). The tar is
+  built in Rust with the `tar` crate in `spawn_blocking`. The probe (`tar --version`, exit 0)
+  runs once per connection, after the SFTP session opens.
+- **The server temp folder** is `~/.penssh-tmp/` in the user's home (created with mode 0700,
+  outside any web root). It holds the tar batches and, where possible, upload part files. On
+  each connection, before any transfer, PenSSH deletes entries there that were not modified for
+  1 hour (left by a crash or a killed PenSSH). If the folder cannot be created, batches and part
+  files go to the destination folder as before, with a Log warning.
 - **Parallel transfers**: default 4, read from `%APPDATA%\penssh\settings.toml` when a window
   opens (no Settings page yet). A missing file or key, or a value outside 1 to 8, means 4; a
   wrong value adds a Log warning.
@@ -533,21 +543,41 @@ page and one connection shared by windows of the same host stay for later (brief
   the last extension; ".env (1)" for a name that starts with a dot; "logs (1)" without one.
 - **Skip** leaves the file; it counts as done for the row.
 
-### Tar stream
+### Tar batches (step 4b)
 
-- Used for a folder row or a selected-files row when, after Checking, at least 50 of its files
-  do not clash, their average size is at most 1 MiB and the probe found `tar`. Those files go in
-  one stream; the clashing ones go one by one after it, through the dialog. Fewer than 50, or no
-  `tar`: every file goes one by one. Downloads never use tar in this milestone.
-- The stream takes one slot. Progress counts the file bytes written into the channel.
-- tar's exit status is read; non-zero, or a closed channel, fails the row with the first line
-  of tar's error output, or "The tar stream stopped: <reason>".
-- After a stream stops early (error, Cancel, disconnect) the destination is listed once and
-  files of the stream whose size differs from the source are deleted; whole files stay. Retry
-  and the restart after reconnecting send the rest one by one (the same-size-and-time rule
-  makes the whole files count as done).
+- **Which files**: in an upload row (folder or selected files), after Checking, the files of at
+  most 1 MiB each that do not clash are "small". When the row has at least 50 small files and
+  the probe found `tar`, they go in tar batches; otherwise every file goes one by one. Files
+  over 1 MiB always go one by one (pipelined). Downloads never use tar in this milestone.
+- **Batches**: small files are taken in folder order (files of one folder stay together) and cut
+  into batches of at most 1000 files or 64 MiB. Each batch takes one slot, like a file, so a
+  row's batches and big files run in parallel up to the limit. A batch's archive holds its
+  files and the folders they need, plus the row's empty folders in the first batch.
+- **One batch**: build the archive, upload it to `<random>.tar` in the server temp folder
+  (pipelined, like a file), check its size, then run the unpack command on an exec channel and
+  read tar's exit status. Progress counts the file bytes of the archive as they are uploaded; the
+  batch's files count as done only when tar exits with 0.
+- **Overwrite through tar**: when the file-exists answer for the row is Overwrite, or Overwrite
+  if newer, with "Do the same…" ticked, the small clashing files that the answer overwrites go
+  in their own batches, unpacked with `tar -xopf` (no `-k`; `-p` keeps the header mode, and each
+  header carries the existing file's permission bits from the Checking listing). Skip and Keep
+  both answers, and files asked one at a time, stay one by one.
+- **Stops**: a batch stopped while its archive uploads (error, Cancel, disconnect) deletes the
+  temp archive (or leaves it to the 1-hour clean-up when the server cannot be reached); nothing
+  in the destination changed, and Retry or the restart after reconnecting sends the batch again
+  as a batch. When tar itself fails (exit status not 0, or the channel closes while it runs), the
+  destination folders of the batch are listed once, its files whose size differs from the source
+  are deleted, the temp archive is deleted, and the row fails with the first line of tar's error
+  output, or "The tar batch stopped: <reason>". Retry sends the rest as batches again (the
+  same-size-and-time rule makes the whole files count as done).
+- **Folder times**: after all files and batches of a row are done, each folder of the row gets
+  its source modified time (`setstat`), deepest first, because later batches change the times
+  that earlier ones set.
 - Log: after the probe "tar found on the server" or "tar not found on the server: files go one
-  by one"; per stream "Upload <name> as a tar stream (<n> files, <size>)" and its end line.
+  by one"; per row "Upload <name> in <b> tar batches (<n> files, <size>)"; per failed batch its
+  reason. Row names keep "(…, tar stream)" as in the mockups.
+- Step 4's direct stream into tar (archive written into the exec channel) is replaced by the
+  steps above; its builder, probe, quoting, exit status handling and clean-up are reused.
 
 ### One file at a time over SFTP
 
@@ -713,6 +743,13 @@ the step 2 commit.
   - a folder of 500 files of 20 KiB goes as a tar stream (the Log line says so) with its times
     kept; `-k` keeps an existing file; the same folder with `parallel = 1` and no tar takes
     longer (asserted);
+  - step 4b: a folder of 2500 small files in nested folders goes in 3 or more batches that run
+    in parallel, file and folder times kept, nothing left in `~/.penssh-tmp/`; two batches that
+    share a folder, and a destination that already has some of the sub-folders, unpack without
+    errors; Cancel during a batch upload leaves the destination unchanged and no temp archive;
+    Overwrite (do the same) sends the clashing small files as an overwrite batch and keeps their
+    permission bits; an entry in `~/.penssh-tmp/` older than 1 hour is removed on connect (the
+    test sets its time) and a fresh one is kept;
   - one 64 MiB file up and down: the test prints the speed next to `scp.exe` for the same file,
     for the owner to judge (no assert);
   - open for editing with a fake app (the test writes the temp copy): the save is uploaded, and
