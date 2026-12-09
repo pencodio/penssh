@@ -158,6 +158,14 @@ pub fn read(target: &str) -> Result<Option<Secret>, SecretError> {
     Ok(Some(Secret(Zeroizing::new(text))))
 }
 
+/// Tells whether a secret is stored, without keeping it (it is wiped at once).
+///
+/// @param target the target name.
+/// @return true when one is stored; false also when Credential Manager refused.
+pub fn exists(target: &str) -> bool {
+    matches!(read(target), Ok(Some(_)))
+}
+
 /// Deletes a stored secret. A secret that is not there is not an error.
 ///
 /// @param target the target name.

@@ -1,22 +1,34 @@
-// Design screens: 2.1, 2.1b, 2.1c, 2.2, 2.3, 2.3b, 2.4, 2.5, 2.5b, 2.6, 2.6b, 2.6c, 2.7, 2.8, 2.9.
+// Design screens: 2.1, 2.1b, 2.1c, 2.1d, 2.1e, 2.2, 2.3, 2.3b, 2.4, 2.5, 2.5b, 2.6, 2.6b, 2.6c,
+// 2.7, 2.8, 2.9.
 
-//! The SFTP window: the toolbar and connection status, the banner of a lost connection, the
-//! local and remote panes, the Queue and Log tabs, the menus and dialogs, dragging rows between
-//! the panes and dropping files from Explorer.
+//! The SFTP window: the toolbar and connection status, the banners (connect failed, lost
+//! connection, a failed operation), the local and remote panes, the Queue and Log tabs, the
+//! menus and dialogs, dragging rows between the panes and dropping files from Explorer.
 //!
-//! For now the window shows the fixture listings from `penssh_core::fixtures` and changes only
-//! them in memory; transfers are queued but nothing is sent. The real connection comes with the
-//! SFTP milestone.
+//! The work runs in core (`penssh_core::sftp`): the window reads its snapshot each frame and
+//! sends commands. Transfers come with the next milestone: their buttons and menu lines are off
+//! and the Queue tab only shows the fixture transfers of the design screens.
 
-use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use eframe::egui::{self, Color32, Event, FontId, Key, Pos2, Rect, ScrollArea, Sense, Ui, Vec2};
+use penssh_core::agent::{AgentKeys, Notify};
+use penssh_core::engine::Engine;
 use penssh_core::entry::{Entry, EntryKind};
+#[cfg(any(test, feature = "design-preview"))]
 use penssh_core::fixtures;
 #[cfg(any(test, feature = "design-preview"))]
 use penssh_core::fixtures::TransferState;
+use penssh_core::secrets::Secret;
+use penssh_core::sftp::{
+    ConnectionState, Folder, ListKind, OpenPrompt, SftpCommand, SftpHandle, SftpSnapshot,
+};
+use penssh_core::ssh::plan::{HostRef, Plan};
+use penssh_core::ssh::{LogLevel, Prompt, PromptAnswer, Settings};
 
-use crate::sftp::pane::{KeyOutcome, Opened, Pane, format_size, group_thousands};
+#[cfg(any(test, feature = "design-preview"))]
+use crate::sftp::pane::format_size;
+use crate::sftp::pane::{KeyOutcome, Opened, Pane, group_thousands};
 use crate::sftp::pane_view::{self, PaneEvent, PaneLook, PaneView};
 use crate::ui::dialog::{self, Badge, Head};
 use crate::ui::icons::Icon;
@@ -26,28 +38,19 @@ use crate::ui::theme::theme;
 
 /// The height of the bottom panel with its border (`.bottom`).
 const BOTTOM_HEIGHT: f32 = 172.0;
-
-/// The state of the connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Connection {
-    Connected,
-    Connecting,
-    /// Lost, and the attempts to reconnect gave up (screen 2.5).
-    Disconnected,
-    /// Lost, and trying again by itself (screen 2.5b).
-    Reconnecting,
-}
+/// The tooltip of the transfer buttons and menu lines while transfers are off.
+pub const TRANSFERS_LATER: &str = "Transfers come in the next version";
+/// A listing that takes longer than this (seconds) gets the spinner cover.
+const COVER_AFTER: f64 = 0.2;
 
 /// The dialog open over the window.
-#[cfg_attr(
-    not(any(test, feature = "design-preview")),
-    allow(
-        dead_code,
-        reason = "only the design preview shows these until the SFTP milestone connects for real"
-    )
-)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SftpDialog {
+    /// Screen 2.2; only the design preview shows it until transfers come.
+    #[cfg_attr(
+        not(any(test, feature = "design-preview")),
+        expect(dead_code, reason = "the file-exists dialog comes with transfers")
+    )]
     FileExists,
     HostKeyNew,
     HostKeyChanged,
@@ -56,12 +59,19 @@ pub enum SftpDialog {
     Name,
 }
 
+/// What the window asks the app to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SftpAction {
+    /// Open a terminal for the same profile or config host (toolbar).
+    OpenTerminal(HostRef),
+}
+
 /// The state of a transfer in the Queue tab.
 #[cfg_attr(
     not(any(test, feature = "design-preview")),
     allow(
         dead_code,
-        reason = "only the design preview shows these until the SFTP milestone connects for real"
+        reason = "only the design preview shows transfers until the transfer milestone"
     )
 )]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,24 +98,6 @@ pub struct QueueItem {
     pub state: QueueState,
 }
 
-/// One line of the Log tab.
-#[derive(Debug, Clone)]
-pub struct LogLine {
-    pub time: String,
-    pub text: String,
-    /// 0 info, 1 warning, 2 error.
-    pub level: u8,
-}
-
-/// A server key shown in the host key dialogs.
-#[derive(Debug, Clone, Default)]
-pub struct HostKeyInfo {
-    pub host: String,
-    pub key_type: String,
-    pub fingerprint: String,
-    pub saved_fingerprint: String,
-}
-
 /// The file the file-exists dialog asks about.
 #[derive(Debug, Clone, Default)]
 pub struct ConflictInfo {
@@ -121,10 +113,12 @@ pub struct ConflictInfo {
     pub others: usize,
 }
 
-/// The texts of the Delete dialog.
+/// The texts of the Delete dialog and what it deletes.
 #[derive(Debug, Clone, Default)]
 struct DeleteInfo {
     local: bool,
+    folder: Folder,
+    entries: Vec<String>,
     title: String,
     intro: String,
     names: Vec<String>,
@@ -144,9 +138,10 @@ enum NameTarget {
 #[derive(Debug, Clone)]
 struct NameDialog {
     target: NameTarget,
+    folder: Folder,
     heading: &'static str,
     action: &'static str,
-    folder: String,
+    folder_text: String,
     text: String,
     error: String,
     /// Characters selected when the dialog opens: the name without its extension.
@@ -191,12 +186,19 @@ struct Drag {
 /// Everything one SFTP window shows.
 pub struct SftpWindow {
     pub title: String,
-    pub address: String,
-    pub state: Connection,
+    /// What the window connects to; None for the fixture window.
+    target: Option<HostRef>,
+    handle: SftpHandle,
+    /// The snapshot version seen last.
+    seen: u64,
+    snapshot: SftpSnapshot,
     local: Pane,
     remote: Pane,
     local_view: PaneView,
     remote_view: PaneView,
+    /// When each pane started waiting for a listing (egui time), for the spinner cover.
+    local_waiting: Option<f64>,
+    remote_waiting: Option<f64>,
     /// The pane toolbar actions and keys work on: the one clicked last.
     active_local: bool,
     show_hidden: bool,
@@ -208,25 +210,18 @@ pub struct SftpWindow {
     /// The progress line of the Queue tab while transfers run: "38 % · 14.6 MB/s · …".
     queue_rate: String,
     queue_progress: f32,
-    pub log: Vec<LogLine>,
+    /// How many transfers the lost-connection banners say are paused.
+    paused_transfers: usize,
     /// 0 Queue, 1 Log.
     pub bottom_tab: usize,
     drag: Option<Drag>,
-    // Lost connection (screens 2.5 and 2.5b).
-    lost_at: String,
-    lost_reason: String,
-    paused_transfers: usize,
-    attempt: u32,
-    attempts: u32,
-    next_attempt_in: u32,
-    // Dialog fields.
-    host_key: HostKeyInfo,
+    /// The prompt the open host key or password dialog answers.
+    prompt: Option<OpenPrompt>,
     save_host_key: bool,
     conflict: ConflictInfo,
     conflict_choice: usize,
     conflict_same: bool,
-    password_target: String,
-    /// Typed in the Password dialog; cleared when it closes and never logged.
+    /// Typed in the Password dialog; wiped when it closes and never logged.
     password: String,
     remember_password: bool,
     /// Give the Password box the keyboard on the next frame.
@@ -234,48 +229,36 @@ pub struct SftpWindow {
 }
 
 impl SftpWindow {
-    /// An SFTP window filled with fixture data, as on screen 2.1.
+    /// Makes a window around a handle.
     ///
-    /// @param title the profile name, for the window title.
-    /// @return the window state.
-    pub fn with_fixtures(title: &str) -> SftpWindow {
+    /// @param title the profile or host name.
+    /// @param target what it connects to, or None.
+    /// @param handle the work in core.
+    /// @param local_times true to show times in the local time zone.
+    /// @return the window.
+    fn around(
+        title: &str,
+        target: Option<HostRef>,
+        handle: SftpHandle,
+        local_times: bool,
+    ) -> SftpWindow {
+        let snapshot = handle.snapshot();
         let mut local = Pane::new(true);
-        local.load(
-            "D:",
-            fixtures::LOCAL_PATH
-                .iter()
-                .map(|part| (*part).to_owned())
-                .collect(),
-        );
         let mut remote = Pane::new(false);
-        remote.load(
-            "",
-            fixtures::REMOTE_PATH
-                .iter()
-                .map(|part| (*part).to_owned())
-                .collect(),
-        );
-        // Screen 2.1 shows three photos selected in the local pane.
-        local.press(3, false, false);
-        local.press(5, false, true);
-        local.cursor = None;
-
-        let log = fixtures::log_lines()
-            .into_iter()
-            .map(|line| LogLine {
-                time: line.time.to_owned(),
-                text: line.text.to_owned(),
-                level: line.level,
-            })
-            .collect();
-        SftpWindow {
+        local.local_times = local_times;
+        remote.local_times = local_times;
+        let mut window = SftpWindow {
             title: format!("{title} · SFTP · {}", penssh_core::DISPLAY_NAME),
-            address: fixtures::REMOTE_ADDRESS.to_owned(),
-            state: Connection::Connected,
+            target,
+            handle,
+            seen: 0,
+            snapshot,
             local,
             remote,
             local_view: PaneView::default(),
             remote_view: PaneView::default(),
+            local_waiting: None,
+            remote_waiting: None,
             active_local: true,
             show_hidden: true,
             menu: None,
@@ -285,25 +268,66 @@ impl SftpWindow {
             queue: Vec::new(),
             queue_rate: String::new(),
             queue_progress: 0.0,
-            log,
+            paused_transfers: 0,
             bottom_tab: 0,
             drag: None,
-            lost_at: String::new(),
-            lost_reason: String::new(),
-            paused_transfers: 0,
-            attempt: 0,
-            attempts: 0,
-            next_attempt_in: 0,
-            host_key: HostKeyInfo::default(),
+            prompt: None,
             save_host_key: true,
             conflict: ConflictInfo::default(),
             conflict_choice: 1,
             conflict_same: true,
-            password_target: String::new(),
             password: String::new(),
             remember_password: true,
             focus_password: false,
-        }
+        };
+        window.sync(0.0);
+        window
+    }
+
+    /// An SFTP window filled with fixture data, as on screen 2.1.
+    ///
+    /// @param title the profile name, for the window title.
+    /// @return the window state.
+    #[cfg(any(test, feature = "design-preview"))]
+    pub fn with_fixtures(title: &str) -> SftpWindow {
+        // Open terminal acts on a profile of the same name; the preview does nothing with it.
+        let target = Some(HostRef::Profile(title.to_owned()));
+        let mut window = SftpWindow::around(title, target, SftpHandle::fixtures(title), false);
+        // Screen 2.1 shows three photos selected in the local pane.
+        window.local.press(3, false, false);
+        window.local.press(5, false, true);
+        window.local.cursor = None;
+        window
+    }
+
+    /// An SFTP window that connects for real.
+    ///
+    /// @param engine the engine thread.
+    /// @param plan what to connect to.
+    /// @param agent the unlocked keys.
+    /// @param notify wakes the UI after a change.
+    /// @return the window.
+    pub fn connect(engine: &Engine, plan: Plan, agent: AgentKeys, notify: Notify) -> SftpWindow {
+        let title = plan.title.clone();
+        let target = plan.target.clone();
+        let handle = SftpHandle::start(engine, plan, agent, Settings::for_user(), notify);
+        SftpWindow::around(&title, Some(target), handle, true)
+    }
+
+    /// An SFTP window that could not start connecting: banner 2.1d with the reason.
+    ///
+    /// @param title the profile or host name.
+    /// @param target what it was for.
+    /// @param reason why.
+    /// @return the window.
+    pub fn failed(title: &str, target: Option<HostRef>, reason: &str) -> SftpWindow {
+        let mut window = SftpWindow::around(title, target, SftpHandle::failed(title, reason), true);
+        let start = penssh_core::paths::home_dir()
+            .and_then(|home| Folder::from_local_path(&home))
+            .unwrap_or_else(|| Folder::local("C:", Vec::new()));
+        window.list(true, start, ListKind::Open);
+        window.handle.send(SftpCommand::Drives);
+        window
     }
 
     /// Gives one of the panes.
@@ -330,27 +354,152 @@ impl SftpWindow {
         }
     }
 
+    /// Tells whether the remote pane can be used.
+    ///
+    /// @return true when connected.
+    fn connected(&self) -> bool {
+        self.snapshot.connection.is_connected()
+    }
+
+    /// Takes the newest snapshot from core: listings, the prompt, the connection state.
+    ///
+    /// @param now the egui time, for the spinner cover.
+    fn sync(&mut self, now: f64) {
+        let Some(snapshot) = self.handle.changed_since(&mut self.seen) else {
+            return;
+        };
+        for local in [true, false] {
+            let pane_snapshot = snapshot.pane(local);
+            if let Some(listing) = pane_snapshot.listing.as_ref()
+                && self.pane(local).apply(listing)
+            {
+                self.view(local).scroll_to_cursor = true;
+            }
+            let waiting = if local {
+                &mut self.local_waiting
+            } else {
+                &mut self.remote_waiting
+            };
+            if !pane_snapshot.loading {
+                *waiting = None;
+            } else if waiting.is_none() {
+                *waiting = Some(now);
+            }
+        }
+        let new_prompt = snapshot.prompt.clone();
+        if new_prompt.as_ref().map(|open| open.serial)
+            != self.prompt.as_ref().map(|open| open.serial)
+        {
+            self.open_prompt(new_prompt);
+        }
+        self.snapshot = snapshot;
+    }
+
+    /// Shows the dialog of a new prompt, or closes the one of a prompt that went away.
+    ///
+    /// @param prompt the prompt, or None.
+    fn open_prompt(&mut self, prompt: Option<OpenPrompt>) {
+        if self.prompt.is_some()
+            && matches!(
+                self.dialog,
+                Some(SftpDialog::HostKeyNew | SftpDialog::HostKeyChanged | SftpDialog::Password)
+            )
+        {
+            self.dialog = None;
+            self.wipe_password();
+        }
+        self.prompt = prompt;
+        let Some(open) = self.prompt.as_ref() else {
+            return;
+        };
+        self.menu = None;
+        self.name = None;
+        self.dialog = Some(match &open.prompt {
+            Prompt::HostKeyNew { .. } => {
+                self.save_host_key = true;
+                SftpDialog::HostKeyNew
+            }
+            Prompt::HostKeyChanged { .. } => SftpDialog::HostKeyChanged,
+            Prompt::Password { can_remember, .. } => {
+                self.remember_password = *can_remember;
+                self.focus_password = true;
+                SftpDialog::Password
+            }
+            Prompt::Passphrase { .. } => {
+                self.remember_password = false;
+                self.focus_password = true;
+                SftpDialog::Password
+            }
+        });
+    }
+
+    /// Sends the answer to the open prompt and closes its dialog.
+    ///
+    /// @param answer the answer.
+    fn answer(&mut self, answer: PromptAnswer) {
+        if let Some(open) = self.prompt.take() {
+            self.handle.send(SftpCommand::Answer {
+                serial: open.serial,
+                answer,
+            });
+        }
+        self.wipe_password();
+    }
+
+    /// Empties the password box and the text egui keeps for it.
+    fn wipe_password(&mut self) {
+        // Secret::take wipes the text it takes; the secret is then dropped and wiped too.
+        drop(Secret::take(&mut self.password));
+    }
+
+    /// Asks core for a listing.
+    ///
+    /// @param local the pane.
+    /// @param folder the folder.
+    /// @param kind why.
+    fn list(&mut self, local: bool, folder: Folder, kind: ListKind) {
+        if !local && !self.connected() {
+            return;
+        }
+        self.handle.send(SftpCommand::List {
+            local,
+            folder,
+            kind,
+        });
+    }
+
     /// Draws the window and handles its input.
     ///
     /// @param ui the whole window.
-    pub fn show(&mut self, ui: &mut Ui) {
+    /// @return what the app should do, if anything.
+    pub fn show(&mut self, ui: &mut Ui) -> Option<SftpAction> {
         let theme = theme();
+        let now = ui.input(|input| input.time);
+        self.sync(now);
         let whole = ui.max_rect();
         ui.painter().rect_filled(whole, 0.0, theme.paper);
         self.handle_keys(ui.ctx());
 
         let toolbar = Rect::from_min_size(whole.min, Vec2::new(whole.width(), 53.0));
-        self.toolbar(ui, toolbar);
+        let action = self.toolbar(ui, toolbar);
         let mut top = toolbar.bottom();
-        if matches!(
-            self.state,
-            Connection::Disconnected | Connection::Reconnecting
+        if !matches!(
+            self.snapshot.connection,
+            ConnectionState::Connected | ConnectionState::Connecting
         ) {
             let banner = Rect::from_min_size(
                 Pos2::new(whole.left() + 12.0, top + 12.0),
                 Vec2::new(whole.width() - 24.0, 44.0),
             );
-            self.banner(ui, banner);
+            self.connection_banner(ui, banner);
+            top = banner.bottom();
+        }
+        if self.snapshot.error.is_some() {
+            let banner = Rect::from_min_size(
+                Pos2::new(whole.left() + 12.0, top + 12.0),
+                Vec2::new(whole.width() - 24.0, 44.0),
+            );
+            self.error_banner(ui, banner);
             top = banner.bottom();
         }
         let bottom = Rect::from_min_max(
@@ -368,6 +517,8 @@ impl SftpWindow {
 
         let local_look = PaneLook {
             show_hidden: self.show_hidden,
+            cover: cover(self.local_waiting, now, self.local.loaded),
+            busy: self.snapshot.local.busy,
             ..PaneLook::default()
         };
         let events = pane_view::show(
@@ -378,19 +529,7 @@ impl SftpWindow {
             &local_look,
         );
         self.handle_pane_events(ui.ctx(), true, events);
-        let remote_look = PaneLook {
-            dimmed: matches!(
-                self.state,
-                Connection::Disconnected | Connection::Reconnecting
-            ),
-            connecting: self.state == Connection::Connecting,
-            show_hidden: self.show_hidden,
-            footer_suffix: if self.lost_at.is_empty() || self.state == Connection::Connected {
-                String::new()
-            } else {
-                format!(" · as of {}", self.lost_at)
-            },
-        };
+        let remote_look = self.remote_look(now);
         let events = pane_view::show(
             ui,
             remote_rect,
@@ -404,15 +543,64 @@ impl SftpWindow {
         self.drag_and_drop(ui);
         self.show_dialog(ui.ctx());
         self.show_menu(ui.ctx());
+        if let ConnectionState::Reconnecting {
+            next_attempt_at: Some(_),
+            ..
+        } = self.snapshot.connection
+        {
+            // The countdown changes every second.
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        if self.local_waiting.is_some() || self.remote_waiting.is_some() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        action
     }
 
-    // ------------------------------------------------------------------ toolbar and banner
+    /// How the remote pane is drawn: empty after a failed first connection, dimmed while the
+    /// connection is down, covered while connecting or listing.
+    ///
+    /// @param now the egui time.
+    /// @return the look.
+    fn remote_look(&self, now: f64) -> PaneLook {
+        let state = &self.snapshot.connection;
+        let (dimmed, empty, cover_text, suffix) = match state {
+            ConnectionState::Connecting => (false, false, Some("Connecting…"), String::new()),
+            ConnectionState::Connected => (
+                false,
+                false,
+                cover(self.remote_waiting, now, self.remote.loaded),
+                String::new(),
+            ),
+            ConnectionState::Failed { .. } => (true, true, None, String::new()),
+            ConnectionState::Reconnecting { lost_at, .. }
+            | ConnectionState::Disconnected { lost_at, .. } => (
+                true,
+                !self.remote.loaded,
+                None,
+                format!(" · as of {lost_at}"),
+            ),
+        };
+        PaneLook {
+            dimmed,
+            cover: cover_text,
+            empty,
+            busy: self.snapshot.remote.busy,
+            show_hidden: self.show_hidden,
+            footer_suffix: suffix,
+        }
+    }
+
+    // ------------------------------------------------------------------ toolbar and banners
 
     /// Draws the toolbar and the connection status (`.toolbar`, `.status`).
     ///
     /// @param ui the window.
     /// @param rect the toolbar.
-    fn toolbar(&mut self, ui: &mut Ui, rect: Rect) {
+    /// @return Open terminal, when clicked.
+    fn toolbar(&mut self, ui: &mut Ui, rect: Rect) -> Option<SftpAction> {
         let theme = theme();
         ui.painter().rect_filled(rect, 0.0, theme.surface);
         pen::hline(
@@ -422,7 +610,6 @@ impl SftpWindow {
             rect.bottom() - 1.0,
             theme.line,
         );
-        let connected = self.state == Connection::Connected;
         let mut action = None;
         pen::place(
             ui,
@@ -431,22 +618,16 @@ impl SftpWindow {
             "sftp-toolbar",
             |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                if Button::primary("Upload")
+                Button::primary("Upload")
                     .icon(Icon::Upload)
-                    .enabled(connected)
+                    .enabled(false)
                     .show(ui)
-                    .clicked()
-                {
-                    action = Some("upload");
-                }
-                if Button::new("Download")
+                    .on_hover_text(TRANSFERS_LATER);
+                Button::new("Download")
                     .icon(Icon::Download)
-                    .enabled(connected)
+                    .enabled(false)
                     .show(ui)
-                    .clicked()
-                {
-                    action = Some("download");
-                }
+                    .on_hover_text(TRANSFERS_LATER);
                 toolbar_separator(ui);
                 if Button::new("New folder")
                     .icon(Icon::NewFolder)
@@ -468,6 +649,7 @@ impl SftpWindow {
                 toolbar_separator(ui);
                 if Button::new("Open terminal")
                     .icon(Icon::Terminal)
+                    .enabled(self.target.is_some())
                     .show(ui)
                     .clicked()
                 {
@@ -478,14 +660,13 @@ impl SftpWindow {
         );
         let local = self.active_local;
         match action {
-            Some("upload") => self.transfer(true),
-            Some("download") => self.transfer(false),
             Some("new-folder") => self.show_new_folder(local),
             Some("delete") => self.show_delete(local),
             Some("refresh") => self.refresh(local),
-            Some(_) => self.add_log(0, "Open terminal comes with the terminal milestone."),
-            None => {}
+            Some("terminal") => return self.target.clone().map(SftpAction::OpenTerminal),
+            _ => {}
         }
+        None
     }
 
     /// Draws the connection status at the right of the toolbar.
@@ -495,39 +676,52 @@ impl SftpWindow {
         let theme = theme();
         let small = theme.body(12.0);
         let mono = theme.mono(12.0);
-        let (dot, parts): (Color32, Vec<(String, FontId, Color32)>) = match self.state {
-            Connection::Connected => (
-                theme.ok,
-                vec![
-                    ("Connected · ".to_owned(), small, theme.muted),
-                    (self.address.clone(), mono, theme.muted),
-                ],
-            ),
-            Connection::Connecting => (
-                theme.warn,
-                vec![
-                    ("Connecting to ".to_owned(), small.clone(), theme.muted),
-                    (self.address.clone(), mono, theme.muted),
-                    ("…".to_owned(), small, theme.muted),
-                ],
-            ),
-            Connection::Reconnecting => (
-                theme.warn,
-                vec![
-                    ("Reconnecting".to_owned(), small.clone(), theme.warn_text),
-                    (" · ".to_owned(), small, theme.muted),
-                    (self.address.clone(), mono, theme.muted),
-                ],
-            ),
-            Connection::Disconnected => (
-                theme.error_dot,
-                vec![
-                    ("Disconnected".to_owned(), small.clone(), theme.error_text),
-                    (" · ".to_owned(), small, theme.muted),
-                    (self.address.clone(), mono, theme.muted),
-                ],
-            ),
-        };
+        let address = self.snapshot.address.clone();
+        let (dot, parts): (Color32, Vec<(String, FontId, Color32)>) =
+            match &self.snapshot.connection {
+                ConnectionState::Connected => (
+                    theme.ok,
+                    vec![
+                        ("Connected · ".to_owned(), small, theme.muted),
+                        (address, mono, theme.muted),
+                    ],
+                ),
+                ConnectionState::Connecting => {
+                    let mut parts = vec![
+                        ("Connecting to ".to_owned(), small.clone(), theme.muted),
+                        (address, mono, theme.muted),
+                    ];
+                    if let Some(via) = self.snapshot.via.as_deref() {
+                        parts.push((format!(" via {via}"), small.clone(), theme.muted));
+                    }
+                    parts.push(("…".to_owned(), small, theme.muted));
+                    (theme.warn, parts)
+                }
+                ConnectionState::Reconnecting { .. } => (
+                    theme.warn,
+                    vec![
+                        ("Reconnecting".to_owned(), small.clone(), theme.warn_text),
+                        (" · ".to_owned(), small, theme.muted),
+                        (address, mono, theme.muted),
+                    ],
+                ),
+                ConnectionState::Failed { .. } => (
+                    theme.error_dot,
+                    vec![
+                        ("Not connected".to_owned(), small.clone(), theme.error_text),
+                        (" · ".to_owned(), small, theme.muted),
+                        (address, mono, theme.muted),
+                    ],
+                ),
+                ConnectionState::Disconnected { .. } => (
+                    theme.error_dot,
+                    vec![
+                        ("Disconnected".to_owned(), small.clone(), theme.error_text),
+                        (" · ".to_owned(), small, theme.muted),
+                        (address, mono, theme.muted),
+                    ],
+                ),
+            };
         let mut job = egui::text::LayoutJob::default();
         for (text, font, color) in parts {
             job.append(
@@ -554,13 +748,16 @@ impl SftpWindow {
         );
     }
 
-    /// Draws the banner of a lost connection (screens 2.5 and 2.5b).
+    /// Draws the banner of a failed first connection (screen 2.1d) or a lost connection
+    /// (screens 2.5 and 2.5b).
     ///
     /// @param ui the window.
     /// @param rect the banner.
-    fn banner(&mut self, ui: &mut Ui, rect: Rect) {
+    fn connection_banner(&mut self, ui: &mut Ui, rect: Rect) {
         let theme = theme();
-        let reconnecting = self.state == Connection::Reconnecting;
+        let state = self.snapshot.connection.clone();
+        let reconnecting = matches!(state, ConnectionState::Reconnecting { .. });
+        let failed = matches!(state, ConnectionState::Failed { .. });
         let (fill, border) = if reconnecting {
             (theme.warn_box, theme.warn_border)
         } else {
@@ -574,9 +771,60 @@ impl SftpWindow {
             egui::StrokeKind::Inside,
         );
         let paused = match self.paused_transfers {
-            1 => "1 transfer is paused".to_owned(),
-            count => format!("{count} transfers are paused"),
+            0 => String::new(),
+            1 => " 1 transfer is paused".to_owned(),
+            count => format!(" {count} transfers are paused"),
         };
+        let (bold, rest) = match &state {
+            ConnectionState::Failed { reason } => {
+                ("Could not connect.".to_owned(), format!(" {reason}"))
+            }
+            ConnectionState::Reconnecting {
+                lost_at,
+                reason,
+                attempt,
+                attempts,
+                next_attempt_at,
+            } => {
+                let when = match next_attempt_at {
+                    Some(at) => {
+                        let left = at.saturating_duration_since(Instant::now());
+                        format!(
+                            " in {} s",
+                            left.as_secs() + u64::from(left.subsec_nanos() > 0)
+                        )
+                    }
+                    None => String::new(),
+                };
+                let paused = if paused.is_empty() {
+                    String::new()
+                } else {
+                    format!("{paused}.")
+                };
+                (
+                    format!(
+                        "Connection lost at {lost_at}. Reconnecting, attempt {attempt} of {attempts}{when}…"
+                    ),
+                    format!(" {reason}{paused}"),
+                )
+            }
+            ConnectionState::Disconnected {
+                lost_at, attempts, ..
+            } => {
+                let paused = if paused.is_empty() {
+                    String::new()
+                } else {
+                    format!("{paused} and continue after reconnecting.")
+                };
+                (
+                    format!("Disconnected since {lost_at}."),
+                    format!(" {attempts} attempts to reconnect failed.{paused}"),
+                )
+            }
+            _ => return,
+        };
+        // The failed banner is a red note (`.note-err`); the lost-connection banners use ink.
+        let text_color = if failed { theme.error_text } else { theme.ink };
         let mut clicked = None;
         pen::place(
             ui,
@@ -585,7 +833,7 @@ impl SftpWindow {
                 rect.max - Vec2::new(8.0, 8.0),
             ),
             pen::row(),
-            "banner",
+            "connection-banner",
             |ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 if reconnecting {
@@ -597,23 +845,20 @@ impl SftpWindow {
                 let buttons = if reconnecting { 230.0 } else { 120.0 };
                 let text_width = ui.available_width() - buttons;
                 ui.allocate_ui(Vec2::new(text_width, 28.0), |ui| {
-                ui.set_width(text_width);
-                if reconnecting {
-                    let bold = format!(
-                        "Connection lost at {}. Reconnecting, attempt {} of {} in {} s…",
-                        self.lost_at, self.attempt, self.attempts, self.next_attempt_in
+                    ui.set_width(text_width);
+                    pen::spans(
+                        ui,
+                        &[
+                            (&bold, theme.bold(13.0), text_color),
+                            (&rest, theme.body(13.0), text_color),
+                        ],
                     );
-                    let rest = format!(" {} {paused}.", self.lost_reason);
-                    pen::spans(ui, &[(&bold, theme.bold(13.0), theme.ink), (&rest, theme.body(13.0), theme.ink)]);
-                } else {
-                    let bold = format!("Disconnected since {}.", self.lost_at);
-                    let rest = format!(" {} attempts to reconnect failed. {paused} and continue after reconnecting.", self.attempts);
-                    pen::spans(ui, &[(&bold, theme.bold(13.0), theme.ink), (&rest, theme.body(13.0), theme.ink)]);
-                }
-            });
+                });
                 ui.with_layout(pen::row_from_right(), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    let label = if reconnecting {
+                    let label = if failed {
+                        "Retry"
+                    } else if reconnecting {
                         "Reconnect now"
                     } else {
                         "Reconnect"
@@ -625,7 +870,7 @@ impl SftpWindow {
                         .show(ui)
                         .clicked()
                     {
-                        clicked = Some(true);
+                        clicked = Some(SftpCommand::Reconnect);
                     }
                     if reconnecting
                         && Button::new("Stop")
@@ -633,18 +878,79 @@ impl SftpWindow {
                             .show(ui)
                             .clicked()
                     {
-                        clicked = Some(false);
+                        clicked = Some(SftpCommand::StopReconnecting);
                     }
                 });
             },
         );
-        match clicked {
-            Some(true) => {
-                self.state = Connection::Connected;
-                self.add_log(0, "Reconnecting comes with the SFTP milestone; the prototype shows the window connected.");
-            }
-            Some(false) => self.state = Connection::Disconnected,
-            None => {}
+        if let Some(command) = clicked {
+            self.handle.send(command);
+        }
+    }
+
+    /// Draws the banner of a failed operation (screen 2.1e): the title in bold, the reason and
+    /// an x that closes it.
+    ///
+    /// @param ui the window.
+    /// @param rect the banner.
+    fn error_banner(&mut self, ui: &mut Ui, rect: Rect) {
+        let theme = theme();
+        let Some(error) = self.snapshot.error.clone() else {
+            return;
+        };
+        ui.painter().rect(
+            rect,
+            8.0,
+            theme.error_box,
+            egui::Stroke::new(1.0, theme.error_border),
+            egui::StrokeKind::Inside,
+        );
+        let mut dismiss = false;
+        pen::place(
+            ui,
+            Rect::from_min_max(
+                rect.min + Vec2::new(12.0, 8.0),
+                rect.max - Vec2::new(8.0, 8.0),
+            ),
+            pen::row(),
+            "error-banner",
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                pen::icon(ui, Icon::Warn, 16.0, theme.error_dot);
+                let text_width = ui.available_width() - 40.0;
+                let rest = format!(" {}", error.reason);
+                ui.allocate_ui(Vec2::new(text_width, 28.0), |ui| {
+                    ui.set_width(text_width);
+                    pen::spans(
+                        ui,
+                        &[
+                            (&error.title, theme.bold(13.0), theme.error_text),
+                            (&rest, theme.body(13.0), theme.error_text),
+                        ],
+                    );
+                });
+                ui.with_layout(pen::row_from_right(), |ui| {
+                    let (square, response) =
+                        ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
+                    Icon::X.paint(
+                        ui,
+                        Rect::from_center_size(square.center(), Vec2::splat(14.0)),
+                        theme.error_text,
+                    );
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, "Dismiss")
+                    });
+                    if response
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        dismiss = true;
+                    }
+                });
+            },
+        );
+        if dismiss {
+            self.handle.send(SftpCommand::DismissError);
         }
     }
 
@@ -755,9 +1061,10 @@ impl SftpWindow {
                     item.note.clear();
                 }
             }
-            Some("clear-log") => self.log.clear(),
+            Some("clear-log") => self.handle.send(SftpCommand::ClearLog),
             Some(_) => {
                 let text: Vec<String> = self
+                    .snapshot
                     .log
                     .iter()
                     .map(|line| format!("{}  {}", line.time, line.text))
@@ -857,8 +1164,7 @@ impl SftpWindow {
         if let Some(index) = cancel
             && index < self.queue.len()
         {
-            let item = self.queue.remove(index);
-            self.add_log(0, &format!("Cancelled {}.", item.name));
+            self.queue.remove(index);
         }
         if let Some(item) = retry.and_then(|index| self.queue.get_mut(index)) {
             item.state = QueueState::Waiting;
@@ -876,7 +1182,7 @@ impl SftpWindow {
         let log = rect.shrink(8.0);
         ui.painter()
             .rect_filled(log, theme.corner(theme.radius_control), theme.log_bg);
-        let lines = &self.log;
+        let lines = &self.snapshot.log;
         pen::place(
             ui,
             log.shrink2(Vec2::new(10.0, 6.0)),
@@ -894,9 +1200,9 @@ impl SftpWindow {
                                 continue;
                             };
                             let color = match line.level {
-                                1 => theme.warn,
-                                2 => theme.log_error,
-                                _ => theme.log_text,
+                                LogLevel::Warning => theme.warn,
+                                LogLevel::Error => theme.log_error,
+                                LogLevel::Info => theme.log_text,
                             };
                             let mut job = egui::text::LayoutJob::default();
                             let mono = theme.mono(12.0);
@@ -944,16 +1250,19 @@ impl SftpWindow {
     fn handle_pane_events(&mut self, ctx: &egui::Context, local: bool, events: Vec<PaneEvent>) {
         for event in events {
             match event {
-                PaneEvent::Back => self.navigate(local, Pane::back),
-                PaneEvent::Up => self.navigate(local, Pane::parent),
+                PaneEvent::Back => self.go_back(local),
+                PaneEvent::Up => self.go_up(local),
                 PaneEvent::ToggleHidden => self.toggle_hidden(),
                 PaneEvent::DriveMenu(pos) => self.open_drive_menu(ctx, pos),
-                PaneEvent::PathPart(index) => self.navigate(local, |pane| pane.go_to_part(index)),
+                PaneEvent::PathPart(index) => {
+                    self.active_local = local;
+                    let folder = self.pane(local).part_target(index);
+                    self.list(local, folder, ListKind::Open);
+                }
                 PaneEvent::PathTyped(typed) => {
                     self.active_local = local;
-                    let pane = self.pane(local);
-                    if let Err(message) = pane.go_to_typed(&typed) {
-                        pane.notice = Some(message);
+                    if let Some(folder) = self.pane(local).typed_target(&typed) {
+                        self.list(local, folder, ListKind::Open);
                     }
                 }
                 PaneEvent::Filter(filter) => self.pane(local).set_filter(&filter),
@@ -975,7 +1284,8 @@ impl SftpWindow {
                 PaneEvent::Released { row, dragged } => self.pane(local).release(row, dragged),
                 PaneEvent::Opened(row) => self.open_row(local, row),
                 PaneEvent::ContextMenu { row, pos } => self.open_context_menu(ctx, local, row, pos),
-                PaneEvent::DragStarted => self.start_drag(local, None),
+                // Dragging rows between the panes transfers them: that comes with transfers.
+                PaneEvent::DragStarted => {}
             }
         }
     }
@@ -1030,7 +1340,7 @@ impl SftpWindow {
             match outcome {
                 KeyOutcome::Done => {}
                 KeyOutcome::Open(row) => self.open_row(local, row),
-                KeyOutcome::Parent => self.navigate(local, Pane::parent),
+                KeyOutcome::Parent => self.go_up(local),
                 KeyOutcome::Rename => self.show_rename(local),
                 KeyOutcome::Delete => self.show_delete(local),
                 KeyOutcome::Refresh => self.refresh(local),
@@ -1040,40 +1350,54 @@ impl SftpWindow {
 
     // ------------------------------------------------------------------ actions
 
-    /// Opens a row: enters a folder, or says what opening a file will do.
+    /// Opens a row: lists a folder; a file does nothing until transfers come.
     ///
     /// @param local the pane.
     /// @param row the row.
     fn open_row(&mut self, local: bool, row: usize) {
         self.active_local = local;
-        match self.pane(local).open_row(row) {
-            Opened::Folder => self.view(local).scroll_to_cursor = true,
-            Opened::File(name) => self.add_log(
-                0,
-                &format!("Opening {name} with its app comes with the SFTP milestone."),
-            ),
-            Opened::Nothing => {}
+        if let Opened::Folder(folder) = self.pane(local).open_row(row) {
+            self.list(local, folder, ListKind::Open);
         }
     }
 
-    /// Moves a pane to another folder.
+    /// Goes to the parent folder of a pane.
     ///
     /// @param local the pane.
-    /// @param go the move: back, parent, a path part.
-    fn navigate(&mut self, local: bool, go: impl FnOnce(&mut Pane) -> bool) {
+    fn go_up(&mut self, local: bool) {
         self.active_local = local;
-        if go(self.pane(local)) {
-            self.view(local).scroll_to_cursor = true;
+        if let Some(folder) = self.pane(local).parent_target() {
+            self.list(local, folder, ListKind::Open);
         }
     }
 
-    /// Reloads a pane's listing (the prototype keeps its own changes).
+    /// Goes back to the folder shown before.
+    ///
+    /// @param local the pane.
+    fn go_back(&mut self, local: bool) {
+        self.active_local = local;
+        if !local && !self.connected() {
+            return;
+        }
+        if let Some(folder) = self.pane(local).back_target() {
+            self.list(local, folder, ListKind::Back);
+        }
+    }
+
+    /// Lists a pane's folder again, keeping the selection by name.
     ///
     /// @param local the pane.
     fn refresh(&mut self, local: bool) {
         let pane = self.pane(local);
+        if !pane.loaded {
+            return;
+        }
         pane.notice = None;
-        pane.rebuild();
+        let folder = pane.folder();
+        self.list(local, folder, ListKind::Refresh);
+        if local {
+            self.handle.send(SftpCommand::Drives);
+        }
     }
 
     /// Shows or hides hidden files in both panes.
@@ -1084,107 +1408,32 @@ impl SftpWindow {
         self.remote.set_show_hidden(show);
     }
 
-    /// Queues the selection of one pane for the other: uploads from the local pane, downloads
-    /// from the remote pane.
+    /// Tells whether an action on a pane can run: the remote pane needs the connection.
     ///
-    /// @param from_local true to upload the local selection.
-    fn transfer(&mut self, from_local: bool) {
-        let entries: Vec<Entry> = self
-            .pane(from_local)
+    /// @param local the pane.
+    /// @return true when it can.
+    fn pane_ready(&self, local: bool) -> bool {
+        if local {
+            self.local.loaded
+        } else {
+            self.connected() && self.remote.loaded
+        }
+    }
+
+    /// Copies the full paths of the selected rows, one per line.
+    ///
+    /// @param ctx the egui context.
+    /// @param local the pane.
+    fn copy_paths(&mut self, ctx: &egui::Context, local: bool) {
+        let pane = self.pane(local);
+        let paths: Vec<String> = pane
             .selected_entries()
-            .into_iter()
-            .cloned()
-            .collect();
-        if entries.is_empty() {
-            return;
-        }
-        if self.state != Connection::Connected {
-            self.add_log(1, "Not connected: the transfer was not queued.");
-            return;
-        }
-        let target = self.pane(!from_local).path_text();
-        let items: Vec<(String, String)> = entries
             .iter()
-            .map(|entry| match entry.kind {
-                EntryKind::File => (entry.name.clone(), format_size(entry.size)),
-                _ => (format!("{}/", entry.name), String::new()),
-            })
+            .map(|entry| pane.path_of(&entry.name))
             .collect();
-        self.queue_items(from_local, items);
-        let direction = if from_local { "upload" } else { "download" };
-        let refs: Vec<&Entry> = entries.iter().collect();
-        self.add_log(
-            0,
-            &format!(
-                "Queued {} to {direction} to {target} (prototype: nothing is sent).",
-                describe(&refs)
-            ),
-        );
-    }
-
-    /// Queues files dropped from Explorer onto the remote pane.
-    ///
-    /// @param paths the dropped files and folders.
-    pub fn queue_dropped(&mut self, paths: &[PathBuf]) {
-        if self.state != Connection::Connected {
-            self.add_log(1, "Not connected: the dropped files were not queued.");
-            return;
+        if !paths.is_empty() {
+            ctx.copy_text(paths.join("\r\n"));
         }
-        let items: Vec<(String, String)> = paths
-            .iter()
-            .map(|path| {
-                let name = path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                match std::fs::metadata(path) {
-                    Ok(meta) if meta.is_file() => (name, format_size(meta.len())),
-                    _ => (format!("{name}/"), String::new()),
-                }
-            })
-            .collect();
-        let count = items.len();
-        self.queue_items(true, items);
-        let target = self.remote.path_text();
-        self.add_log(
-            0,
-            &format!(
-                "Queued {} from Explorer to upload to {target} (prototype: nothing is sent).",
-                items_word(count)
-            ),
-        );
-    }
-
-    /// Adds waiting transfers to the queue and shows the Queue tab.
-    ///
-    /// @param upload true for uploads.
-    /// @param items name and size text of each transfer.
-    fn queue_items(&mut self, upload: bool, items: Vec<(String, String)>) {
-        for (name, size) in items {
-            self.queue.push(QueueItem {
-                name,
-                note: String::new(),
-                upload,
-                progress: 0.0,
-                size,
-                speed: String::new(),
-                status: "Waiting".to_owned(),
-                state: QueueState::Waiting,
-            });
-        }
-        self.bottom_tab = 0;
-    }
-
-    /// Adds a line to the Log tab.
-    ///
-    /// @param level 0 info, 1 warning, 2 error.
-    /// @param text the line.
-    fn add_log(&mut self, level: u8, text: &str) {
-        self.log.push(LogLine {
-            time: crate::win::local_time_of_day(),
-            text: text.to_owned(),
-            level,
-        });
     }
 
     // ------------------------------------------------------------------ menus
@@ -1198,6 +1447,8 @@ impl SftpWindow {
     fn open_context_menu(&mut self, ctx: &egui::Context, local: bool, row: i32, pos: Pos2) {
         self.active_local = local;
         let on_rows = self.pane(local).select_for_menu(row);
+        // Remote lines are off while the connection is down.
+        let off = !self.pane_ready(local);
         let (items, actions, width) = if on_rows {
             let (label, icon) = if local {
                 (
@@ -1212,16 +1463,17 @@ impl SftpWindow {
             };
             (
                 vec![
-                    MenuItem::new("Open", "Enter", Some(Icon::File)),
-                    MenuItem::new(label, "", Some(icon)),
+                    MenuItem::new("Open", "Enter", Some(Icon::File)).off_when(off, ""),
+                    MenuItem::new(label, "", Some(icon)).off_when(true, TRANSFERS_LATER),
                     MenuItem::separator(),
-                    MenuItem::new("Rename", "F2", None),
+                    MenuItem::new("Rename", "F2", None).off_when(off, ""),
                     MenuItem::new("Copy path", "", Some(Icon::Copy)),
                     MenuItem::separator(),
                     MenuItem {
                         danger: true,
                         ..MenuItem::new("Delete", "Del", Some(Icon::Trash))
-                    },
+                    }
+                    .off_when(off, ""),
                 ],
                 vec![
                     MenuAction::Open,
@@ -1237,9 +1489,9 @@ impl SftpWindow {
         } else {
             (
                 vec![
-                    MenuItem::new("New folder", "", Some(Icon::NewFolder)),
-                    MenuItem::new("Refresh", "F5", Some(Icon::Refresh)),
-                    MenuItem::new("Up", "Backspace", Some(Icon::Up)),
+                    MenuItem::new("New folder", "", Some(Icon::NewFolder)).off_when(off, ""),
+                    MenuItem::new("Refresh", "F5", Some(Icon::Refresh)).off_when(off, ""),
+                    MenuItem::new("Up", "Backspace", Some(Icon::Up)).off_when(off, ""),
                     MenuItem::separator(),
                     MenuItem {
                         checked: self.show_hidden,
@@ -1268,16 +1520,24 @@ impl SftpWindow {
     /// @param ctx the egui context.
     /// @param pos the top-left corner of the list.
     fn open_drive_menu(&mut self, ctx: &egui::Context, pos: Pos2) {
-        let items = fixtures::DRIVES
+        let drives = &self.snapshot.drives;
+        let items = drives
             .iter()
-            .map(|(letter, label)| MenuItem {
-                checked: *letter == self.local.drive,
-                ..MenuItem::new(format!("{letter}  {label}"), "", Some(Icon::Server))
+            .map(|drive| {
+                let text = if drive.label.is_empty() {
+                    drive.letter.clone()
+                } else {
+                    format!("{}  {}", drive.letter, drive.label)
+                };
+                MenuItem {
+                    checked: drive.letter == self.local.drive,
+                    ..MenuItem::new(text, "", Some(Icon::Server))
+                }
             })
             .collect();
-        let actions = fixtures::DRIVES
+        let actions = drives
             .iter()
-            .map(|(letter, _)| MenuAction::Drive((*letter).to_owned()))
+            .map(|drive| MenuAction::Drive(drive.letter.clone()))
             .collect();
         self.menu = Some(OpenMenu {
             menu: Menu::new(ctx, pos, 180.0, items),
@@ -1321,23 +1581,19 @@ impl SftpWindow {
                     self.open_row(local, row);
                 }
             }
-            MenuAction::Transfer => self.transfer(local),
+            // Off until transfers come.
+            MenuAction::Transfer => {}
             MenuAction::Rename => self.show_rename(local),
-            MenuAction::CopyPath => {
-                let pane = self.pane(local);
-                let paths: Vec<String> = pane
-                    .selected_entries()
-                    .iter()
-                    .map(|entry| pane.path_of(&entry.name))
-                    .collect();
-                ctx.copy_text(paths.join("\r\n"));
-            }
+            MenuAction::CopyPath => self.copy_paths(ctx, local),
             MenuAction::Delete => self.show_delete(local),
             MenuAction::NewFolder => self.show_new_folder(local),
             MenuAction::Refresh => self.refresh(local),
-            MenuAction::Up => self.navigate(local, Pane::parent),
+            MenuAction::Up => self.go_up(local),
             MenuAction::ToggleHidden => self.toggle_hidden(),
-            MenuAction::Drive(drive) => self.navigate(true, |pane| pane.go_to(&drive, Vec::new())),
+            MenuAction::Drive(drive) => {
+                self.active_local = true;
+                self.list(true, Folder::local(&drive, Vec::new()), ListKind::Open);
+            }
         }
     }
 
@@ -1347,6 +1603,7 @@ impl SftpWindow {
     ///
     /// @param local the pane the rows come from.
     /// @param pos a fixed pointer position (design preview), or None.
+    #[cfg(any(test, feature = "design-preview"))]
     fn start_drag(&mut self, local: bool, pos: Option<Pos2>) {
         let label = describe(&self.pane(local).selected_entries());
         self.drag = Some(Drag {
@@ -1356,98 +1613,43 @@ impl SftpWindow {
         });
     }
 
-    /// Draws the drop target while rows or Explorer files are dragged over a pane, and carries out
-    /// the drop.
+    /// Draws rows being dragged over the other pane with its drop target (screen 2.9). Only the
+    /// design preview starts a drag until transfers come.
     ///
     /// @param ui the window.
     fn drag_and_drop(&mut self, ui: &mut Ui) {
+        let Some(drag) = self.drag.clone() else {
+            return;
+        };
         let ctx = ui.ctx().clone();
-        // Rows dragged from one pane to the other.
-        if let Some(drag) = self.drag.clone() {
-            let pointer = drag
-                .pos
-                .or_else(|| ctx.input(|input| input.pointer.latest_pos()));
-            let target_local = !drag.from_local;
-            let target = if target_local {
-                self.local_view.rect
+        let pointer = drag
+            .pos
+            .or_else(|| ctx.input(|input| input.pointer.latest_pos()));
+        let target = if drag.from_local {
+            self.remote_view.rect
+        } else {
+            self.local_view.rect
+        };
+        if pointer.is_some_and(|pos| target.contains(pos)) {
+            let what = &drag.label;
+            let hint = if drag.from_local {
+                format!("Drop to upload {what} to {}", self.remote.path_text())
             } else {
-                self.remote_view.rect
+                format!("Drop to download {what} to {}", self.local.path_text())
             };
-            let over = pointer.is_some_and(|pos| target.contains(pos));
-            if over {
-                let what = &drag.label;
-                let hint = if drag.from_local {
-                    format!("Drop to upload {what} to {}", self.remote.path_text())
-                } else {
-                    format!("Drop to download {what} to {}", self.local.path_text())
-                };
-                drop_target(
-                    ui,
-                    target,
-                    if drag.from_local {
-                        Icon::Upload
-                    } else {
-                        Icon::Download
-                    },
-                    &hint,
-                );
-            }
-            if let Some(pos) = pointer {
-                drag_chip(ui, pos, &drag.label);
-            }
-            ctx.set_cursor_icon(if over {
-                egui::CursorIcon::Copy
+            let icon = if drag.from_local {
+                Icon::Upload
             } else {
-                egui::CursorIcon::NoDrop
-            });
-            if drag.pos.is_none() && ctx.input(|input| !input.pointer.primary_down()) {
-                self.drag = None;
-                if over {
-                    self.transfer(drag.from_local);
-                }
-            }
-            return;
+                Icon::Download
+            };
+            drop_target(ui, target, icon, &hint);
         }
-
-        // Files dragged in from Explorer: winit gives no pointer position while they hover, so
-        // Windows is asked where the pointer is.
-        let (hovered, dropped) = ctx.input(|input| {
-            let hovered: Vec<PathBuf> = input
-                .raw
-                .hovered_files
-                .iter()
-                .filter_map(|file| file.path.clone())
-                .collect();
-            let dropped: Vec<PathBuf> = input
-                .raw
-                .dropped_files
-                .iter()
-                .map(|file| file.path().to_path_buf())
-                .collect();
-            (hovered, dropped)
-        });
-        if hovered.is_empty() && dropped.is_empty() {
-            return;
+        if let Some(pos) = pointer {
+            drag_chip(ui, pos, &drag.label);
         }
-        let pointer = os_pointer(&ctx);
-        let over_local = pointer.is_some_and(|pos| self.local_view.rect.contains(pos));
-        if !dropped.is_empty() {
-            if over_local {
-                self.add_log(1, "Drop files on the remote pane to upload them.");
-            } else {
-                self.queue_dropped(&dropped);
-            }
-            return;
+        if drag.pos.is_none() && ctx.input(|input| !input.pointer.primary_down()) {
+            self.drag = None;
         }
-        if !over_local && self.state == Connection::Connected {
-            let hint = format!(
-                "Drop to upload {} to {}",
-                describe_paths(&hovered),
-                self.remote.path_text()
-            );
-            drop_target(ui, self.remote_view.rect, Icon::Upload, &hint);
-        }
-        ctx.request_repaint();
     }
 
     // ------------------------------------------------------------------ dialogs
@@ -1457,9 +1659,13 @@ impl SftpWindow {
     /// @param local the pane.
     fn show_delete(&mut self, local: bool) {
         const SHOWN: usize = 5;
+        if !self.pane_ready(local) {
+            return;
+        }
         let pane = self.pane(local);
         let entries = pane.selected_entries();
         let Some(first) = entries.first() else { return };
+        let all_names: Vec<String> = entries.iter().map(|entry| entry.name.clone()).collect();
         let one = entries.len() == 1;
         let title = if one {
             format!("Delete {}?", first.name)
@@ -1501,8 +1707,11 @@ impl SftpWindow {
                 format!("From {folder}. Remote files cannot be restored after deleting."),
             )
         };
+        let folder_value = pane.folder();
         self.delete = DeleteInfo {
             local,
+            folder: folder_value,
+            entries: all_names,
             title,
             intro: intro.to_owned(),
             names,
@@ -1516,6 +1725,9 @@ impl SftpWindow {
     ///
     /// @param local the pane.
     fn show_rename(&mut self, local: bool) {
+        if !self.pane_ready(local) {
+            return;
+        }
         let pane = self.pane(local);
         let selected = pane.selected_entries();
         let under_cursor = pane
@@ -1533,15 +1745,17 @@ impl SftpWindow {
             }
             _ => name.chars().count(),
         };
-        let folder = format!("in {}", pane.path_text());
+        let folder_text = format!("in {}", pane.path_text());
+        let folder = pane.folder();
         self.name = Some(NameDialog {
             target: NameTarget::Rename {
                 local,
                 old: name.clone(),
             },
+            folder,
             heading: "Rename",
             action: "Rename",
-            folder,
+            folder_text,
             text: name,
             error: String::new(),
             stem,
@@ -1554,12 +1768,17 @@ impl SftpWindow {
     ///
     /// @param local the pane.
     fn show_new_folder(&mut self, local: bool) {
-        let folder = format!("in {}", self.pane(local).path_text());
+        if !self.pane_ready(local) {
+            return;
+        }
+        let folder_text = format!("in {}", self.pane(local).path_text());
+        let folder = self.pane(local).folder();
         self.name = Some(NameDialog {
             target: NameTarget::NewFolder { local },
+            folder,
             heading: "New folder",
             action: "Create",
-            folder,
+            folder_text,
             text: String::new(),
             error: String::new(),
             stem: 0,
@@ -1585,7 +1804,7 @@ impl SftpWindow {
         if close {
             self.dialog = None;
             self.name = None;
-            self.password.clear();
+            self.wipe_password();
         }
     }
 
@@ -1634,16 +1853,11 @@ impl SftpWindow {
             cancelled = true;
         }
         if confirmed {
-            let local = info.local;
-            let folder = self.pane(local).path_text();
-            let count = self.pane(local).delete_selected();
-            self.add_log(
-                0,
-                &format!(
-                    "Deleted {} from {folder} (prototype: only the list changed).",
-                    entries_word(count)
-                ),
-            );
+            self.handle.send(SftpCommand::Delete {
+                local: info.local,
+                folder: info.folder,
+                names: info.entries,
+            });
             return true;
         }
         cancelled || escape
@@ -1661,7 +1875,7 @@ impl SftpWindow {
         };
         let submit = std::cell::Cell::new(false);
         let mut cancelled = false;
-        let subtitle = [(name.folder.as_str(), theme.body(13.0), theme.muted)];
+        let subtitle = [(name.folder_text.as_str(), theme.body(13.0), theme.muted)];
         let head = Head {
             badge: Badge::None,
             title: name.heading,
@@ -1717,18 +1931,33 @@ impl SftpWindow {
             return true;
         }
         if submit.get() {
-            let result = match &name.target {
-                NameTarget::Rename { local, old } => {
-                    let (local, old) = (*local, old.clone());
-                    self.pane(local).rename(&old, &name.text)
-                }
-                NameTarget::NewFolder { local } => {
-                    let local = *local;
-                    self.pane(local).create_folder(&name.text)
-                }
+            let new = name.text.trim().to_owned();
+            let (local, except) = match &name.target {
+                NameTarget::Rename { local, old } => (*local, Some(old.clone())),
+                NameTarget::NewFolder { local } => (*local, None),
             };
-            match result {
-                Ok(()) => return true,
+            if except.as_deref() == Some(new.as_str()) {
+                return true;
+            }
+            match self.pane(local).check_name(&new, except.as_deref()) {
+                Ok(()) => {
+                    let folder = name.folder.clone();
+                    let command = match except {
+                        Some(from) => SftpCommand::Rename {
+                            local,
+                            folder,
+                            from,
+                            to: new,
+                        },
+                        None => SftpCommand::NewFolder {
+                            local,
+                            folder,
+                            name: new,
+                        },
+                    };
+                    self.handle.send(command);
+                    return true;
+                }
                 Err(message) => {
                     name.error = message;
                     name.fresh = false;
@@ -1838,7 +2067,24 @@ impl SftpWindow {
         let theme = theme();
         let mut close = false;
         let mut trusted = false;
-        let key = self.host_key.clone();
+        let Some(OpenPrompt {
+            prompt:
+                Prompt::HostKeyNew {
+                    hop,
+                    host,
+                    key_type,
+                    fingerprint,
+                },
+            ..
+        }) = self.prompt.clone()
+        else {
+            return true;
+        };
+        let host = if host.starts_with(&hop) {
+            host
+        } else {
+            format!("{host} ({hop})")
+        };
         let save = &mut self.save_host_key;
         let head = Head {
             badge: Badge::Icon(Icon::Shield, theme.primary, theme.primary_tint),
@@ -1860,9 +2106,9 @@ impl SftpWindow {
                 key_table(
                     ui,
                     &[
-                        ("Host", key.host.as_str(), true, theme.ink),
-                        ("Key type", key.key_type.as_str(), false, theme.ink),
-                        ("Fingerprint", key.fingerprint.as_str(), true, theme.ink),
+                        ("Host", host.as_str(), true, theme.ink),
+                        ("Key type", key_type.as_str(), false, theme.ink),
+                        ("Fingerprint", fingerprint.as_str(), true, theme.ink),
                     ],
                 );
                 pen::checkbox(
@@ -1887,10 +2133,15 @@ impl SftpWindow {
             },
         );
         if trusted {
-            self.state = Connection::Connected;
+            let save = self.save_host_key;
+            self.answer(PromptAnswer::TrustHostKey { save });
             return true;
         }
-        close || escape
+        if close || escape {
+            self.answer(PromptAnswer::Cancel);
+            return true;
+        }
+        false
     }
 
     /// Draws the warning about a changed host key (screen 2.3b). Cancel is the default.
@@ -1901,14 +2152,33 @@ impl SftpWindow {
     fn host_key_changed_dialog(&mut self, ctx: &egui::Context, id: egui::Id) -> bool {
         let theme = theme();
         let mut close = false;
-        let key = self.host_key.clone();
+        let mut replace = false;
+        let Some(OpenPrompt {
+            prompt:
+                Prompt::HostKeyChanged {
+                    hop,
+                    host,
+                    key_type,
+                    saved_fingerprint,
+                    fingerprint,
+                },
+            ..
+        }) = self.prompt.clone()
+        else {
+            return true;
+        };
+        let host = if host.starts_with(&hop) {
+            host
+        } else {
+            format!("{host} ({hop})")
+        };
         let head = Head {
             badge: Badge::Icon(Icon::Warn, theme.error_dot, theme.error_box),
             title: "The server's key has changed",
             subtitle: &[],
         };
-        let saved = format!("{} {}", key.key_type, key.saved_fingerprint);
-        let new = format!("{} {}", key.key_type, key.fingerprint);
+        let saved = format!("{key_type} {saved_fingerprint}");
+        let new = format!("{key_type} {fingerprint}");
         let escape = dialog::show(
             ctx,
             id,
@@ -1942,7 +2212,7 @@ impl SftpWindow {
                 key_table(
                     ui,
                     &[
-                        ("Host", key.host.as_str(), true, theme.ink),
+                        ("Host", host.as_str(), true, theme.ink),
                         ("Saved key", saved.as_str(), true, theme.ink),
                         ("New key", new.as_str(), true, theme.error_text),
                     ],
@@ -1960,7 +2230,7 @@ impl SftpWindow {
                     .show(ui)
                     .clicked()
                 {
-                    close = true;
+                    replace = true;
                 }
                 dialog::right_side(ui, |ui| {
                     if Button::primary("Cancel").show(ui).clicked() {
@@ -1969,7 +2239,15 @@ impl SftpWindow {
                 });
             },
         );
-        close || escape
+        if replace {
+            self.answer(PromptAnswer::ReplaceHostKey);
+            return true;
+        }
+        if close || escape {
+            self.answer(PromptAnswer::Cancel);
+            return true;
+        }
+        false
     }
 
     /// Draws the Password dialog (screen 2.4). The password stays in memory only until the
@@ -1982,7 +2260,36 @@ impl SftpWindow {
         let theme = theme();
         let mut close = false;
         let connect = std::cell::Cell::new(false);
-        let title = format!("Password for {}", self.password_target);
+        let Some(open) = self.prompt.clone() else {
+            return true;
+        };
+        let (title, label, wrong, wrong_text, can_remember, hint, action) = match &open.prompt {
+            Prompt::Password {
+                target,
+                wrong,
+                can_remember,
+            } => (
+                format!("Password for {target}"),
+                "Password",
+                *wrong,
+                "The password was not accepted.",
+                *can_remember,
+                "Saved only after the login works. Forget it later from the profile.",
+                "Connect",
+            ),
+            Prompt::Passphrase {
+                file_name, wrong, ..
+            } => (
+                format!("Passphrase for {file_name}"),
+                "Passphrase",
+                *wrong,
+                "Wrong passphrase. Try again.",
+                true,
+                "The key is also unlocked on the Keys page.",
+                "Unlock",
+            ),
+            _ => return true,
+        };
         let head = Head {
             badge: Badge::Icon(Icon::Lock, theme.primary, theme.primary_tint),
             title: &title,
@@ -1999,7 +2306,7 @@ impl SftpWindow {
             |ui| {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 5.0;
-                    pen::field_label(ui, "Password");
+                    pen::field_label(ui, label);
                     let width = ui.available_width();
                     let response = pen::text_input(
                         ui,
@@ -2009,6 +2316,7 @@ impl SftpWindow {
                         width,
                         InputStyle {
                             password: true,
+                            error: wrong,
                             ..InputStyle::default()
                         },
                     );
@@ -2018,46 +2326,51 @@ impl SftpWindow {
                     if response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
                         connect.set(true);
                     }
+                    if wrong {
+                        pen::wrapped(ui, wrong_text, theme.body(12.0), theme.error_text);
+                    }
                 });
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    pen::checkbox(
-                        ui,
-                        remember,
-                        &[(
-                            "Remember in Windows Credential Manager",
-                            theme.body(13.0),
-                            theme.ink,
-                        )],
-                    );
-                    ui.horizontal(|ui| {
-                        ui.add_space(24.0);
-                        pen::wrapped(
+                if can_remember {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        pen::checkbox(
                             ui,
-                            "Saved only after the login works. Forget it later from the profile.",
-                            theme.body(12.0),
-                            theme.muted,
+                            remember,
+                            &[(
+                                "Remember in Windows Credential Manager",
+                                theme.body(13.0),
+                                theme.ink,
+                            )],
                         );
+                        ui.horizontal(|ui| {
+                            ui.add_space(24.0);
+                            pen::wrapped(ui, hint, theme.body(12.0), theme.muted);
+                        });
                     });
-                });
+                }
             },
             |ui| {
                 if Button::new("Cancel").show(ui).clicked() {
                     close = true;
                 }
                 dialog::right_side(ui, |ui| {
-                    if Button::primary("Connect").show(ui).clicked() {
+                    if Button::primary(action).show(ui).clicked() {
                         connect.set(true);
                     }
                 });
             },
         );
         if connect.get() {
-            self.state = Connection::Connected;
-            self.add_log(0, "Logging in comes with the SFTP milestone; the prototype shows the window connected.");
+            let secret = Secret::take(&mut self.password);
+            let remember = can_remember && self.remember_password;
+            self.answer(PromptAnswer::Secret { secret, remember });
             return true;
         }
-        close || escape
+        if close || escape {
+            self.answer(PromptAnswer::Cancel);
+            return true;
+        }
+        false
     }
 
     // ------------------------------------------------------------------ design preview
@@ -2120,6 +2433,15 @@ impl SftpWindow {
         };
     }
 
+    /// Changes the fixture snapshot and takes it over at once (design preview and tests).
+    ///
+    /// @param change what to change.
+    #[cfg(any(test, feature = "design-preview"))]
+    fn edit_snapshot(&mut self, change: impl FnOnce(&mut SftpSnapshot)) {
+        self.handle.edit_fixed(change);
+        self.sync(0.0);
+    }
+
     /// Puts the window in one of the states of the design screens, with fixture data. The menu,
     /// dialog and drag screens go through the same code as a real click.
     ///
@@ -2128,15 +2450,14 @@ impl SftpWindow {
     /// @return false when the screen is not an SFTP window screen.
     #[cfg(any(test, feature = "design-preview"))]
     pub fn show_screen(&mut self, ctx: &egui::Context, screen: &str) -> bool {
-        "12:41".clone_into(&mut self.lost_at);
-        "Connection reset by peer.".clone_into(&mut self.lost_reason);
-        self.paused_transfers = 2;
         let saved = "SHA256:q3VtR0hN6l1yW8cKsB2fJ5eD0aTgUu4oMiPz8X9w";
-        self.host_key = HostKeyInfo {
-            host: "web-01.example.com:22".to_owned(),
-            key_type: "ED25519".to_owned(),
-            fingerprint: saved.to_owned(),
-            saved_fingerprint: saved.to_owned(),
+        let lost_at = "12:41".to_owned();
+        let reason = "Connection reset by peer.".to_owned();
+        let prompt = |prompt: Prompt| {
+            move |snapshot: &mut SftpSnapshot| {
+                snapshot.connection = ConnectionState::Connecting;
+                snapshot.prompt = Some(OpenPrompt { serial: 1, prompt });
+            }
         };
         match screen {
             "2.1" => {}
@@ -2145,6 +2466,14 @@ impl SftpWindow {
                 self.show_fixture_queue(false);
                 self.bottom_tab = 1;
             }
+            "2.1d" => self.edit_snapshot(|snapshot| {
+                snapshot.connection = ConnectionState::Failed {
+                    reason: "Login failed: the server did not accept the key servers_ed25519 or the password.".to_owned(),
+                };
+            }),
+            "2.1e" => self.edit_snapshot(|snapshot| {
+                snapshot.show_error("Could not delete logs.", "Permission denied.");
+            }),
             "2.2" => {
                 self.show_fixture_queue(false);
                 self.conflict = ConflictInfo {
@@ -2160,35 +2489,54 @@ impl SftpWindow {
                 };
                 self.dialog = Some(SftpDialog::FileExists);
             }
-            "2.3" => {
-                self.state = Connection::Connecting;
-                self.dialog = Some(SftpDialog::HostKeyNew);
-            }
-            "2.3b" => {
-                self.state = Connection::Connecting;
-                "SHA256:H7nLw2QeR9sTzY0vXc3bK8pMaJ1uGd6fE4iO5lNq"
-                    .clone_into(&mut self.host_key.fingerprint);
-                self.dialog = Some(SftpDialog::HostKeyChanged);
-            }
+            "2.3" => self.edit_snapshot(prompt(Prompt::HostKeyNew {
+                hop: "web-01".to_owned(),
+                host: "web-01.example.com:22".to_owned(),
+                key_type: "ED25519".to_owned(),
+                fingerprint: saved.to_owned(),
+            })),
+            "2.3b" => self.edit_snapshot(prompt(Prompt::HostKeyChanged {
+                hop: "web-01".to_owned(),
+                host: "web-01.example.com:22".to_owned(),
+                key_type: "ED25519".to_owned(),
+                saved_fingerprint: saved.to_owned(),
+                fingerprint: "SHA256:H7nLw2QeR9sTzY0vXc3bK8pMaJ1uGd6fE4iO5lNq".to_owned(),
+            })),
             "2.4" => {
-                self.state = Connection::Connecting;
-                "backup@10.0.4.17:22".clone_into(&mut self.address);
-                "backup@10.0.4.17".clone_into(&mut self.password_target);
+                self.edit_snapshot(|snapshot| {
+                    "backup@10.0.4.17:22".clone_into(&mut snapshot.address);
+                    prompt(Prompt::Password {
+                        target: "backup@10.0.4.17".to_owned(),
+                        wrong: false,
+                        can_remember: true,
+                    })(snapshot);
+                });
                 // Sample text so the dots show; not a real password.
                 "sample-pw!".clone_into(&mut self.password);
-                self.focus_password = true;
-                self.dialog = Some(SftpDialog::Password);
             }
             "2.5" | "2.5b" => {
                 self.show_fixture_queue(true);
-                self.attempts = 5;
-                if screen == "2.5" {
-                    self.state = Connection::Disconnected;
-                } else {
-                    self.state = Connection::Reconnecting;
-                    self.attempt = 2;
-                    self.next_attempt_in = 4;
-                }
+                self.paused_transfers = 2;
+                let reconnecting = screen == "2.5b";
+                self.edit_snapshot(move |snapshot| {
+                    snapshot.connection = if reconnecting {
+                        ConnectionState::Reconnecting {
+                            lost_at,
+                            reason,
+                            attempt: 2,
+                            attempts: 5,
+                            next_attempt_at: Some(
+                                Instant::now() + std::time::Duration::from_millis(3_500),
+                            ),
+                        }
+                    } else {
+                        ConnectionState::Disconnected {
+                            lost_at,
+                            reason,
+                            attempts: 5,
+                        }
+                    };
+                });
             }
             "2.6" => self.open_context_menu(ctx, true, 4, Pos2::new(236.0, 320.0)),
             "2.6b" => self.open_context_menu(ctx, false, -1, Pos2::new(760.0, 334.0)),
@@ -2223,12 +2571,44 @@ impl SftpWindow {
         if local { &self.local } else { &self.remote }
     }
 
+    /// Gives the snapshot shown (tests).
+    ///
+    /// @return the snapshot.
+    #[cfg(test)]
+    pub fn snapshot(&self) -> &SftpSnapshot {
+        &self.snapshot
+    }
+
+    /// Tells whether the Password box is empty (tests).
+    ///
+    /// @return true when nothing typed is kept.
+    #[cfg(test)]
+    pub fn password_is_empty(&self) -> bool {
+        self.password.is_empty()
+    }
+
     /// Tells whether a menu is open (tests).
     ///
     /// @return true when one is open.
     #[cfg(test)]
     pub fn menu_open(&self) -> bool {
         self.menu.is_some()
+    }
+}
+
+/// Whether a pane gets the spinner cover: its listing has been on the way for a while, or it
+/// has never had one.
+///
+/// @param waiting when it started waiting, or None.
+/// @param now the egui time.
+/// @param loaded the pane has shown a listing.
+/// @return the cover text, or None.
+fn cover(waiting: Option<f64>, now: f64, loaded: bool) -> Option<&'static str> {
+    let since = waiting?;
+    if !loaded || now - since > COVER_AFTER {
+        Some("Loading…")
+    } else {
+        None
     }
 }
 
@@ -2471,19 +2851,6 @@ fn drag_chip(ui: &Ui, pos: Pos2, label: &str) {
     );
 }
 
-/// Where the pointer is, in window points, asked from Windows (winit gives no position while
-/// Explorer files hover over the window).
-///
-/// @param ctx the egui context.
-/// @return the position, or None when it is not known.
-fn os_pointer(ctx: &egui::Context) -> Option<Pos2> {
-    let (x, y) = crate::win::cursor_position()?;
-    let inner = ctx.input(|input| input.viewport().inner_rect)?;
-    let scale = ctx.pixels_per_point();
-    let to_points = |value: i32| f32::from(i16::try_from(value).unwrap_or(i16::MAX)) / scale;
-    Some(Pos2::new(to_points(x), to_points(y)) - inner.min.to_vec2())
-}
-
 /// Draws a grey code box with lines of names (`.code`).
 ///
 /// @param ui the dialog body.
@@ -2586,15 +2953,6 @@ fn describe(entries: &[&Entry]) -> String {
     describe_counts(entries.len(), folders)
 }
 
-/// Describes dropped paths the same way as [`describe`].
-///
-/// @param paths the files and folders.
-/// @return the text.
-fn describe_paths(paths: &[PathBuf]) -> String {
-    let folders = paths.iter().filter(|path| !Path::is_file(path)).count();
-    describe_counts(paths.len(), folders)
-}
-
 /// Writes "3 files", "1 folder" or "4 items".
 ///
 /// @param count how many entries.
@@ -2622,19 +2980,6 @@ fn items_word(count: usize) -> String {
     }
 }
 
-/// Writes "1 entry" or "3 entries" for the Log tab.
-///
-/// @param count the count.
-/// @return the text.
-fn entries_word(count: usize) -> String {
-    if count == 1 {
-        "1 entry".to_owned()
-    } else {
-        format!("{} entries", group_thousands(count))
-    }
-}
-
-/// Divides two byte counts for a progress bar.
 ///
 /// @param done bytes done.
 /// @param total bytes in all.

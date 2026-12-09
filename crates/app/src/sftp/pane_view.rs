@@ -1,4 +1,4 @@
-// Design screens: 2.1, 2.5 (dimmed), 2.3 (connecting cover), 2.6, 2.6b, 2.8, 2.9.
+// Design screens: 2.1, 2.1d (empty), 2.5 (dimmed), 2.3 (connecting cover), 2.6, 2.6b, 2.8, 2.9.
 
 //! Draws one file pane of the SFTP window (`.pane`, `.pane-head`, `.path`, `.cols`, `.row`,
 //! `.foot`) and turns clicks and drags into [`PaneEvent`]s. The state lives in [`Pane`]; the
@@ -59,8 +59,13 @@ pub enum PaneEvent {
 pub struct PaneLook {
     /// The connection is down: the head and list are faded (screen 2.5).
     pub dimmed: bool,
-    /// Still connecting: no rows, a spinner over the list (screen 2.3).
-    pub connecting: bool,
+    /// No rows, a spinner and this text over the list: "Connecting…" (screen 2.3) or a
+    /// listing that takes a while.
+    pub cover: Option<&'static str>,
+    /// No rows and no footer: the first connection failed (screen 2.1d).
+    pub empty: bool,
+    /// A small spinner in the footer while a delete runs.
+    pub busy: bool,
     /// Hidden files are listed (the eye button is on).
     pub show_hidden: bool,
     /// Added to the footer: " · as of 12:41".
@@ -141,13 +146,13 @@ pub fn show(
         }
         draw_head(ui, head, pane, view, look, &mut events);
         draw_columns(ui, columns, pane, &mut events);
-        if look.connecting {
+        if look.cover.is_some() || look.empty {
             return;
         }
         draw_list(ui, list, id, pane, view, &mut events);
     });
 
-    if look.connecting {
+    if let Some(cover_text) = look.cover {
         let cover = Rect::from_min_max(
             Pos2::new(rect.left(), rect.top() + 46.0),
             Pos2::new(rect.right(), footer.top()),
@@ -162,7 +167,7 @@ pub fn show(
         ui.painter().text(
             Pos2::new(center.x, center.y + 13.0),
             Align2::CENTER_CENTER,
-            "Connecting…",
+            cover_text,
             theme.body(13.0),
             theme.muted,
         );
@@ -187,15 +192,25 @@ pub fn show(
         footer.top() - 1.0,
         theme.line,
     );
-    if !look.connecting {
+    if look.cover.is_none() && !look.empty && pane.loaded {
         let text = format!("{}{}", pane.footer(), look.footer_suffix);
-        let galley = pen::elided(ui, &text, theme.body(12.0), footer.width() - 24.0);
+        let galley = pen::elided(ui, &text, theme.body(12.0), footer.width() - 48.0);
         let size = galley.size();
+        let text_left = footer.left() + 12.0;
+        let text_right = text_left + size.x;
         ui.painter().galley(
-            Pos2::new(footer.left() + 12.0, footer.center().y - size.y / 2.0),
+            Pos2::new(text_left, footer.center().y - size.y / 2.0),
             galley,
             theme.muted,
         );
+        if look.busy {
+            pen::spinner(
+                ui,
+                Pos2::new(text_right + 16.0, footer.center().y),
+                theme.primary_tint,
+                theme.primary,
+            );
+        }
     }
     events
 }

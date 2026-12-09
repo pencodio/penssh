@@ -221,6 +221,15 @@ impl AgentCore {
                 self.tick(now);
                 None
             }
+            AgentCommand::AddUnlocked { path, key } => {
+                if let Some(id) = self.add(&path)
+                    && let Some(entry) = self.entry_mut(&id)
+                {
+                    entry.unlocked = Some((key.0, now));
+                    self.rebuild_ring();
+                }
+                None
+            }
         }
     }
 

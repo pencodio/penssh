@@ -19,6 +19,7 @@ use penssh_core::fixtures;
 use penssh_core::profiles::ssh_config::SshConfig;
 use penssh_core::profiles::store::ProfileStore;
 use penssh_core::profiles::{FieldErrors, ProfileFields};
+use penssh_core::ssh::plan::HostRef;
 use penssh_core::terminal::{TerminalCommand, TerminalKind};
 
 use crate::ui::dialog::{self, Badge, Head};
@@ -58,8 +59,8 @@ enum OpenList {
 /// What the window asks the app to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MainAction {
-    /// Open an SFTP window for a host (by name).
-    OpenSftp(String),
+    /// Open an SFTP window for a profile or a host of `~/.ssh/config`.
+    OpenSftp(HostRef),
     /// Close the app.
     Quit,
 }
@@ -104,6 +105,8 @@ pub struct ProfileDialog {
     pub errors: FieldErrors,
     /// Why the last Save could not write the file.
     pub save_error: Option<String>,
+    /// The profile's password is saved in Credential Manager (screen 1.2d).
+    pub password_saved: bool,
 }
 
 /// How often the profile store and `~/.ssh/config` are checked for changes, in seconds.
@@ -287,6 +290,15 @@ impl MainWindow {
                 "deploy".clone_into(&mut fields.user);
                 "~/.ssh/servers_ed25519".clone_into(&mut fields.key_file);
                 self.save_profile();
+            }
+            "1.2d" => {
+                // db-backup logs in with a password that is saved.
+                self.open_edit_profile(2);
+                self.selected = self
+                    .store
+                    .profiles()
+                    .first()
+                    .map(|profile| profile.id.clone());
             }
             "1.2c" => {
                 self.open_edit_profile(0);

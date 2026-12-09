@@ -2,7 +2,7 @@
 
 use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 
 use penssh_core::agent::AgentCommand;
 
@@ -22,7 +22,9 @@ fn sftp_window() -> Harness<'static, SftpWindow> {
         .with_accessibility_check(false)
         .with_context_setup(crate::ui::fonts::install)
         .build_ui_state(
-            |ui, window: &mut SftpWindow| window.show(ui),
+            |ui, window: &mut SftpWindow| {
+                window.show(ui);
+            },
             SftpWindow::with_fixtures("web-01"),
         )
 }
@@ -193,9 +195,14 @@ fn a_click_selects_one_row_and_ctrl_click_adds_one() {
 }
 
 #[test]
-fn dragging_rows_to_the_other_pane_queues_them() {
+fn transfers_are_off_until_the_next_version() {
     let mut harness = sftp_window();
     harness.run_steps(STEPS);
+    for label in ["Upload", "Download"] {
+        let button = harness.get_by_label(label);
+        assert!(button.accesskit_node().is_disabled(), "{label}");
+    }
+    // Dragging rows to the other pane queues nothing.
     harness.drag_at(Pos2::new(150.0, 323.0));
     harness.run_steps(1);
     for step in 1..=10_u8 {
@@ -204,8 +211,86 @@ fn dragging_rows_to_the_other_pane_queues_them() {
     }
     harness.drop_at(Pos2::new(800.0, 323.0));
     harness.run_steps(STEPS);
-    assert_eq!(harness.state().queue.len(), 3);
-    assert_eq!(harness.state().bottom_tab, 0);
+    assert!(harness.state().queue.is_empty());
+    // The menu line is off too.
+    click_at(
+        &mut harness,
+        Pos2::new(150.0, 323.0),
+        PointerButton::Secondary,
+    );
+    let upload = harness.get_by_label("Upload to /var/www/shop");
+    assert!(upload.accesskit_node().is_disabled());
+}
+
+#[test]
+fn retry_after_a_failed_first_connection() {
+    let mut harness = sftp_window();
+    let ctx = harness.ctx.clone();
+    harness.state_mut().show_screen(&ctx, "2.1d");
+    harness.run_steps(STEPS);
+    assert!(harness.query_by_label("Retry").is_some());
+    harness.get_by_label("Retry").click();
+    harness.run_steps(STEPS);
+    assert!(harness.state().snapshot().connection.is_connected());
+}
+
+#[test]
+fn remote_actions_are_off_while_disconnected() {
+    let mut harness = sftp_window();
+    let ctx = harness.ctx.clone();
+    harness.state_mut().show_screen(&ctx, "2.5");
+    // The second remote entry (after ".."), still listed (dimmed) on screen 2.5.
+    click_at(
+        &mut harness,
+        Pos2::new(700.0, 313.0),
+        PointerButton::Secondary,
+    );
+    assert!(harness.state().menu_open());
+    let rename = harness.get_by_label("Rename");
+    assert!(rename.accesskit_node().is_disabled());
+    let copy = harness.get_by_label("Copy path");
+    assert!(!copy.accesskit_node().is_disabled());
+}
+
+#[test]
+fn the_operation_error_banner_closes() {
+    let mut harness = sftp_window();
+    let ctx = harness.ctx.clone();
+    harness.state_mut().show_screen(&ctx, "2.1e");
+    harness.run_steps(STEPS);
+    assert!(harness.state().snapshot().error.is_some());
+    let logged = harness
+        .state()
+        .snapshot()
+        .log
+        .iter()
+        .any(|line| line.text == "Could not delete logs. Permission denied.");
+    assert!(logged, "the Log tab gets the same line");
+    harness.get_by_label("Dismiss").click();
+    harness.run_steps(STEPS);
+    assert!(harness.state().snapshot().error.is_none());
+}
+
+#[test]
+fn the_host_key_and_password_dialogs_answer_the_prompt() {
+    let mut harness = sftp_window();
+    let ctx = harness.ctx.clone();
+    harness.state_mut().show_screen(&ctx, "2.3");
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), Some(SftpDialog::HostKeyNew));
+    harness.get_by_label("Trust and connect").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), None);
+    assert!(harness.state().snapshot().prompt.is_none());
+
+    let mut harness = sftp_window();
+    harness.state_mut().show_screen(&ctx, "2.4");
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), Some(SftpDialog::Password));
+    harness.get_by_label("Connect").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), None);
+    assert!(harness.state().password_is_empty());
 }
 
 #[test]
@@ -245,8 +330,8 @@ fn the_sidebar_switches_pages() {
 #[test]
 fn every_design_screen_draws() {
     for screen in [
-        "2.1", "2.1b", "2.1c", "2.2", "2.3", "2.3b", "2.4", "2.5", "2.5b", "2.6", "2.6b", "2.6c",
-        "2.7", "2.8", "2.9",
+        "2.1", "2.1b", "2.1c", "2.1d", "2.1e", "2.2", "2.3", "2.3b", "2.4", "2.5", "2.5b", "2.6",
+        "2.6b", "2.6c", "2.7", "2.8", "2.9",
     ] {
         let mut harness = sftp_window();
         let ctx = harness.ctx.clone();
@@ -261,7 +346,7 @@ fn every_design_screen_draws() {
 #[test]
 fn every_main_screen_draws() {
     for screen in [
-        "1.1", "1.1b", "1.1c", "1.2", "1.2b", "1.2c", "1.3", "1.3b", "1.3c", "1.3d", "1.4",
+        "1.1", "1.1b", "1.1c", "1.2", "1.2b", "1.2c", "1.2d", "1.3", "1.3b", "1.3c", "1.3d", "1.4",
     ] {
         let mut harness = main_window();
         assert!(harness.state_mut().show_screen(screen), "screen {screen}");
@@ -299,6 +384,18 @@ fn save_with_errors_keeps_the_new_profile_dialog_open() {
         harness.state().selected.as_deref(),
         Some(profiles[4].id.as_str())
     );
+}
+
+#[test]
+fn forget_deletes_the_saved_password() {
+    let mut harness = main_window();
+    harness.state_mut().show_screen("1.2d");
+    harness.run_steps(STEPS);
+    assert!(harness.state().profile.password_saved);
+    harness.get_by_label("Forget").click();
+    harness.run_steps(STEPS);
+    assert!(!harness.state().profile.password_saved);
+    assert!(harness.query_by_label("Forget").is_none());
 }
 
 #[test]

@@ -1,0 +1,483 @@
+//! The SFTP windows' work in core (docs/spec.md, Milestone 6): each window has an [`SftpHandle`]
+//! with a shared [`SftpSnapshot`] (connection state, both pane listings, prompts, the Log) and
+//! sends [`SftpCommand`]s. The connection, the remote and the local folders run as one task on
+//! the engine thread (`task.rs`); the UI never waits on the network or the disk.
+//!
+//! Previews and UI tests use [`SftpHandle::fixtures`], which answers from
+//! `crate::fixtures` at once and changes only its copy in memory (`fake.rs`).
+
+mod fake;
+pub mod link;
+pub mod remote;
+mod task;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use tokio::sync::mpsc;
+
+use crate::agent::{AgentKeys, Notify};
+use crate::engine::Engine;
+use crate::entry::Entry;
+use crate::local::Drive;
+use crate::ssh::plan::Plan;
+use crate::ssh::{LogLevel, Prompt, PromptAnswer, Settings};
+
+pub use link::ConnectionState;
+
+/// The most Log lines a window keeps.
+pub const MAX_LOG_LINES: usize = 1000;
+
+/// A folder of one of the panes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Folder {
+    /// "D:" for the local pane; empty for the remote pane.
+    pub drive: String,
+    /// The path parts after the drive or after `/`.
+    pub parts: Vec<String>,
+}
+
+impl Folder {
+    /// A local folder.
+    ///
+    /// @param drive "D:".
+    /// @param parts the path parts.
+    /// @return the folder.
+    pub fn local(drive: &str, parts: Vec<String>) -> Folder {
+        Folder {
+            drive: drive.to_owned(),
+            parts,
+        }
+    }
+
+    /// A remote folder.
+    ///
+    /// @param parts the path parts after `/`.
+    /// @return the folder.
+    pub fn remote(parts: Vec<String>) -> Folder {
+        Folder {
+            drive: String::new(),
+            parts,
+        }
+    }
+
+    /// Reads a remote path: `/var/www` → ["var", "www"].
+    ///
+    /// @param path an absolute path.
+    /// @return the folder.
+    pub fn from_remote_path(path: &str) -> Folder {
+        Folder::remote(
+            path.split('/')
+                .filter(|part| !part.is_empty() && *part != ".")
+                .map(str::to_owned)
+                .collect(),
+        )
+    }
+
+    /// Reads a local path: `C:\Users\me` → C: ["Users", "me"].
+    ///
+    /// @param path an absolute path with a drive letter.
+    /// @return the folder, or None without a drive letter.
+    pub fn from_local_path(path: &std::path::Path) -> Option<Folder> {
+        let text = path.to_string_lossy().replace('/', "\\");
+        let mut chars = text.chars();
+        match (chars.next(), chars.next()) {
+            (Some(letter), Some(':')) if letter.is_ascii_alphabetic() => Some(Folder::local(
+                &format!("{}:", letter.to_ascii_uppercase()),
+                text.get(2..)
+                    .unwrap_or("")
+                    .split('\\')
+                    .filter(|part| !part.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+            )),
+            _ => None,
+        }
+    }
+
+    /// Tells whether this is a local folder.
+    ///
+    /// @return true with a drive.
+    pub fn is_local(&self) -> bool {
+        !self.drive.is_empty()
+    }
+
+    /// The folder as the path box shows it: "D:\Photos\2026" or "/var/www/shop".
+    ///
+    /// @return the text.
+    pub fn text(&self) -> String {
+        if self.is_local() {
+            format!("{}\\{}", self.drive, self.parts.join("\\"))
+        } else {
+            format!("/{}", self.parts.join("/"))
+        }
+    }
+
+    /// The full path of an entry in this folder.
+    ///
+    /// @param name the entry name.
+    /// @return the path text.
+    pub fn path_of(&self, name: &str) -> String {
+        let folder = self.text();
+        let separator = if self.is_local() { '\\' } else { '/' };
+        if folder.ends_with(separator) {
+            format!("{folder}{name}")
+        } else {
+            format!("{folder}{separator}{name}")
+        }
+    }
+
+    /// The local path, for `std::fs`.
+    ///
+    /// @return the path.
+    pub fn local_path(&self) -> PathBuf {
+        PathBuf::from(self.text())
+    }
+}
+
+/// Why a listing was asked for, which the pane needs for its Back history and selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListKind {
+    /// Opening a folder: Back can return to the one before.
+    Open,
+    /// Going Back: nothing is added to the history.
+    Back,
+    /// The same folder again (Refresh, after an operation, after reconnecting): the selection
+    /// is kept by name.
+    Refresh,
+}
+
+/// A folder listing, handed over in one piece.
+#[derive(Debug, Clone)]
+pub struct Listing {
+    /// Counts the listings of the pane; a higher number is newer.
+    pub serial: u64,
+    pub folder: Folder,
+    pub entries: Arc<Vec<Entry>>,
+    pub kind: ListKind,
+    /// An entry to select (a new folder, a renamed entry).
+    pub select: Option<String>,
+}
+
+/// One pane as core sees it.
+#[derive(Debug, Clone, Default)]
+pub struct PaneSnapshot {
+    /// The newest listing.
+    pub listing: Option<Listing>,
+    /// A listing was asked for and has not arrived.
+    pub loading: bool,
+    /// A delete runs (the footer spinner).
+    pub busy: bool,
+}
+
+/// The red error banner (screen 2.1e).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorBanner {
+    /// "Could not delete config.php."
+    pub title: String,
+    pub reason: String,
+}
+
+/// A question shown over the window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPrompt {
+    /// Sent back with the answer, so a late answer to an older question is ignored.
+    pub serial: u64,
+    pub prompt: Prompt,
+}
+
+/// One Log line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogEntry {
+    /// "14:30:02".
+    pub time: String,
+    pub level: LogLevel,
+    pub text: String,
+}
+
+/// Everything an SFTP window shows.
+#[derive(Debug, Clone)]
+pub struct SftpSnapshot {
+    /// The profile or host name.
+    pub title: String,
+    /// `user@host:port` of the destination.
+    pub address: String,
+    /// The first jump host, for "Connecting … via bastion".
+    pub via: Option<String>,
+    pub connection: ConnectionState,
+    pub prompt: Option<OpenPrompt>,
+    pub local: PaneSnapshot,
+    pub remote: PaneSnapshot,
+    pub error: Option<ErrorBanner>,
+    pub log: Vec<LogEntry>,
+    /// The drives of the drive list.
+    pub drives: Vec<Drive>,
+}
+
+impl SftpSnapshot {
+    /// An empty snapshot for a window that starts connecting.
+    ///
+    /// @param plan what the window connects to.
+    /// @return the snapshot.
+    pub fn starting(plan: &Plan) -> SftpSnapshot {
+        SftpSnapshot {
+            title: plan.title.clone(),
+            address: plan
+                .destination()
+                .map(crate::ssh::plan::Hop::address)
+                .unwrap_or_default(),
+            via: plan.first_jump().map(str::to_owned),
+            connection: ConnectionState::Connecting,
+            prompt: None,
+            local: PaneSnapshot::default(),
+            remote: PaneSnapshot::default(),
+            error: None,
+            log: Vec::new(),
+            drives: Vec::new(),
+        }
+    }
+
+    /// One of the panes.
+    ///
+    /// @param local true for the local pane.
+    /// @return the pane.
+    pub fn pane(&self, local: bool) -> &PaneSnapshot {
+        if local { &self.local } else { &self.remote }
+    }
+
+    /// One of the panes, to change.
+    ///
+    /// @param local true for the local pane.
+    /// @return the pane.
+    pub fn pane_mut(&mut self, local: bool) -> &mut PaneSnapshot {
+        if local {
+            &mut self.local
+        } else {
+            &mut self.remote
+        }
+    }
+
+    /// Adds a Log line with the current time, dropping the oldest past the limit.
+    ///
+    /// @param level how serious it is.
+    /// @param text the line; never a secret.
+    pub fn add_log(&mut self, level: LogLevel, text: &str) {
+        self.log.push(LogEntry {
+            time: crate::time::local_time_of_day(),
+            level,
+            text: text.to_owned(),
+        });
+        if self.log.len() > MAX_LOG_LINES {
+            let extra = self.log.len() - MAX_LOG_LINES;
+            self.log.drain(..extra);
+        }
+    }
+
+    /// Shows the error banner and logs it.
+    ///
+    /// @param title "Could not delete config.php."
+    /// @param reason the sentence.
+    pub fn show_error(&mut self, title: &str, reason: &str) {
+        self.add_log(LogLevel::Error, &format!("{title} {reason}"));
+        self.error = Some(ErrorBanner {
+            title: title.to_owned(),
+            reason: reason.to_owned(),
+        });
+    }
+}
+
+/// What the window asks core to do.
+#[derive(Debug, Clone)]
+pub enum SftpCommand {
+    /// List a folder of a pane.
+    List {
+        local: bool,
+        folder: Folder,
+        kind: ListKind,
+    },
+    /// Make a folder, then list the folder again with it selected.
+    NewFolder {
+        local: bool,
+        folder: Folder,
+        name: String,
+    },
+    /// Rename an entry (never over another), then list the folder again.
+    Rename {
+        local: bool,
+        folder: Folder,
+        from: String,
+        to: String,
+    },
+    /// Delete entries (local: to the Recycle Bin; remote: for good), then list again.
+    Delete {
+        local: bool,
+        folder: Folder,
+        names: Vec<String>,
+    },
+    /// Answer the open prompt.
+    Answer { serial: u64, answer: PromptAnswer },
+    /// Retry (2.1d), Reconnect (2.5) or Reconnect now (2.5b).
+    Reconnect,
+    /// Stop (2.5b).
+    StopReconnecting,
+    /// Empty the Log tab.
+    ClearLog,
+    /// Close the error banner.
+    DismissError,
+    /// Show an error found by the window itself (a check before a command).
+    ReportError { title: String, reason: String },
+    /// Read the drive list again.
+    Drives,
+}
+
+/// The snapshot and a counter of its changes.
+#[derive(Debug)]
+struct Shared {
+    version: u64,
+    snapshot: SftpSnapshot,
+}
+
+/// The UI's handle on one SFTP window's work. Dropping it ends the connection.
+pub struct SftpHandle {
+    shared: Arc<Mutex<Shared>>,
+    commands: Option<mpsc::UnboundedSender<SftpCommand>>,
+    fake: Option<fake::Fake>,
+}
+
+impl SftpHandle {
+    /// Starts connecting a window on the engine thread.
+    ///
+    /// @param engine the engine thread.
+    /// @param plan what to connect to.
+    /// @param agent the unlocked keys.
+    /// @param settings `known_hosts` and Credential Manager.
+    /// @param notify called after each change.
+    /// @return the handle.
+    pub fn start(
+        engine: &Engine,
+        plan: Plan,
+        agent: AgentKeys,
+        settings: Settings,
+        notify: Notify,
+    ) -> SftpHandle {
+        let shared = Arc::new(Mutex::new(Shared {
+            version: 1,
+            snapshot: SftpSnapshot::starting(&plan),
+        }));
+        let (sender, receiver) = mpsc::unbounded_channel();
+        engine.handle().spawn(task::run(
+            task::Setup {
+                plan,
+                agent,
+                settings,
+                notify,
+            },
+            receiver,
+            shared.clone(),
+        ));
+        SftpHandle {
+            shared,
+            commands: Some(sender),
+            fake: None,
+        }
+    }
+
+    /// A window that could not start (no engine thread, or a plan that cannot be made).
+    ///
+    /// @param title the window title.
+    /// @param reason why, for the 2.1d banner.
+    /// @return the handle; the local pane still works through the fixtures-free fake.
+    pub fn failed(title: &str, reason: &str) -> SftpHandle {
+        let mut snapshot = fake::empty_snapshot(title, "");
+        snapshot.connection = ConnectionState::Failed {
+            reason: reason.to_owned(),
+        };
+        snapshot.add_log(LogLevel::Error, reason);
+        SftpHandle {
+            shared: Arc::new(Mutex::new(Shared {
+                version: 1,
+                snapshot,
+            })),
+            commands: None,
+            fake: Some(fake::Fake::real_disk()),
+        }
+    }
+
+    /// A window filled with the fixture data of screen 2.1, connected.
+    ///
+    /// @param title the window title.
+    /// @return the handle.
+    pub fn fixtures(title: &str) -> SftpHandle {
+        let mut fake = fake::Fake::fixtures();
+        let snapshot = fake.start_snapshot(title);
+        SftpHandle {
+            shared: Arc::new(Mutex::new(Shared {
+                version: 1,
+                snapshot,
+            })),
+            commands: None,
+            fake: Some(fake),
+        }
+    }
+
+    /// Locks the snapshot, also after a panic elsewhere.
+    ///
+    /// @return the guard.
+    fn lock(&self) -> MutexGuard<'_, Shared> {
+        match self.shared.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    /// A copy of the current snapshot.
+    ///
+    /// @return the snapshot.
+    pub fn snapshot(&self) -> SftpSnapshot {
+        self.lock().snapshot.clone()
+    }
+
+    /// A copy of the snapshot when it changed since `seen`.
+    ///
+    /// @param seen the version the caller has; updated.
+    /// @return the snapshot, or None when nothing changed.
+    pub fn changed_since(&self, seen: &mut u64) -> Option<SftpSnapshot> {
+        let shared = self.lock();
+        if shared.version == *seen {
+            return None;
+        }
+        *seen = shared.version;
+        Some(shared.snapshot.clone())
+    }
+
+    /// Sends a command.
+    ///
+    /// @param command what to do.
+    pub fn send(&mut self, command: SftpCommand) {
+        if let Some(fake) = self.fake.as_mut() {
+            let mut shared = match self.shared.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            fake.handle(&mut shared.snapshot, command);
+            shared.version += 1;
+            return;
+        }
+        if let Some(commands) = self.commands.as_ref() {
+            // The task only ends when the handle is dropped, so a failed send changes nothing.
+            let _ = commands.send(command);
+        }
+    }
+
+    /// Changes the snapshot of a fixture window (design preview and tests).
+    ///
+    /// @param change what to change.
+    pub fn edit_fixed(&mut self, change: impl FnOnce(&mut SftpSnapshot)) {
+        if self.fake.is_none() {
+            return;
+        }
+        let mut shared = self.lock();
+        change(&mut shared.snapshot);
+        shared.version += 1;
+    }
+}

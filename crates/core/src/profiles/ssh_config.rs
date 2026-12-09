@@ -1,8 +1,9 @@
 //! Reading `~/.ssh/config` for the Hosts page. PenSSH never writes this file.
 //!
-//! Only what the host list and Import need is read: the names on `Host` lines and, for each, the
-//! HostName, User, Port, first IdentityFile and ProxyJump, with OpenSSH's rule that the first
-//! value found wins. `Include` is followed and `Match` blocks are skipped.
+//! Only what the host list, Import and the SFTP window need is read: the names on `Host` lines
+//! and, for each, the HostName, User, Port, every IdentityFile (in order), ProxyJump,
+//! ServerAliveInterval, ServerAliveCountMax and ConnectTimeout, with OpenSSH's rule that the
+//! first value found wins. `Include` is followed and `Match` blocks are skipped.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -13,16 +14,22 @@ use super::store::modified_time;
 const MAX_INCLUDE_DEPTH: usize = 16;
 
 /// One host of `~/.ssh/config`, with the values that apply to it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConfigHost {
     /// The name on the `Host` line; `ssh <name>` connects to it.
     pub name: String,
     pub host_name: Option<String>,
     pub user: Option<String>,
     pub port: Option<u16>,
-    /// The first IdentityFile, as written (`~` allowed).
-    pub identity_file: Option<String>,
+    /// Every IdentityFile, in order, as written (`~` allowed).
+    pub identity_files: Vec<String>,
     pub proxy_jump: Option<String>,
+    /// ServerAliveInterval in seconds; None when missing.
+    pub server_alive_interval: Option<u64>,
+    /// ServerAliveCountMax; None when missing.
+    pub server_alive_count_max: Option<u64>,
+    /// ConnectTimeout in seconds; None when missing.
+    pub connect_timeout: Option<u64>,
 }
 
 impl ConfigHost {
@@ -334,12 +341,39 @@ fn resolve(blocks: &[Block]) -> Vec<ConfigHost> {
                 host_name: value("hostname").map(|host| host.replace("%h", name)),
                 user: value("user"),
                 port: value("port").and_then(|port| port.parse().ok()),
-                identity_file: value("identityfile")
-                    .filter(|file| !file.eq_ignore_ascii_case("none")),
+                identity_files: all_values(blocks, name, "identityfile")
+                    .into_iter()
+                    .filter(|file| !file.eq_ignore_ascii_case("none"))
+                    .collect(),
                 proxy_jump: value("proxyjump").filter(|jump| !jump.eq_ignore_ascii_case("none")),
+                server_alive_interval: value("serveraliveinterval")
+                    .and_then(|seconds| seconds.parse().ok()),
+                server_alive_count_max: value("serveralivecountmax")
+                    .and_then(|count| count.parse().ok()),
+                connect_timeout: value("connecttimeout").and_then(|seconds| seconds.parse().ok()),
             }
         })
         .collect()
+}
+
+/// Finds every value of an option that may be given more than once (IdentityFile), in order.
+///
+/// @param blocks every block in file order.
+/// @param name the host name.
+/// @param keyword the lower-case keyword.
+/// @return the values from every block that applies, without repeats.
+fn all_values(blocks: &[Block], name: &str, keyword: &str) -> Vec<String> {
+    let mut values: Vec<String> = Vec::new();
+    for (option, value) in blocks
+        .iter()
+        .filter(|block| block.applies_to(name))
+        .flat_map(|block| block.options.iter())
+    {
+        if option == keyword && !values.contains(value) {
+            values.push(value.clone());
+        }
+    }
+    values
 }
 
 /// Finds the first value of an option for a host, as OpenSSH does.
@@ -462,13 +496,13 @@ mod tests {
         let web = &config.hosts[0];
         assert_eq!(web.user.as_deref(), Some("deploy"));
         assert_eq!(web.host_name.as_deref(), Some("web-01.example.com"));
-        assert_eq!(web.identity_file, None);
+        assert!(web.identity_files.is_empty());
         assert_eq!(web.port, Some(2200));
         assert_eq!(web.address(), "deploy@web-01.example.com:2200");
 
         let bastion = &config.hosts[1];
         assert_eq!(bastion.user.as_deref(), Some("ops"));
-        assert_eq!(bastion.identity_file.as_deref(), Some("~/.ssh/ops_rsa"));
+        assert_eq!(bastion.identity_files, ["~/.ssh/ops_rsa"]);
 
         let runner = &config.hosts[2];
         assert_eq!(runner.proxy_jump.as_deref(), Some("bastion"));
@@ -501,6 +535,28 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(50));
         std::fs::write(folder.0.join("config.d").join("new"), "Host added\n").unwrap();
         assert!(config.changed());
+    }
+
+    #[test]
+    fn reads_every_identity_file_keepalive_and_timeout() {
+        let folder = TempFolder::new("ssh-keywords");
+        std::fs::write(
+            folder.0.join("config"),
+            "Host db\n  IdentityFile ~/.ssh/first\n  IdentityFile ~/.ssh/second\n\
+             ServerAliveInterval 30\n  ServerAliveCountMax 4\n  ConnectTimeout 7\n\
+             Host *\n  IdentityFile ~/.ssh/fallback\n  IdentityFile ~/.ssh/first\n\
+             ServerAliveInterval 60\n",
+        )
+        .unwrap();
+        let config = SshConfig::load(&folder.0.join("config"), &folder.0, None);
+        let db = &config.hosts[0];
+        assert_eq!(
+            db.identity_files,
+            ["~/.ssh/first", "~/.ssh/second", "~/.ssh/fallback"]
+        );
+        assert_eq!(db.server_alive_interval, Some(30));
+        assert_eq!(db.server_alive_count_max, Some(4));
+        assert_eq!(db.connect_timeout, Some(7));
     }
 
     #[test]

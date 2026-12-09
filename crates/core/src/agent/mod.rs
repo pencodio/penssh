@@ -16,9 +16,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use russh::keys::ssh_key::PrivateKey;
 use tokio::sync::mpsc;
 
 pub use list::LockAfter;
+pub use server::{KeyRing, ServedKey};
 
 use crate::engine::Engine;
 use crate::secrets::Secret;
@@ -184,11 +186,71 @@ pub enum AgentCommand {
     Remove(String),
     /// Change the lock time.
     SetLockAfter(LockAfter),
+    /// Add a key file (once) that an SFTP window unlocked, already decrypted.
+    AddUnlocked { path: PathBuf, key: UnlockedKey },
+}
+
+/// A key decrypted outside the Keys page (by an SFTP window), handed to the agent. It never
+/// prints its secret part.
+#[derive(Clone)]
+pub struct UnlockedKey(pub Arc<PrivateKey>);
+
+impl std::fmt::Debug for UnlockedKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("UnlockedKey(hidden)")
+    }
+}
+
+/// What an SFTP window may use of the agent: the unlocked keys, in memory, and a way to put a
+/// key it unlocked on the Keys page.
+#[derive(Clone)]
+pub struct AgentKeys {
+    ring: KeyRing,
+    commands: Option<mpsc::UnboundedSender<AgentCommand>>,
+}
+
+impl AgentKeys {
+    /// Keys that only the given ring holds, with no agent behind them (tests, fixtures).
+    ///
+    /// @param keys the unlocked keys and their names.
+    /// @return the access.
+    pub fn fixed(keys: Vec<ServedKey>) -> AgentKeys {
+        AgentKeys {
+            ring: Arc::new(std::sync::RwLock::new(keys)),
+            commands: None,
+        }
+    }
+
+    /// The keys unlocked right now.
+    ///
+    /// @return copies of the served keys.
+    pub fn unlocked(&self) -> Vec<ServedKey> {
+        match self.ring.read() {
+            Ok(keys) => keys.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    /// Adds a key file to the Keys page, unlocked with a key decrypted elsewhere.
+    ///
+    /// @param path the key file.
+    /// @param key the decrypted key.
+    pub fn add_unlocked(&self, path: PathBuf, key: Arc<PrivateKey>) {
+        if let Some(commands) = self.commands.as_ref() {
+            // The engine only stops when the app closes, so a failed send changes nothing.
+            let _ = commands.send(AgentCommand::AddUnlocked {
+                path,
+                key: UnlockedKey(key),
+            });
+        }
+    }
 }
 
 /// The UI's handle on the agent.
 pub struct KeyAgent {
     shared: Arc<Mutex<AgentSnapshot>>,
+    /// The unlocked keys, shared with the engine.
+    ring: KeyRing,
     /// None for a fixed snapshot (fixtures and tests).
     commands: Option<mpsc::UnboundedSender<AgentCommand>>,
     /// Commands sent to a fixed snapshot, for tests.
@@ -226,6 +288,7 @@ impl KeyAgent {
             None => list::KeyList::in_memory(),
         };
         let core = state::AgentCore::new(list, crate::paths::home_dir(), true);
+        let ring = core.ring();
         engine.handle().spawn(state::run(
             core,
             receiver,
@@ -235,6 +298,7 @@ impl KeyAgent {
         ));
         KeyAgent {
             shared,
+            ring,
             commands: Some(sender),
             sent: Vec::new(),
         }
@@ -247,8 +311,19 @@ impl KeyAgent {
     pub fn fixed(snapshot: AgentSnapshot) -> KeyAgent {
         KeyAgent {
             shared: Arc::new(Mutex::new(snapshot)),
+            ring: Arc::new(std::sync::RwLock::new(Vec::new())),
             commands: None,
             sent: Vec::new(),
+        }
+    }
+
+    /// What SFTP windows may use: the unlocked keys and adding a key they unlocked.
+    ///
+    /// @return the access.
+    pub fn keys(&self) -> AgentKeys {
+        AgentKeys {
+            ring: self.ring.clone(),
+            commands: self.commands.clone(),
         }
     }
 

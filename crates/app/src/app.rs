@@ -4,11 +4,12 @@
 use std::sync::Arc;
 
 use eframe::egui;
-use penssh_core::agent::{AgentSnapshot, AgentStatus, KeyAgent};
+use penssh_core::agent::{AgentSnapshot, AgentStatus, KeyAgent, Notify};
 use penssh_core::engine::Engine;
+use penssh_core::ssh::plan::HostRef;
 
 use crate::main_window::{MainAction, MainWindow};
-use crate::sftp::window::SftpWindow;
+use crate::sftp::window::{SftpAction, SftpWindow};
 
 /// One open SFTP window.
 struct OpenSftp {
@@ -25,6 +26,8 @@ pub struct PensshApp {
     /// The design preview of an SFTP screen draws that window in the main window's place.
     #[cfg(feature = "design-preview")]
     pub root_sftp: Option<SftpWindow>,
+    /// Wakes the UI when core changes something (an SFTP window, the agent).
+    repaint: Option<egui::Context>,
     /// The engine thread (the agent's pipe). Declared last, so it stops after the windows are
     /// gone; stopping it wipes the unlocked keys.
     _engine: Option<Engine>,
@@ -42,6 +45,7 @@ impl PensshApp {
             opened: 0,
             #[cfg(feature = "design-preview")]
             root_sftp: None,
+            repaint: None,
             _engine: None,
         }
     }
@@ -71,20 +75,32 @@ impl PensshApp {
             opened: 0,
             #[cfg(feature = "design-preview")]
             root_sftp: None,
+            repaint: Some(ctx.clone()),
             _engine: engine,
         }
     }
 
-    /// Opens an SFTP window for a host.
+    /// Opens an SFTP window for a profile or config host; it starts connecting at once.
     ///
-    /// @param host the profile or host name.
-    pub fn open_sftp(&mut self, host: &str) {
+    /// @param target the profile or config host.
+    pub fn open_sftp(&mut self, target: &HostRef) {
         self.opened += 1;
         let id = egui::ViewportId::from_hash_of(("sftp", self.opened));
-        self.sftp_windows.push(OpenSftp {
-            id,
-            window: SftpWindow::with_fixtures(host),
-        });
+        let (title, plan) = self.main.sftp_plan(target);
+        let window = match (plan, self._engine.as_ref(), self.repaint.as_ref()) {
+            (Ok(plan), Some(engine), Some(repaint)) => {
+                let repaint = repaint.clone();
+                let notify: Notify = Arc::new(move || repaint.request_repaint());
+                SftpWindow::connect(engine, plan, self.main.agent.keys(), notify)
+            }
+            (Err(reason), _, _) => SftpWindow::failed(&title, Some(target.clone()), &reason),
+            (Ok(_), _, _) => SftpWindow::failed(
+                &title,
+                Some(target.clone()),
+                "The engine thread did not start.",
+            ),
+        };
+        self.sftp_windows.push(OpenSftp { id, window });
     }
 
     /// Puts the app in the state of a design screen.
@@ -109,13 +125,22 @@ impl PensshApp {
     ///
     /// @param ctx the egui context.
     fn show_sftp_windows(&mut self, ctx: &egui::Context) {
+        let mut actions = Vec::new();
         self.sftp_windows.retain_mut(|open| {
             let builder = crate::main_viewport(crate::SFTP_WINDOW_SIZE, &open.window.title);
             ctx.show_viewport_immediate(open.id, builder, |ui, _class| {
-                open.window.show(ui);
+                if let Some(action) = open.window.show(ui) {
+                    actions.push(action);
+                }
+                // Dropping the window drops its handle, which ends the connection.
                 !ui.input(|input| input.viewport().close_requested())
             })
         });
+        for action in actions {
+            match action {
+                SftpAction::OpenTerminal(target) => self.main.terminal_for(&target),
+            }
+        }
     }
 }
 
@@ -123,12 +148,12 @@ impl eframe::App for PensshApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         #[cfg(feature = "design-preview")]
         if let Some(window) = self.root_sftp.as_mut() {
-            window.show(ui);
+            let _ = window.show(ui);
             return;
         }
         match self.main.show(ui) {
             Some(MainAction::Quit) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
-            Some(MainAction::OpenSftp(host)) => self.open_sftp(&host),
+            Some(MainAction::OpenSftp(target)) => self.open_sftp(&target),
             None => {}
         }
         let ctx = ui.ctx().clone();

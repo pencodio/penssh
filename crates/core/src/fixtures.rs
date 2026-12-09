@@ -75,11 +75,14 @@ pub fn remote_listing() -> Vec<Entry> {
         folder("logs", unix_time(2026, 12, 9, 7, 59, 0)),
         folder("uploads", unix_time(2026, 12, 8, 23, 14, 0)),
         Entry {
-            name: "current".to_owned(),
-            kind: EntryKind::Symlink,
-            size: 0,
-            modified: Some(unix_time(2026, 12, 5, 11, 21, 0)),
             link_target: Some("releases/42".to_owned()),
+            link_to_folder: true,
+            ..Entry::new(
+                "current",
+                EntryKind::Symlink,
+                0,
+                Some(unix_time(2026, 12, 5, 11, 21, 0)),
+            )
         },
         file(".env", 612, unix_time(2026, 11, 30, 10, 2, 0)),
         file("composer.json", 2_150, unix_time(2026, 11, 18, 15, 44, 0)),
@@ -259,24 +262,23 @@ pub fn config_hosts() -> Vec<ConfigHost> {
             host_name: Some("bastion.example.com".to_owned()),
             user: Some("ops".to_owned()),
             port: None,
-            identity_file: Some("~/.ssh/ops_rsa".to_owned()),
-            proxy_jump: None,
+            identity_files: vec!["~/.ssh/ops_rsa".to_owned()],
+            ..ConfigHost::default()
         },
         ConfigHost {
             name: "build-runner".to_owned(),
             host_name: Some("build.example.com".to_owned()),
             user: Some("ci".to_owned()),
             port: None,
-            identity_file: None,
             proxy_jump: Some("bastion".to_owned()),
+            ..ConfigHost::default()
         },
         ConfigHost {
             name: "pi-home".to_owned(),
             host_name: Some("192.168.1.40".to_owned()),
             user: Some("pi".to_owned()),
             port: None,
-            identity_file: None,
-            proxy_jump: None,
+            ..ConfigHost::default()
         },
     ]
 }
@@ -512,13 +514,7 @@ fn photo_name(prefix: &str, time: i64, extension: &str) -> String {
 /// @param modified the modification time.
 /// @return the entry.
 fn folder(name: &str, modified: i64) -> Entry {
-    Entry {
-        name: name.to_owned(),
-        kind: EntryKind::Folder,
-        size: 0,
-        modified: Some(modified),
-        link_target: None,
-    }
+    Entry::new(name, EntryKind::Folder, 0, Some(modified))
 }
 
 /// Makes a file entry.
@@ -528,13 +524,7 @@ fn folder(name: &str, modified: i64) -> Entry {
 /// @param modified the modification time.
 /// @return the entry.
 fn file(name: &str, size: u64, modified: i64) -> Entry {
-    Entry {
-        name: name.to_owned(),
-        kind: EntryKind::File,
-        size,
-        modified: Some(modified),
-        link_target: None,
-    }
+    Entry::new(name, EntryKind::File, size, Some(modified))
 }
 
 /// A tiny fixed-seed random generator, so the fixtures are the same on every run.

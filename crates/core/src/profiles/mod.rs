@@ -287,7 +287,7 @@ fn is_ssh_word(value: &str, allowed: &str) -> bool {
 /// @param terminal the default terminal.
 /// @return the new profile.
 pub fn import(host: &ConfigHost, id: &str, others: &[Profile], terminal: TerminalKind) -> Profile {
-    let (login, key_file) = match host.identity_file.as_deref() {
+    let (login, key_file) = match host.identity_files.first() {
         Some(file) => (Login::Key, file.to_owned()),
         None => (Login::Agent, String::new()),
     };
@@ -451,8 +451,8 @@ mod tests {
             host_name: Some("10.0.0.5".to_owned()),
             user: Some("ops".to_owned()),
             port: Some(2200),
-            identity_file: Some("~/.ssh/ops_rsa".to_owned()),
-            proxy_jump: None,
+            identity_files: vec!["~/.ssh/ops_rsa".to_owned()],
+            ..ConfigHost::default()
         };
         let profile = import(&host, "n", &existing(), TerminalKind::Powershell);
         assert_eq!(profile.name, "web-01 (2)");

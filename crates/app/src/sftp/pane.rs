@@ -1,17 +1,16 @@
 //! The state behind one file pane of the SFTP window: the open folder and its listing, the
 //! filter, the sort order, the selection, the keyboard cursor and the Back history. Drawn by
 //! `pane_view.rs`.
-//! Design screens: 2.1, 2.6, 2.6b, 2.6c, 2.7, 2.8, 2.9.
+//! Design screens: 2.1, 2.1d, 2.6, 2.6b, 2.6c, 2.7, 2.8, 2.9.
 //!
-//! The listings come from `penssh_core::fixtures` until the local file code and SFTP exist.
-//! Delete, Rename and New folder change only the listing in memory.
+//! Listings come from core (`penssh_core::sftp`) in one piece; moving to another folder asks
+//! core for it and the pane changes when the listing arrives.
 
 use std::collections::HashSet;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use penssh_core::entry::{Entry, EntryKind, SortColumn, matches_filter, sort_entries};
-use penssh_core::fixtures;
-use penssh_core::time::format_minutes;
+use penssh_core::sftp::{Folder, ListKind, Listing};
+use penssh_core::time::{format_local_minutes, format_minutes};
 
 /// What a list row shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +33,7 @@ pub struct FileRow {
     pub modified: String,
     /// Where a symlink points, or "".
     pub link_target: String,
-    /// Names starting with a dot: drawn grey.
+    /// Hidden files (Hidden attribute or a name starting with a dot): drawn grey.
     pub hidden: bool,
     pub selected: bool,
 }
@@ -56,14 +55,14 @@ pub enum KeyOutcome {
     Refresh,
 }
 
-/// What opening a row did.
+/// What opening a row asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Opened {
-    /// The pane now shows another folder.
-    Folder,
-    /// The row is a file; the name is given so the window can say what would happen.
+    /// List this folder.
+    Folder(Folder),
+    /// The row is a file (opening files comes with transfers).
     File(String),
-    /// Nothing (no such row, or a folder missing from the fixtures).
+    /// Nothing (no such row, or ".." at the root).
     Nothing,
 }
 
@@ -75,7 +74,11 @@ pub struct Pane {
     pub drive: String,
     /// The folder, as path parts after the drive or after `/`.
     pub path: Vec<String>,
-    /// Hidden files (names starting with a dot) are listed.
+    /// A listing has arrived; before that the pane has no folder.
+    pub loaded: bool,
+    /// Modified times in the local time zone (false: UTC, for the fixed design screens).
+    pub local_times: bool,
+    /// Hidden files are listed.
     pub show_hidden: bool,
     /// The text of the filter box.
     pub filter: String,
@@ -86,8 +89,10 @@ pub struct Pane {
     pub rows: Vec<FileRow>,
     /// The keyboard cursor row.
     pub cursor: Option<usize>,
-    /// A message for the footer until the next change: "Folder not found: D:\x".
+    /// A message for the footer until the next change.
     pub notice: Option<String>,
+    /// The serial of the listing shown.
+    serial: u64,
     /// The whole listing of the folder.
     all: Vec<Entry>,
     /// The listed entries after the hidden-file and name filters, sorted; same order as the
@@ -98,12 +103,12 @@ pub struct Pane {
     /// A plain press on a row that was already selected: the selection becomes that row on
     /// release, unless the press started a drag (so a drag carries the whole selection).
     pending: Option<usize>,
-    /// Folders to go Back to: drive and path.
-    history: Vec<(String, Vec<String>)>,
+    /// Folders to go Back to.
+    history: Vec<Folder>,
 }
 
 impl Pane {
-    /// Makes an empty pane; call `load` to show a folder.
+    /// Makes an empty pane; it shows a folder once a listing is applied.
     ///
     /// @param local true for the local pane.
     /// @return the pane.
@@ -112,6 +117,8 @@ impl Pane {
             local,
             drive: String::new(),
             path: Vec::new(),
+            loaded: false,
+            local_times: true,
             show_hidden: true,
             filter: String::new(),
             sort: SortColumn::Name,
@@ -119,6 +126,7 @@ impl Pane {
             rows: Vec::new(),
             cursor: None,
             notice: None,
+            serial: 0,
             all: Vec::new(),
             shown: Vec::new(),
             anchor: None,
@@ -129,190 +137,148 @@ impl Pane {
 
     // ------------------------------------------------------------------ folders
 
-    /// Shows a folder without touching the Back history. The filter and selection are cleared.
+    /// The folder shown.
     ///
-    /// @param drive the drive for the local pane ("D:"), ignored for the remote pane.
-    /// @param path the path parts.
-    /// @return false when the folder does not exist; the pane is then unchanged.
-    pub fn load(&mut self, drive: &str, path: Vec<String>) -> bool {
-        let parts: Vec<&str> = path.iter().map(String::as_str).collect();
-        let listing = if self.local {
-            fixtures::local_folder(drive, &parts)
-        } else {
-            fixtures::remote_folder(&parts)
-        };
-        let Some(listing) = listing else {
+    /// @return the folder.
+    pub fn folder(&self) -> Folder {
+        Folder {
+            drive: self.drive.clone(),
+            parts: self.path.clone(),
+        }
+    }
+
+    /// Shows a listing from core, once. Opening another folder clears the filter and the
+    /// selection and remembers the folder before for Back; going up selects the folder left;
+    /// a refresh keeps the selection by name.
+    ///
+    /// @param listing the listing.
+    /// @return true when the pane changed.
+    pub fn apply(&mut self, listing: &Listing) -> bool {
+        if listing.serial <= self.serial {
             return false;
-        };
-        drive.clone_into(&mut self.drive);
-        self.path = path;
-        self.all = listing;
-        self.filter.clear();
-        self.cursor = None;
-        self.anchor = None;
-        self.pending = None;
-        self.notice = None;
-        self.rebuild_keeping(&HashSet::new(), None);
-        true
-    }
-
-    /// Goes to a folder and remembers the current one for Back.
-    ///
-    /// @param drive the drive (local pane only).
-    /// @param path the path parts.
-    /// @return false when the folder does not exist.
-    pub fn go_to(&mut self, drive: &str, path: Vec<String>) -> bool {
-        if self.drive == drive && self.path == path {
-            return true;
         }
-        let previous = (self.drive.clone(), self.path.clone());
-        if self.load(drive, path) {
-            self.history.push(previous);
-            return true;
-        }
-        false
-    }
-
-    /// Goes back to the folder shown before.
-    ///
-    /// @return false when there is nothing to go back to.
-    pub fn back(&mut self) -> bool {
-        while let Some((drive, path)) = self.history.pop() {
-            if self.load(&drive, path) {
-                return true;
+        self.serial = listing.serial;
+        let same =
+            self.loaded && listing.folder.drive == self.drive && listing.folder.parts == self.path;
+        let old = self.folder();
+        self.all = listing.entries.as_ref().clone();
+        if same {
+            self.rebuild();
+        } else {
+            if self.loaded && listing.kind == ListKind::Open {
+                self.history.push(old.clone());
+            }
+            self.drive.clone_from(&listing.folder.drive);
+            self.path.clone_from(&listing.folder.parts);
+            self.filter.clear();
+            self.cursor = None;
+            self.anchor = None;
+            self.pending = None;
+            self.rebuild_keeping(&HashSet::new(), None);
+            // Going up: the folder left gets the selection.
+            let went_up = self.loaded
+                && old.drive == self.drive
+                && old.parts.len() == self.path.len() + 1
+                && old.parts.starts_with(&self.path);
+            if went_up && let Some(child) = old.parts.last() {
+                self.select_name(child);
             }
         }
-        false
-    }
-
-    /// Goes to the parent folder and puts the cursor on the folder it came from.
-    ///
-    /// @return false at the root.
-    pub fn parent(&mut self) -> bool {
-        let Some((child, parent)) = self.path.split_last() else {
-            return false;
-        };
-        let child = child.clone();
-        let parent = parent.to_vec();
-        let drive = self.drive.clone();
-        if !self.go_to(&drive, parent) {
-            return false;
-        }
-        if let Some(row) = self.row_of(&child) {
-            self.select_only(Some(row));
-            self.cursor = Some(row);
-            self.anchor = Some(row);
+        self.loaded = true;
+        self.notice = None;
+        if let Some(name) = listing.select.as_deref() {
+            self.select_name(name);
         }
         true
     }
 
-    /// Goes to a part of the path, as clicked in the path box.
+    /// The folder Back goes to; it leaves the history.
+    ///
+    /// @return the folder, or None when there is nothing to go back to.
+    pub fn back_target(&mut self) -> Option<Folder> {
+        self.history.pop()
+    }
+
+    /// The parent folder.
+    ///
+    /// @return the folder, or None at the root.
+    pub fn parent_target(&self) -> Option<Folder> {
+        let (_, parent) = self.path.split_last()?;
+        Some(Folder {
+            drive: self.drive.clone(),
+            parts: parent.to_vec(),
+        })
+    }
+
+    /// A part of the path, as clicked in the path box.
     ///
     /// @param index -1 for the root, else the index of the path part.
-    /// @return false when the folder does not exist.
-    pub fn go_to_part(&mut self, index: i32) -> bool {
+    /// @return the folder.
+    pub fn part_target(&self, index: i32) -> Folder {
         let keep = usize::try_from(index.saturating_add(1))
             .unwrap_or(0)
             .min(self.path.len());
-        let path = self.path[..keep].to_vec();
-        let drive = self.drive.clone();
-        self.go_to(&drive, path)
+        Folder {
+            drive: self.drive.clone(),
+            parts: self.path[..keep].to_vec(),
+        }
     }
 
-    /// Goes to a path typed in the path box. Local paths may use `\` or `/`, any letter case,
-    /// and a drive or not (then they start from the current folder); remote paths are relative
-    /// unless they start with `/`. `..` goes up.
+    /// A path typed in the path box. Local paths may use `\` or `/`, any letter case, and a drive
+    /// or not (then they start from the current folder); remote paths are relative unless they
+    /// start with `/`. `..` goes up.
     ///
     /// @param typed the text of the path box.
-    /// @return Err with a message for the footer when the folder does not exist.
-    pub fn go_to_typed(&mut self, typed: &str) -> Result<(), String> {
+    /// @return the folder, or None for an empty text.
+    pub fn typed_target(&self, typed: &str) -> Option<Folder> {
         let text = typed.trim().trim_matches('"');
-        let resolved = if self.local {
-            self.resolve_local(text)
-        } else {
-            self.resolve_remote(text)
-        };
-        if let Some((drive, path)) = resolved
-            && self.go_to(&drive, path)
-        {
-            return Ok(());
+        if text.is_empty() {
+            return None;
         }
-        Err(format!("Folder not found: {text}"))
+        if self.local {
+            let text = text.replace('/', "\\");
+            let mut chars = text.chars();
+            let (drive, rest, mut parts) = match (chars.next(), chars.next()) {
+                (Some(letter), Some(':')) if letter.is_ascii_alphabetic() => (
+                    format!("{}:", letter.to_ascii_uppercase()),
+                    text.get(2..).unwrap_or(""),
+                    Vec::new(),
+                ),
+                _ => (self.drive.clone(), text.as_str(), self.path.clone()),
+            };
+            apply_parts(&mut parts, rest.split('\\'));
+            Some(Folder { drive, parts })
+        } else {
+            let mut parts = if text.starts_with('/') {
+                Vec::new()
+            } else {
+                self.path.clone()
+            };
+            apply_parts(&mut parts, text.split('/'));
+            Some(Folder::remote(parts))
+        }
     }
 
-    /// Opens a row: a folder (or link to one) is entered, ".." goes up.
+    /// What opening a row asks for: a folder (or link to one) is listed, ".." goes up.
     ///
     /// @param row the row index.
-    /// @return what happened.
-    pub fn open_row(&mut self, row: usize) -> Opened {
+    /// @return what to do.
+    pub fn open_row(&self, row: usize) -> Opened {
         if self.has_parent_row() && row == 0 {
-            return if self.parent() {
-                Opened::Folder
-            } else {
-                Opened::Nothing
-            };
+            return self.parent_target().map_or(Opened::Nothing, Opened::Folder);
         }
         let Some(entry) = self.entry_at_row(row) else {
             return Opened::Nothing;
         };
-        if entry.kind == EntryKind::File {
+        if !entry.opens_as_folder() {
             return Opened::File(entry.name.clone());
         }
-        let mut path = self.path.clone();
-        path.push(entry.name.clone());
-        let drive = self.drive.clone();
-        if self.go_to(&drive, path) {
-            Opened::Folder
-        } else {
-            Opened::Nothing
-        }
-    }
-
-    /// Builds the local folder for a typed path.
-    ///
-    /// @param text the typed path.
-    /// @return the drive and the path parts with the real letter case, or None.
-    fn resolve_local(&self, text: &str) -> Option<(String, Vec<String>)> {
-        let text = text.replace('/', "\\");
-        let mut chars = text.chars();
-        let (drive, rest, mut parts) = match (chars.next(), chars.next()) {
-            (Some(letter), Some(':')) if letter.is_ascii_alphabetic() => (
-                format!("{}:", letter.to_ascii_uppercase()),
-                text.get(2..).unwrap_or(""),
-                Vec::new(),
-            ),
-            _ => (self.drive.clone(), text.as_str(), self.path.clone()),
-        };
-        if !fixtures::DRIVES.iter().any(|(letter, _)| *letter == drive) {
-            return None;
-        }
-        apply_parts(&mut parts, rest.split('\\'));
-        let mut real = Vec::with_capacity(parts.len());
-        for part in parts {
-            let parent: Vec<&str> = real.iter().map(String::as_str).collect();
-            let listing = fixtures::local_folder(&drive, &parent)?;
-            let found = listing.into_iter().find(|entry| {
-                entry.kind != EntryKind::File && entry.name.eq_ignore_ascii_case(&part)
-            })?;
-            real.push(found.name);
-        }
-        Some((drive, real))
-    }
-
-    /// Builds the remote folder for a typed path.
-    ///
-    /// @param text the typed path.
-    /// @return an empty drive and the path parts, or None.
-    fn resolve_remote(&self, text: &str) -> Option<(String, Vec<String>)> {
-        let mut parts = if text.starts_with('/') {
-            Vec::new()
-        } else {
-            self.path.clone()
-        };
-        apply_parts(&mut parts, text.split('/'));
-        let names: Vec<&str> = parts.iter().map(String::as_str).collect();
-        fixtures::remote_folder(&names)?;
-        Some((String::new(), parts))
+        let mut parts = self.path.clone();
+        parts.push(entry.name.clone());
+        Opened::Folder(Folder {
+            drive: self.drive.clone(),
+            parts,
+        })
     }
 
     // ------------------------------------------------------------------ filter and sort
@@ -387,7 +353,7 @@ impl Pane {
             rows.push(parent_row());
         }
         for entry in &self.shown {
-            let mut row = file_row(entry);
+            let mut row = file_row(entry, self.local_times);
             row.selected = selected.contains(&entry.name);
             rows.push(row);
         }
@@ -581,71 +547,14 @@ impl Pane {
         }
     }
 
-    // ------------------------------------------------------------------ changes
+    // ------------------------------------------------------------------ names
 
-    /// Removes the selected entries from the listing (the prototype deletes nothing on disk).
+    /// Checks a new name for a file or folder in this folder (screen 2.8).
     ///
-    /// @return how many entries were removed.
-    pub fn delete_selected(&mut self) -> usize {
-        let names: HashSet<String> = self
-            .selected_entries()
-            .into_iter()
-            .map(|entry| entry.name.clone())
-            .collect();
-        self.all.retain(|entry| !names.contains(&entry.name));
-        self.cursor = None;
-        self.rebuild_keeping(&HashSet::new(), None);
-        names.len()
-    }
-
-    /// Renames an entry in the listing.
-    ///
-    /// @param old the current name.
-    /// @param new the new name.
-    /// @return Err with the reason when the name cannot be used.
-    pub fn rename(&mut self, old: &str, new: &str) -> Result<(), String> {
-        let new = new.trim();
-        if new == old {
-            return Ok(());
-        }
-        self.check_name(new, Some(old))?;
-        if let Some(entry) = self.all.iter_mut().find(|entry| entry.name == old) {
-            new.clone_into(&mut entry.name);
-        }
-        self.rebuild();
-        self.select_name(new);
-        Ok(())
-    }
-
-    /// Adds a folder to the listing.
-    ///
-    /// @param name the folder name.
-    /// @return Err with the reason when the name cannot be used.
-    pub fn create_folder(&mut self, name: &str) -> Result<(), String> {
-        let name = name.trim();
-        self.check_name(name, None)?;
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .ok()
-            .and_then(|age| i64::try_from(age.as_secs()).ok());
-        self.all.push(Entry {
-            name: name.to_owned(),
-            kind: EntryKind::Folder,
-            size: 0,
-            modified: now,
-            link_target: None,
-        });
-        self.rebuild();
-        self.select_name(name);
-        Ok(())
-    }
-
-    /// Checks a new name for a file or folder in this folder.
-    ///
-    /// @param name the name.
+    /// @param name the name, trimmed.
     /// @param except the entry being renamed, which may keep its own name in another case.
     /// @return Err with a message for the dialog.
-    fn check_name(&self, name: &str, except: Option<&str>) -> Result<(), String> {
+    pub fn check_name(&self, name: &str, except: Option<&str>) -> Result<(), String> {
         if name.is_empty() {
             return Err("Type a name.".to_owned());
         }
@@ -815,8 +724,9 @@ fn parent_row() -> FileRow {
 /// Formats one listing entry as a list row.
 ///
 /// @param entry the entry.
+/// @param local_times true for times in the local time zone, false for UTC.
 /// @return the row, not selected.
-fn file_row(entry: &Entry) -> FileRow {
+fn file_row(entry: &Entry, local_times: bool) -> FileRow {
     let kind = match entry.kind {
         EntryKind::Folder => RowKind::Folder,
         EntryKind::Symlink => RowKind::Symlink,
@@ -827,7 +737,12 @@ fn file_row(entry: &Entry) -> FileRow {
     } else {
         String::new()
     };
-    let modified = entry.modified.map(format_minutes).unwrap_or_default();
+    let format = if local_times {
+        format_local_minutes
+    } else {
+        format_minutes
+    };
+    let modified = entry.modified.map(format).unwrap_or_default();
     FileRow {
         name: entry.name.clone(),
         kind,
@@ -877,11 +792,25 @@ pub fn group_thousands(value: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{KeyOutcome, Pane, format_size, group_thousands};
+    use super::{KeyOutcome, Opened, Pane, format_size, group_thousands};
+    use penssh_core::fixtures;
+    use penssh_core::sftp::{Folder, ListKind, Listing};
+    use std::sync::Arc;
+
+    /// A listing of a local fixture folder.
+    fn listing(serial: u64, parts: &[&str], kind: ListKind, select: Option<&str>) -> Listing {
+        Listing {
+            serial,
+            folder: Folder::local("D:", parts.iter().map(|part| (*part).to_owned()).collect()),
+            entries: Arc::new(fixtures::local_folder("D:", parts).unwrap()),
+            kind,
+            select: select.map(str::to_owned),
+        }
+    }
 
     fn photos() -> Pane {
         let mut pane = Pane::new(true);
-        assert!(pane.load("D:", vec!["Photos".to_owned(), "2026".to_owned()]));
+        assert!(pane.apply(&listing(1, &["Photos", "2026"], ListKind::Open, None)));
         pane
     }
 
@@ -897,28 +826,63 @@ mod tests {
     }
 
     #[test]
-    fn typed_paths_ignore_case_and_slashes() {
-        let mut pane = photos();
-        assert!(pane.go_to_typed("d:/photos").is_ok());
-        assert_eq!(pane.path_text(), "D:\\Photos");
-        assert!(pane.go_to_typed("2026\\..\\2025").is_ok());
-        assert_eq!(pane.path_text(), "D:\\Photos\\2025");
-        assert!(pane.go_to_typed("D:\\Nowhere").is_err());
-        assert_eq!(pane.path_text(), "D:\\Photos\\2025");
-        assert!(pane.back());
-        assert_eq!(pane.path_text(), "D:\\Photos");
+    fn typed_paths_ignore_slashes_and_go_up() {
+        let pane = photos();
+        assert_eq!(pane.typed_target("d:/photos").unwrap().text(), "D:\\photos");
+        assert_eq!(
+            pane.typed_target("..\\2025").unwrap().text(),
+            "D:\\Photos\\2025"
+        );
+        assert_eq!(pane.typed_target("  "), None);
+        let mut remote = Pane::new(false);
+        remote.apply(&Listing {
+            serial: 1,
+            folder: Folder::from_remote_path("/var/www"),
+            entries: Arc::new(Vec::new()),
+            kind: ListKind::Open,
+            select: None,
+        });
+        assert_eq!(
+            remote.typed_target("shop/../log").unwrap().text(),
+            "/var/www/log"
+        );
+        assert_eq!(remote.typed_target("/etc").unwrap().text(), "/etc");
     }
 
     #[test]
-    fn going_up_selects_the_folder_left() {
+    fn opening_and_going_back_and_up() {
         let mut pane = photos();
-        assert!(pane.parent());
+        let Opened::Folder(holiday) = pane.open_row(0) else {
+            panic!("the first row is a folder");
+        };
+        assert_eq!(holiday.text(), "D:\\Photos\\2026\\Holiday");
+        assert!(pane.apply(&listing(2, &["Photos"], ListKind::Open, None)));
         let names: Vec<&str> = pane
             .selected_entries()
             .iter()
             .map(|entry| entry.name.as_str())
             .collect();
-        assert_eq!(names, ["2026"]);
+        assert_eq!(names, ["2026"], "going up selects the folder left");
+        assert_eq!(pane.back_target().unwrap().text(), "D:\\Photos\\2026");
+        assert_eq!(pane.back_target(), None);
+        // An old listing changes nothing.
+        assert!(!pane.apply(&listing(1, &["Photos", "2026"], ListKind::Open, None)));
+    }
+
+    #[test]
+    fn a_refresh_keeps_the_selection_and_selects_a_new_name() {
+        let mut pane = photos();
+        pane.press(3, false, false);
+        pane.press(4, false, true);
+        assert!(pane.apply(&listing(2, &["Photos", "2026"], ListKind::Refresh, None)));
+        assert_eq!(pane.selected_entries().len(), 2);
+        assert!(pane.apply(&listing(
+            3,
+            &["Photos", "2026"],
+            ListKind::Refresh,
+            Some("Holiday")
+        )));
+        assert_eq!(pane.selected_entries()[0].name, "Holiday");
     }
 
     #[test]
@@ -939,20 +903,14 @@ mod tests {
     }
 
     #[test]
-    fn filter_rename_and_new_folder() {
+    fn filter_and_name_checks() {
         let mut pane = photos();
         pane.set_filter("holi");
         assert_eq!(pane.footer(), "1 of 10 512 items");
         pane.set_filter("");
-        assert!(pane.rename("Holiday", "Screenshots").is_err());
-        assert!(pane.rename("Holiday", "Trip").is_ok());
-        assert!(pane.create_folder("bad:name").is_err());
-        assert!(pane.create_folder("New folder").is_ok());
-        assert_eq!(
-            pane.selected_entries()
-                .first()
-                .map(|entry| entry.name.as_str()),
-            Some("New folder")
-        );
+        assert!(pane.check_name("screenshots", None).is_err());
+        assert!(pane.check_name("Holiday", Some("Holiday")).is_ok());
+        assert!(pane.check_name("bad:name", None).is_err());
+        assert!(pane.check_name("New folder", None).is_ok());
     }
 }

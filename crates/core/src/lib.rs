@@ -7,10 +7,14 @@
 pub mod agent;
 pub mod engine;
 pub mod entry;
+pub mod errors;
 pub mod fixtures;
+pub mod local;
 pub mod paths;
 pub mod profiles;
 pub mod secrets;
+pub mod sftp;
+pub mod ssh;
 pub mod terminal;
 pub mod time;
 

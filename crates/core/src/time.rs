@@ -1,6 +1,11 @@
 //! Calendar dates for modification times, without a date library.
 //!
-//! Times are shown in UTC for now; local time comes with the real listings.
+//! The fixtures of the design screens are shown in UTC, so they match the mockups on any machine;
+//! real listings are shown in the local time of Windows.
+
+use windows_sys::Win32::Foundation::SYSTEMTIME;
+use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+use windows_sys::Win32::System::Time::SystemTimeToTzSpecificLocalTime;
 
 /// Seconds in one day.
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -67,6 +72,103 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     };
     let year = year_of_era + era * 400 + i64::from(month <= 2);
     (year, month, day)
+}
+
+/// Formats a time the way the file lists show real files: `2026-11-24 18:15` in the local time
+/// zone of Windows (with the daylight saving rule of that date).
+///
+/// @param unix seconds since 1970-01-01 UTC.
+/// @return the formatted local date and time; UTC when Windows cannot convert it.
+pub fn format_local_minutes(unix: i64) -> String {
+    let days = unix.div_euclid(SECONDS_PER_DAY);
+    let seconds_of_day = unix.rem_euclid(SECONDS_PER_DAY);
+    let (year, month, day) = civil_from_days(days);
+    let fields = (
+        u16::try_from(year),
+        u16::try_from(month),
+        u16::try_from(day),
+        u16::try_from(seconds_of_day / 3600),
+        u16::try_from(seconds_of_day % 3600 / 60),
+    );
+    let (Ok(year), Ok(month), Ok(day), Ok(hour), Ok(minute)) = fields else {
+        return format_minutes(unix);
+    };
+    let utc = SYSTEMTIME {
+        wYear: year,
+        wMonth: month,
+        wDayOfWeek: 0,
+        wDay: day,
+        wHour: hour,
+        wMinute: minute,
+        wSecond: 0,
+        wMilliseconds: 0,
+    };
+    let mut local = empty_system_time();
+    // SAFETY: both pointers point to SYSTEMTIME values that live for the whole call; a null time
+    // zone means the current time zone of Windows.
+    let converted = unsafe {
+        SystemTimeToTzSpecificLocalTime(std::ptr::null(), &raw const utc, &raw mut local)
+    };
+    if converted == 0 {
+        return format_minutes(unix);
+    }
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute
+    )
+}
+
+/// The current time in seconds since 1970.
+///
+/// @return the seconds, or 0 when the clock is before 1970.
+pub fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|age| i64::try_from(age.as_secs()).ok())
+        .unwrap_or(0)
+}
+
+/// The local time of day for log lines: `12:41:07`.
+///
+/// @return the time.
+pub fn local_time_of_day() -> String {
+    let time = local_now();
+    format!("{:02}:{:02}:{:02}", time.wHour, time.wMinute, time.wSecond)
+}
+
+/// The local time in hours and minutes, for "Connection lost at 12:41".
+///
+/// @return the time.
+pub fn local_hours_minutes() -> String {
+    let time = local_now();
+    format!("{:02}:{:02}", time.wHour, time.wMinute)
+}
+
+/// Reads the local time from Windows.
+///
+/// @return the time.
+fn local_now() -> SYSTEMTIME {
+    let mut time = empty_system_time();
+    // SAFETY: GetLocalTime only writes to the SYSTEMTIME we pass, which lives for the whole call.
+    unsafe { GetLocalTime(&raw mut time) };
+    time
+}
+
+/// A zeroed SYSTEMTIME to be filled by Windows.
+///
+/// @return the value.
+fn empty_system_time() -> SYSTEMTIME {
+    SYSTEMTIME {
+        wYear: 0,
+        wMonth: 0,
+        wDayOfWeek: 0,
+        wDay: 0,
+        wHour: 0,
+        wMinute: 0,
+        wSecond: 0,
+        wMilliseconds: 0,
+    }
 }
 
 #[cfg(test)]

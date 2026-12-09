@@ -1,4 +1,4 @@
-// Design screens: 1.1, 1.1b, 1.1c (Hosts page), 1.2, 1.2b (profile dialog), 1.2c (Delete
+// Design screens: 1.1, 1.1b, 1.1c (Hosts page), 1.2, 1.2b, 1.2d (profile dialog), 1.2c (Delete
 // profile); the Terminal list looks like 2.6c.
 
 //! The Hosts page of the main window: the profiles, the hosts of `~/.ssh/config`, the error
@@ -8,6 +8,8 @@
 use eframe::egui::{self, Color32, Key, Pos2, Rect, Sense, Ui, Vec2, text::LayoutJob};
 use penssh_core::profiles::ssh_config::ConfigHost;
 use penssh_core::profiles::{self, Login, Profile, ProfileFields};
+use penssh_core::secrets;
+use penssh_core::ssh::plan::{self, HostRef, Plan};
 use penssh_core::terminal::{self, TerminalCommand, TerminalKind};
 
 use super::{
@@ -63,9 +65,14 @@ impl MainWindow {
         let mut fields = ProfileFields::from_profile(profile);
         fields.terminal = Some(profile.terminal.unwrap_or(self.default_terminal));
         self.selected = Some(profile.id.clone());
+        let password_saved = match self.source {
+            Source::Fixtures => profile.login == Login::Password,
+            Source::Files { .. } => secrets::exists(&plan::profile_password_target(&profile.id)),
+        };
         self.profile = ProfileDialog {
             editing: Some(profile.id.clone()),
             fields,
+            password_saved,
             ..ProfileDialog::default()
         };
         self.open_dialog(MainDialog::Profile);
@@ -120,6 +127,7 @@ impl MainWindow {
                 if self.selected.as_deref() == Some(id.as_str()) {
                     self.selected = None;
                 }
+                self.forget_password(&id);
             }
             Err(error) => {
                 self.banner = Some(Banner {
@@ -127,6 +135,23 @@ impl MainWindow {
                     detail: error.to_string(),
                 });
             }
+        }
+    }
+
+    /// Deletes a profile's password from Credential Manager (Forget in screen 1.2d, and when
+    /// the profile is deleted).
+    ///
+    /// @param id the profile id.
+    fn forget_password(&mut self, id: &str) {
+        self.profile.password_saved = false;
+        if !matches!(self.source, Source::Files { .. }) {
+            return;
+        }
+        if let Err(error) = secrets::delete(&plan::profile_password_target(id)) {
+            self.banner = Some(Banner {
+                title: "The saved password was not deleted.".to_owned(),
+                detail: error.to_string(),
+            });
         }
     }
 
@@ -181,6 +206,57 @@ impl MainWindow {
         let args = terminal::ssh_args_for_config_host(&name, self.agent_view.serving_pipe());
         let command = terminal::command(self.default_terminal, &name, &args);
         self.start_terminal(&name, command);
+    }
+
+    /// Opens a terminal for what an SFTP window shows (its Open terminal button).
+    ///
+    /// @param target the profile or config host.
+    pub fn terminal_for(&mut self, target: &HostRef) {
+        match target {
+            HostRef::Profile(id) => {
+                if let Some(index) = self
+                    .store
+                    .profiles()
+                    .iter()
+                    .position(|profile| profile.id == *id)
+                {
+                    self.profile_terminal(index);
+                }
+            }
+            HostRef::ConfigHost(name) => {
+                if let Some(index) = self.config.hosts.iter().position(|host| host.name == *name) {
+                    self.config_terminal(index);
+                }
+            }
+        }
+    }
+
+    /// Builds what an SFTP window connects to.
+    ///
+    /// @param target the profile or config host.
+    /// @return the title and the plan, or the title and why it cannot be made.
+    pub fn sftp_plan(&self, target: &HostRef) -> (String, Result<Plan, String>) {
+        let user = plan::windows_user();
+        match target {
+            HostRef::Profile(id) => {
+                match self
+                    .store
+                    .profiles()
+                    .iter()
+                    .find(|profile| profile.id == *id)
+                {
+                    Some(profile) => (
+                        profile.name.clone(),
+                        plan::for_profile(profile, &self.config.hosts, &user),
+                    ),
+                    None => (id.clone(), Err("The profile no longer exists.".to_owned())),
+                }
+            }
+            HostRef::ConfigHost(name) => (
+                name.clone(),
+                plan::for_config_host(name, &self.config.hosts, &user),
+            ),
+        }
     }
 
     /// Starts a terminal, or only records it while showing fixtures.
@@ -324,15 +400,18 @@ impl MainWindow {
 
         match clicked {
             Some((from_config, RowAction::Sftp(index))) => {
-                let name = if from_config {
-                    self.config.hosts.get(index).map(|host| host.name.clone())
+                let target = if from_config {
+                    self.config
+                        .hosts
+                        .get(index)
+                        .map(|host| HostRef::ConfigHost(host.name.clone()))
                 } else {
                     self.store
                         .profiles()
                         .get(index)
-                        .map(|profile| profile.name.clone())
+                        .map(|profile| HostRef::Profile(profile.id.clone()))
                 };
-                return name.map(MainAction::OpenSftp);
+                return target.map(MainAction::OpenSftp);
             }
             Some((false, RowAction::Select(index))) => {
                 self.selected = self
@@ -694,7 +773,7 @@ impl MainWindow {
 
     // ------------------------------------------------------------------ dialogs
 
-    /// Draws the New profile / Edit profile dialog (screens 1.2 and 1.2b).
+    /// Draws the New profile / Edit profile dialog (screens 1.2, 1.2b and 1.2d).
     ///
     /// @param ctx the egui context.
     pub(super) fn profile_dialog(&mut self, ctx: &egui::Context) {
@@ -703,6 +782,7 @@ impl MainWindow {
         let mut save = false;
         let mut delete = false;
         let mut browse = false;
+        let mut forget = false;
         let mut terminal_box = None;
         let focus = std::mem::take(&mut self.focus_dialog);
         let default_terminal = self.default_terminal;
@@ -839,6 +919,54 @@ impl MainWindow {
                         }
                     });
                 }
+                if form.login == Login::Password {
+                    let saved = dialog_state.password_saved;
+                    field(ui, "Password", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 7.0;
+                            let width = if saved { full - 73.0 } else { full };
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::hover());
+                            pen::paint_input_frame(ui, rect, false);
+                            let text_left = if saved {
+                                Icon::Lock.paint(
+                                    ui,
+                                    Rect::from_center_size(
+                                        Pos2::new(rect.left() + 17.0, rect.center().y),
+                                        Vec2::splat(14.0),
+                                    ),
+                                    theme.ok,
+                                );
+                                rect.left() + 30.0
+                            } else {
+                                rect.left() + 10.0
+                            };
+                            let (text, color) = if saved {
+                                ("Saved in Windows Credential Manager", theme.ink)
+                            } else {
+                                ("Asked when connecting", theme.muted)
+                            };
+                            pen::paint_text(
+                                ui,
+                                Pos2::new(text_left, rect.center().y),
+                                text,
+                                theme.body(13.0),
+                                color,
+                            );
+                            if saved && Button::new("Forget").show(ui).clicked() {
+                                forget = true;
+                            }
+                        });
+                        if saved {
+                            pen::text(
+                                ui,
+                                "Forget deletes it there; the next connection asks for it.",
+                                theme.body(12.0),
+                                theme.muted,
+                            );
+                        }
+                    });
+                }
                 field(ui, "ProxyJump", |ui| {
                     pen::text_input(
                         ui,
@@ -913,6 +1041,9 @@ impl MainWindow {
                     items,
                 ),
             ));
+        }
+        if forget && let Some(id) = self.profile.editing.clone() {
+            self.forget_password(&id);
         }
         if browse {
             self.browse_key_file();
@@ -1102,7 +1233,7 @@ fn profile_row(index: usize, profile: &Profile) -> HostRow {
 /// @param host the host.
 /// @return the row.
 fn config_row(index: usize, host: &ConfigHost) -> HostRow {
-    let chip = if let Some(key) = host.identity_file.as_deref() {
+    let chip = if let Some(key) = host.identity_files.first() {
         (Some(Icon::Key), file_name(key), ChipKind::Grey)
     } else if let Some(jump) = host.proxy_jump.as_deref() {
         let first = jump.split(',').next().unwrap_or(jump);

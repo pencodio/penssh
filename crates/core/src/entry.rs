@@ -26,15 +26,49 @@ pub struct Entry {
     pub modified: Option<i64>,
     /// Where a symlink points, as the server reports it.
     pub link_target: Option<String>,
+    /// A symlink whose target is a folder: it opens as a folder.
+    pub link_to_folder: bool,
+    /// The Windows Hidden attribute is set (local files only).
+    pub hidden_attribute: bool,
 }
 
 impl Entry {
-    /// Tells whether the entry is hidden: its name starts with a dot (the Unix convention, also
-    /// used for local files until the Windows hidden attribute is read).
+    /// Makes an entry that is not a link and has no Hidden attribute.
+    ///
+    /// @param name the name.
+    /// @param kind file or folder.
+    /// @param size the size in bytes; 0 for folders.
+    /// @param modified the modification time, or None.
+    /// @return the entry.
+    pub fn new(name: &str, kind: EntryKind, size: u64, modified: Option<i64>) -> Entry {
+        Entry {
+            name: name.to_owned(),
+            kind,
+            size,
+            modified,
+            link_target: None,
+            link_to_folder: false,
+            hidden_attribute: false,
+        }
+    }
+
+    /// Tells whether the entry is hidden: its name starts with a dot (the Unix convention) or,
+    /// for local files, the Windows Hidden attribute is set.
     ///
     /// @return true for hidden entries.
     pub fn is_hidden(&self) -> bool {
-        self.name.starts_with('.')
+        self.hidden_attribute || self.name.starts_with('.')
+    }
+
+    /// Tells whether opening the entry enters it: a folder, or a link to a folder.
+    ///
+    /// @return true when it opens as a folder.
+    pub fn opens_as_folder(&self) -> bool {
+        match self.kind {
+            EntryKind::Folder => true,
+            EntryKind::Symlink => self.link_to_folder,
+            EntryKind::File => false,
+        }
     }
 }
 
@@ -123,23 +157,11 @@ mod tests {
     use super::{Entry, EntryKind, SortColumn, matches_filter, sort_by_name, sort_entries};
 
     fn entry(name: &str, kind: EntryKind) -> Entry {
-        Entry {
-            name: name.to_owned(),
-            kind,
-            size: 0,
-            modified: None,
-            link_target: None,
-        }
+        Entry::new(name, kind, 0, None)
     }
 
     fn sized(name: &str, size: u64) -> Entry {
-        Entry {
-            name: name.to_owned(),
-            kind: EntryKind::File,
-            size,
-            modified: None,
-            link_target: None,
-        }
+        Entry::new(name, EntryKind::File, size, None)
     }
 
     #[test]

@@ -204,7 +204,7 @@ pub fn unlock(
 ///
 /// @param public the public key.
 /// @return the label.
-fn algorithm_label(public: &PublicKey) -> String {
+pub fn algorithm_label(public: &PublicKey) -> String {
     match public.algorithm() {
         Algorithm::Ed25519 => "ED25519".to_owned(),
         Algorithm::Rsa { .. } => match public.key_data().rsa() {

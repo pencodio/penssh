@@ -23,6 +23,8 @@ pub struct MenuItem {
     pub danger: bool,
     /// A tick in front (the chosen drive, "Show hidden files").
     pub checked: bool,
+    /// Off: grey, not clickable, and this text as a tooltip ("" for none).
+    pub disabled: Option<&'static str>,
 }
 
 impl MenuItem {
@@ -39,7 +41,20 @@ impl MenuItem {
             icon,
             danger: false,
             checked: false,
+            disabled: None,
         }
+    }
+
+    /// Turns the line off when a condition holds.
+    ///
+    /// @param off true to turn it off.
+    /// @param tooltip why it is off ("" for no tooltip).
+    /// @return the line.
+    pub fn off_when(mut self, off: bool, tooltip: &'static str) -> MenuItem {
+        if off {
+            self.disabled = Some(tooltip);
+        }
+        self
     }
 
     /// A separator line.
@@ -162,18 +177,27 @@ impl Menu {
                                 );
                                 continue;
                             }
+                            let off = item.disabled.is_some();
                             let (line, response) = ui.allocate_exact_size(
                                 Vec2::new(self.width - 12.0, theme.menu_item_height),
-                                Sense::click(),
+                                if off { Sense::hover() } else { Sense::click() },
                             );
-                            if response.hovered() {
+                            let response = match item.disabled {
+                                Some(tooltip) if !tooltip.is_empty() => {
+                                    response.on_hover_text(tooltip)
+                                }
+                                _ => response,
+                            };
+                            if response.hovered() && !off {
                                 ui.painter().rect_filled(
                                     line,
                                     CornerRadius::same(theme.radius_menu_item),
                                     theme.chip,
                                 );
                             }
-                            let color = if item.danger {
+                            let color = if off {
+                                theme.disabled
+                            } else if item.danger {
                                 theme.error_text
                             } else {
                                 theme.ink
@@ -188,7 +212,9 @@ impl Menu {
                                 icon.paint(
                                     ui,
                                     mark,
-                                    if item.danger {
+                                    if off {
+                                        theme.disabled
+                                    } else if item.danger {
                                         theme.error_text
                                     } else {
                                         theme.muted
@@ -228,7 +254,7 @@ impl Menu {
                                 color,
                             );
                             response.widget_info(|| {
-                                egui::WidgetInfo::labeled(egui::Role::Button, true, &item.label)
+                                egui::WidgetInfo::labeled(egui::Role::Button, !off, &item.label)
                             });
                             if response.clicked() {
                                 chosen = Some(index);

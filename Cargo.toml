@@ -51,6 +51,9 @@ russh = { version = "0.66.1", default-features = false, features = [
     "key-encryption",
     "hash-sha1",
 ] }
+# SFTP over a russh channel (docs/spec.md, Milestone 6). Its session takes any async stream, so it
+# brings no russh of its own.
+russh-sftp = "2.4"
 # The engine thread and the agent's named pipe.
 tokio = { version = "1.53", features = ["rt", "net", "io-util", "sync", "time", "macros"] }
 # Passphrases are wiped from memory after use.

@@ -1,0 +1,797 @@
+//! The task of one SFTP window on the engine thread: it connects (and reconnects), passes
+//! prompts to the window, lists both panes and runs the file operations, each in a task of its
+//! own so a slow server or disk never holds up the others. The snapshot is published after each
+//! change.
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use russh_sftp::client::SftpSession;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+use super::link::Link;
+use super::{
+    ErrorBanner, Folder, ListKind, Listing, OpenPrompt, SftpCommand, SftpSnapshot, Shared, remote,
+};
+use crate::agent::{AgentKeys, Notify};
+use crate::entry::Entry;
+use crate::local;
+use crate::ssh::connect::{self, Attempt, Failure, Live};
+use crate::ssh::plan::Plan;
+use crate::ssh::{Answers, Event, LogLevel, PromptAnswer, Settings, SharedAnswers, Talk};
+
+/// What a window's task needs to start.
+pub(crate) struct Setup {
+    pub plan: Plan,
+    pub agent: AgentKeys,
+    pub settings: Settings,
+    pub notify: Notify,
+}
+
+/// A listing (or why there is none) for a pane.
+type ListResult = Result<(Folder, Vec<Entry>), String>;
+
+/// What a finished piece of work reports back to the task.
+enum Done {
+    /// A connection attempt ended.
+    Connected {
+        generation: u64,
+        result: Result<Live, Failure>,
+    },
+    /// A pane's listing, after an operation or not.
+    Pane {
+        local: bool,
+        request: u64,
+        /// The operation failed: the banner to show.
+        failed: Option<ErrorBanner>,
+        listing: Result<(Folder, Vec<Entry>), ErrorBanner>,
+        kind: ListKind,
+        select: Option<String>,
+        /// A delete ended.
+        ends_busy: bool,
+    },
+    /// The drive list was read.
+    Drives(Vec<local::Drive>),
+}
+
+/// The window's task state.
+struct Core {
+    setup: Setup,
+    shared: Arc<Mutex<Shared>>,
+    snapshot: SftpSnapshot,
+    link: Link,
+    answers: SharedAnswers,
+    events: mpsc::UnboundedSender<(u64, Event)>,
+    done: mpsc::UnboundedSender<Done>,
+    /// The running connection attempt.
+    attempt: Option<JoinHandle<()>>,
+    live: Option<Live>,
+    /// Where to send the answer of the open prompt.
+    reply: Option<oneshot::Sender<PromptAnswer>>,
+    prompt_serial: u64,
+    /// Counts the pane requests; only the newest of each pane is shown.
+    requests: u64,
+    latest_local: u64,
+    latest_remote: u64,
+    /// Counts the listings handed to the window.
+    serial: u64,
+    /// The remote folder shown last, opened again after reconnecting.
+    remote_folder: Option<Folder>,
+}
+
+/// Runs a window until its handle is dropped.
+///
+/// @param setup what to connect to.
+/// @param commands the window's commands.
+/// @param shared the snapshot the window reads.
+pub(crate) async fn run(
+    setup: Setup,
+    mut commands: mpsc::UnboundedReceiver<SftpCommand>,
+    shared: Arc<Mutex<Shared>>,
+) {
+    let (events, mut event_receiver) = mpsc::unbounded_channel();
+    let (done, mut done_receiver) = mpsc::unbounded_channel();
+    let snapshot = SftpSnapshot::starting(&setup.plan);
+    let mut core = Core {
+        setup,
+        shared,
+        snapshot,
+        link: Link::new(),
+        answers: Arc::new(Mutex::new(Answers::default())),
+        events,
+        done,
+        attempt: None,
+        live: None,
+        reply: None,
+        prompt_serial: 0,
+        requests: 0,
+        latest_local: 0,
+        latest_remote: 0,
+        serial: 0,
+        remote_folder: None,
+    };
+    core.begin();
+    let mut ticks = tokio::time::interval(Duration::from_millis(500));
+    loop {
+        tokio::select! {
+            command = commands.recv() => match command {
+                Some(command) => core.command(command),
+                None => break,
+            },
+            Some((generation, event)) = event_receiver.recv() => core.event(generation, event),
+            Some(result) = done_receiver.recv() => core.finished(result),
+            _ = ticks.tick() => core.tick(),
+        }
+        core.publish();
+    }
+    core.close();
+}
+
+impl Core {
+    /// Starts the first connection, the local pane and the drive list.
+    fn begin(&mut self) {
+        let start = crate::paths::home_dir()
+            .and_then(|home| Folder::from_local_path(&home))
+            .unwrap_or_else(|| Folder::local("C:", Vec::new()));
+        self.list_local(start, ListKind::Open);
+        let done = self.done.clone();
+        tokio::spawn(async move {
+            if let Ok(drives) = tokio::task::spawn_blocking(local::drives).await {
+                let _ = done.send(Done::Drives(drives));
+            }
+        });
+        self.connect();
+        self.publish();
+    }
+
+    /// Copies the snapshot for the window and wakes it.
+    fn publish(&mut self) {
+        self.snapshot.connection = self.link.state();
+        {
+            let mut shared = match self.shared.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            shared.snapshot = self.snapshot.clone();
+            shared.version += 1;
+        }
+        (self.setup.notify)();
+    }
+
+    /// Ends the connection and forgets this window's answers.
+    fn close(&mut self) {
+        if let Some(attempt) = self.attempt.take() {
+            attempt.abort();
+        }
+        self.drop_live();
+        if let Ok(mut answers) = self.answers.lock() {
+            *answers = Answers::default();
+        }
+    }
+
+    /// Drops the live connection, saying goodbye to the server.
+    fn drop_live(&mut self) {
+        if let Some(live) = self.live.take() {
+            tokio::spawn(async move {
+                for handle in live.handles.iter().rev() {
+                    let _ = handle
+                        .disconnect(russh::Disconnect::ByApplication, "", "en")
+                        .await;
+                }
+            });
+        }
+    }
+
+    /// Starts a connection attempt for the link's current generation.
+    fn connect(&mut self) {
+        if let Some(attempt) = self.attempt.take() {
+            attempt.abort();
+        }
+        self.reply = None;
+        self.snapshot.prompt = None;
+        let generation = self.link.generation();
+        let plan = self.setup.plan.clone();
+        let settings = self.setup.settings.clone();
+        let agent = self.setup.agent.clone();
+        let answers = self.answers.clone();
+        let talk = Talk::new(self.events.clone(), generation);
+        let done = self.done.clone();
+        self.attempt = Some(tokio::spawn(async move {
+            let attempt = Attempt {
+                plan: &plan,
+                settings: &settings,
+                agent: &agent,
+                answers: &answers,
+                talk: &talk,
+            };
+            let result = connect::connect(&attempt).await;
+            let _ = done.send(Done::Connected { generation, result });
+        }));
+    }
+
+    /// Handles a command of the window.
+    ///
+    /// @param command the command.
+    fn command(&mut self, command: SftpCommand) {
+        match command {
+            SftpCommand::List {
+                local,
+                folder,
+                kind,
+            } => {
+                if local {
+                    self.list_local(folder, kind);
+                } else if let Some(sftp) = self.sftp() {
+                    let request = self.request(false);
+                    let done = self.done.clone();
+                    tokio::spawn(async move {
+                        let listing = remote_list(&sftp, folder.clone())
+                            .await
+                            .map_err(|reason| open_error(&folder, reason));
+                        let _ = done.send(Done::Pane {
+                            local: false,
+                            request,
+                            failed: None,
+                            listing,
+                            kind,
+                            select: None,
+                            ends_busy: false,
+                        });
+                    });
+                }
+            }
+            SftpCommand::NewFolder {
+                local,
+                folder,
+                name,
+            } => {
+                let title = format!("Could not create the folder {name}.");
+                let path = folder.path_of(&name);
+                self.log(LogLevel::Info, &format!("New folder {path}"));
+                self.operation(
+                    local,
+                    folder,
+                    title,
+                    Some(name),
+                    false,
+                    Operation::NewFolder(path),
+                );
+            }
+            SftpCommand::Rename {
+                local,
+                folder,
+                from,
+                to,
+            } => {
+                let title = format!("Could not rename {from}.");
+                let from_path = folder.path_of(&from);
+                let to_path = folder.path_of(&to);
+                self.log(LogLevel::Info, &format!("Rename {from_path} to {to}"));
+                self.operation(
+                    local,
+                    folder,
+                    title,
+                    Some(to),
+                    false,
+                    Operation::Rename(from_path, to_path),
+                );
+            }
+            SftpCommand::Delete {
+                local,
+                folder,
+                names,
+            } => {
+                let title = match names.as_slice() {
+                    [one] => format!("Could not delete {one}."),
+                    _ => format!("Could not delete {} items.", names.len()),
+                };
+                let paths: Vec<String> = names.iter().map(|name| folder.path_of(name)).collect();
+                let action = if local {
+                    "Moved to the Recycle Bin"
+                } else {
+                    "Delete"
+                };
+                self.log(LogLevel::Info, &format!("{action}: {}", paths.join(", ")));
+                self.snapshot.pane_mut(local).busy = true;
+                self.operation(local, folder, title, None, true, Operation::Delete(paths));
+            }
+            SftpCommand::Answer { serial, answer } => {
+                if serial == self.prompt_serial
+                    && let Some(reply) = self.reply.take()
+                {
+                    let _ = reply.send(answer);
+                }
+                self.snapshot.prompt = None;
+            }
+            SftpCommand::Reconnect => {
+                if self.link.reconnect_now() {
+                    self.log(LogLevel::Info, "Reconnecting…");
+                    self.connect();
+                }
+            }
+            SftpCommand::StopReconnecting => {
+                self.link.stop();
+                if let Some(attempt) = self.attempt.take() {
+                    attempt.abort();
+                }
+                self.reply = None;
+                self.snapshot.prompt = None;
+                self.log(LogLevel::Warning, "Stopped reconnecting.");
+            }
+            SftpCommand::DismissError => self.snapshot.error = None,
+            SftpCommand::ClearLog => self.snapshot.log.clear(),
+            SftpCommand::ReportError { title, reason } => self.snapshot.show_error(&title, &reason),
+            SftpCommand::Drives => {
+                let done = self.done.clone();
+                tokio::spawn(async move {
+                    if let Ok(drives) = tokio::task::spawn_blocking(local::drives).await {
+                        let _ = done.send(Done::Drives(drives));
+                    }
+                });
+            }
+        }
+    }
+
+    /// The SFTP session, or an error banner when the window is not connected.
+    ///
+    /// @return the session.
+    fn sftp(&mut self) -> Option<Arc<SftpSession>> {
+        match self.live.as_ref() {
+            Some(live) if self.link.is_connected() => Some(live.sftp.clone()),
+            _ => {
+                self.snapshot
+                    .show_error("Not connected.", "Wait for the connection, then try again.");
+                None
+            }
+        }
+    }
+
+    /// Takes a new request number for a pane; older requests of that pane are then dropped.
+    ///
+    /// @param local the pane.
+    /// @return the number.
+    fn request(&mut self, local: bool) -> u64 {
+        self.requests += 1;
+        if local {
+            self.latest_local = self.requests;
+        } else {
+            self.latest_remote = self.requests;
+        }
+        self.snapshot.pane_mut(local).loading = true;
+        self.requests
+    }
+
+    /// Lists a local folder.
+    ///
+    /// @param folder the folder, as typed or clicked.
+    /// @param kind why.
+    fn list_local(&mut self, folder: Folder, kind: ListKind) {
+        let request = self.request(true);
+        let done = self.done.clone();
+        tokio::spawn(async move {
+            let listing = local_list(folder.clone())
+                .await
+                .map_err(|reason| open_error(&folder, reason));
+            let _ = done.send(Done::Pane {
+                local: true,
+                request,
+                failed: None,
+                listing,
+                kind,
+                select: None,
+                ends_busy: false,
+            });
+        });
+    }
+
+    /// Runs a file operation, then lists the folder again.
+    ///
+    /// @param local the pane.
+    /// @param folder the folder.
+    /// @param title the banner title when it fails.
+    /// @param select the entry to select after.
+    /// @param busy a delete (the footer spinner).
+    /// @param operation what to do.
+    fn operation(
+        &mut self,
+        local: bool,
+        folder: Folder,
+        title: String,
+        select: Option<String>,
+        busy: bool,
+        operation: Operation,
+    ) {
+        let sftp = if local {
+            None
+        } else {
+            match self.sftp() {
+                Some(sftp) => Some(sftp),
+                None => {
+                    self.snapshot.pane_mut(local).busy = false;
+                    return;
+                }
+            }
+        };
+        let request = self.request(local);
+        let done = self.done.clone();
+        tokio::spawn(async move {
+            let result = match sftp.as_ref() {
+                Some(sftp) => operation.run_remote(sftp).await,
+                None => operation.run_local().await,
+            };
+            let listing = match sftp.as_ref() {
+                Some(sftp) => remote_list(sftp, folder.clone()).await,
+                None => local_list(folder.clone()).await,
+            }
+            .map_err(|reason| open_error(&folder, reason));
+            let (failed, select) = match result {
+                Ok(()) => (None, select),
+                Err(reason) => (Some(ErrorBanner { title, reason }), None),
+            };
+            let _ = done.send(Done::Pane {
+                local,
+                request,
+                failed,
+                listing,
+                kind: ListKind::Refresh,
+                select,
+                ends_busy: busy,
+            });
+        });
+    }
+
+    /// Handles an event of a connection.
+    ///
+    /// @param generation the attempt it belongs to.
+    /// @param event the event.
+    fn event(&mut self, generation: u64, event: Event) {
+        if generation != self.link.generation() {
+            return;
+        }
+        match event {
+            Event::Ask(prompt, reply) => {
+                self.prompt_serial += 1;
+                self.reply = Some(reply);
+                self.snapshot.prompt = Some(OpenPrompt {
+                    serial: self.prompt_serial,
+                    prompt,
+                });
+            }
+            Event::Log(level, text) => self.log(level, &text),
+            Event::Lost(reason) => self.lost(&reason),
+        }
+    }
+
+    /// The connection dropped.
+    ///
+    /// @param reason why.
+    fn lost(&mut self, reason: &str) {
+        if !self.link.is_connected() {
+            return;
+        }
+        self.drop_live();
+        self.link
+            .lost(Instant::now(), &crate::time::local_hours_minutes(), reason);
+        self.log(LogLevel::Warning, &format!("Connection lost: {reason}"));
+    }
+
+    /// Handles finished work.
+    ///
+    /// @param result what finished.
+    fn finished(&mut self, result: Done) {
+        match result {
+            Done::Connected { generation, result } => {
+                if generation != self.link.generation() || !self.link.is_trying() {
+                    return;
+                }
+                self.attempt = None;
+                self.reply = None;
+                self.snapshot.prompt = None;
+                match result {
+                    Ok(live) => self.connected(live),
+                    Err(failure) => {
+                        self.log(LogLevel::Error, &failure.reason);
+                        self.link
+                            .failed(Instant::now(), &failure.reason, failure.retry_can_help);
+                    }
+                }
+            }
+            Done::Pane {
+                local,
+                request,
+                failed,
+                listing,
+                kind,
+                select,
+                ends_busy,
+            } => {
+                if let Some(banner) = failed {
+                    self.snapshot.show_error(&banner.title, &banner.reason);
+                }
+                if ends_busy {
+                    self.snapshot.pane_mut(local).busy = false;
+                }
+                let latest = if local {
+                    self.latest_local
+                } else {
+                    self.latest_remote
+                };
+                if request != latest {
+                    return;
+                }
+                self.snapshot.pane_mut(local).loading = false;
+                match listing {
+                    Ok((folder, entries)) => {
+                        self.show_listing(local, folder, entries, kind, select)
+                    }
+                    Err(banner) => self.snapshot.show_error(&banner.title, &banner.reason),
+                }
+            }
+            Done::Drives(drives) => self.snapshot.drives = drives,
+        }
+    }
+
+    /// Hands a listing to the window.
+    ///
+    /// @param local the pane.
+    /// @param folder the folder.
+    /// @param entries its entries.
+    /// @param kind why it was listed.
+    /// @param select an entry to select.
+    fn show_listing(
+        &mut self,
+        local: bool,
+        folder: Folder,
+        entries: Vec<Entry>,
+        kind: ListKind,
+        select: Option<String>,
+    ) {
+        if !local {
+            self.remote_folder = Some(folder.clone());
+        }
+        self.serial += 1;
+        self.snapshot.pane_mut(local).listing = Some(Listing {
+            serial: self.serial,
+            folder,
+            entries: Arc::new(entries),
+            kind,
+            select,
+        });
+    }
+
+    /// The chain is up: open the folder of before (after a reconnect) or the start folder.
+    ///
+    /// @param live the connection.
+    fn connected(&mut self, live: Live) {
+        let reconnected = self.remote_folder.is_some();
+        self.link.connected();
+        let home = Folder::from_remote_path(&live.home);
+        let sftp = live.sftp.clone();
+        self.live = Some(live);
+        if reconnected {
+            self.log(LogLevel::Info, "Reconnected");
+        } else {
+            self.log(
+                LogLevel::Info,
+                &format!("Connected to {}.", self.snapshot.address),
+            );
+        }
+        let start = start_folder(&self.setup.plan.remote_folder, &home);
+        let mut tries: Vec<(Folder, ListKind)> = Vec::new();
+        if let Some(previous) = self.remote_folder.clone() {
+            tries.push((previous, ListKind::Refresh));
+        }
+        tries.push((start, ListKind::Open));
+        tries.push((home, ListKind::Open));
+        let request = self.request(false);
+        let done = self.done.clone();
+        tokio::spawn(async move {
+            let mut failed: Option<ErrorBanner> = None;
+            let mut listing = Err(ErrorBanner {
+                title: "Could not open a folder.".to_owned(),
+                reason: crate::errors::NOT_FOUND.to_owned(),
+            });
+            let mut kind = ListKind::Open;
+            for (folder, try_kind) in tries {
+                match remote_list(&sftp, folder.clone()).await {
+                    Ok(found) => {
+                        listing = Ok(found);
+                        kind = try_kind;
+                        break;
+                    }
+                    Err(reason) => {
+                        let banner = open_error(&folder, reason);
+                        if failed.is_none() {
+                            failed = Some(banner.clone());
+                        }
+                        listing = Err(banner);
+                    }
+                }
+            }
+            let _ = done.send(Done::Pane {
+                local: false,
+                request,
+                failed: if listing.is_ok() { failed } else { None },
+                listing,
+                kind,
+                select: None,
+                ends_busy: false,
+            });
+        });
+    }
+
+    /// Runs the automatic reconnect and notices a closed connection.
+    fn tick(&mut self) {
+        if self.link.tick(Instant::now()) {
+            self.log(LogLevel::Info, "Reconnecting…");
+            self.connect();
+        }
+        if self.link.is_connected() && self.live.as_ref().is_some_and(Live::is_closed) {
+            self.lost(crate::errors::RESET);
+        }
+    }
+
+    /// Adds a Log line.
+    ///
+    /// @param level how serious.
+    /// @param text the line.
+    fn log(&mut self, level: LogLevel, text: &str) {
+        self.snapshot.add_log(level, text);
+    }
+}
+
+/// A file operation of a pane.
+enum Operation {
+    NewFolder(String),
+    Rename(String, String),
+    Delete(Vec<String>),
+}
+
+impl Operation {
+    /// Runs it on the server.
+    ///
+    /// @param sftp the session.
+    /// @return the reason when it failed.
+    async fn run_remote(&self, sftp: &SftpSession) -> Result<(), String> {
+        match self {
+            Operation::NewFolder(path) => remote::create_folder(sftp, path).await,
+            Operation::Rename(from, to) => remote::rename(sftp, from, to).await,
+            Operation::Delete(paths) => {
+                for path in paths {
+                    remote::delete(sftp, path).await?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Runs it on the local disk, off the async loop.
+    ///
+    /// @return the reason when it failed.
+    async fn run_local(&self) -> Result<(), String> {
+        let work: Box<dyn FnOnce() -> Result<(), String> + Send> = match self {
+            Operation::NewFolder(path) => {
+                let path = std::path::PathBuf::from(path);
+                Box::new(move || local::create_folder(&path))
+            }
+            Operation::Rename(from, to) => {
+                let from = std::path::PathBuf::from(from);
+                let to = std::path::PathBuf::from(to);
+                Box::new(move || local::rename(&from, &to))
+            }
+            Operation::Delete(paths) => {
+                let paths: Vec<std::path::PathBuf> =
+                    paths.iter().map(std::path::PathBuf::from).collect();
+                Box::new(move || local::recycle(&paths))
+            }
+        };
+        tokio::task::spawn_blocking(work)
+            .await
+            .unwrap_or_else(|_| Err("The operation stopped unexpectedly.".to_owned()))
+    }
+}
+
+/// The banner of a folder that could not be opened.
+///
+/// @param folder the folder.
+/// @param reason why.
+/// @return the banner.
+fn open_error(folder: &Folder, reason: String) -> ErrorBanner {
+    ErrorBanner {
+        title: format!("Could not open {}.", folder.text()),
+        reason,
+    }
+}
+
+/// Lists a remote folder.
+///
+/// @param sftp the session.
+/// @param folder the folder.
+/// @return the folder and its entries, or why not.
+async fn remote_list(sftp: &SftpSession, folder: Folder) -> ListResult {
+    let entries = remote::list(sftp, &folder.text()).await?;
+    Ok((folder, entries))
+}
+
+/// Lists a local folder off the async loop, with the real letter case of its names.
+///
+/// @param folder the folder.
+/// @return the folder and its entries, or why not.
+async fn local_list(folder: Folder) -> ListResult {
+    tokio::task::spawn_blocking(move || {
+        let folder = real_case(folder);
+        let entries = local::list(&folder.local_path())?;
+        Ok((folder, entries))
+    })
+    .await
+    .unwrap_or_else(|_| Err("The folder could not be read.".to_owned()))
+}
+
+/// Gives a typed local folder the letter case of the names on disk.
+///
+/// @param folder the folder as typed.
+/// @return the folder with the real names where they were found.
+fn real_case(folder: Folder) -> Folder {
+    let mut real = Folder::local(&folder.drive.to_uppercase(), Vec::new());
+    for part in folder.parts {
+        let found = std::fs::read_dir(real.local_path())
+            .ok()
+            .and_then(|reader| {
+                reader
+                    .filter_map(Result::ok)
+                    .map(|item| item.file_name().to_string_lossy().into_owned())
+                    .find(|name| name.eq_ignore_ascii_case(&part))
+            });
+        real.parts.push(found.unwrap_or(part));
+    }
+    real
+}
+
+/// The remote start folder: the profile's folder (`~` is the login folder; a relative path
+/// starts there), or the login folder.
+///
+/// @param setting the profile's remote folder, or "".
+/// @param home the login folder.
+/// @return the folder.
+pub(crate) fn start_folder(setting: &str, home: &Folder) -> Folder {
+    let setting = setting.trim();
+    if setting.is_empty() {
+        return home.clone();
+    }
+    if setting.starts_with('/') {
+        return Folder::from_remote_path(setting);
+    }
+    let rest = setting
+        .strip_prefix('~')
+        .map_or(setting, |rest| rest.trim_start_matches('/'));
+    let mut folder = home.clone();
+    for part in rest.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                folder.parts.pop();
+            }
+            name => folder.parts.push(name.to_owned()),
+        }
+    }
+    folder
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Folder, start_folder};
+
+    #[test]
+    fn the_start_folder_follows_the_profile() {
+        let home = Folder::from_remote_path("/home/deploy");
+        assert_eq!(start_folder("", &home).text(), "/home/deploy");
+        assert_eq!(start_folder("~", &home).text(), "/home/deploy");
+        assert_eq!(start_folder("~/site", &home).text(), "/home/deploy/site");
+        assert_eq!(
+            start_folder("site/../www", &home).text(),
+            "/home/deploy/www"
+        );
+        assert_eq!(start_folder("/var/www/", &home).text(), "/var/www");
+    }
+}
