@@ -376,3 +376,281 @@ shows its empty state.
   and removed by the test): connect with the unlocked `~/.ssh/servers_rsa` key, list, mkdir,
   rename, recursive delete; the same through ProxyJump `cayhost`; host key unknown and changed
   against a temporary known_hosts file.
+
+## Milestone 7: transfers
+
+Upload, Download, drag and drop between the panes and from Explorer, the Queue tab, the
+file-exists dialog and opening files are real. Uploads and downloads keep the modification time,
+never overwrite without asking, run several at once with pipelined requests, and send many small
+files to the server as one tar stream. A remote file can be opened in its Windows app and its
+saves go back to the server. Resuming a half-finished file, downloads as a tar stream, a Settings
+page and one connection shared by windows of the same host stay for later (brief, "Later").
+
+### Decisions
+
+- **Code layout** (brief, "Planned core modules"): `crates/core/src/transfer/` with `queue.rs`
+  (rows, the parallel limit, pause, cancel, retry), `pipelined.rs` (one file up or down over
+  SFTP), `tar_stream.rs`, `conflict.rs` (scan, clashes, the dialog's answers, free names),
+  `walk.rs` (source trees) and `edit.rs` (opened files, the watch, the temp folder). The window's
+  task in `sftp/task.rs` owns one queue. In the app, the Queue tab moves to
+  `crates/app/src/sftp/queue_view.rs` and the transfer dialogs to
+  `crates/app/src/sftp/transfer_dialogs.rs`, so `window.rs` stops growing.
+- **Rows live in core.** `SftpSnapshot` gets the queue rows, the Queue summary, the open
+  file-exists question and the counts that 2.10 and 1.5 need; the app's own `QueueItem` list and
+  the fixture-only queue code go. While transfers run the snapshot is published at most 10 times
+  a second, and the rows are shared (`Arc`), not copied whole on each change, so 10 000 rows stay
+  smooth. The fixture handle (`SftpHandle::fixtures`) answers the new commands in memory, like
+  the milestone 6 operations.
+- **Pipelining comes from russh-sftp 4.0**: its `File` already keeps several write and read
+  requests in flight (`Config::max_concurrent_writes` / `max_concurrent_reads`). PenSSH uses it
+  instead of a loop that awaits each write, and raises the in-flight count and the request size
+  (up to what the server's `limits@openssh.com` allows). The numbers are the coder's, measured on
+  `cayhost-buondua` (see Tests).
+- **One SFTP channel per parallel slot**: each running transfer uses its own SFTP session on the
+  window's SSH connection (opened when needed, closed after 30 s without work), so one channel's
+  SSH window does not cap all transfers together. The pane listings keep the first session. If
+  the server refuses another channel, transfers share the sessions already open.
+- **Never a half file under the real name**: an upload writes `.<name>.penssh-part` in the
+  destination folder, a download writes `<name>.penssh-part` (hidden attribute) in the local
+  folder; the part file gets its name only when it is complete and its time is set. For an
+  agreed overwrite the existing file's permission bits are copied to the part file first, then
+  the part file replaces it (`posix-rename@openssh.com` when the server has it, otherwise remove
+  and rename). A part file is deleted when its transfer fails or is cancelled. A rename that
+  would replace a file the user did not agree to replace fails instead.
+- **Tar stream** as the brief says, with `-k` added so tar never replaces a file:
+  `mkdir -p -- '<dest>' && tar -xokf - -C '<dest>'` (paths in single quotes, `'` written as
+  `'\''`). The tar is built in Rust with the `tar` crate (MIT or Apache-2.0; check with
+  `cargo deny check`) in `spawn_blocking` and streamed into an exec channel. The probe
+  (`tar --version`, exit 0) runs once per connection, after the SFTP session opens.
+- **Parallel transfers**: default 4, read from `%APPDATA%\penssh\settings.toml` when a window
+  opens (no Settings page yet). A missing file or key, or a value outside 1 to 8, means 4; a
+  wrong value adds a Log warning.
+
+  ```toml
+  [transfers]
+  parallel = 4      # 1 to 8
+  ```
+
+### What can be transferred
+
+- **Upload**: the local pane's selection, files dropped from Explorer, or local rows dragged
+  onto the remote pane. **Download**: the remote pane's selection, or remote rows dragged onto
+  the local pane. The destination is the current folder of the other pane (or the folder picked
+  with "Download to…"), never the folder under the pointer. `..` is never transferred.
+- A selected file, folder or link is followed: a link to a file sends that file, a link to a
+  folder sends the folder's content under the link's name. Inside a folder, links to files are
+  sent as files; links to folders, junctions and mount points are skipped with the Log line
+  "Skipped the link <path>: links to folders inside a folder are not followed." (so a mount
+  point never copies a whole drive).
+- Empty folders are created. Hidden and system files are sent like the others. New remote
+  files and folders get the server's default permissions (tar runs with `-o` and without `-p`).
+- A remote name Windows does not allow (`\ / : * ? " < > |`, a trailing dot or space, `CON`,
+  `NUL`, `COM1`…) fails that file: "The name <name> is not allowed on Windows." Two remote names
+  that differ only in letter case meet the file-exists rules like any other clash.
+- Local paths longer than 260 characters work.
+
+### Keeping the modification time
+
+- Upload: after the part file is written and closed, its access and modified time are set to
+  the local file's modified time (whole seconds, `setstat`), then it is renamed. Folders get
+  their time after their content is written. Times before 1970 are not set.
+- Download: the part file gets the remote modified time (`File::set_modified`) before the
+  rename; folders after their content. A remote entry without a time keeps the download time.
+- Tar: the headers carry each file's and folder's modified time; tar sets them by itself.
+
+### Queue rows (screens 2.1b, 2.1f)
+
+- **Rows** are what the user picked, in the order picked: one row per file, one per folder
+  ("Holiday/ (128 files)", the count known after Checking), and for an upload of 50 or more
+  selected plain files from one folder, one row for all of them ("412 files"). A row sent as a
+  tar stream adds it to the brackets: "Holiday/ (128 files, tar stream)", "412 files (tar
+  stream)". Uploads show the upload icon, downloads the download icon, opened files the eye.
+- **States and the status column**: Checking ("Checking…": the source is walked and the
+  destination listed), Waiting ("Waiting"), Running (time left: "37 s", "2 min", "1 h 5 min"),
+  Asking ("Asking…": a file of the row waits for the file-exists dialog), Paused ("Paused"),
+  Done ("Done", green), Failed ("Failed", red, with the reason after the name: "· Permission
+  denied (uploads/ is read-only)"; for a folder "· 2 of 128 files failed: <first reason>"), and
+  for opened files Editing ("Watching", then "Saved 12:47" after each uploaded save, with the
+  note "· open for editing, saves are uploaded").
+- **Columns**: icon, name and note, progress bar (bytes of the row; green when Done or
+  Editing, red when Failed), size, speed (average of the last 3 s, only while Running), status,
+  action: Cancel (Checking, Waiting, Asking, Running, Paused), Retry (Failed), Stop (Editing),
+  none for Done. Only the visible rows are drawn (`show_rows`).
+- **Summary** next to the tabs: "<done> of <transfers> done", then " · <n> failed" and " · <n>
+  open for editing" when not zero, then a bar and the percent over the bytes of all transfers,
+  the total speed and the time left ("about 3 min left", "12 s left"). While disconnected the
+  speed and time are replaced by "paused" (screens 2.5, 2.5b). Editing rows are not transfers.
+  The Queue tab's count is the number of rows.
+- **Parallel limit**: at most `parallel` files or tar streams run at once in a window, taken in
+  row order; one row may use all slots (a folder sends several of its files at once). Checking
+  runs for one row at a time, ahead of the slots. Opening a remote file starts at once, outside
+  the limit.
+- **Cancel** stops the row's transfers, deletes their part files, removes the row and logs
+  "Cancelled <name>". Files of the row that were finished stay.
+- **Retry** (row) and **Retry failed** (header) put failed rows back to Waiting; only the row's
+  failed and unsent files are sent. On any retry or restart, a destination file with the same
+  size and modified time (whole seconds) as its source counts as done without asking.
+- **Clear finished** removes Done rows.
+- **Errors** per file use the milestone 6 sentences (`errors.rs`); the row's other files go on.
+  Each failed file gets the Log line "<path>: <reason>". A row with any failed file fails.
+- **Disconnect**: Checking and Running rows become Paused (the 2.5 and 2.5b banners count
+  them). After reconnecting, slot sessions open again and paused rows go on; a file that was
+  running starts again from its beginning (resume comes later). Stop on 2.5b leaves them paused.
+- The queue belongs to its window and is gone when the window closes.
+
+### Checking, clashes and the file-exists dialog (screen 2.2)
+
+- **Checking**: core walks the source tree (local in `spawn_blocking`, remote with `read_dir`),
+  counting files and bytes, and lists each destination folder that already exists (one
+  `read_dir` per folder, no stat per file) to find clashes. A source folder that cannot be read
+  fails its files with the reason; the rest goes on.
+- **Clash kinds**: a file onto a file asks the dialog. A file onto a folder fails: "A folder
+  with this name exists." A folder onto a file fails its whole subtree: "A file with this name
+  exists." A folder onto a folder merges; its files clash one by one.
+- **The dialog**: one at a time, in row order; other rows keep running, and the row's files
+  without a clash keep going while it waits. Texts:
+  - Title "<name> already exists", subtitle "in <destination folder>".
+  - Cards: for an upload "On the server" and "Uploading" ("Uploading (newer)" when the source's
+    time is later); for a download "On this PC" and "Downloading" ("Downloading (newer)").
+    Each card shows the size and the modified time.
+  - Options: "Overwrite", "Overwrite if newer", "Skip", "Keep both (upload as <free name>)" or
+    "(download as <free name>)".
+  - Checkbox "Do the same for the other <n> files that already exist" ("…the other file that
+    already exists" for one); hidden when the row has no other clash left.
+  - Buttons "Cancel upload" / "Cancel download" (cancels the whole row like Cancel in the
+    queue; Escape too) and "Continue" (the default, Enter).
+  - Defaults as the mockup: "Overwrite if newer", checkbox ticked. After an answer the window
+    starts the next dialog with the same choice.
+- **Overwrite if newer** overwrites when the source's modified time is later in whole seconds;
+  otherwise the file is skipped with the Log line "Skipped <name>: not newer than the copy on
+  the server" (or "on this PC").
+- **Keep both** takes the first free name in the destination: "IMG_1 (1).jpg", "(2)"…, before
+  the last extension; ".env (1)" for a name that starts with a dot; "logs (1)" without one.
+- **Skip** leaves the file; it counts as done for the row.
+
+### Tar stream
+
+- Used for a folder row or a selected-files row when, after Checking, at least 50 of its files
+  do not clash, their average size is at most 1 MiB and the probe found `tar`. Those files go in
+  one stream; the clashing ones go one by one after it, through the dialog. Fewer than 50, or no
+  `tar`: every file goes one by one. Downloads never use tar in this milestone.
+- The stream takes one slot. Progress counts the file bytes written into the channel.
+- tar's exit status is read; non-zero, or a closed channel, fails the row with the first line
+  of tar's error output, or "The tar stream stopped: <reason>".
+- After a stream stops early (error, Cancel, disconnect) the destination is listed once and
+  files of the stream whose size differs from the source are deleted; whole files stay. Retry
+  and the restart after reconnecting send the rest one by one (the same-size-and-time rule
+  makes the whole files count as done).
+- Log: after the probe "tar found on the server" or "tar not found on the server: files go one
+  by one"; per stream "Upload <name> as a tar stream (<n> files, <size>)" and its end line.
+
+### One file at a time over SFTP
+
+- The part file opens with `CREATE | EXCLUDE` (an old PenSSH part file of the same name is
+  removed first), so nothing is truncated by accident; the real name is touched only by the
+  final rename.
+- Downloads use the pipelined `File` reads and write to disk without blocking the engine
+  thread (`spawn_blocking` or tokio's file).
+- Each finished row logs "Done <name> in 54 s (11.3 MB/s)".
+
+### Starting transfers (screens 2.1, 2.6, 2.9)
+
+- **Toolbar**: Upload sends the local selection to the remote folder, Download the remote
+  selection to the local folder. Off while not connected (tooltip "Not connected.") or with
+  nothing selected in that pane ("Select files in the local pane first." / "Select files on the
+  server first."). The milestone 6 tooltip "Transfers come in the next version" is gone.
+- **Right-click on rows** (2.6): local rows "Upload to <remote folder>"; remote rows "Download
+  to <local folder>" and "Download to…" (the Windows folder picker, starting in the local pane's
+  folder). Off with the toolbar's tooltips.
+- **Dragging rows** (2.9): pressing selected rows and moving more than 6 points starts a drag;
+  over the other pane it shows the drop target "Drop to upload <what> to <folder>" or "Drop to
+  download <what> to <folder>"; releasing there starts the transfer; anywhere else, or Escape,
+  drops nothing. No drop target while not connected.
+- **Files from Explorer**: while files hover the window, the remote pane under the pointer
+  (found with `GetCursorPos`, brief "Known egui limits") shows the 2.9 drop target with the
+  hovered count; dropping uploads them. The local pane shows no target and ignores drops.
+  Dropped while not connected: the error banner "Could not upload <what>." "Not connected."
+- Starting a transfer shows the Queue tab and logs "Upload <what> to <folder>" or "Download
+  <what> to <folder>".
+
+### Opening files (screens 2.1f, 2.2b)
+
+- **Local file**: Open (Enter, double-click, menu) opens it with its Windows app
+  (`ShellExecuteExW`, verb "open"); with no app for the type, the Windows "Open with" dialog
+  (`SHOpenWithDialog`). A failure shows the error banner "Could not open <name>." with the
+  reason. Nothing goes to the queue.
+- **Remote file**: Open downloads it to `%LOCALAPPDATA%\penssh\temp\<16 random hex>\<name>`
+  (an Editing row shows the download progress), keeps the remote time, then opens the copy like
+  a local file. Opening the same remote path again in the window opens the existing copy without
+  a new download. The Log says "Opened <path> for editing".
+- **Watch**: once a second core reads the copy's size and modified time. When they change and
+  then stay the same for 1 s and the file opens for reading, the save is uploaded to the
+  original path (part file and rename, its time kept), the status becomes "Saved <hh:mm>" and
+  the Log says "Uploaded <path> after a save".
+- **Changed on the server (2.2b)**: before each save is uploaded, the remote file's size and
+  time are compared with those of this row's last download or upload. When they differ (or the
+  file is gone: the card then says "Deleted on the server" and Overwrite creates it again), the
+  dialog asks: title "<name> changed on the server", subtitle "in <folder>", the mockup's
+  sentence, cards "On the server now" and "Your edited copy", options "Overwrite the server's
+  file", "Keep both (upload as <free name>)" (the default) and "Don't upload this save", button
+  "Continue" (Enter); Escape is "Don't upload this save". Only an upload to the original path
+  updates the remembered size and time, so after Keep both or Don't upload the next save asks
+  again.
+- Saves made while disconnected wait (status "Paused") and upload after reconnecting.
+- **Stop** ends the watch, removes the row and deletes the temp folder. Closing the window does
+  the same for all its opened files. A copy still locked by its app stays until PenSSH next
+  starts: at start PenSSH empties `%LOCALAPPDATA%\penssh\temp`.
+- Opened copies exist only in that temp folder; the Log has their paths, never their content.
+
+### Closing with work left (screens 2.10, 1.5)
+
+- **SFTP window (2.10)**: closing it (title bar x) while rows are Checking, Waiting, Asking,
+  Running or Paused, or files are open for editing, cancels the close (`CancelClose`) and asks
+  "Close <title>?". Body: "<r> transfers are running and <w> are waiting. Closing stops them:
+  files that were not finished are removed, finished files stay." (a part with 0 left out;
+  paused and asking rows count as waiting) and, with opened files, the warning note "<name> is
+  open for editing. Saves after the window closes are not uploaded." ("<n> files are open for
+  editing." for more than one). Buttons "Close window" (danger) and "Cancel" (the default,
+  Escape).
+- **Quit (1.5)**: File > Quit or closing the main window while any SFTP window has such work
+  asks "Quit PenSSH?" with one line per busy window, "<title>: <n> transfers, <m> files open
+  for editing" (a part with 0 left out, singular for 1), the hint "Quitting stops them.
+  Unfinished files are removed; finished files stay." and the buttons "Quit" (danger) and
+  "Cancel" (the default, Escape).
+- Without such work, windows close at once as in milestone 6.
+
+### Secrets
+
+Nothing new is secret. Transfers use the window's live connection and never ask for a password
+or passphrase themselves (a reconnect asks as in milestone 6). The tar command line holds only
+paths. The Log never holds file contents.
+
+### Tests
+
+- Unit tests: Keep both names; clash kinds and the "other <n> files" count; Overwrite if newer
+  at equal, older and newer times; the same-size-and-time rule; row states, summary text,
+  time-left and speed formatting; the parallel limit with a fake clock and fake transfers;
+  Paused and the restart after a fake disconnect; Windows-invalid names; the tar choice (49 and
+  50 files, average size at the limit, clashes taken out); tar headers keep times and use `/`;
+  the remote command's quoting with a `'` in the path; `settings.toml` (missing, out of range);
+  the local walk with a junction and a link in a temporary folder; the edit watch (change, then
+  stable for 1 s) on a temporary file; the temp folder clean-up at start.
+- UI tests with `egui_kittest`: Upload and Download on and off with their tooltips; the row
+  menu lines; a drag from one pane to the other starts a transfer (fixture handle); the Queue
+  tab from fixture rows (Cancel, Retry, Retry failed, Clear finished, Stop); the 2.2 dialog for
+  an upload and a download (defaults, Escape, the checkbox hidden without other clashes); 2.2b,
+  2.10 and 1.5 (Cancel is the default, Escape).
+- Design preview: 2.1b, 2.1f, 2.2, 2.2b, 2.10 and 1.5 from fixtures, compared with the mockups
+  (`design/render.ps1`).
+- Real tests (`--ignored`), only on `cayhost-buondua` in `~/tmp/penssh-test-<random>` (created
+  and removed by the test), with a temporary local folder:
+  - upload and download of one file and of a folder (with an empty folder and a non-ASCII
+    name): sizes and modified times match on both sides;
+  - a clash answered with each choice; no part file left after a finished or cancelled upload;
+  - a folder of 500 files of 20 KiB goes as a tar stream (the Log line says so) with its times
+    kept; `-k` keeps an existing file; the same folder with `parallel = 1` and no tar takes
+    longer (asserted);
+  - one 64 MiB file up and down: the test prints the speed next to `scp.exe` for the same file,
+    for the owner to judge (no assert);
+  - open for editing with a fake app (the test writes the temp copy): the save is uploaded, and
+    a change made on the server meanwhile brings the 2.2b question.

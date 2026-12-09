@@ -243,7 +243,8 @@ var REMOTE_ROWS = [
 /**
  * Builds a whole SFTP window.
  * @param {object} o - state: status ('connected', 'connecting', 'disconnected'), bottom ('empty',
- *   'queue', 'log'), banner (HTML or ''), overlay (HTML drawn above everything or '').
+ *   'queue', 'log'), banner (HTML or ''), overlay (HTML drawn above everything or ''), queue
+ *   (optional jobs and summary for queuePanel).
  * @returns {string} HTML of the window.
  */
 function sftpWindow(o) {
@@ -314,7 +315,7 @@ function sftpWindow(o) {
 
   var bottom;
   if (o.bottom === 'queue') {
-    bottom = queuePanel();
+    bottom = queuePanel(o.queue);
     if (o.status === 'disconnected' || o.status === 'reconnecting') {
       bottom = bottom.split(' · 14.6 MB/s · about 1 min left').join(' · paused')
         .split('<span class="mu">3.2 MB/s</span><span class="mu" style="color:#6B6B66">1 s</span>').join('<span class="mu"></span><span class="mu" style="color:#7A5200">Paused</span>')
@@ -335,31 +336,38 @@ function sftpWindow(o) {
 
 /**
  * Builds the bottom panel with the Queue tab full of transfers.
+ * @param {object} q - optional: jobs (each [state, name, progress, size, speed, status, action,
+ *   note, icon]; state 'ok', 'run', 'err', 'wait' or 'edit'), summary (HTML after the tabs).
+ *   Without it the panel of screen 2.1b is drawn.
  * @returns {string} HTML of the panel.
  */
-function queuePanel() {
-  var jobs = [
+function queuePanel(q) {
+  var o = q || {};
+  var jobs = o.jobs || [
     ['ok', 'IMG_20261124_181530.jpg', 1.0, '5.1 MB', '', 'Done', ''],
     ['run', 'IMG_20261124_181611.jpg', 0.64, '4.9 MB', '3.2 MB/s', '1 s', 'Cancel'],
     ['run', 'Holiday/ (128 files, tar stream)', 0.31, '612 MB', '11.4 MB/s', '37 s', 'Cancel'],
-    ['err', 'IMG_20261124_181744.jpg', 0.12, '5.3 MB', '', 'Failed', 'Retry'],
+    ['err', 'IMG_20261124_181744.jpg', 0.12, '5.3 MB', '', 'Failed', 'Retry', 'Permission denied (uploads/ is read-only)'],
     ['wait', 'VID_20261124_183001.mp4', 0, '212.4 MB', '', 'Waiting', 'Cancel']
   ];
+  var summary = o.summary || '1 of 5 done · 1 failed · <span style="display:inline-block;width:90px" class="bar"><i style="width:38%"></i></span> 38 % · 14.6 MB/s · about 1 min left';
   var rows = '';
   for (var i = 0; i < jobs.length; i++) {
     var j = jobs[i];
-    var barClass = j[0] === 'ok' ? 'bar ok' : (j[0] === 'err' ? 'bar err' : 'bar');
+    var barClass = (j[0] === 'ok' || j[0] === 'edit') ? 'bar ok' : (j[0] === 'err' ? 'bar err' : 'bar');
     var stateColour = j[0] === 'ok' ? '#267A4A' : (j[0] === 'err' ? '#A3301F' : '#6B6B66');
     var action = j[6] ? '<span class="btn btn-t">' + j[6] + '</span>' : '';
-    rows += '<div class="job' + (j[0] === 'err' ? ' failed' : '') + '"><span style="display:flex;color:#6B6B66">' + icon('upload') + '</span>' +
-      '<span class="nm2">' + j[1] + (j[0] === 'err' ? ' <span class="small" style="color:#A3301F">· Permission denied (uploads/ is read-only)</span>' : '') + '</span>' +
+    var noteColour = j[0] === 'err' ? '#A3301F' : '#6B6B66';
+    var note = j[7] ? ' <span class="small" style="color:' + noteColour + '">· ' + j[7] + '</span>' : '';
+    rows += '<div class="job' + (j[0] === 'err' ? ' failed' : '') + '"><span style="display:flex;color:#6B6B66">' + icon(j[8] || 'upload') + '</span>' +
+      '<span class="nm2">' + j[1] + note + '</span>' +
       '<span class="' + barClass + '"><i style="width:' + Math.round(j[2] * 100) + '%"></i></span>' +
       '<span class="mu">' + j[3] + '</span><span class="mu">' + j[4] + '</span>' +
       '<span class="mu" style="color:' + stateColour + '">' + j[5] + '</span><span style="display:flex;justify-content:flex-end">' + action + '</span></div>';
   }
   return '<div class="bottom"><div class="tabs">' +
-    '<div class="seg" role="tablist" aria-label="Bottom panel"><span class="on" role="tab" aria-selected="true">Queue <span class="count" style="color:#E8EEFB">5</span></span><span role="tab" aria-selected="false">Log</span></div>' +
-    '<span class="small muted" style="display:flex;align-items:center;gap:8px">1 of 5 done · 1 failed · <span style="display:inline-block;width:90px" class="bar"><i style="width:38%"></i></span> 38 % · 14.6 MB/s · about 1 min left</span>' +
+    '<div class="seg" role="tablist" aria-label="Bottom panel"><span class="on" role="tab" aria-selected="true">Queue <span class="count" style="color:#E8EEFB">' + jobs.length + '</span></span><span role="tab" aria-selected="false">Log</span></div>' +
+    '<span class="small muted" style="display:flex;align-items:center;gap:8px">' + summary + '</span>' +
     '<span style="flex:1"></span><span class="btn btn-s">Retry failed</span><span class="btn btn-s">Clear finished</span></div>' +
     '<div style="flex:1;min-height:0;overflow:hidden">' + rows + '</div></div>';
 }
@@ -774,6 +782,25 @@ screens.push({
   })
 });
 
+var quitBody =
+  '<div>Transfers in these SFTP windows have not finished:</div>' +
+  '<div class="code" style="display:flex;flex-direction:column;gap:2px">web-01: 3 transfers, 1 file open for editing<br>storage: 1 transfer</div>' +
+  '<div class="hint">Quitting stops them. Unfinished files are removed; finished files stay.</div>';
+
+screens.push({
+  number: '1.5', file: '1.5-quit-busy.html', title: 'Quit with transfers running', size: [900, 600],
+  description: 'Asked when PenSSH quits (File > Quit or closing the main window) while SFTP windows have unfinished transfers or files open for editing. Cancel is the default.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    page: 'hosts', search: '',
+    overlay: dialog({
+      title: 'Quit PenSSH?', icon: icon('warn', 20, '#C2372B'), iconBg: '#FBEAE7', width: 440,
+      body: quitBody,
+      foot: '<span class="btn btn-dp">Quit</span><span style="flex:1"></span><span class="btn btn-p">Cancel</span>'
+    })
+  })
+});
+
 screens.push({
   number: '2.1', file: '2.1-sftp.html', title: 'SFTP', size: [1100, 640],
   description: 'SFTP window, connected, three local files selected, empty queue.',
@@ -814,6 +841,23 @@ screens.push({
   body: sftpWindow({ status: 'connected', bottom: 'empty', banner: operationErrorBanner })
 });
 
+var editQueue = {
+  jobs: [
+    ['edit', 'config.php', 1.0, '3.4 KB', '', 'Saved 12:47', 'Stop', 'open for editing, saves are uploaded', 'eye'],
+    ['ok', 'invoice-2026-11.pdf', 1.0, '182 KB', '', 'Done', '', '', 'download'],
+    ['run', '412 files (tar stream)', 0.55, '96.3 MB', '8.2 MB/s', '5 s', 'Cancel'],
+    ['wait', 'Holiday/ (128 files)', 0, '612 MB', '', 'Checking…', 'Cancel'],
+    ['run', 'backup-2026-12-08.sql.gz', 0.22, '1.2 GB', '6.1 MB/s', '2 min', 'Cancel', '', 'download']
+  ],
+  summary: '1 of 4 done · 1 open for editing · <span style="display:inline-block;width:90px" class="bar"><i style="width:21%"></i></span> 21 % · 14.3 MB/s · about 3 min left'
+};
+
+screens.push({
+  number: '2.1f', file: '2.1f-sftp-queue-edit.html', title: 'SFTP · Queue with an edited file', size: [1100, 640],
+  description: 'Queue tab with a remote file open for editing (its saves are uploaded; Stop ends the watch), a download, selected files sent as one tar stream, and a folder being checked before it starts.',
+  css: SFTP_CSS, body: sftpWindow({ status: 'connected', bottom: 'queue', queue: editQueue })
+});
+
 var conflictBody =
   '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' +
   '<div style="border:1px solid #E7E6E0;border-radius:8px;padding:10px 12px"><div class="small muted">On the server</div><div style="font-weight:600;margin-top:2px">5.0 MB</div><div class="small muted">2026-11-20 09:02</div></div>' +
@@ -837,6 +881,32 @@ screens.push({
       icon: icon('file', 20, '#2E54B8'), iconBg: '#E8EEFB',
       body: conflictBody,
       foot: '<span class="btn">Cancel upload</span><span style="flex:1"></span><span class="btn btn-p">Continue</span>'
+    })
+  })
+});
+
+var changedBody =
+  '<div>Someone changed this file on the server after you opened it. Uploading your copy would replace their change.</div>' +
+  '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' +
+  '<div style="border:1px solid #E7E6E0;border-radius:8px;padding:10px 12px"><div class="small muted">On the server now</div><div style="font-weight:600;margin-top:2px">3.6 KB</div><div class="small muted">2026-12-09 12:46</div></div>' +
+  '<div style="border:1.5px solid #2E54B8;border-radius:8px;padding:10px 12px;background:#F7F9FE"><div class="small muted">Your edited copy</div><div style="font-weight:600;margin-top:2px">3.4 KB</div><div class="small muted">2026-12-09 12:47</div></div></div>' +
+  '<div style="display:flex;flex-direction:column;gap:8px">' +
+  '<div class="check"><span class="radio"></span>Overwrite the server\'s file</div>' +
+  '<div class="check"><span class="radio on"></span>Keep both <span class="muted">(upload as config (1).php)</span></div>' +
+  '<div class="check"><span class="radio"></span>Don\'t upload this save</div></div>';
+
+screens.push({
+  number: '2.2b', file: '2.2b-edit-changed.html', title: 'Edited file changed on the server', size: [1100, 640],
+  description: 'A save of a file open for editing, when the file on the server changed since it was opened or last uploaded. Keep both is the default; Escape is Don\'t upload this save.',
+  css: SFTP_CSS,
+  body: sftpWindow({
+    status: 'connected', bottom: 'queue', queue: editQueue,
+    overlay: dialog({
+      title: 'config.php changed on the server',
+      subtitle: 'in <span class="mono small">/var/www/shop</span>',
+      icon: icon('warn', 20, '#7A5200'), iconBg: '#FBF1D9',
+      body: changedBody,
+      foot: '<span style="flex:1"></span><span class="btn btn-p">Continue</span>'
     })
   })
 });
@@ -1033,6 +1103,24 @@ screens.push({
   number: '2.9', file: '2.9-drag.html', title: 'SFTP · Dragging files', size: [1100, 640],
   description: 'Dragging the three selected local files over the remote pane. Files dragged in from Explorer show the same drop target.',
   css: SFTP_CSS, body: sftpWindow({ status: 'connected', bottom: 'empty', overlay: dragOverlay })
+});
+
+var closeBody =
+  '<div>2 transfers are running and 1 is waiting. Closing stops them: files that were not finished are removed, finished files stay.</div>' +
+  '<div class="note note-warn">' + icon('eye', 16, '#7A5200') + '<div>config.php is open for editing. Saves after the window closes are not uploaded.</div></div>';
+
+screens.push({
+  number: '2.10', file: '2.10-close-busy.html', title: 'Close with transfers running', size: [1100, 640],
+  description: 'Asked when an SFTP window closes while transfers are waiting, running or paused, or files are open for editing. Cancel is the default.',
+  css: SFTP_CSS,
+  body: sftpWindow({
+    status: 'connected', bottom: 'queue', queue: editQueue,
+    overlay: dialog({
+      title: 'Close web-01?', icon: icon('warn', 20, '#C2372B'), iconBg: '#FBEAE7', width: 440,
+      body: closeBody,
+      foot: '<span class="btn btn-dp">Close window</span><span style="flex:1"></span><span class="btn btn-p">Cancel</span>'
+    })
+  })
 });
 
 // ---------------------------------------------------------------- write
