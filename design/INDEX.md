@@ -17,6 +17,7 @@ The files in `screens/` are built by `build-screens.js`. Change the script, then
 | 1.2 | Edit profile dialog | [`screens/1.2-profile-edit.html`](screens/1.2-profile-edit.html) | `crates/app/src/main_window.rs`, `crates/app/src/ui/dialog.rs` |
 | 1.2b | New profile after Save with a missing host and a wrong port | [`screens/1.2b-profile-new-error.html`](screens/1.2b-profile-new-error.html) | `crates/app/src/main_window.rs`, `crates/app/src/ui/dialog.rs` |
 | 1.2c | Delete profile confirmation (Cancel is the default) | [`screens/1.2c-profile-delete.html`](screens/1.2c-profile-delete.html) | `crates/app/src/main_window.rs`, `crates/app/src/ui/dialog.rs` |
+| 1.2d | Edit profile with Login with Password and a saved password: Forget | [`screens/1.2d-profile-password.html`](screens/1.2d-profile-password.html) | `crates/app/src/main_window.rs`, `crates/app/src/ui/dialog.rs` |
 | 1.3 | Keys: built-in agent, two keys unlocked, one locked with a warning | [`screens/1.3-keys.html`](screens/1.3-keys.html) | `crates/app/src/main_window/keys.rs` |
 | 1.3b | Unlock key: passphrase prompt with Remember | [`screens/1.3b-unlock-key.html`](screens/1.3b-unlock-key.html) | `crates/app/src/main_window/keys.rs`, `crates/app/src/ui/dialog.rs` |
 | 1.3c | Unlock key after a wrong passphrase | [`screens/1.3c-unlock-wrong.html`](screens/1.3c-unlock-wrong.html) | `crates/app/src/main_window/keys.rs`, `crates/app/src/ui/dialog.rs` |
@@ -30,6 +31,8 @@ The files in `screens/` are built by `build-screens.js`. Change the script, then
 | 2.1 | Connected, three local files selected, empty queue | [`screens/2.1-sftp.html`](screens/2.1-sftp.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/sftp/pane_view.rs` |
 | 2.1b | Queue tab: running, done, failed and waiting transfers | [`screens/2.1b-sftp-queue.html`](screens/2.1b-sftp-queue.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/sftp/pane_view.rs` |
 | 2.1c | Log tab | [`screens/2.1c-sftp-log.html`](screens/2.1c-sftp-log.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/sftp/pane_view.rs` |
+| 2.1d | First connection failed: banner with the reason and Retry, remote pane empty | [`screens/2.1d-connect-failed.html`](screens/2.1d-connect-failed.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/sftp/pane_view.rs` |
+| 2.1e | A file operation failed: red banner with the reason and an x | [`screens/2.1e-operation-error.html`](screens/2.1e-operation-error.html) | `crates/app/src/sftp/window.rs` |
 | 2.2 | File already exists during an upload | [`screens/2.2-file-exists.html`](screens/2.2-file-exists.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/ui/dialog.rs` |
 | 2.3 | Unknown host key on first connect | [`screens/2.3-host-key-new.html`](screens/2.3-host-key-new.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/ui/dialog.rs` |
 | 2.3b | Host key changed (Cancel is the default) | [`screens/2.3b-host-key-changed.html`](screens/2.3b-host-key-changed.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/ui/dialog.rs` |

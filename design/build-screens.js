@@ -256,6 +256,8 @@ function sftpWindow(o) {
     statusHtml = '<span class="dot" style="background:#E3AE34"></span>Connecting to <span class="mono">deploy@web-01.example.com:22</span>…';
   } else if (o.status === 'reconnecting') {
     statusHtml = '<span class="dot" style="background:#E3AE34"></span><span style="color:#7A5200">Reconnecting</span> ·<span class="mono">deploy@web-01.example.com:22</span>';
+  } else if (o.status === 'failed') {
+    statusHtml = '<span class="dot" style="background:#C2372B"></span><span style="color:#A3301F">Not connected</span> ·<span class="mono">deploy@web-01.example.com:22</span>';
   } else {
     statusHtml = '<span class="dot" style="background:#C2372B"></span><span style="color:#A3301F">Disconnected</span> ·<span class="mono">deploy@web-01.example.com:22</span>';
   }
@@ -288,6 +290,10 @@ function sftpWindow(o) {
   } else if (o.status === 'connecting') {
     remoteBody = '';
     remoteFoot = '';
+  } else if (o.status === 'failed') {
+    remoteBody = '';
+    remoteFoot = '';
+    remoteClass = 'pane dim';
   } else {
     remoteBody = REMOTE_ROWS.map(fileRow).join('');
     remoteFoot = '12 items · as of 12:41';
@@ -603,10 +609,17 @@ function field(label, control, hint) {
 
 /**
  * Builds the fields of the profile dialog.
- * @param {object} f - name, host, port, user, hostError, portError (error texts or '').
+ * @param {object} f - name, host, port, user, hostError, portError (error texts or ''), and
+ *   login: 'password' to show the saved password row instead of the key file.
  * @returns {string} HTML of the form.
  */
 function profileForm(f) {
+  var loginSeg = f.login === 'password'
+    ? '<div class="seg" style="height:32px"><span>Key</span><span class="on">Password</span><span>Agent</span></div>'
+    : '<div class="seg" style="height:32px"><span class="on">Key</span><span>Password</span><span>Agent</span></div>';
+  var keyOrPassword = f.login === 'password'
+    ? field('Password', '<div style="display:flex;gap:6px;align-items:center"><span class="input" style="flex:1;gap:6px">' + icon('lock', 14, '#267A4A') + 'Saved in Windows Credential Manager</span><span class="btn">Forget</span></div>', 'Forget deletes it there; the next connection asks for it.')
+    : field('Key file', '<div style="display:flex;gap:6px"><span class="input mono small" style="flex:1">~/.ssh/servers_ed25519</span><span class="btn">Browse…</span></div>', 'PenSSH reads the key where it is and never copies it. .ppk files work as they are.');
   var hostInput = f.host ? '<span class="input mono small' + (f.hostError ? ' err' : '') + '">' + f.host + '</span>'
     : '<span class="input' + (f.hostError ? ' err' : '') + '"></span>';
   var portInput = '<span class="input mono small' + (f.portError ? ' err' : '') + '">' + f.port + '</span>';
@@ -616,8 +629,8 @@ function profileForm(f) {
     field('Name', '<span class="input' + (errors.length ? '' : ' focus') + '">' + f.name + '</span>', '') +
     '<div style="display:grid;grid-template-columns:1fr 80px;gap:10px">' + field('Host', hostInput, '') + field('Port', portInput, '') + '</div>' + hostErrors +
     '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' + field('User', '<span class="input">' + f.user + '</span>', '') +
-    field('Login with', '<div class="seg" style="height:32px"><span class="on">Key</span><span>Password</span><span>Agent</span></div>', '') + '</div>' +
-    field('Key file', '<div style="display:flex;gap:6px"><span class="input mono small" style="flex:1">~/.ssh/servers_ed25519</span><span class="btn">Browse…</span></div>', 'PenSSH reads the key where it is and never copies it. .ppk files work as they are.') +
+    field('Login with', loginSeg, '') + '</div>' +
+    keyOrPassword +
     field('ProxyJump', '<span class="input"><span class="ph">none</span></span>', '') +
     '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' + field('Terminal', '<span class="input" style="justify-content:space-between">Windows Terminal' + icon('chevron', 14, '#6B6B66') + '</span>', '') +
     field('Remote folder', '<span class="input mono small">/var/www/shop</span>', '') + '</div></div>';
@@ -647,6 +660,20 @@ screens.push({
       title: 'New profile', subtitle: 'Saved in %APPDATA%\\penssh\\profiles.toml. No password or passphrase is stored there.',
       body: profileForm({ name: 'web-02', host: '', port: '22x', user: 'deploy', hostError: 'Enter a host name or address.', portError: 'The port is a number from 1 to 65535.' }), width: 500,
       foot: '<span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Save</span>'
+    })
+  })
+});
+
+screens.push({
+  number: '1.2d', file: '1.2d-profile-password.html', title: 'Edit profile with a saved password', size: [900, 600],
+  description: 'Edit profile with Login with Password and a password saved in Credential Manager: Forget deletes it. Without a saved one the row says "Asked when connecting" and has no Forget.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    page: 'hosts', search: '',
+    overlay: dialog({
+      title: 'Edit profile', subtitle: 'Saved in %APPDATA%\\penssh\\profiles.toml. No password or passphrase is stored there.',
+      body: profileForm({ name: 'db-backup', host: '10.0.4.17', port: '22', user: 'backup', hostError: '', portError: '', login: 'password' }), width: 500,
+      foot: '<span class="btn btn-d">' + icon('trash', 14) + 'Delete profile</span><span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Save</span>'
     })
   })
 });
@@ -763,6 +790,28 @@ screens.push({
   number: '2.1c', file: '2.1c-sftp-log.html', title: 'SFTP · Log', size: [1100, 640],
   description: 'SFTP window, Log tab.',
   css: SFTP_CSS, body: sftpWindow({ status: 'connected', bottom: 'log' })
+});
+
+var connectFailedBanner = '<div class="banner note-err" style="border:1px solid #E9C4BE">' + icon('plug', 16, '#C2372B') +
+  '<span><b style="font-weight:600">Could not connect.</b> Login failed: the server did not accept the key servers_ed25519 or the password.</span>' +
+  '<span style="flex:1"></span><span class="btn btn-s btn-p">' + icon('refresh', 14) + 'Retry</span></div>';
+
+screens.push({
+  number: '2.1d', file: '2.1d-connect-failed.html', title: 'SFTP · Could not connect', size: [1100, 640],
+  description: 'SFTP window after the first connection failed (network, timeout, login or host key not trusted): banner with the reason and Retry, remote pane empty, remote actions off. No automatic retries.',
+  css: SFTP_CSS,
+  body: sftpWindow({ status: 'failed', bottom: 'empty', banner: connectFailedBanner })
+});
+
+var operationErrorBanner = '<div class="banner note-err" style="border:1px solid #E9C4BE">' + icon('warn', 16, '#C2372B') +
+  '<span><b style="font-weight:600">Could not delete logs.</b> Permission denied.</span>' +
+  '<span style="flex:1"></span><span class="btn btn-t btn-i" style="width:24px;background:transparent;border-color:transparent" aria-label="Dismiss">' + icon('x', 14, '#A3301F') + '</span></div>';
+
+screens.push({
+  number: '2.1e', file: '2.1e-operation-error.html', title: 'SFTP · Operation failed', size: [1100, 640],
+  description: 'SFTP window, connected, after a file operation failed: red banner with the reason and an x; the next error replaces it. The Log tab gets the same line.',
+  css: SFTP_CSS,
+  body: sftpWindow({ status: 'connected', bottom: 'empty', banner: operationErrorBanner })
 });
 
 var conflictBody =

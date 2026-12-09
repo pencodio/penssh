@@ -13,7 +13,7 @@ Milestones in order. Details for each are in `docs/brief.md`; the full behaviour
    terminals (wt / pwsh / powershell).
 5. **Keys** (done): built-in agent (keys in RAM, named pipe for the current
    user only), Keys screen, Credential Manager for passwords and passphrases.
-6. **SFTP**: connect (host keys, auth, ProxyJump, keepalive, reconnect), browse, file operations.
+6. **SFTP** (spec in `docs/spec.md`): connect (host keys, auth, ProxyJump, keepalive, reconnect), browse, file operations.
 7. **Transfers**: queue, file-exists dialog, mtime kept, tar stream for many small files,
    pipelined parallel uploads, open/edit remote file.
 8. **Release**: CI on Windows, `cargo deny`, `cargo-about` notices, installer or portable zip.
