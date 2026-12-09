@@ -214,7 +214,6 @@ impl MainWindow {
             theme.line,
         );
         let mut new_profile = false;
-        let mut reload = false;
         pen::place(
             ui,
             toolbar.shrink2(Vec2::new(12.0, 10.0)),
@@ -225,18 +224,11 @@ impl MainWindow {
                     .icon(Icon::Plus)
                     .show(ui)
                     .clicked();
-                reload = Button::new("Reload ssh config")
-                    .icon(Icon::Refresh)
-                    .show(ui)
-                    .clicked();
                 ui.with_layout(pen::row_from_right(), |ui| self.search_box(ui));
             },
         );
         if new_profile {
             self.open_new_profile();
-        }
-        if reload {
-            self.reload_files();
         }
 
         let mut content = Rect::from_min_max(

@@ -503,7 +503,7 @@ function hostsPage(search, banner) {
     ? '<span class="input focus" style="width:240px;height:32px">' + icon('search', 14, '#6B6B66') + '<span>' + search + '</span><span style="width:1px;height:16px;background:#2B2B28;margin-left:-5px"></span><span style="flex:1"></span>' + icon('x', 14, '#6B6B66') + '</span>'
     : '<span class="input" style="width:240px;height:32px">' + icon('search', 14, '#6B6B66') + '<span class="ph">Search hosts</span><span style="flex:1"></span><span class="small ph">Ctrl+F</span></span>';
   var toolbar = '<div class="toolbar"><span class="btn btn-p">' + icon('plus') + 'New profile</span>' +
-    '<span class="btn">' + icon('refresh') + 'Reload ssh config</span><span style="flex:1"></span>' + searchBox + '</div>';
+    '<span style="flex:1"></span>' + searchBox + '</div>';
 
   var profiles = PROFILES;
   var hosts = CONFIG_HOSTS;

@@ -106,7 +106,7 @@ pub struct ProfileDialog {
 const LOCK_TIMES: [&str; 4] = ["15 minutes", "1 hour", "4 hours", "Never"];
 
 /// How often the profile store and `~/.ssh/config` are checked for changes, in seconds.
-const FILE_CHECK_SECONDS: f64 = 2.0;
+const FILE_CHECK_SECONDS: f64 = 1.0;
 
 /// Everything the main window shows.
 pub struct MainWindow {
@@ -328,7 +328,7 @@ impl MainWindow {
     }
 
     /// Reads the profile store and `~/.ssh/config` again when they changed on disk. Runs every
-    /// two seconds, also while nothing else happens.
+    /// second, also while nothing else happens.
     ///
     /// @param ctx the egui context.
     fn check_files(&mut self, ctx: &egui::Context) {
@@ -351,7 +351,7 @@ impl MainWindow {
         }
     }
 
-    /// Reads `~/.ssh/config` again (Reload ssh config, or a change on disk).
+    /// Reads `~/.ssh/config` again after a change on disk.
     fn read_config(&mut self) {
         let Source::Files {
             config_file: Some(path),
@@ -361,23 +361,12 @@ impl MainWindow {
             return;
         };
         let home = penssh_core::paths::home_dir();
-        let config = SshConfig::load(path, ssh_dir, home.as_deref());
+        let mut config = SshConfig::load(path, ssh_dir, home.as_deref());
         // A file that cannot be read keeps the hosts read before.
         if config.error.is_some() && config.hosts.is_empty() {
-            self.config.error = config.error;
-        } else {
-            self.config = config;
+            config.hosts = std::mem::take(&mut self.config.hosts);
         }
-    }
-
-    /// Reads both files again now (Reload ssh config).
-    fn reload_files(&mut self) {
-        if matches!(self.source, Source::Fixtures) {
-            return;
-        }
-        self.store.reload_if_changed();
-        self.read_config();
-        self.show_file_errors();
+        self.config = config;
     }
 
     /// Puts a read error of the profile store or `~/.ssh/config` in the banner.
@@ -438,7 +427,6 @@ impl MainWindow {
                 let items = match list {
                     OpenList::File => vec![
                         MenuItem::new("New profile", "", Some(Icon::Plus)),
-                        MenuItem::new("Reload ssh config", "", Some(Icon::Refresh)),
                         MenuItem::separator(),
                         MenuItem::new("Quit", "", None),
                     ],
@@ -943,8 +931,7 @@ impl MainWindow {
                     }
                     OpenList::File => match index {
                         0 => self.open_new_profile(),
-                        1 => self.reload_files(),
-                        3 => return Some(MainAction::Quit),
+                        2 => return Some(MainAction::Quit),
                         _ => {}
                     },
                 }

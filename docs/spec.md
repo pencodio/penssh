@@ -36,7 +36,7 @@ agent card still show fixture data (milestones 5 and 6).
 - If the file cannot be read or parsed, the Hosts page shows the error banner (screen 1.1c) with
   the file's error, the profile list is empty, and Save / Import / Delete refuse to write (they
   show the same banner), so a broken file is never overwritten.
-- When the file's modified time changes (checked every 2 seconds, like `~/.ssh/config`), it is
+- When the file's modified time changes (checked every second, like `~/.ssh/config`), it is
   read again, so a file fixed or changed by hand shows up without a restart.
 
 ### Edit profile and New profile (screens 1.2, 1.2b, 1.2c)
@@ -75,8 +75,9 @@ agent card still show fixture data (milestones 5 and 6).
   (so `Host *` blocks give defaults). Used: HostName (`%h` is the name), User, Port,
   IdentityFile (the first one), ProxyJump.
 - The Login column shows the key file name, else "via <first ProxyJump hop>", else "Default".
-- Reload: the toolbar button, File > Reload ssh config, and by itself when the modified time of
-  the file or an included file changes (checked every 2 seconds).
+- Read again by itself, every second, when the modified time of the file or an included file
+  changes, or a file appears in or leaves the folder of an `Include` with `*` or `?`. There is
+  no Reload button.
 - A file that cannot be read shows the error banner; the hosts read before stay listed.
 
 ### Import

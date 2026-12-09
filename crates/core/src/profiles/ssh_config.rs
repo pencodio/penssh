@@ -47,7 +47,8 @@ pub struct SshConfig {
     pub exists: bool,
     /// What went wrong while reading, if anything.
     pub error: Option<String>,
-    /// Every file read, with its modified time then (None for a missing file).
+    /// Every file read and every folder of a wildcard `Include`, with its modified time then
+    /// (None for a missing one).
     files: Vec<(PathBuf, Option<SystemTime>)>,
 }
 
@@ -231,6 +232,10 @@ impl Reader<'_> {
         let Some(folder) = full.parent() else {
             return Vec::new();
         };
+        // A folder's modified time changes when a file is added, removed or renamed in it, so a
+        // new file that matches the pattern is noticed too.
+        self.files
+            .push((folder.to_path_buf(), modified_time(folder)));
         let Ok(entries) = std::fs::read_dir(folder) else {
             return Vec::new();
         };
@@ -482,6 +487,19 @@ mod tests {
             .unwrap()
             .set_modified(later)
             .unwrap();
+        assert!(config.changed());
+    }
+
+    #[test]
+    fn a_new_file_for_a_wildcard_include_is_noticed() {
+        let folder = TempFolder::new("ssh-wildcard");
+        std::fs::create_dir_all(folder.0.join("config.d")).unwrap();
+        std::fs::write(folder.0.join("config"), "Include config.d/*\n").unwrap();
+        let config = SshConfig::load(&folder.0.join("config"), &folder.0, None);
+        assert!(config.hosts.is_empty());
+        assert!(!config.changed());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::write(folder.0.join("config.d").join("new"), "Host added\n").unwrap();
         assert!(config.changed());
     }
 
