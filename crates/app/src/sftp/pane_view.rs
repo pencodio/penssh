@@ -1,0 +1,759 @@
+// Design screens: 2.1, 2.5 (dimmed), 2.3 (connecting cover), 2.6, 2.6b, 2.8, 2.9.
+
+//! Draws one file pane of the SFTP window (`.pane`, `.pane-head`, `.path`, `.cols`, `.row`,
+//! `.foot`) and turns clicks and drags into [`PaneEvent`]s. The state lives in [`Pane`]; the
+//! window decides what each event does.
+
+use eframe::egui::{self, Align2, Key, Pos2, Rect, ScrollArea, Sense, StrokeKind, Ui, Vec2};
+use penssh_core::entry::SortColumn;
+
+use crate::sftp::pane::{FileRow, Pane, RowKind};
+use crate::ui::icons::Icon;
+use crate::ui::menu::dropdown_box;
+use crate::ui::pen::{self, Button, ButtonKind, ButtonSize, InputStyle};
+use crate::ui::theme::theme;
+
+/// The height of the pane head: tools and path box with their padding.
+const HEAD_HEIGHT: f32 = 78.0;
+
+/// Something the user did in a pane.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PaneEvent {
+    Back,
+    Up,
+    ToggleHidden,
+    /// The drive box was clicked; the list opens under this point.
+    DriveMenu(Pos2),
+    /// A part of the path was clicked: -1 for the root.
+    PathPart(i32),
+    /// A path was typed and Enter pressed.
+    PathTyped(String),
+    /// The filter text changed.
+    Filter(String),
+    /// A column head was clicked: 0 name, 1 size, 2 modified.
+    Sort(i32),
+    /// The primary button went down on a row (-1 for the free space below the rows).
+    Pressed {
+        row: i32,
+        control: bool,
+        shift: bool,
+    },
+    /// The primary button came up after a press.
+    Released {
+        row: i32,
+        dragged: bool,
+    },
+    /// A row was double-clicked.
+    Opened(usize),
+    /// A right-click on a row (-1 for the free space) at a point of the window.
+    ContextMenu {
+        row: i32,
+        pos: Pos2,
+    },
+    /// The press on a selected row became a drag.
+    DragStarted,
+}
+
+/// How the window wants the pane drawn this frame.
+#[derive(Debug, Clone, Default)]
+pub struct PaneLook {
+    /// The connection is down: the head and list are faded (screen 2.5).
+    pub dimmed: bool,
+    /// Still connecting: no rows, a spinner over the list (screen 2.3).
+    pub connecting: bool,
+    /// Hidden files are listed (the eye button is on).
+    pub show_hidden: bool,
+    /// Added to the footer: " · as of 12:41".
+    pub footer_suffix: String,
+}
+
+/// What a pane remembers between frames besides its [`Pane`] state.
+#[derive(Debug, Clone)]
+pub struct PaneView {
+    /// The text of the path box while it is being edited.
+    editing_path: Option<String>,
+    /// The path box was just opened for editing: give it the keyboard.
+    focus_path: bool,
+    /// Scroll so the cursor row is visible on the next frame.
+    pub scroll_to_cursor: bool,
+    /// Outline the cursor row: the keyboard moved it last.
+    pub show_cursor: bool,
+    /// The row of the press that is still held, and whether it became a drag.
+    pressed: Option<(i32, bool)>,
+    /// The list's scroll offset last frame.
+    offset: f32,
+    /// Where the pane was drawn last frame, in window points.
+    pub rect: Rect,
+}
+
+impl Default for PaneView {
+    fn default() -> Self {
+        PaneView {
+            editing_path: None,
+            focus_path: false,
+            scroll_to_cursor: false,
+            show_cursor: false,
+            pressed: None,
+            offset: 0.0,
+            rect: Rect::NOTHING,
+        }
+    }
+}
+
+/// Draws a pane.
+///
+/// @param ui the window.
+/// @param rect the pane.
+/// @param pane the pane state.
+/// @param view what the pane remembers between frames.
+/// @param look how to draw it this frame.
+/// @return what the user did.
+pub fn show(
+    ui: &mut Ui,
+    rect: Rect,
+    pane: &mut Pane,
+    view: &mut PaneView,
+    look: &PaneLook,
+) -> Vec<PaneEvent> {
+    let theme = theme();
+    view.rect = rect;
+    let mut events = Vec::new();
+    pen::paint_card(ui, rect);
+    let inner = rect.shrink(1.0);
+    let head = Rect::from_min_size(inner.min, Vec2::new(inner.width(), HEAD_HEIGHT));
+    let columns = Rect::from_min_size(
+        Pos2::new(inner.left(), head.bottom()),
+        Vec2::new(inner.width(), theme.list_header_height),
+    );
+    let footer = Rect::from_min_max(
+        Pos2::new(inner.left(), inner.bottom() - theme.pane_footer),
+        inner.max,
+    );
+    let list = Rect::from_min_max(
+        Pos2::new(inner.left(), columns.bottom()),
+        Pos2::new(inner.right(), footer.top()),
+    );
+
+    let id = ui.scope_id().with(("pane", pane.local));
+    ui.scope(|ui| {
+        if look.dimmed {
+            ui.multiply_opacity(0.45);
+        }
+        draw_head(ui, head, pane, view, look, &mut events);
+        draw_columns(ui, columns, pane, &mut events);
+        if look.connecting {
+            return;
+        }
+        draw_list(ui, list, id, pane, view, &mut events);
+    });
+
+    if look.connecting {
+        let cover = Rect::from_min_max(
+            Pos2::new(rect.left(), rect.top() + 46.0),
+            Pos2::new(rect.right(), footer.top()),
+        );
+        let center = cover.center();
+        pen::spinner(
+            ui,
+            Pos2::new(center.x, center.y - 13.0),
+            theme.primary_tint,
+            theme.primary,
+        );
+        ui.painter().text(
+            Pos2::new(center.x, center.y + 13.0),
+            Align2::CENTER_CENTER,
+            "Connecting…",
+            theme.body(13.0),
+            theme.muted,
+        );
+    }
+
+    // Footer: on the paper colour, with the card's lower corners.
+    let radius = theme.radius_card.saturating_sub(1);
+    ui.painter().rect_filled(
+        footer,
+        egui::CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: radius,
+            se: radius,
+        },
+        theme.paper,
+    );
+    pen::hline(
+        ui,
+        footer.left(),
+        footer.right(),
+        footer.top() - 1.0,
+        theme.line,
+    );
+    if !look.connecting {
+        let text = format!("{}{}", pane.footer(), look.footer_suffix);
+        let galley = pen::elided(ui, &text, theme.body(12.0), footer.width() - 24.0);
+        let size = galley.size();
+        ui.painter().galley(
+            Pos2::new(footer.left() + 12.0, footer.center().y - size.y / 2.0),
+            galley,
+            theme.muted,
+        );
+    }
+    events
+}
+
+/// Draws the pane head: Back, Up, the drive box or eye button, the filter and the path box.
+///
+/// @param ui the window.
+/// @param head the head area.
+/// @param pane the pane state.
+/// @param view what the pane remembers.
+/// @param look how to draw it.
+/// @param events where to put what the user did.
+fn draw_head(
+    ui: &mut Ui,
+    head: Rect,
+    pane: &mut Pane,
+    view: &mut PaneView,
+    look: &PaneLook,
+    events: &mut Vec<PaneEvent>,
+) {
+    let tools = Rect::from_min_size(
+        head.min + Vec2::new(8.0, 8.0),
+        Vec2::new(head.width() - 16.0, 28.0),
+    );
+    pen::place(ui, tools, pen::row(), ("pane-tools", pane.local), |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if Button::new("")
+            .icon(Icon::Back)
+            .size(ButtonSize::Small)
+            .show(ui)
+            .on_hover_text("Back")
+            .clicked()
+        {
+            events.push(PaneEvent::Back);
+        }
+        if Button::new("")
+            .icon(Icon::Up)
+            .size(ButtonSize::Small)
+            .show(ui)
+            .on_hover_text("Up")
+            .clicked()
+        {
+            events.push(PaneEvent::Up);
+        }
+        if pane.local {
+            let drive = pane.drive.clone();
+            let response = dropdown_box(ui, drive_box_width(ui, &drive), 28.0, &drive, true);
+            if response.clicked() {
+                events.push(PaneEvent::DriveMenu(Pos2::new(
+                    response.rect.left(),
+                    response.rect.bottom() + 4.0,
+                )));
+            }
+        } else {
+            let (kind, tip) = if look.show_hidden {
+                (ButtonKind::On, "Hidden files shown")
+            } else {
+                (ButtonKind::Secondary, "Hidden files not shown")
+            };
+            if Button::new("")
+                .icon(Icon::Eye)
+                .kind(kind)
+                .size(ButtonSize::Small)
+                .show(ui)
+                .on_hover_text(tip)
+                .clicked()
+            {
+                events.push(PaneEvent::ToggleHidden);
+            }
+        }
+        ui.with_layout(pen::row_from_right(), |ui| {
+            let mut filter = pane.filter.clone();
+            let style = InputStyle {
+                height: 28.0,
+                icon: Some(Icon::Search),
+                small: true,
+                ..InputStyle::default()
+            };
+            let response = pen::text_input(ui, "filter", &mut filter, "Filter", 180.0, style);
+            if response.changed() {
+                events.push(PaneEvent::Filter(filter));
+            }
+            if response.has_focus() && ui.input(|input| input.key_pressed(Key::Escape)) {
+                events.push(PaneEvent::Filter(String::new()));
+                response.surrender_focus();
+            }
+        });
+    });
+
+    let path = Rect::from_min_size(
+        Pos2::new(tools.left(), tools.bottom() + 6.0),
+        Vec2::new(tools.width(), 28.0),
+    );
+    draw_path(ui, path, pane, view, events);
+}
+
+/// The width of the drive box for a drive name.
+///
+/// @param ui for measuring.
+/// @param drive "D:".
+/// @return the width.
+fn drive_box_width(ui: &Ui, drive: &str) -> f32 {
+    let width = ui
+        .painter()
+        .layout_no_wrap(drive.to_owned(), theme().body(13.0), theme().ink)
+        .size()
+        .x;
+    8.0 + width + 4.0 + 14.0 + 6.0 + 3.0
+}
+
+/// Draws the path box: clickable parts, or a text box while editing.
+///
+/// @param ui the window.
+/// @param rect the box.
+/// @param pane the pane state.
+/// @param view what the pane remembers.
+/// @param events where to put what the user did.
+fn draw_path(
+    ui: &mut Ui,
+    rect: Rect,
+    pane: &Pane,
+    view: &mut PaneView,
+    events: &mut Vec<PaneEvent>,
+) {
+    let theme = theme();
+    let edit_id = ui.scope_id().with(("path-edit", pane.local));
+    if let Some(text) = view.editing_path.as_mut() {
+        pen::paint_input_frame(ui, rect, true);
+        let edit_rect = Rect::from_min_max(
+            Pos2::new(rect.left() + 11.0, rect.center().y - 9.0),
+            Pos2::new(rect.right() - 8.0, rect.center().y + 9.0),
+        );
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(edit_rect)
+                .layout(pen::row()),
+        );
+        let response = child.add(
+            egui::TextEdit::singleline(text)
+                .id(edit_id)
+                .frame(egui::Frame::NONE)
+                .margin(egui::Margin::ZERO)
+                .font(theme.mono(12.0))
+                .text_color(theme.ink)
+                .desired_width(edit_rect.width()),
+        );
+        if std::mem::take(&mut view.focus_path) {
+            response.request_focus();
+            select_all_text(ui.ctx(), edit_id, text);
+        }
+        let (enter, escape) = ui.input(|input| {
+            (
+                input.key_pressed(Key::Enter),
+                input.key_pressed(Key::Escape),
+            )
+        });
+        if response.lost_focus() || escape {
+            let typed = view.editing_path.take().unwrap_or_default();
+            if enter && !escape {
+                events.push(PaneEvent::PathTyped(typed));
+            }
+        }
+        return;
+    }
+
+    let background = ui.interact(
+        rect,
+        ui.scope_id().with(("path", pane.local)),
+        Sense::click(),
+    );
+    ui.painter().rect(
+        rect,
+        theme.corner(theme.radius_input),
+        theme.surface,
+        egui::Stroke::new(1.0, theme.control),
+        StrokeKind::Inside,
+    );
+    let separator = if pane.local { "\\" } else { "/" };
+    let mut parts: Vec<(String, i32)> = Vec::new();
+    if pane.local {
+        parts.push((pane.drive.clone(), -1));
+    } else {
+        parts.push(("/".to_owned(), -1));
+    }
+    for (index, part) in pane.path.iter().enumerate() {
+        parts.push((part.clone(), i32::try_from(index).unwrap_or(i32::MAX)));
+    }
+    let font = theme.mono(12.0);
+    let clip = ui.painter().with_clip_rect(rect.shrink(1.0));
+    let mut x = rect.left() + 8.0;
+    let mut clicked_part = false;
+    for (position, (label, index)) in parts.iter().enumerate() {
+        // Remote paths have no slash right after the root "/".
+        if position > 0 && !(position == 1 && !pane.local) {
+            let galley =
+                ui.painter()
+                    .layout_no_wrap(separator.to_owned(), font.clone(), theme.disabled);
+            let width = galley.size().x;
+            clip.galley(
+                Pos2::new(x + 2.0, rect.center().y - galley.size().y / 2.0),
+                galley,
+                theme.disabled,
+            );
+            x += width + 4.0;
+        } else if position > 0 {
+            x += 2.0;
+        }
+        let galley = ui
+            .painter()
+            .layout_no_wrap(label.clone(), font.clone(), theme.ink);
+        let part = Rect::from_min_size(
+            Pos2::new(x, rect.center().y - 9.0),
+            Vec2::new(galley.size().x + 6.0, 18.0),
+        );
+        let response = ui.interact(
+            part.intersect(rect),
+            ui.scope_id().with(("path-part", pane.local, *index)),
+            Sense::click(),
+        );
+        if response.hovered() {
+            clip.rect_filled(part, egui::CornerRadius::same(4), theme.chip);
+        }
+        clip.galley(
+            Pos2::new(part.left() + 3.0, rect.center().y - galley.size().y / 2.0),
+            galley,
+            theme.ink,
+        );
+        if response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            events.push(PaneEvent::PathPart(*index));
+            clicked_part = true;
+        }
+        x = part.right();
+    }
+    if background.on_hover_cursor(egui::CursorIcon::Text).clicked() && !clicked_part {
+        view.editing_path = Some(pane.path_text());
+        view.focus_path = true;
+    }
+}
+
+/// Selects all the text of a text box.
+///
+/// @param ctx the egui context.
+/// @param id the text box.
+/// @param text its text.
+pub fn select_all_text(ctx: &egui::Context, id: egui::Id, text: &str) {
+    select_text(ctx, id, 0, text.chars().count());
+}
+
+/// Selects a range of characters in a text box.
+///
+/// @param ctx the egui context.
+/// @param id the text box.
+/// @param start the first character.
+/// @param end the character after the last.
+pub fn select_text(ctx: &egui::Context, id: egui::Id, start: usize, end: usize) {
+    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    let range = egui::text::CCursorRange::two(
+        egui::text::CCursor::new(start),
+        egui::text::CCursor::new(end),
+    );
+    state.cursor.set_char_range(Some(range));
+    state.store(ctx, id);
+}
+
+/// Draws the column heads (`.cols`).
+///
+/// @param ui the window.
+/// @param rect the row of heads.
+/// @param pane the pane state.
+/// @param events where to put a sort click.
+fn draw_columns(ui: &mut Ui, rect: Rect, pane: &Pane, events: &mut Vec<PaneEvent>) {
+    let theme = theme();
+    ui.painter().rect_filled(rect, 0.0, theme.subtle);
+    let (size_x, modified_x) = column_edges(rect);
+    let heads = [
+        ("Name", SortColumn::Name, rect.left() + 12.0, size_x - 10.0),
+        ("Size", SortColumn::Size, size_x, modified_x - 10.0),
+        (
+            "Modified",
+            SortColumn::Modified,
+            modified_x,
+            rect.right() - 12.0,
+        ),
+    ];
+    for (index, (label, column, left, right)) in heads.into_iter().enumerate() {
+        let area = Rect::from_min_max(
+            Pos2::new(left - 4.0, rect.top()),
+            Pos2::new(right, rect.bottom()),
+        );
+        let index = i32::try_from(index).unwrap_or(0);
+        let response = ui.interact(
+            area,
+            ui.scope_id().with(("sort", pane.local, index)),
+            Sense::click(),
+        );
+        let sorted = pane.sort == column;
+        let color = if sorted || response.hovered() {
+            theme.ink
+        } else {
+            theme.muted
+        };
+        let text = pen::paint_text(
+            ui,
+            Pos2::new(left, rect.center().y),
+            label,
+            theme.body(12.0),
+            color,
+        );
+        if sorted {
+            let arrow = if pane.descending { "↓" } else { "↑" };
+            pen::paint_text(
+                ui,
+                Pos2::new(text.right() + 4.0, rect.center().y),
+                arrow,
+                theme.body(13.0),
+                theme.primary,
+            );
+        }
+        if response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            events.push(PaneEvent::Sort(index));
+        }
+    }
+}
+
+/// The left edges of the Size and Modified columns (`grid-template-columns: 1fr 84px 124px`).
+///
+/// @param rect the pane's inner width.
+/// @return the two x positions.
+fn column_edges(rect: Rect) -> (f32, f32) {
+    let modified = rect.right() - 12.0 - 124.0;
+    let size = modified - 10.0 - 84.0;
+    (size, modified)
+}
+
+/// Draws the rows, or the empty state, and handles clicks on them.
+///
+/// @param ui the window.
+/// @param rect the list area.
+/// @param id the pane's id.
+/// @param pane the pane state.
+/// @param view what the pane remembers.
+/// @param events where to put what the user did.
+fn draw_list(
+    ui: &mut Ui,
+    rect: Rect,
+    id: egui::Id,
+    pane: &mut Pane,
+    view: &mut PaneView,
+    events: &mut Vec<PaneEvent>,
+) {
+    let theme = theme();
+    let (control, shift, pressed, released, pointer) = ui.input(|input| {
+        (
+            input.modifiers.command,
+            input.modifiers.shift,
+            input.pointer.primary_pressed(),
+            input.pointer.primary_released(),
+            input.pointer.interact_pos(),
+        )
+    });
+
+    // The free space below the rows: behind the rows, so the rows get the clicks they cover.
+    let background = ui.interact(rect, id.with("free-space"), Sense::click());
+    if background.hovered() && pressed {
+        events.push(PaneEvent::Pressed {
+            row: -1,
+            control,
+            shift,
+        });
+    }
+    if background.secondary_clicked() {
+        events.push(PaneEvent::ContextMenu {
+            row: -1,
+            pos: pointer.unwrap_or(rect.center()),
+        });
+    }
+
+    if pane.rows.is_empty() {
+        let empty = rect.shrink(10.0);
+        pen::empty_state(
+            ui,
+            Rect::from_min_size(
+                empty.min,
+                Vec2::new(empty.width(), empty.height().min(120.0)),
+            ),
+            &pane.empty_message(),
+        );
+        return;
+    }
+
+    // Each row has a 1-point line on top of its 32 points.
+    let row_height = theme.row_height + 1.0;
+    let mut scroll = ScrollArea::vertical()
+        .id_salt(id.with("rows"))
+        .auto_shrink(false);
+    if std::mem::take(&mut view.scroll_to_cursor)
+        && let Some(cursor) = pane.cursor
+    {
+        let top = pen::count_f32(cursor) * row_height;
+        let visible = rect.height();
+        let offset = if top < view.offset {
+            top
+        } else if top + row_height > view.offset + visible {
+            top + row_height - visible
+        } else {
+            view.offset
+        };
+        scroll = scroll.vertical_scroll_offset(offset);
+    }
+    let (size_x, modified_x) = column_edges(rect);
+    let rows = &pane.rows;
+    let cursor = if view.show_cursor { pane.cursor } else { None };
+    let output = pen::place(
+        ui,
+        rect,
+        egui::Layout::top_down(egui::Align::Min),
+        ("list", pane.local),
+        |ui| {
+            scroll.show_rows(ui, row_height, rows.len(), |ui, range| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                for index in range {
+                    let Some(row) = rows.get(index) else { continue };
+                    let (line, response) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), row_height),
+                        Sense::click_and_drag(),
+                    );
+                    draw_row(ui, line, row, size_x, modified_x, cursor == Some(index));
+                    let row_index = i32::try_from(index).unwrap_or(i32::MAX);
+                    if response.hovered() && pressed {
+                        events.push(PaneEvent::Pressed {
+                            row: row_index,
+                            control,
+                            shift,
+                        });
+                    }
+                    if response.double_clicked() {
+                        events.push(PaneEvent::Opened(index));
+                    }
+                    if response.secondary_clicked() {
+                        events.push(PaneEvent::ContextMenu {
+                            row: row_index,
+                            pos: pointer.unwrap_or(line.center()),
+                        });
+                    }
+                    if response.drag_started_by(egui::PointerButton::Primary)
+                        && row.selected
+                        && row.kind != RowKind::Parent
+                    {
+                        events.push(PaneEvent::DragStarted);
+                    }
+                }
+            })
+        },
+    );
+    view.offset = output.state.clamped_offset().y;
+
+    // A press is remembered until the button comes up, so the pane can tell a click from a drag.
+    for event in events.iter() {
+        match event {
+            PaneEvent::Pressed { row, .. } => view.pressed = Some((*row, false)),
+            PaneEvent::DragStarted => {
+                if let Some((_, dragged)) = view.pressed.as_mut() {
+                    *dragged = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    if released && let Some((row, dragged)) = view.pressed.take() {
+        events.push(PaneEvent::Released { row, dragged });
+    }
+}
+
+/// Draws one row (`.row`).
+///
+/// @param ui the list.
+/// @param line the row.
+/// @param row what it shows.
+/// @param size_x the left edge of the Size column.
+/// @param modified_x the left edge of the Modified column.
+/// @param cursor true for the keyboard cursor row.
+fn draw_row(ui: &Ui, line: Rect, row: &FileRow, size_x: f32, modified_x: f32, cursor: bool) {
+    let theme = theme();
+    if row.selected {
+        ui.painter().rect_filled(line, 0.0, theme.primary_tint);
+    }
+    pen::hline(ui, line.left(), line.right(), line.top(), theme.divider);
+    if cursor {
+        ui.painter().rect_stroke(
+            line.shrink(1.0),
+            2.0,
+            egui::Stroke::new(1.0, theme.primary),
+            StrokeKind::Inside,
+        );
+    }
+    let (icon, icon_color) = match row.kind {
+        RowKind::Parent | RowKind::Folder => (Icon::Folder, theme.primary),
+        RowKind::Symlink => (Icon::Link, theme.muted),
+        RowKind::File => (Icon::File, theme.muted),
+    };
+    let left = line.left() + 12.0;
+    icon.paint(
+        ui,
+        Rect::from_center_size(Pos2::new(left + 8.0, line.center().y), Vec2::splat(16.0)),
+        icon_color,
+    );
+    let name_color = if row.selected {
+        theme.primary_dark
+    } else if row.hidden {
+        theme.muted
+    } else {
+        theme.ink
+    };
+    let name_left = left + 24.0;
+    let name_width = size_x - 10.0 - name_left;
+    let galley = pen::elided(ui, &row.name, theme.body(13.0), name_width);
+    let name_size = galley.size();
+    ui.painter().galley(
+        Pos2::new(name_left, line.center().y - name_size.y / 2.0),
+        galley,
+        name_color,
+    );
+    if !row.link_target.is_empty() && name_size.x + 20.0 < name_width {
+        let target = format!("→ {}", row.link_target);
+        let galley = pen::elided(
+            ui,
+            &target,
+            theme.body(13.0),
+            name_width - name_size.x - 4.0,
+        );
+        let size = galley.size();
+        ui.painter().galley(
+            Pos2::new(
+                name_left + name_size.x + 4.0,
+                line.center().y - size.y / 2.0,
+            ),
+            galley,
+            theme.muted,
+        );
+    }
+    pen::paint_text(
+        ui,
+        Pos2::new(size_x, line.center().y),
+        &row.size,
+        theme.body(12.0),
+        theme.muted,
+    );
+    pen::paint_text(
+        ui,
+        Pos2::new(modified_x, line.center().y),
+        &row.modified,
+        theme.body(12.0),
+        theme.muted,
+    );
+}

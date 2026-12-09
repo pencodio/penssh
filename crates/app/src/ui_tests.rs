@@ -1,0 +1,257 @@
+//! Tests that drive the windows the way a user does, with egui_kittest: clicks, keys and drags.
+
+use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+
+use crate::main_window::{MainDialog, MainWindow, Page};
+use crate::sftp::window::{SftpDialog, SftpWindow};
+
+/// Frames to run after an input; the spinner and menus keep asking for more, so the harness
+/// never settles by itself.
+const STEPS: usize = 4;
+
+/// An SFTP window with the fixtures, as on screen 2.1.
+///
+/// @return the harness.
+fn sftp_window() -> Harness<'static, SftpWindow> {
+    Harness::builder()
+        .with_size([1100.0, 640.0])
+        .with_accessibility_check(false)
+        .with_context_setup(crate::ui::fonts::install)
+        .build_ui_state(
+            |ui, window: &mut SftpWindow| window.show(ui),
+            SftpWindow::with_fixtures("web-01"),
+        )
+}
+
+/// The main window with the fixtures, as on screen 1.1.
+///
+/// @return the harness.
+fn main_window() -> Harness<'static, MainWindow> {
+    Harness::builder()
+        .with_size([900.0, 600.0])
+        .with_accessibility_check(false)
+        .with_context_setup(crate::ui::fonts::install)
+        .build_ui_state(
+            |ui, window: &mut MainWindow| {
+                window.show(ui);
+            },
+            MainWindow::with_fixtures(),
+        )
+}
+
+/// Clicks a mouse button at a point.
+///
+/// @param harness the window.
+/// @param pos the point.
+/// @param button the button.
+fn click_at<State>(harness: &mut Harness<'_, State>, pos: Pos2, button: PointerButton) {
+    harness.event(Event::PointerMoved(pos));
+    harness.run_steps(1);
+    for pressed in [true, false] {
+        harness.event(Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        harness.run_steps(1);
+    }
+    harness.run_steps(STEPS);
+}
+
+/// The names of the selected rows of a pane.
+///
+/// @param window the SFTP window.
+/// @param local true for the local pane.
+/// @return the names.
+fn selected(window: &SftpWindow, local: bool) -> Vec<String> {
+    window
+        .pane_state(local)
+        .rows
+        .iter()
+        .filter(|row| row.selected)
+        .map(|row| row.name.clone())
+        .collect()
+}
+
+#[test]
+fn delete_from_the_toolbar_removes_the_selection_after_confirming() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    let before = harness.state().pane_state(true).rows.len();
+    harness.get_by_label("Delete").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), Some(SftpDialog::Delete));
+
+    // The toolbar button and the dialog button share the label; the dialog's is drawn last.
+    let buttons = harness.get_all_by_label("Delete").count();
+    assert_eq!(buttons, 2);
+    if let Some(button) = harness.get_all_by_label("Delete").last() {
+        button.click();
+    }
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), None);
+    assert_eq!(harness.state().pane_state(true).rows.len(), before - 3);
+}
+
+#[test]
+fn escape_closes_the_delete_dialog_without_deleting() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    let before = harness.state().pane_state(true).rows.len();
+    harness.get_by_label("Delete").click();
+    harness.run_steps(STEPS);
+    harness.key_press(Key::Escape);
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), None);
+    assert_eq!(harness.state().pane_state(true).rows.len(), before);
+}
+
+#[test]
+fn arrow_keys_move_the_selection() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    harness.key_press(Key::ArrowDown);
+    harness.run_steps(STEPS);
+    harness.key_press(Key::ArrowDown);
+    harness.run_steps(STEPS);
+    assert_eq!(
+        selected(harness.state(), true),
+        vec!["Screenshots".to_owned()]
+    );
+    harness.key_press_modifiers(Modifiers::SHIFT, Key::ArrowDown);
+    harness.run_steps(STEPS);
+    assert_eq!(selected(harness.state(), true).len(), 2);
+}
+
+#[test]
+fn f2_renames_the_row_under_the_cursor() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    harness.key_press(Key::Home);
+    harness.run_steps(STEPS);
+    harness.key_press(Key::F2);
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), Some(SftpDialog::Name));
+    // The whole folder name starts selected, so typing replaces it.
+    harness.event(Event::Text("Trips".to_owned()));
+    harness.run_steps(STEPS);
+    harness.key_press(Key::Enter);
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), None);
+    let names: Vec<&str> = harness
+        .state()
+        .pane_state(true)
+        .rows
+        .iter()
+        .map(|row| row.name.as_str())
+        .collect();
+    assert!(names.contains(&"Trips"));
+    assert!(!names.contains(&"Holiday"));
+}
+
+#[test]
+fn right_click_opens_a_menu_that_escape_closes() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    // The fourth local row (a selected photo) on screen 2.1.
+    click_at(
+        &mut harness,
+        Pos2::new(150.0, 323.0),
+        PointerButton::Secondary,
+    );
+    assert!(harness.state().menu_open());
+    assert_eq!(selected(harness.state(), true).len(), 3);
+    harness.key_press(Key::Escape);
+    harness.run_steps(STEPS);
+    assert!(!harness.state().menu_open());
+}
+
+#[test]
+fn a_click_selects_one_row_and_ctrl_click_adds_one() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    click_at(
+        &mut harness,
+        Pos2::new(150.0, 191.0),
+        PointerButton::Primary,
+    );
+    assert_eq!(selected(harness.state(), true), vec!["Holiday".to_owned()]);
+    // Ctrl held down while clicking the second row.
+    harness.event(Event::ModifiersChanged(Modifiers::COMMAND));
+    click_at(
+        &mut harness,
+        Pos2::new(150.0, 224.0),
+        PointerButton::Primary,
+    );
+    harness.event(Event::ModifiersChanged(Modifiers::NONE));
+    assert_eq!(selected(harness.state(), true).len(), 2);
+}
+
+#[test]
+fn dragging_rows_to_the_other_pane_queues_them() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    harness.drag_at(Pos2::new(150.0, 323.0));
+    harness.run_steps(1);
+    for step in 1..=10_u8 {
+        harness.hover_at(Pos2::new(150.0 + f32::from(step) * 65.0, 323.0));
+        harness.run_steps(1);
+    }
+    harness.drop_at(Pos2::new(800.0, 323.0));
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().queue.len(), 3);
+    assert_eq!(harness.state().bottom_tab, 0);
+}
+
+#[test]
+fn ctrl_f_puts_the_keyboard_in_the_host_search() {
+    let mut harness = main_window();
+    harness.run_steps(STEPS);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    harness.run_steps(STEPS);
+    harness.event(Event::Text("st".to_owned()));
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().search, "st");
+    harness.key_press(Key::Escape);
+    harness.run_steps(STEPS);
+}
+
+#[test]
+fn the_help_menu_opens_about() {
+    let mut harness = main_window();
+    harness.run_steps(STEPS);
+    click_at(&mut harness, Pos2::new(118.0, 14.0), PointerButton::Primary);
+    harness.get_by_label("About PenSSH").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog, Some(MainDialog::About));
+    harness.get_by_label("Close").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog, None);
+}
+
+#[test]
+fn the_sidebar_switches_pages() {
+    let mut harness = main_window();
+    harness.run_steps(STEPS);
+    click_at(&mut harness, Pos2::new(60.0, 134.0), PointerButton::Primary);
+    assert_eq!(harness.state().page, Page::Keys);
+}
+
+#[test]
+fn every_design_screen_draws() {
+    for screen in [
+        "2.1", "2.1b", "2.1c", "2.2", "2.3", "2.3b", "2.4", "2.5", "2.5b", "2.6", "2.6b", "2.6c",
+        "2.7", "2.8", "2.9",
+    ] {
+        let mut harness = sftp_window();
+        let ctx = harness.ctx.clone();
+        assert!(
+            harness.state_mut().show_screen(&ctx, screen),
+            "screen {screen}"
+        );
+        harness.run_steps(STEPS);
+    }
+}

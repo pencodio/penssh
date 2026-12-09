@@ -6,7 +6,7 @@
 # Mockups:  target\preview\<screen>-mockup.png  (Microsoft Edge, headless)
 # App:      target\preview\<screen>-app.png     (penssh.exe --preview, needs a build with
 #           `cargo build -p penssh --features design-preview`)
-# Both are drawn at scale 1, so one CSS pixel is one Slint logical pixel.
+# Both are drawn at scale 1, so one CSS pixel is one egui point.
 
 param([Parameter(ValueFromRemainingArguments = $true)] [string[]] $Screens)
 
@@ -36,7 +36,6 @@ foreach ($file in $files) {
         "--window-size=$width,$height" "--screenshot=$mockup" $url 2>$null | Out-Null
 
     if (Test-Path $app) {
-        $env:SLINT_SCALE_FACTOR = '1'
         & $app --preview $screen --screenshot (Join-Path $out "$screen-app.png")
     }
 }

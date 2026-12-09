@@ -1,7 +1,7 @@
 # penssh
 
 An SSH profile manager and two-pane SFTP client for Windows, written in Rust with
-[Slint](https://slint.dev).
+[egui](https://github.com/emilk/egui).
 
 - Profiles in one place, plus the hosts of `~/.ssh/config`.
 - Terminals open in Windows Terminal, PowerShell 7 or Windows PowerShell with `ssh.exe`, logged in
@@ -24,6 +24,4 @@ penssh is released under the [MIT License](LICENSE).
 
 - Parts of the SSH/SFTP code are based on [e-sh](https://github.com/Nexetry/e-sh) by Nexetry,
   MIT License ([LICENSES/e-sh-MIT.txt](LICENSES/e-sh-MIT.txt)).
-- The UI uses Slint under the Slint Royalty-free License 2.0.
-
-[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
+- The UI uses egui and eframe (MIT or Apache-2.0).

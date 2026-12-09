@@ -2,15 +2,15 @@
 
 Talk to the user in Vietnamese.
 
-penssh is a Windows-only SSH profile manager and two-pane SFTP client (Rust + Slint). Read
-`docs/brief.md` first: goal, decisions (profiles, secrets, keys, licence), known Slint limits and
+penssh is a Windows-only SSH profile manager and two-pane SFTP client (Rust + egui). Read
+`docs/brief.md` first: goal, decisions (profiles, secrets, keys, licence), known egui limits and
 the environment.
 
 Rules that matter most:
 - `crates/core` owns SSH, SFTP, files, secrets, the key agent and processes; `crates/app` only
   shows state and sends commands.
-- Design first: mockup in `design/screens/`, values in `design/tokens.json`, then the `.slint`
-  file. Each `.slint` and window file starts with a comment naming the design screens it draws.
+- Design first: mockup in `design/screens/`, values in `design/tokens.json`, then the Rust
+  UI code. Each window and UI file starts with a comment naming the design screens it draws.
 - e-sh at `E:\e-sh` is reference only. Code borrowed from it starts with the e-sh credit line
   from the brief ("Licence and credit").
 - Secrets (passwords, passphrases, decrypted keys) never go to files, logs, the Log tab, command

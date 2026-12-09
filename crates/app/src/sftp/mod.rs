@@ -1,0 +1,6 @@
+//! The SFTP window (design screens 2.1 to 2.9): two file panes, the toolbar, the Queue and Log
+//! tabs, and its dialogs.
+
+pub mod pane;
+pub mod pane_view;
+pub mod window;

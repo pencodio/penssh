@@ -161,12 +161,13 @@ var SFTP_CSS = [
   ".banner{display:flex;align-items:center;gap:10px;margin:12px 12px 0;padding:8px 8px 8px 12px;border-radius:8px;font-size:13px}",
   ".panes{flex:1;min-height:0;display:flex;gap:12px;padding:12px 12px 0}",
   ".pane{position:relative;flex:1;min-width:0;display:flex;flex-direction:column;background:#FFFFFF;border:1px solid #E7E6E0;border-radius:10px;overflow:hidden}",
-  ".pane-head{display:flex;align-items:center;gap:6px;padding:8px}",
+  ".pane-head{display:flex;flex-direction:column;gap:6px;padding:8px}",
+  ".pane-tools{display:flex;align-items:center;gap:6px}",
   ".drive{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 6px 0 8px;border:1.5px solid #B5B5AF;border-radius:7px;font-weight:500;box-sizing:border-box}",
-  ".path{flex:1;min-width:0;height:28px;display:flex;align-items:center;gap:2px;padding:0 8px;border:1px solid #B5B5AF;border-radius:6px;background:#FFFFFF;font:12px 'Noto Sans Mono',monospace;white-space:nowrap;overflow:hidden;box-sizing:border-box}",
+  ".path{min-width:0;height:28px;display:flex;align-items:center;gap:2px;padding:0 8px;border:1px solid #B5B5AF;border-radius:6px;background:#FFFFFF;font:12px 'Noto Sans Mono',monospace;white-space:nowrap;overflow:hidden;box-sizing:border-box}",
   ".path a{color:#2B2B28;text-decoration:none;padding:1px 3px;border-radius:4px}",
   ".path .slash{color:#A3A39D}",
-  ".filter{display:flex;align-items:center;gap:6px;width:132px;height:28px;padding:0 8px;border:1px solid #B5B5AF;border-radius:6px;color:#6B6B66;font-size:12px;box-sizing:border-box}",
+  ".filter{display:flex;align-items:center;gap:6px;width:180px;height:28px;padding:0 8px;border:1px solid #B5B5AF;border-radius:6px;color:#6B6B66;font-size:12px;box-sizing:border-box}",
   ".cols,.row{display:grid;grid-template-columns:minmax(0,1fr) 84px 124px;gap:10px;align-items:center;padding:0 12px}",
   ".cols{height:30px;background:#F5F4EF;font-size:12px;color:#6B6B66;font-weight:500}",
   ".cols .sorted{color:#2B2B28}",
@@ -269,12 +270,12 @@ function sftpWindow(o) {
     '<span style="flex:1"></span><span class="status">' + statusHtml + '</span></div>';
 
   var localRows = LOCAL_ROWS.map(fileRow).join('');
-  var localPane = '<section class="pane" aria-label="Local"><div class="pane-head">' +
+  var localPane = '<section class="pane" aria-label="Local"><div class="pane-head"><div class="pane-tools">' +
     '<span class="btn btn-s btn-i" aria-label="Back">' + icon('back') + '</span>' +
     '<span class="btn btn-s btn-i" aria-label="Up">' + icon('up') + '</span>' +
     '<span class="drive" aria-label="Drive">D:' + icon('chevron', 14, '#6B6B66') + '</span>' +
-    '<div class="path"><a>D:</a><span class="slash">\\</span><a>Photos</a><span class="slash">\\</span><a>2026</a></div>' +
-    '<label class="filter">' + icon('search', 14) + 'Filter</label></div>' +
+    '<span style="flex:1"></span>' + '<label class="filter">' + icon('search', 14) + 'Filter</label></div>' +
+    '<div class="path"><a>D:</a><span class="slash">\\</span><a>Photos</a><span class="slash">\\</span><a>2026</a></div></div>' +
     '<div class="cols"><span class="sorted">Name ↑</span><span>Size</span><span>Modified</span></div>' +
     '<div class="list">' + localRows + '</div><div class="foot">10 512 items · 3 selected (15.3 MB)</div></section>';
 
@@ -296,12 +297,12 @@ function sftpWindow(o) {
   if (o.status === 'connecting') {
     cover = '<div class="pane-cover"><div class="spin"></div><div class="muted">Connecting…</div></div>';
   }
-  var remotePane = '<section class="' + remoteClass + '" aria-label="Remote"><div class="pane-head">' +
+  var remotePane = '<section class="' + remoteClass + '" aria-label="Remote"><div class="pane-head"><div class="pane-tools">' +
     '<span class="btn btn-s btn-i" aria-label="Back">' + icon('back') + '</span>' +
     '<span class="btn btn-s btn-i" aria-label="Up">' + icon('up') + '</span>' +
-    '<div class="path"><a>/</a><a>var</a><span class="slash">/</span><a>www</a><span class="slash">/</span><a>shop</a></div>' +
     '<span class="btn btn-s btn-i btn-on" aria-label="Hidden files shown">' + icon('eye') + '</span>' +
-    '<label class="filter">' + icon('search', 14) + 'Filter</label></div>' +
+    '<span style="flex:1"></span>' + '<label class="filter">' + icon('search', 14) + 'Filter</label></div>' +
+    '<div class="path"><a>/</a><a>var</a><span class="slash">/</span><a>www</a><span class="slash">/</span><a>shop</a></div></div>' +
     '<div class="cols"><span class="sorted">Name ↑</span><span>Size</span><span>Modified</span></div>' +
     '<div class="list">' + remoteBody + '</div>' + cover + '<div class="foot">' + remoteFoot + '</div></section>';
 
@@ -608,10 +609,7 @@ screens.push({
 var aboutBody =
   '<div style="display:flex;flex-direction:column;gap:4px"><div>Version 0.1.0 · MIT License · © 2026 trananhmanh89</div>' +
   '<div class="muted small">An SSH profile manager and two-pane SFTP client for Windows.</div></div>' +
-  '<div class="note note-info" style="font-size:12px;display:block">Contains code based on e-sh (github.com/Nexetry/e-sh), Copyright (c) 2026 Nexetry, MIT License. Fonts: Noto Sans, SIL Open Font License 1.1.</div>' +
-  '<div style="display:flex;align-items:center;gap:12px;border:1px dashed #B5B5AF;border-radius:8px;padding:10px 12px">' +
-  '<div style="width:96px;height:44px;border-radius:6px;background:#F5F4EF;display:flex;align-items:center;justify-content:center;font-size:11px;color:#6B6B66;text-align:center;line-height:1.2">AboutSlint<br>widget</div>' +
-  '<div class="small muted">Drawn by Slint\'s own <span class="mono">AboutSlint</span> widget ("Made with Slint"), required by the Slint Royalty-free License.</div></div>' +
+  '<div class="note note-info" style="font-size:12px;display:block">Contains code based on e-sh (github.com/Nexetry/e-sh), Copyright (c) 2026 Nexetry, MIT License. Built with egui (MIT or Apache-2.0). Fonts: Noto Sans, SIL Open Font License 1.1.</div>' +
   '<div style="display:flex;gap:14px;font-size:12px"><a style="color:#2E54B8">Third-party licences</a><a style="color:#2E54B8">github.com/trananhmanh89/penssh</a></div>';
 
 screens.push({
@@ -757,6 +755,117 @@ screens.push({
   body: sftpWindow({ status: 'reconnecting', bottom: 'queue', banner: reconnectingBanner })
 });
 
+/**
+ * Builds an open menu (right-click menu or drop-down list) at a position in the window.
+ * @param {Array} items - each [label, shortcut, extra class, icon name, checked] or 'sep'.
+ * @param {number} left - x in the window.
+ * @param {number} top - y in the window.
+ * @param {number} width - menu width (default 220).
+ * @returns {string} HTML of the menu.
+ */
+function menu(items, left, top, width) {
+  var html = '<div class="menu" role="menu" style="left:' + left + 'px;top:' + top + 'px' + (width ? ';width:' + width + 'px' : '') + '">';
+  for (var i = 0; i < items.length; i++) {
+    var item = items[i];
+    if (item === 'sep') {
+      html += '<div class="msep"></div>';
+      continue;
+    }
+    var mark = item[4] ? icon('check', 14, '#2E54B8') : (item[3] ? icon(item[3], 14, item[2] === 'danger' ? '#A3301F' : '#6B6B66') : '<span style="width:14px"></span>');
+    html += '<div class="mi' + (item[2] ? ' ' + item[2] : '') + '" role="menuitem">' + mark + item[0] +
+      (item[1] ? '<span class="k">' + item[1] + '</span>' : '') + '</div>';
+  }
+  return html + '</div>';
+}
+
+var rowMenu = menu([
+  ['Open', 'Enter', '', 'file'],
+  ['Upload to /var/www/shop', '', 'hov', 'upload'],
+  'sep',
+  ['Rename', 'F2', '', ''],
+  ['Copy path', '', '', 'copy'],
+  'sep',
+  ['Delete', 'Del', 'danger', 'trash']
+], 236, 320, 236);
+
+screens.push({
+  number: '2.6', file: '2.6-row-menu.html', title: 'SFTP · Right-click on files', size: [1100, 640],
+  description: 'Right-click menu on the three selected local files. Remote rows show Download instead of Upload.',
+  css: SFTP_CSS, body: sftpWindow({ status: 'connected', bottom: 'empty', overlay: rowMenu })
+});
+
+var emptyMenu = menu([
+  ['New folder', '', 'hov', 'newfolder'],
+  ['Refresh', 'F5', '', 'refresh'],
+  ['Up', 'Backspace', '', 'up'],
+  'sep',
+  ['Show hidden files', '', '', '', true]
+], 760, 334);
+
+screens.push({
+  number: '2.6b', file: '2.6b-empty-menu.html', title: 'SFTP · Right-click on empty space', size: [1100, 640],
+  description: 'Right-click menu below the last row of the remote pane.',
+  css: SFTP_CSS, body: sftpWindow({ status: 'connected', bottom: 'empty', overlay: emptyMenu })
+});
+
+var driveMenu = menu([
+  ['C:  Windows', '', '', 'server'],
+  ['D:  Data', '', 'hov', 'server', true],
+  ['E:  USB drive', '', '', 'server']
+], 88, 102, 180);
+
+screens.push({
+  number: '2.6c', file: '2.6c-drive-list.html', title: 'SFTP · Drive list', size: [1100, 640],
+  description: 'The drive list of the local pane, open. The other drop-down lists (Terminal, Lock after) look the same.',
+  css: SFTP_CSS, body: sftpWindow({ status: 'connected', bottom: 'empty', overlay: driveMenu })
+});
+
+var deleteBody =
+  '<div>These items go to the Recycle Bin:</div>' +
+  '<div class="code" style="display:flex;flex-direction:column;gap:2px">IMG_20261124_181530.jpg<br>IMG_20261124_181611.jpg<br>IMG_20261124_181744.jpg</div>' +
+  '<div class="hint">From D:\\Photos\\2026. You can get them back from the Recycle Bin. Remote files are deleted for good.</div>';
+
+screens.push({
+  number: '2.7', file: '2.7-delete.html', title: 'Delete files', size: [1100, 640],
+  description: 'Confirmation before Delete (toolbar, Del key or right-click). Cancel is the default.',
+  css: SFTP_CSS,
+  body: sftpWindow({
+    status: 'connected', bottom: 'empty',
+    overlay: dialog({
+      title: 'Delete 3 files?', icon: icon('trash', 20, '#C2372B'), iconBg: '#FBEAE7', width: 420,
+      body: deleteBody,
+      foot: '<span class="btn btn-dp">Delete</span><span style="flex:1"></span><span class="btn btn-p">Cancel</span>'
+    })
+  })
+});
+
+var renameBody = field('New name', '<span class="input focus"><span><span style="background:#C9D6F5">IMG_20261124_181530</span>.jpg</span></span>', '');
+
+screens.push({
+  number: '2.8', file: '2.8-rename.html', title: 'Rename', size: [1100, 640],
+  description: 'Rename dialog (F2 or right-click). The name without its extension is selected. New folder uses the same dialog with an empty name.',
+  css: SFTP_CSS,
+  body: sftpWindow({
+    status: 'connected', bottom: 'empty',
+    overlay: dialog({
+      title: 'Rename', subtitle: 'in D:\\Photos\\2026', width: 420,
+      body: renameBody,
+      foot: '<span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Rename</span>'
+    })
+  })
+});
+
+var dragOverlay =
+  '<div style="position:absolute;left:556px;top:65px;width:532px;height:379px;border:2px solid #2E54B8;border-radius:10px;background:rgba(232,238,251,.55);box-sizing:border-box;display:flex;align-items:center;justify-content:center;z-index:3">' +
+  '<span style="background:#FFFFFF;border-radius:8px;padding:8px 14px;color:#1E3A7B;font-weight:600;box-shadow:0 6px 18px rgba(43,43,40,.12);display:flex;align-items:center;gap:8px">' + icon('upload', 16, '#2E54B8') + 'Drop to upload 3 files to /var/www/shop</span></div>' +
+  '<div style="position:absolute;left:760px;top:312px;z-index:4;display:flex;align-items:center;gap:6px;background:#2E54B8;color:#FFFFFF;border-radius:6px;padding:4px 9px;font-size:12px;box-shadow:0 6px 16px rgba(43,43,40,.2)">' + icon('file', 14, '#FFFFFF') + '3 files</div>';
+
+screens.push({
+  number: '2.9', file: '2.9-drag.html', title: 'SFTP · Dragging files', size: [1100, 640],
+  description: 'Dragging the three selected local files over the remote pane. Files dragged in from Explorer show the same drop target.',
+  css: SFTP_CSS, body: sftpWindow({ status: 'connected', bottom: 'empty', overlay: dragOverlay })
+});
+
 // ---------------------------------------------------------------- write
 
 /**
@@ -780,7 +889,7 @@ function overviewPage() {
     "body{margin:0;padding:24px;background:#EFEEE8;font:13px 'Noto Sans',sans-serif;color:#2B2B28}\n" +
     'h1{font-size:20px;margin:0 0 4px}\nh2{font-size:15px;margin:0 0 2px}\nh2 a{font-weight:400;font-size:12px;color:#2E54B8;margin-left:8px}\n' +
     'p{margin:0 0 8px;color:#6B6B66}\nsection{margin-top:28px}\niframe{display:block;border:1px solid #D9D8D1;background:#FFFFFF}\n' +
-    '</style>\n</head>\n<body>\n<h1>PenSSH design screens</h1>\n<p>' + screens.length + ' screens. The list with the Slint files that draw them is in design/INDEX.md.</p>\n' +
+    '</style>\n</head>\n<body>\n<h1>PenSSH design screens</h1>\n<p>' + screens.length + ' screens. The list with the Rust files that draw them is in design/INDEX.md.</p>\n' +
     sections + '</body>\n</html>\n';
 }
 

@@ -4,10 +4,10 @@ Milestones in order. Details for each are in `docs/brief.md`; the full behaviour
 `docs/spec.md` as each milestone is planned.
 
 1. **Skeleton** (done): workspace, `penssh-core` and `penssh` crates, placeholder window with
-   About / `AboutSlint`, licences.
+   About, licences.
 2. **Design**: `design/tokens.json` and the HTML screens listed in the brief; the user approves
    them.
-3. **UI prototype**: the screens in Slint with fixture data, preview mode
+3. **UI prototype**: the screens in egui with fixture data, preview mode
    (`--preview <screen> --screenshot <png>`) compared against the mockups.
 4. **Profiles and terminals**: profile store, `~/.ssh/config` reading and import, opening
    terminals (wt / pwsh / powershell).

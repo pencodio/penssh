@@ -1,0 +1,945 @@
+// Every screen: buttons, chips, inputs, checkboxes, segmented controls, hatching and spinners.
+
+//! Small widgets drawn the way the mockups draw them (`design/build-screens.js`, `BASE_CSS`).
+//! Every colour comes from [`theme()`].
+
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, FontId, Frame, Galley, Id, Layout, Margin, Pos2,
+    Rect, Response, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2,
+    text::LayoutJob,
+};
+use std::sync::Arc;
+
+use crate::ui::icons::Icon;
+use crate::ui::theme::theme;
+
+/// How a [`Button`] looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonKind {
+    /// Filled blue with white text (`.btn-p`).
+    Primary,
+    /// White with a grey border (`.btn`).
+    Secondary,
+    /// White with a light red border and red text (`.btn-d`).
+    Danger,
+    /// Filled red with white text (`.btn-dp`), only in the Delete dialog.
+    DangerSolid,
+    /// Light blue with a blue border: a toggle that is on (`.btn-on`).
+    On,
+}
+
+/// The height of a [`Button`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonSize {
+    /// 32 points, 13 pt text.
+    Normal,
+    /// 28 points, 13 pt text (`.btn-s`).
+    Small,
+    /// 24 points, 12 pt text (`.btn-t`).
+    Tiny,
+}
+
+impl ButtonSize {
+    /// The button height.
+    ///
+    /// @return the height in points.
+    fn height(self) -> f32 {
+        match self {
+            ButtonSize::Normal => theme().control_height,
+            ButtonSize::Small => theme().small_control_height,
+            ButtonSize::Tiny => theme().tiny_button_height,
+        }
+    }
+
+    /// The space left and right of the content.
+    ///
+    /// @return the padding in points.
+    fn padding(self) -> f32 {
+        match self {
+            ButtonSize::Normal => 12.0,
+            ButtonSize::Small => 9.0,
+            ButtonSize::Tiny => 8.0,
+        }
+    }
+
+    /// The text size.
+    ///
+    /// @return the size in points.
+    fn font_size(self) -> f32 {
+        match self {
+            ButtonSize::Normal | ButtonSize::Small => 13.0,
+            ButtonSize::Tiny => 12.0,
+        }
+    }
+
+    /// The corner radius.
+    ///
+    /// @return the radius.
+    fn radius(self) -> u8 {
+        match self {
+            ButtonSize::Normal | ButtonSize::Small => theme().radius_control,
+            ButtonSize::Tiny => 6,
+        }
+    }
+}
+
+/// A button: text, an optional icon before it, or only an icon (square).
+#[derive(Debug, Clone)]
+pub struct Button {
+    text: String,
+    icon: Option<Icon>,
+    icon_size: f32,
+    kind: ButtonKind,
+    size: ButtonSize,
+    enabled: bool,
+}
+
+impl Button {
+    /// A secondary button of normal size.
+    ///
+    /// @param text the label; empty for an icon-only button.
+    /// @return the button.
+    pub fn new(text: impl Into<String>) -> Button {
+        Button {
+            text: text.into(),
+            icon: None,
+            icon_size: 16.0,
+            kind: ButtonKind::Secondary,
+            size: ButtonSize::Normal,
+            enabled: true,
+        }
+    }
+
+    /// A primary button of normal size.
+    ///
+    /// @param text the label.
+    /// @return the button.
+    pub fn primary(text: impl Into<String>) -> Button {
+        Button::new(text).kind(ButtonKind::Primary)
+    }
+
+    /// Sets how the button looks.
+    ///
+    /// @param kind the kind.
+    /// @return the button.
+    pub fn kind(mut self, kind: ButtonKind) -> Button {
+        self.kind = kind;
+        self
+    }
+
+    /// Sets the height.
+    ///
+    /// @param size the size.
+    /// @return the button.
+    pub fn size(mut self, size: ButtonSize) -> Button {
+        self.size = size;
+        if size == ButtonSize::Tiny {
+            self.icon_size = 12.0;
+        }
+        self
+    }
+
+    /// Puts an icon before the text.
+    ///
+    /// @param icon the icon.
+    /// @return the button.
+    pub fn icon(mut self, icon: Icon) -> Button {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Changes the icon size (16 by default, 12 for tiny buttons).
+    ///
+    /// @param size the size in points.
+    /// @return the button.
+    pub fn icon_size(mut self, size: f32) -> Button {
+        self.icon_size = size;
+        self
+    }
+
+    /// Enables or disables the button.
+    ///
+    /// @param enabled false to grey it out.
+    /// @return the button.
+    pub fn enabled(mut self, enabled: bool) -> Button {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Draws the button.
+    ///
+    /// @param ui where to draw.
+    /// @return the response; `clicked()` is false when the button is disabled.
+    pub fn show(self, ui: &mut Ui) -> Response {
+        let theme = theme();
+        let font = theme.body(self.size.font_size());
+        let galley = (!self.text.is_empty()).then(|| {
+            ui.painter()
+                .layout_no_wrap(self.text.clone(), font, Color32::PLACEHOLDER)
+        });
+        let gap = 6.0;
+        let mut content = 0.0;
+        if self.icon.is_some() {
+            content += self.icon_size;
+        }
+        if let Some(text) = &galley {
+            if self.icon.is_some() {
+                content += gap;
+            }
+            content += text.size().x;
+        }
+        let height = self.size.height();
+        let width = if galley.is_none() {
+            height
+        } else {
+            content + self.size.padding() * 2.0
+        };
+        let sense = if self.enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(width.round(), height), sense);
+        if ui.is_rect_visible(rect) {
+            let hovered = self.enabled && response.hovered();
+            let pressed = self.enabled && response.is_pointer_button_down_on();
+            let (fill, border, color) = self.colors(hovered, pressed);
+            ui.painter().rect(
+                rect,
+                CornerRadius::same(self.size.radius()),
+                fill,
+                Stroke::new(theme.stroke_control, border),
+                StrokeKind::Inside,
+            );
+            let mut x = rect.center().x - content / 2.0;
+            if let Some(icon) = self.icon {
+                let square = Rect::from_center_size(
+                    Pos2::new(x + self.icon_size / 2.0, rect.center().y),
+                    Vec2::splat(self.icon_size),
+                );
+                icon.paint(ui, square, color);
+                x += self.icon_size + gap;
+            }
+            if let Some(text) = galley {
+                let size = text.size();
+                ui.painter()
+                    .galley(Pos2::new(x, rect.center().y - size.y / 2.0), text, color);
+            }
+        }
+        let label = self.text.clone();
+        let enabled = self.enabled;
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
+        if self.enabled {
+            response.on_hover_cursor(egui::CursorIcon::PointingHand)
+        } else {
+            response
+        }
+    }
+
+    /// The fill, border and content colours.
+    ///
+    /// @param hovered the pointer is over the button.
+    /// @param pressed the button is held down.
+    /// @return fill, border, text colour.
+    fn colors(&self, hovered: bool, pressed: bool) -> (Color32, Color32, Color32) {
+        let theme = theme();
+        if !self.enabled {
+            return (theme.surface, theme.hatch, theme.disabled);
+        }
+        match self.kind {
+            ButtonKind::Primary => {
+                let fill = if hovered || pressed {
+                    theme.primary_dark
+                } else {
+                    theme.primary
+                };
+                (fill, fill, theme.on_primary)
+            }
+            ButtonKind::DangerSolid => {
+                let fill = if hovered || pressed {
+                    theme.danger_dark
+                } else {
+                    theme.error_text
+                };
+                (fill, fill, theme.on_primary)
+            }
+            ButtonKind::Danger => {
+                let fill = if hovered || pressed {
+                    theme.error_box
+                } else {
+                    theme.surface
+                };
+                (fill, theme.error_border, theme.error_text)
+            }
+            ButtonKind::On => (theme.primary_tint, theme.primary, theme.primary_dark),
+            ButtonKind::Secondary => {
+                let fill = if pressed {
+                    theme.chip
+                } else if hovered {
+                    theme.hover
+                } else {
+                    theme.surface
+                };
+                (fill, theme.control, theme.ink)
+            }
+        }
+    }
+}
+
+/// The colour scheme of a [`chip`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChipKind {
+    Grey,
+    Ok,
+    Primary,
+}
+
+/// Draws a chip: 22 points high, radius 5, 12 pt text, an optional icon (`.chip`).
+///
+/// @param ui where to draw.
+/// @param icon the icon before the text, or None.
+/// @param text the label.
+/// @param kind the colours.
+/// @param max_width the widest the chip may be; longer text is cut with "…".
+/// @return the response.
+pub fn chip(
+    ui: &mut Ui,
+    icon: Option<Icon>,
+    text: &str,
+    kind: ChipKind,
+    max_width: f32,
+) -> Response {
+    let theme = theme();
+    let (fill, color) = match kind {
+        ChipKind::Grey => (theme.chip, theme.ink2),
+        ChipKind::Ok => (theme.ok_tint, theme.ok),
+        ChipKind::Primary => (theme.primary_tint, theme.primary_dark),
+    };
+    let icon_width = if icon.is_some() { 12.0 + 5.0 } else { 0.0 };
+    let galley = elided(ui, text, theme.body(12.0), max_width - 14.0 - icon_width);
+    let width = galley.size().x + 14.0 + icon_width;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, theme.corner(theme.radius_chip), fill);
+    let mut x = rect.left() + 7.0;
+    if let Some(icon) = icon {
+        icon.paint(
+            ui,
+            Rect::from_center_size(Pos2::new(x + 6.0, rect.center().y), Vec2::splat(12.0)),
+            color,
+        );
+        x += icon_width;
+    }
+    let size = galley.size();
+    ui.painter()
+        .galley(Pos2::new(x, rect.center().y - size.y / 2.0), galley, color);
+    response
+}
+
+/// Lays out one line of text, cut with "…" when it is wider than `max_width`.
+///
+/// @param ui where it will be drawn.
+/// @param text the text.
+/// @param font the font.
+/// @param max_width the widest it may be.
+/// @return the laid-out text; its colour comes from the painter call.
+pub fn elided(ui: &Ui, text: &str, font: FontId, max_width: f32) -> Arc<Galley> {
+    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, Color32::PLACEHOLDER);
+    job.wrap.max_width = max_width.max(1.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    ui.painter().layout_job(job)
+}
+
+/// Draws one line of text at its natural size, cut with "…" when it does not fit the space left.
+///
+/// @param ui where to draw.
+/// @param text the text.
+/// @param font the font.
+/// @param color the colour.
+/// @return the response.
+pub fn text(ui: &mut Ui, text: &str, font: FontId, color: Color32) -> Response {
+    let galley = elided(ui, text, font, ui.available_width());
+    let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    ui.painter().galley(rect.min, galley, color);
+    response
+}
+
+/// Draws wrapped text that fills the width.
+///
+/// @param ui where to draw.
+/// @param text the text.
+/// @param font the font.
+/// @param color the colour.
+/// @return the response.
+pub fn wrapped(ui: &mut Ui, text: &str, font: FontId, color: Color32) -> Response {
+    let job = LayoutJob::simple(text.to_owned(), font, color, ui.available_width());
+    let galley = ui.painter().layout_job(job);
+    let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    ui.painter().galley(rect.min, galley, color);
+    response
+}
+
+/// Draws text made of parts in different fonts and colours, wrapped to the width.
+///
+/// @param ui where to draw.
+/// @param parts the text, font and colour of each part.
+/// @return the response.
+pub fn spans(ui: &mut Ui, parts: &[(&str, FontId, Color32)]) -> Response {
+    let mut job = LayoutJob::default();
+    for (part, font, color) in parts {
+        job.append(
+            part,
+            0.0,
+            egui::TextFormat {
+                font_id: font.clone(),
+                color: *color,
+                ..Default::default()
+            },
+        );
+    }
+    job.wrap.max_width = ui.available_width();
+    let galley = ui.painter().layout_job(job);
+    let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    ui.painter().galley(rect.min, galley, theme().ink);
+    response
+}
+
+/// Draws an icon of a given size where the layout puts it.
+///
+/// @param ui where to draw.
+/// @param icon the icon.
+/// @param size the size in points.
+/// @param color the colour.
+/// @return the response.
+pub fn icon(ui: &mut Ui, icon: Icon, size: f32, color: Color32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    icon.paint(ui, rect, color);
+    response
+}
+
+/// Draws the hatching of empty states: 1-point lines at 45°, 7 points apart.
+///
+/// @param painter the painter.
+/// @param rect the area to fill.
+pub fn hatch(painter: &egui::Painter, rect: Rect) {
+    let theme = theme();
+    let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+    let stroke = Stroke::new(1.0, theme.hatch);
+    let mut offset = -rect.height();
+    while offset < rect.width() {
+        let start = Pos2::new(rect.left() + offset, rect.bottom());
+        let end = Pos2::new(start.x + rect.height(), rect.top());
+        painter.line_segment([start, end], stroke);
+        offset += theme.hatch_spacing * std::f32::consts::SQRT_2;
+    }
+}
+
+/// Draws an empty state: a hatched box with a white label in the middle (`.empty.hatch`).
+///
+/// @param ui where to draw.
+/// @param rect the box.
+/// @param message the label.
+pub fn empty_state(ui: &Ui, rect: Rect, message: &str) {
+    let theme = theme();
+    ui.painter()
+        .rect_filled(rect, theme.corner(theme.radius_control), theme.surface);
+    hatch(ui.painter(), rect.shrink(0.5));
+    let galley = ui
+        .painter()
+        .layout_no_wrap(message.to_owned(), theme.body(13.0), theme.muted);
+    let label = Rect::from_center_size(rect.center(), galley.size() + Vec2::new(20.0, 8.0));
+    ui.painter()
+        .rect_filled(label, theme.corner(theme.radius_chip), theme.surface);
+    ui.painter()
+        .galley(label.center() - galley.size() / 2.0, galley, theme.muted);
+}
+
+/// Draws a turning spinner: a light ring with a coloured quarter (`.spin`).
+///
+/// @param ui where to draw; asks for the next frame.
+/// @param center the centre.
+/// @param ring the colour of the ring.
+/// @param head the colour of the moving quarter.
+pub fn spinner(ui: &Ui, center: Pos2, ring: Color32, head: Color32) {
+    let radius = 7.0;
+    ui.painter()
+        .circle_stroke(center, radius, Stroke::new(2.0, ring));
+    let start = angle_of_time(ui.input(|input| input.time));
+    let points: Vec<Pos2> = (0..=12_u8)
+        .map(|step| {
+            let angle = start + f32::from(step) / 12.0 * std::f32::consts::FRAC_PI_2;
+            let (sin, cos) = angle.sin_cos();
+            Pos2::new(center.x + radius * cos, center.y + radius * sin)
+        })
+        .collect();
+    ui.painter()
+        .add(Shape::line(points, Stroke::new(2.0, head)));
+    ui.ctx().request_repaint();
+}
+
+/// The angle of the spinner's head at a time: one turn every 1.25 s.
+///
+/// @param time seconds since the app started.
+/// @return the angle in radians, from 0 to 2π.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "an angle below 2π fits f32 with room to spare"
+)]
+fn angle_of_time(time: f64) -> f32 {
+    ((time * 5.0) % std::f64::consts::TAU) as f32
+}
+
+/// Converts a count for drawing and layout.
+///
+/// @param count the count.
+/// @return the count as f32, at most 65 535.
+pub fn count_f32(count: usize) -> f32 {
+    f32::from(u16::try_from(count).unwrap_or(u16::MAX))
+}
+
+/// Draws a checkbox with its label (`.check`, `.box`).
+///
+/// @param ui where to draw.
+/// @param checked the value; flipped on click.
+/// @param label the text after the box.
+/// @return the response of the whole line.
+pub fn checkbox(ui: &mut Ui, checked: &mut bool, label: &[(&str, FontId, Color32)]) -> Response {
+    let theme = theme();
+    let response = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+            if *checked {
+                ui.painter()
+                    .rect_filled(rect, CornerRadius::same(4), theme.primary);
+                Icon::Check.paint(
+                    ui,
+                    Rect::from_center_size(rect.center(), Vec2::splat(12.0)),
+                    theme.on_primary,
+                );
+            } else {
+                ui.painter().rect(
+                    rect,
+                    CornerRadius::same(4),
+                    theme.surface,
+                    theme.control_stroke(),
+                    StrokeKind::Inside,
+                );
+            }
+            spans(ui, label);
+        })
+        .response;
+    let response = response.interact(Sense::click());
+    if response.clicked() {
+        *checked = !*checked;
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Draws a radio button with its label (`.radio`).
+///
+/// @param ui where to draw.
+/// @param selected true when this option is chosen.
+/// @param label the text after the circle.
+/// @return the response of the whole line; `clicked()` chooses it.
+pub fn radio(ui: &mut Ui, selected: bool, label: &[(&str, FontId, Color32)]) -> Response {
+    let theme = theme();
+    let response = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+            if selected {
+                ui.painter()
+                    .circle_filled(rect.center(), 8.0, theme.primary);
+                ui.painter()
+                    .circle_filled(rect.center(), 3.0, theme.surface);
+            } else {
+                ui.painter()
+                    .circle(rect.center(), 7.25, theme.surface, theme.control_stroke());
+            }
+            spans(ui, label);
+        })
+        .response;
+    response
+        .interact(Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// One part of a [`segmented`] control.
+pub struct Segment<'a> {
+    pub label: &'a str,
+    /// A small count after the label ("Queue 5"), or "".
+    pub count: &'a str,
+}
+
+/// Draws a segmented control (`.seg`): parts side by side in one border, the chosen one blue.
+///
+/// @param ui where to draw.
+/// @param segments the parts.
+/// @param selected the index of the chosen part.
+/// @param height 28 or 32 points.
+/// @param width a fixed total width shared by the parts, or None to fit the labels.
+/// @return the index of a clicked part.
+pub fn segmented(
+    ui: &mut Ui,
+    segments: &[Segment<'_>],
+    selected: usize,
+    height: f32,
+    width: Option<f32>,
+) -> Option<usize> {
+    let theme = theme();
+    let font = theme.body(13.0);
+    let galleys: Vec<(Arc<Galley>, Option<Arc<Galley>>)> = segments
+        .iter()
+        .map(|segment| {
+            let label = ui.painter().layout_no_wrap(
+                segment.label.to_owned(),
+                font.clone(),
+                Color32::PLACEHOLDER,
+            );
+            let count = (!segment.count.is_empty()).then(|| {
+                ui.painter().layout_no_wrap(
+                    segment.count.to_owned(),
+                    theme.body(11.0),
+                    Color32::PLACEHOLDER,
+                )
+            });
+            (label, count)
+        })
+        .collect();
+    let natural: Vec<f32> = galleys
+        .iter()
+        .map(|(label, count)| {
+            label.size().x + 22.0 + count.as_ref().map_or(0.0, |count| count.size().x + 6.0)
+        })
+        .collect();
+    let total: f32 = width.unwrap_or_else(|| natural.iter().sum::<f32>() + 3.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(total, height), Sense::hover());
+    let inner = rect.shrink(theme.stroke_control);
+    let share = if width.is_some() {
+        (inner.width()) / count_f32(segments.len().max(1))
+    } else {
+        0.0
+    };
+    let mut clicked = None;
+    let mut x = inner.left();
+    let clip = ui.painter().with_clip_rect(inner);
+    ui.painter()
+        .rect_filled(rect, theme.corner(theme.radius_control), theme.surface);
+    for (index, ((label, count), natural_width)) in galleys.into_iter().zip(natural).enumerate() {
+        let part_width = if width.is_some() {
+            share
+        } else {
+            natural_width
+        };
+        let part = Rect::from_min_size(
+            Pos2::new(x, inner.top()),
+            Vec2::new(part_width, inner.height()),
+        );
+        let response = ui.interact(part, ui.scope_id().with(("segment", index)), Sense::click());
+        let on = index == selected;
+        if on {
+            clip.rect_filled(part, CornerRadius::ZERO, theme.primary);
+        } else if response.hovered() {
+            clip.rect_filled(part, CornerRadius::ZERO, theme.hover);
+        }
+        if index > 0 && !on && index != selected + 1 {
+            clip.line_segment(
+                [Pos2::new(x, inner.top()), Pos2::new(x, inner.bottom())],
+                theme.line_stroke(),
+            );
+        }
+        let color = if on { theme.on_primary } else { theme.ink };
+        let count_width = count.as_ref().map_or(0.0, |count| count.size().x + 6.0);
+        let content = label.size().x + count_width;
+        let left = part.center().x - content / 2.0;
+        let label_height = label.size().y;
+        clip.galley(
+            Pos2::new(left, part.center().y - label_height / 2.0),
+            label.clone(),
+            color,
+        );
+        if let Some(count) = count {
+            let count_color = if on { theme.primary_tint } else { theme.muted };
+            let size = count.size();
+            clip.galley(
+                Pos2::new(
+                    left + label.size().x + 6.0,
+                    part.center().y - size.y / 2.0 + 0.5,
+                ),
+                count,
+                count_color,
+            );
+        }
+        if response.clicked() {
+            clicked = Some(index);
+        }
+        x += part_width;
+    }
+    ui.painter().rect_stroke(
+        rect,
+        theme.corner(theme.radius_control),
+        theme.control_stroke(),
+        StrokeKind::Inside,
+    );
+    clicked
+}
+
+/// Options of a [`text_input`].
+#[derive(Debug, Clone, Copy)]
+pub struct InputStyle {
+    pub height: f32,
+    pub mono: bool,
+    pub password: bool,
+    /// An icon at the left (the search box).
+    pub icon: Option<Icon>,
+    /// 12 pt text and 8 points of padding (the filter box of the panes).
+    pub small: bool,
+}
+
+impl Default for InputStyle {
+    fn default() -> Self {
+        InputStyle {
+            height: 32.0,
+            mono: false,
+            password: false,
+            icon: None,
+            small: false,
+        }
+    }
+}
+
+/// Draws a one-line text box (`.input`): white, grey 1-point border, a blue border with a light
+/// ring while it has the keyboard.
+///
+/// @param ui where to draw; the box takes the width given.
+/// @param id_salt a name for the text box that stays the same between frames.
+/// @param text the text.
+/// @param hint grey text shown while it is empty.
+/// @param width the box width.
+/// @param style height, font and icon.
+/// @return the response of the text edit inside.
+pub fn text_input(
+    ui: &mut Ui,
+    id_salt: &str,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    style: InputStyle,
+) -> Response {
+    let theme = theme();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, style.height), Sense::hover());
+    let id = ui.scope_id().with(id_salt);
+    let focused = ui.memory(|memory| memory.has_focus(id));
+    paint_input_frame(ui, rect, focused);
+    let font = if style.mono {
+        theme.mono(12.0)
+    } else if style.small {
+        theme.body(12.0)
+    } else {
+        theme.body(13.0)
+    };
+    let padding = if style.small { 8.0 } else { 10.0 };
+    let mut inner = rect.shrink2(Vec2::new(padding, 0.0));
+    if let Some(icon) = style.icon {
+        icon.paint(
+            ui,
+            Rect::from_center_size(
+                Pos2::new(inner.left() + 7.0, rect.center().y),
+                Vec2::splat(14.0),
+            ),
+            theme.muted,
+        );
+        inner.min.x += 20.0;
+    }
+    let row_height = ui.fonts_mut(|fonts| fonts.row_height(&font));
+    let edit_rect = Rect::from_center_size(
+        Pos2::new(inner.center().x, rect.center().y),
+        Vec2::new(inner.width(), row_height),
+    );
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(edit_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    let edit = TextEdit::singleline(text)
+        .id(id)
+        .frame(Frame::NONE)
+        .margin(Margin::ZERO)
+        .font(font)
+        .text_color(theme.ink)
+        .hint_text(egui::RichText::new(hint).color(theme.disabled))
+        .desired_width(edit_rect.width())
+        .password(style.password);
+    child.add(edit)
+}
+
+/// Paints the frame of a text box.
+///
+/// @param ui where to draw.
+/// @param rect the box.
+/// @param focused true while it has the keyboard.
+pub fn paint_input_frame(ui: &Ui, rect: Rect, focused: bool) {
+    let theme = theme();
+    let radius = theme.corner(theme.radius_input);
+    if focused {
+        ui.painter().rect_filled(
+            rect.expand(3.0),
+            CornerRadius::same(theme.radius_input + 3),
+            theme.primary_tint,
+        );
+        ui.painter().rect(
+            rect,
+            radius,
+            theme.surface,
+            Stroke::new(1.5, theme.primary),
+            StrokeKind::Inside,
+        );
+    } else {
+        ui.painter().rect(
+            rect,
+            radius,
+            theme.surface,
+            Stroke::new(1.0, theme.control),
+            StrokeKind::Inside,
+        );
+    }
+}
+
+/// Paints a card's background and border.
+///
+/// @param ui where to draw.
+/// @param rect the card.
+pub fn paint_card(ui: &Ui, rect: Rect) {
+    let theme = theme();
+    ui.painter().rect(
+        rect,
+        theme.corner(theme.radius_card),
+        theme.surface,
+        theme.line_stroke(),
+        StrokeKind::Inside,
+    );
+}
+
+/// Draws a field label above a control (`.field > label`).
+///
+/// @param ui where to draw.
+/// @param label the text.
+pub fn field_label(ui: &mut Ui, label: &str) {
+    let theme = theme();
+    text(ui, label, theme.body(12.0), theme.ink2);
+}
+
+/// Draws a note box: an icon and wrapped text on a tinted background (`.note`).
+///
+/// @param ui where to draw.
+/// @param icon the icon and its colour, or None.
+/// @param fill the background.
+/// @param border the border colour, or None.
+/// @param body the text.
+pub fn note(
+    ui: &mut Ui,
+    icon: Option<(Icon, Color32)>,
+    fill: Color32,
+    border: Option<Color32>,
+    body: impl FnOnce(&mut Ui),
+) {
+    let mut frame = Frame::new()
+        .fill(fill)
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(12, 10));
+    if let Some(border) = border {
+        frame = frame.stroke(Stroke::new(1.0, border));
+    }
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            if let Some((icon, color)) = icon {
+                ui.add_space(0.0);
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(16.0, 18.0), Sense::hover());
+                icon.paint(
+                    ui,
+                    Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
+                    color,
+                );
+            }
+            ui.vertical(body);
+        });
+    });
+}
+
+/// Draws a horizontal divider line across a rect.
+///
+/// @param ui where to draw.
+/// @param left start x.
+/// @param right end x.
+/// @param y the line's y.
+/// @param color the colour.
+pub fn hline(ui: &Ui, left: f32, right: f32, y: f32, color: Color32) {
+    ui.painter().line_segment(
+        [Pos2::new(left, y + 0.5), Pos2::new(right, y + 0.5)],
+        Stroke::new(1.0, color),
+    );
+}
+
+/// Lays out a ui at an exact place.
+///
+/// @param ui the parent ui.
+/// @param rect the place.
+/// @param layout the layout inside.
+/// @param id_salt a name for the child.
+/// @param add the contents.
+/// @return what `add` returned.
+pub fn place<R>(
+    ui: &mut Ui,
+    rect: Rect,
+    layout: Layout,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    ui.scope_builder(
+        UiBuilder::new()
+            .id_salt(id_salt)
+            .max_rect(rect)
+            .layout(layout),
+        add,
+    )
+    .inner
+}
+
+/// A row layout: left to right, centred vertically.
+///
+/// @return the layout.
+pub fn row() -> Layout {
+    Layout::left_to_right(Align::Center)
+}
+
+/// A row layout from the right edge.
+///
+/// @return the layout.
+pub fn row_from_right() -> Layout {
+    Layout::right_to_left(Align::Center)
+}
+
+/// Draws text with the middle of its left edge at a point.
+///
+/// @param ui where to draw.
+/// @param pos the point.
+/// @param text the text.
+/// @param font the font.
+/// @param color the colour.
+/// @return the rect the text took.
+pub fn paint_text(ui: &Ui, pos: Pos2, text: &str, font: FontId, color: Color32) -> Rect {
+    ui.painter()
+        .text(pos, Align2::LEFT_CENTER, text, font, color)
+}
+
+/// A stable id for something drawn in a window.
+///
+/// @param parts what makes it unique.
+/// @return the id.
+pub fn id(parts: impl std::hash::Hash + std::fmt::Debug) -> Id {
+    Id::unique(parts)
+}

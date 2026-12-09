@@ -15,7 +15,7 @@ yanked = "deny"
 ignore = []
 
 [licenses]
-# Permissive licences only, plus Slint's Royalty-free licence (docs/brief.md, "Licence").
+# Permissive licences only (docs/brief.md, "Licence").
 # A new crate under another licence fails the check until it is looked at.
 allow = [
     "0BSD",
@@ -26,7 +26,6 @@ allow = [
     "CC0-1.0",
     "CDLA-Permissive-2.0",
     "ISC",
-    "LicenseRef-Slint-Royalty-free-2.0",
     "MIT",
     "MIT-0",
     "OFL-1.1",

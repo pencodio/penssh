@@ -88,6 +88,85 @@ pub fn remote_listing() -> Vec<Entry> {
     entries
 }
 
+/// The fixture drives of the local pane: letter and label (screen 2.6c).
+pub const DRIVES: [(&str, &str); 3] = [("C:", "Windows"), ("D:", "Data"), ("E:", "USB drive")];
+
+/// Lists a local fixture folder, so the prototype can open folders, go up and change drives.
+///
+/// @param drive the drive letter with its colon: "D:".
+/// @param path the path parts after the drive: ["Photos", "2026"].
+/// @return the sorted listing, or None when the folder does not exist in the fixtures.
+pub fn local_folder(drive: &str, path: &[&str]) -> Option<Vec<Entry>> {
+    let day = unix_time(2026, 11, 20, 10, 0, 0);
+    let mut entries = match (drive, path) {
+        ("C:", []) => vec![
+            folder("Program Files", day),
+            folder("Users", day),
+            folder("Windows", day),
+        ],
+        ("C:", ["Users"]) => vec![folder("Public", day)],
+        ("D:", []) => vec![
+            folder("Backups", day),
+            folder("Photos", unix_time(2026, 12, 1, 9, 14, 0)),
+            folder("Projects", day),
+            file("notes.txt", 1_204, day),
+        ],
+        ("D:", ["Photos"]) => vec![
+            folder("2025", day),
+            folder("2026", unix_time(2026, 12, 1, 9, 14, 0)),
+        ],
+        ("D:", ["Photos", "2026"]) => return Some(local_listing()),
+        ("E:", []) => vec![folder("Install", day), file("readme.txt", 320, day)],
+        // Folders shown in a listing above but not filled in: empty.
+        ("C:", ["Program Files" | "Windows"] | ["Users", "Public"])
+        | (
+            "D:",
+            ["Backups" | "Projects"]
+            | ["Photos", "2025"]
+            | ["Photos", "2026", "Holiday" | "Screenshots"],
+        )
+        | ("E:", ["Install"]) => Vec::new(),
+        _ => return None,
+    };
+    sort_by_name(&mut entries);
+    Some(entries)
+}
+
+/// Lists a remote fixture folder.
+///
+/// @param path the path parts after `/`: ["var", "www", "shop"].
+/// @return the sorted listing, or None when the folder does not exist in the fixtures.
+pub fn remote_folder(path: &[&str]) -> Option<Vec<Entry>> {
+    let day = unix_time(2026, 12, 1, 8, 0, 0);
+    let mut entries = match path {
+        [] => vec![
+            folder("etc", day),
+            folder("home", day),
+            folder("srv", day),
+            folder("var", day),
+        ],
+        ["home"] => vec![folder("deploy", day)],
+        ["var"] => vec![folder("log", day), folder("www", day)],
+        ["var", "www"] => vec![folder("shop", unix_time(2026, 12, 5, 11, 20, 0))],
+        ["var", "www", "shop"] => return Some(remote_listing()),
+        ["var", "www", "shop", "uploads"] => vec![
+            file(
+                "IMG_20261124_181744.jpg",
+                5_242_880,
+                unix_time(2026, 11, 20, 9, 2, 0),
+            ),
+            file("banner.png", 184_220, unix_time(2026, 10, 2, 14, 30, 0)),
+        ],
+        ["etc" | "srv"]
+        | ["home", "deploy"]
+        | ["var", "log"]
+        | ["var", "www", "shop", "html" | "logs" | "current"] => Vec::new(),
+        _ => return None,
+    };
+    sort_by_name(&mut entries);
+    Some(entries)
+}
+
 /// How a fixture host logs in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginKind {
@@ -100,6 +179,7 @@ pub enum LoginKind {
 }
 
 /// One host of the main window (screen 1.1).
+#[derive(Debug, Clone, Copy)]
 pub struct HostFixture {
     /// The profile or `Host` name.
     pub name: &'static str,
@@ -118,10 +198,34 @@ pub struct HostFixture {
 /// @return four profiles.
 pub fn profiles() -> Vec<HostFixture> {
     vec![
-        HostFixture { name: "web-01", address: "deploy@web-01.example.com", port: 22, login: LoginKind::Key, login_text: "servers_ed25519" },
-        HostFixture { name: "shop-staging", address: "deploy@staging.shop.example.com", port: 2222, login: LoginKind::Key, login_text: "servers_ed25519" },
-        HostFixture { name: "db-backup", address: "backup@10.0.4.17", port: 22, login: LoginKind::Password, login_text: "" },
-        HostFixture { name: "storage", address: "files@storage.example.net", port: 22, login: LoginKind::Key, login_text: "storage.ppk" },
+        HostFixture {
+            name: "web-01",
+            address: "deploy@web-01.example.com",
+            port: 22,
+            login: LoginKind::Key,
+            login_text: "servers_ed25519",
+        },
+        HostFixture {
+            name: "shop-staging",
+            address: "deploy@staging.shop.example.com",
+            port: 2222,
+            login: LoginKind::Key,
+            login_text: "servers_ed25519",
+        },
+        HostFixture {
+            name: "db-backup",
+            address: "backup@10.0.4.17",
+            port: 22,
+            login: LoginKind::Password,
+            login_text: "",
+        },
+        HostFixture {
+            name: "storage",
+            address: "files@storage.example.net",
+            port: 22,
+            login: LoginKind::Key,
+            login_text: "storage.ppk",
+        },
     ]
 }
 
@@ -130,9 +234,27 @@ pub fn profiles() -> Vec<HostFixture> {
 /// @return three hosts.
 pub fn config_hosts() -> Vec<HostFixture> {
     vec![
-        HostFixture { name: "bastion", address: "ops@bastion.example.com", port: 22, login: LoginKind::Key, login_text: "ops_rsa" },
-        HostFixture { name: "build-runner", address: "ci@build.example.com", port: 22, login: LoginKind::Other, login_text: "via bastion" },
-        HostFixture { name: "pi-home", address: "pi@192.168.1.40", port: 22, login: LoginKind::Password, login_text: "" },
+        HostFixture {
+            name: "bastion",
+            address: "ops@bastion.example.com",
+            port: 22,
+            login: LoginKind::Key,
+            login_text: "ops_rsa",
+        },
+        HostFixture {
+            name: "build-runner",
+            address: "ci@build.example.com",
+            port: 22,
+            login: LoginKind::Other,
+            login_text: "via bastion",
+        },
+        HostFixture {
+            name: "pi-home",
+            address: "pi@192.168.1.40",
+            port: 22,
+            login: LoginKind::Password,
+            login_text: "",
+        },
     ]
 }
 
@@ -157,9 +279,30 @@ pub struct KeyFixture {
 /// @return three keys.
 pub fn keys() -> Vec<KeyFixture> {
     vec![
-        KeyFixture { name: "servers_ed25519", key_type: "ED25519", fingerprint: "SHA256:q3VtR0hN6l1y…Pz8X9w", path: "~/.ssh/servers_ed25519", unlocked_minutes_left: Some(48), warning: "" },
-        KeyFixture { name: "storage.ppk", key_type: "RSA 4096 · PPK v3", fingerprint: "SHA256:7bK2mWcE9aQh…Lr41dQ", path: "D:\\keys\\storage.ppk", unlocked_minutes_left: Some(12), warning: "" },
-        KeyFixture { name: "ops_rsa", key_type: "RSA 3072", fingerprint: "SHA256:Zx0pYv5uTnQ8…a7HcE2", path: "~/.ssh/ops_rsa", unlocked_minutes_left: None, warning: "No passphrase: anyone who copies this file can log in" },
+        KeyFixture {
+            name: "servers_ed25519",
+            key_type: "ED25519",
+            fingerprint: "SHA256:q3VtR0hN6l1y…Pz8X9w",
+            path: "~/.ssh/servers_ed25519",
+            unlocked_minutes_left: Some(48),
+            warning: "",
+        },
+        KeyFixture {
+            name: "storage.ppk",
+            key_type: "RSA 4096 · PPK v3",
+            fingerprint: "SHA256:7bK2mWcE9aQh…Lr41dQ",
+            path: "D:\\keys\\storage.ppk",
+            unlocked_minutes_left: Some(12),
+            warning: "",
+        },
+        KeyFixture {
+            name: "ops_rsa",
+            key_type: "RSA 3072",
+            fingerprint: "SHA256:Zx0pYv5uTnQ8…a7HcE2",
+            path: "~/.ssh/ops_rsa",
+            unlocked_minutes_left: None,
+            warning: "No passphrase: anyone who copies this file can log in",
+        },
     ]
 }
 
@@ -201,11 +344,51 @@ pub struct TransferFixture {
 /// @return the transfers in queue order.
 pub fn transfers() -> Vec<TransferFixture> {
     vec![
-        TransferFixture { name: "IMG_20261124_181530.jpg", note: "", size: 5_347_738, done: 5_347_738, speed: 0, seconds_left: 0, state: TransferState::Done },
-        TransferFixture { name: "IMG_20261124_181611.jpg", note: "", size: 5_138_022, done: 3_288_334, speed: 3_355_443, seconds_left: 1, state: TransferState::Running },
-        TransferFixture { name: "Holiday/ (128 files, tar stream)", note: "", size: 641_728_512, done: 198_935_839, speed: 11_953_766, seconds_left: 37, state: TransferState::Running },
-        TransferFixture { name: "IMG_20261124_181744.jpg", note: "Permission denied (uploads/ is read-only)", size: 5_557_453, done: 666_894, speed: 0, seconds_left: 0, state: TransferState::Failed },
-        TransferFixture { name: "VID_20261124_183001.mp4", note: "", size: 222_717_542, done: 0, speed: 0, seconds_left: 0, state: TransferState::Waiting },
+        TransferFixture {
+            name: "IMG_20261124_181530.jpg",
+            note: "",
+            size: 5_347_738,
+            done: 5_347_738,
+            speed: 0,
+            seconds_left: 0,
+            state: TransferState::Done,
+        },
+        TransferFixture {
+            name: "IMG_20261124_181611.jpg",
+            note: "",
+            size: 5_138_022,
+            done: 3_288_334,
+            speed: 3_355_443,
+            seconds_left: 1,
+            state: TransferState::Running,
+        },
+        TransferFixture {
+            name: "Holiday/ (128 files, tar stream)",
+            note: "",
+            size: 641_728_512,
+            done: 198_935_839,
+            speed: 11_953_766,
+            seconds_left: 37,
+            state: TransferState::Running,
+        },
+        TransferFixture {
+            name: "IMG_20261124_181744.jpg",
+            note: "Permission denied (uploads/ is read-only)",
+            size: 5_557_453,
+            done: 666_894,
+            speed: 0,
+            seconds_left: 0,
+            state: TransferState::Failed,
+        },
+        TransferFixture {
+            name: "VID_20261124_183001.mp4",
+            note: "",
+            size: 222_717_542,
+            done: 0,
+            speed: 0,
+            seconds_left: 0,
+            state: TransferState::Waiting,
+        },
     ]
 }
 
@@ -224,13 +407,41 @@ pub struct LogFixture {
 /// @return the log lines, oldest first.
 pub fn log_lines() -> Vec<LogFixture> {
     vec![
-        LogFixture { time: "12:40:02", level: 0, text: "Connecting to web-01.example.com:22 (via ProxyJump bastion.example.com)" },
-        LogFixture { time: "12:40:03", level: 0, text: "Host key ED25519 SHA256:q3Vt…X9w matches ~/.ssh/known_hosts" },
-        LogFixture { time: "12:40:03", level: 0, text: "Authenticated as deploy with key servers_ed25519 (built-in agent)" },
-        LogFixture { time: "12:40:04", level: 0, text: "SFTP ready, home /home/deploy, tar found on the server" },
-        LogFixture { time: "12:41:10", level: 0, text: "Upload 3 files to /var/www/shop/uploads" },
-        LogFixture { time: "12:41:12", level: 1, text: "IMG_20261124_181744.jpg: Permission denied, will not retry" },
-        LogFixture { time: "12:41:15", level: 0, text: "Upload Holiday/ as a tar stream (128 files, 612 MB)" },
+        LogFixture {
+            time: "12:40:02",
+            level: 0,
+            text: "Connecting to web-01.example.com:22 (via ProxyJump bastion.example.com)",
+        },
+        LogFixture {
+            time: "12:40:03",
+            level: 0,
+            text: "Host key ED25519 SHA256:q3Vt…X9w matches ~/.ssh/known_hosts",
+        },
+        LogFixture {
+            time: "12:40:03",
+            level: 0,
+            text: "Authenticated as deploy with key servers_ed25519 (built-in agent)",
+        },
+        LogFixture {
+            time: "12:40:04",
+            level: 0,
+            text: "SFTP ready, home /home/deploy, tar found on the server",
+        },
+        LogFixture {
+            time: "12:41:10",
+            level: 0,
+            text: "Upload 3 files to /var/www/shop/uploads",
+        },
+        LogFixture {
+            time: "12:41:12",
+            level: 1,
+            text: "IMG_20261124_181744.jpg: Permission denied, will not retry",
+        },
+        LogFixture {
+            time: "12:41:15",
+            level: 0,
+            text: "Upload Holiday/ as a tar stream (128 files, 612 MB)",
+        },
     ]
 }
 
@@ -242,7 +453,9 @@ pub fn log_lines() -> Vec<LogFixture> {
 /// @return the file name.
 fn photo_name(prefix: &str, time: i64, extension: &str) -> String {
     // format_minutes gives "2026-11-24 18:15"; seconds are added separately.
-    let stamp = format_minutes(time).replace(['-', ':'], "").replace(' ', "_");
+    let stamp = format_minutes(time)
+        .replace(['-', ':'], "")
+        .replace(' ', "_");
     let seconds = time.rem_euclid(60);
     format!("{prefix}_{stamp}{seconds:02}.{extension}")
 }
@@ -253,7 +466,13 @@ fn photo_name(prefix: &str, time: i64, extension: &str) -> String {
 /// @param modified the modification time.
 /// @return the entry.
 fn folder(name: &str, modified: i64) -> Entry {
-    Entry { name: name.to_owned(), kind: EntryKind::Folder, size: 0, modified: Some(modified), link_target: None }
+    Entry {
+        name: name.to_owned(),
+        kind: EntryKind::Folder,
+        size: 0,
+        modified: Some(modified),
+        link_target: None,
+    }
 }
 
 /// Makes a file entry.
@@ -263,7 +482,13 @@ fn folder(name: &str, modified: i64) -> Entry {
 /// @param modified the modification time.
 /// @return the entry.
 fn file(name: &str, size: u64, modified: i64) -> Entry {
-    Entry { name: name.to_owned(), kind: EntryKind::File, size, modified: Some(modified), link_target: None }
+    Entry {
+        name: name.to_owned(),
+        kind: EntryKind::File,
+        size,
+        modified: Some(modified),
+        link_target: None,
+    }
 }
 
 /// A tiny fixed-seed random generator, so the fixtures are the same on every run.
@@ -285,7 +510,10 @@ impl Lcg {
     /// @param limit the exclusive upper bound, above 0.
     /// @return a number from 0 to limit - 1.
     fn below_u64(&mut self, limit: u64) -> u64 {
-        self.state = self.state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        self.state = self
+            .state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
         (self.state >> 33) % limit
     }
 
@@ -306,8 +534,20 @@ mod tests {
     fn local_listing_matches_the_mockup() {
         let entries = local_listing();
         assert_eq!(entries.len(), LOCAL_ENTRY_COUNT);
-        let first: Vec<&str> = entries.iter().take(4).map(|item| item.name.as_str()).collect();
-        assert_eq!(first, ["Holiday", "Screenshots", "IMG_20261124_181502.jpg", "IMG_20261124_181530.jpg"]);
+        let first: Vec<&str> = entries
+            .iter()
+            .take(4)
+            .map(|item| item.name.as_str())
+            .collect();
+        assert_eq!(
+            first,
+            [
+                "Holiday",
+                "Screenshots",
+                "IMG_20261124_181502.jpg",
+                "IMG_20261124_181530.jpg"
+            ]
+        );
     }
 
     #[test]

@@ -38,28 +38,72 @@ impl Entry {
     }
 }
 
-/// Sorts a listing the way both panes show it: folders first, then links, then files, each group
-/// by name without regard to case.
+/// The column a pane is sorted by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SortColumn {
+    /// By name, without regard to case.
+    #[default]
+    Name,
+    /// By size in bytes.
+    Size,
+    /// By modification time; unknown times come first.
+    Modified,
+}
+
+/// Sorts a listing the way both panes show it by default: folders first, then links, then
+/// files, each group by name without regard to case.
 ///
 /// @param entries the listing to sort in place.
 pub fn sort_by_name(entries: &mut [Entry]) {
-    entries.sort_by(compare_by_name);
+    sort_entries(entries, SortColumn::Name, false);
 }
 
-/// Compares two entries for `sort_by_name`.
+/// Sorts a listing by a column. Folders stay first, then links, then files, whatever the
+/// column and direction (as in Explorer); the column orders entries inside each group, and the
+/// name breaks ties.
+///
+/// @param entries the listing to sort in place.
+/// @param column the column to sort by.
+/// @param descending true for largest, newest or Z first.
+pub fn sort_entries(entries: &mut [Entry], column: SortColumn, descending: bool) {
+    entries.sort_by(|left, right| compare(left, right, column, descending));
+}
+
+/// Tells whether an entry name matches the filter box: the filter text appears anywhere in the
+/// name, without regard to case. An empty filter matches everything.
+///
+/// @param name the entry name.
+/// @param filter the text typed in the filter box.
+/// @return true when the entry should be shown.
+pub fn matches_filter(name: &str, filter: &str) -> bool {
+    let filter = filter.trim();
+    filter.is_empty() || name.to_lowercase().contains(&filter.to_lowercase())
+}
+
+/// Compares two entries for `sort_entries`.
 ///
 /// @param left the first entry.
 /// @param right the second entry.
+/// @param column the column to sort by.
+/// @param descending true to reverse the order inside each group.
 /// @return the order of the two entries.
-fn compare_by_name(left: &Entry, right: &Entry) -> Ordering {
+fn compare(left: &Entry, right: &Entry, column: SortColumn, descending: bool) -> Ordering {
     let left_group = group_rank(left.kind);
     let right_group = group_rank(right.kind);
     if left_group != right_group {
         return left_group.cmp(&right_group);
     }
-    let left_name = left.name.to_lowercase();
-    let right_name = right.name.to_lowercase();
-    left_name.cmp(&right_name)
+    let by_name = left.name.to_lowercase().cmp(&right.name.to_lowercase());
+    let by_column = match column {
+        SortColumn::Name => by_name,
+        SortColumn::Size => left.size.cmp(&right.size).then(by_name),
+        SortColumn::Modified => left.modified.cmp(&right.modified).then(by_name),
+    };
+    if descending {
+        by_column.reverse()
+    } else {
+        by_column
+    }
 }
 
 /// Gives the place of each kind in the sorted list.
@@ -76,10 +120,46 @@ fn group_rank(kind: EntryKind) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, EntryKind, sort_by_name};
+    use super::{Entry, EntryKind, SortColumn, matches_filter, sort_by_name, sort_entries};
 
     fn entry(name: &str, kind: EntryKind) -> Entry {
-        Entry { name: name.to_owned(), kind, size: 0, modified: None, link_target: None }
+        Entry {
+            name: name.to_owned(),
+            kind,
+            size: 0,
+            modified: None,
+            link_target: None,
+        }
+    }
+
+    fn sized(name: &str, size: u64) -> Entry {
+        Entry {
+            name: name.to_owned(),
+            kind: EntryKind::File,
+            size,
+            modified: None,
+            link_target: None,
+        }
+    }
+
+    #[test]
+    fn size_descending_keeps_folders_first() {
+        let mut entries = vec![
+            sized("small", 1),
+            entry("logs", EntryKind::Folder),
+            sized("big", 9),
+            sized("mid", 5),
+        ];
+        sort_entries(&mut entries, SortColumn::Size, true);
+        let names: Vec<&str> = entries.iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(names, ["logs", "big", "mid", "small"]);
+    }
+
+    #[test]
+    fn filter_ignores_case_and_blank_text() {
+        assert!(matches_filter("IMG_2026.jpg", "img"));
+        assert!(matches_filter("anything", "  "));
+        assert!(!matches_filter("composer.json", "php"));
     }
 
     #[test]

@@ -1,7 +1,7 @@
-# Brief: penssh, an SSH/SFTP manager for Windows (Rust + Slint)
+# Brief: penssh, an SSH/SFTP manager for Windows (Rust + egui)
 
-penssh is a **Windows-only SSH profile manager and two-pane SFTP client written in Rust with a
-Slint UI**. It manages profiles, opens terminals through Windows Terminal / PowerShell with
+penssh is a **Windows-only SSH profile manager and two-pane SFTP client written in Rust with an
+egui UI**. It manages profiles, opens terminals through Windows Terminal / PowerShell with
 automatic login, and uploads fast.
 
 It reuses parts of e-sh (github.com/Nexetry/e-sh, MIT, egui). A private copy of e-sh lives at
@@ -9,30 +9,34 @@ It reuses parts of e-sh (github.com/Nexetry/e-sh, MIT, egui). A private copy of 
 and never change it for penssh's sake.
 
 Start with a **UI-only prototype** (no real connections) so the user can approve the look first.
-This is also a trial of Slint: report honestly what works well and what is hard, compared with egui.
+
+Toolkit (decided 2026-12-09): the prototype was first built in Slint, then rewritten in egui to
+follow pendevo's framework (same theme, pen helpers, preview and tests). No Slint code is left.
 
 ## Project structure
 
 Follow the approach of `E:\pendevo` (read its `CLAUDE.md`, `Cargo.toml`, `design/README.md`,
-`design/tokens.json`), but the UI toolkit is Slint, not egui:
+`design/tokens.json`), with the same UI toolkit, egui:
 
-- Cargo workspace: `crates/core` (`penssh-core`: all SSH/SFTP/file/process logic, no Slint) and
+- Cargo workspace: `crates/core` (`penssh-core`: all SSH/SFTP/file/process logic, no UI) and
   `crates/app` (`penssh.exe`: UI only, reads state, sends commands). A third crate
   `crates/askpass` comes with the `SSH_ASKPASS` helper.
-- UI in Slint: `.slint` files under `crates/app/ui/` (`dialogs/`, `widgets/`), compiled with
-  `slint-build`. Slint is pinned exactly. Theme as a Slint `global Theme` kept in sync with
-  `design/tokens.json`.
+- UI in egui and eframe (glow renderer), pinned exactly, as in pendevo. `crates/app/src/ui/` holds
+  the shared drawing code: `theme.rs` (kept in sync with `design/tokens.json`), `fonts.rs`,
+  `icons.rs` (the mockups' SVG icons in `assets/icons/`), `pen.rs` (buttons, chips, inputs,
+  checkboxes, segmented controls, hatching, spinner), `menu.rs` and `dialog.rs`.
 - Look (chosen 2026-12-09, style C in `design/demo/style-fluent-vs-pendevo.html`): pendevo's
   colours, font (Noto Sans, shipped with the app), 1.5 px bordered buttons and 7/10 px radii, with
   Fluent's compact spacing: a toolbar instead of a page title, 12 px gutters, 32 px rows. The
-  widgets (button, input, tabs, menu, list rows) are our own in `crates/app/ui/widgets/`, drawn
-  from the tokens. Slint's Fluent `std-widgets` stay only where we have no widget of our own yet.
-  Light theme only at first.
-- Each window has one `.slint` file, one Rust file that connects it to the core
-  (`main_window.rs`, `sftp_window.rs`, `keys_window.rs`) and its design screens.
+  widgets (button, input, tabs, menu, list rows) are our own in `crates/app/src/ui/`, drawn from
+  the tokens. Light theme only at first.
+- Each window has its own Rust files and design screens: `main_window.rs` (screens 1.x) and
+  `sftp/` (`window.rs`, `pane.rs` for a pane's state, `pane_view.rs` for drawing it; screens
+  2.x). Each SFTP window is a native window of its own (an egui viewport).
 - Design first: one HTML mockup per screen in `design/screens/`, `design/tokens.json`,
   `design/INDEX.md`, and a preview mode (`--preview <screen> --screenshot <png>`, feature
-  `design-preview`, with fixture data) to compare the app with the mockup. Planned screens:
+  `design-preview`, with fixture data, `crates/app/src/dev/`) to compare the app with the
+  mockup; `design/render.ps1` renders both. UI tests drive the windows with `egui_kittest`. Planned screens:
   1.1 main, 1.1b main with search, 1.2 profile edit, 1.3 keys, 1.4 about; 2.1 SFTP, 2.1b queue,
   2.1c log, 2.2 file exists, 2.3 host key, 2.4 password, 2.5 disconnected, 2.5b reconnecting.
 - Planned core modules: `command.rs`, `snapshot.rs`, `engine.rs` (tokio thread), `profiles/`
@@ -61,6 +65,10 @@ Also in the prototype screens (fake data, no real actions):
 
 - SFTP panes: per-pane name filter, clickable breadcrumb plus editable path, Back/Up buttons, a drive
   list (C:, D:, …) in the local pane, show/hide hidden files, folder/file/symlink icons.
+  Folders that are mount points of another drive (decided 2026-12-09) get no special display: they
+  open and list like any folder, also when the path is typed in. Rust's `is_symlink()` is true for
+  them, so the local listing follows them as folders. Delete removes the mount point, never the
+  files of the mounted drive.
 - Right-click menu on rows (Open, Upload/Download, Rename, Delete, Copy path) and on empty space
   (New folder, Refresh, Up). Delete asks for confirmation.
 - Keyboard in the file list: arrows, Enter (open), Backspace (up), F2 (rename), Del (delete), F5
@@ -69,27 +77,22 @@ Also in the prototype screens (fake data, no real actions):
 - File-exists dialog for transfers: Overwrite, Skip, Rename, Overwrite if newer, with "apply to all".
 - Host key prompt (first connect and changed key), password / key passphrase prompt, and a
   "Reconnecting, attempt n of 5" state followed by "Disconnected, Reconnect" in the SFTP window.
-- Main window: search box over the host list, and a top-level menu with an About dialog that shows
-  the `AboutSlint` widget (licence condition, see below).
+- Main window: search box over the host list, and a top-level menu with an About dialog (version,
+  licence, e-sh credit, third-party licences).
 
 Use fake fixture data (the user's photo folder has about 10 500 entries: fixtures should be that
 big).
 
-## Known Slint limits
+## Known egui limits
 
-From a Slint 1.19.1 spike (since deleted). All five checks passed: several windows, 2 × 10 500 rows
-sorted in 6–16 ms and scrolled at up to 140 FPS, multi-select, right-click menus, drag between panes
-and from Explorer.
-
-- Dropping files from Explorer: Slint's `DropArea` gets nothing from other apps on Windows. Use
-  `slint::winit_030::WinitWindowAccessor::on_winit_window_event` (`unstable-winit-030`), handle
-  `HoveredFile` / `DroppedFile`, and find the pane with Win32 `GetCursorPos` + `ScreenToClient`
-  against the panes' geometry, since winit's drop events carry no position.
+- Dropping files from Explorer: egui gets the hovered and dropped paths, but winit gives no pointer
+  position while files hover. The pane under the pointer is found with Win32 `GetCursorPos`
+  (`crates/app/src/win.rs`) against the panes' rects.
 - Dragging files out to Explorer is not possible: use Download with a folder picker instead.
-- `ListView` has no multi-select: keep the selection in the Rust model. Pressing an already selected
-  row must not clear the selection until release, or dragging a selection carries only one row.
-- `ContextMenuArea` menus do not support shortcuts (only `MenuBar` does).
-- The Fluent scrollbar is thin until hovered; check that it is easy to grab (or draw our own).
+- Lists have no built-in multi-select: the selection lives in the pane state (`sftp/pane.rs`).
+  Pressing an already selected row must not clear the selection until release, or dragging a
+  selection carries only one row.
+- Long lists use `ScrollArea::show_rows`, so only the visible rows of 10 500 are drawn.
 
 ## Later milestones (not in the prototype)
 
@@ -167,25 +170,23 @@ and from Explorer.
   authenticate (password / key / agent), host key check; in `sftp.rs`, the `SftpCommand` /
   `SftpEvent` shape, listing, mkdir, rename, recursive delete, realpath, cancel (the 64 KB
   upload/download loops are replaced); in `connection.rs`, host, port, user, auth, jump chain,
-  keepalive. Read `ui/sftp_tab.rs` for behaviour only; the egui UI is rewritten in Slint.
+  keepalive. Read `ui/sftp_tab.rs` for behaviour only; penssh's egui UI is written anew.
 - Not taken: RDP, VNC, built-in terminal and PTY, tunnels, X11, scripts, recording, updater,
-  `age` secrets, command palette, egui fonts/theme, and their crates (egui, eframe, egui_dock,
-  egui_extras, alacritty_terminal, portable-pty, des, image, age, nucleo-matcher, reqwest, semver,
-  zip, flate2, arboard).
+  `age` secrets, command palette, e-sh's egui fonts, theme and widgets, and crates penssh does not
+  need (egui_dock, alacritty_terminal, portable-pty, des, image, age, nucleo-matcher, reqwest,
+  semver, zip, flate2, arboard).
 - External programs the app runs (not ours): `ssh.exe` (Windows OpenSSH), `wt.exe` / `pwsh` /
   `powershell`; on the server, the `sftp` subsystem and `tar`/`mkdir` for the tar stream. No PuTTY
   or Pageant.
-- Libraries compiled in (not ours): Slint (Royalty-free 2.0), russh, russh-sftp, ssh-key and the
+- Libraries compiled in (not ours): egui, eframe and egui_extras (MIT or Apache-2.0), russh, russh-sftp, ssh-key and the
   RustCrypto crates under them, tokio, tar, rfd (folder picker), windows-sys, serde/toml,
   directories, anyhow/thiserror, tracing, uuid, zeroize. Their licences ship with the app.
 
 ## Licence and credit (decided)
 
 - penssh is public and MIT (`LICENSE`, copyright trananhmanh89).
-- Slint is used under the **Slint Royalty-free License 2.0** (allowed for desktop apps, any licence
-  for our code), not GPLv3, which would make the shipped app GPLv3. Its condition is attribution:
-  the `AboutSlint` widget in an About dialog reachable from the main window's top-level menu, and
-  the "Made with Slint" badge on the download page.
+- egui, eframe and egui_extras are MIT or Apache-2.0: their notices ship with the other crates'
+  licences; no badge or About widget is needed.
 - e-sh code: MIT allows reuse in a new repository on one condition, keeping e-sh's notice.
   - `LICENSES/e-sh-MIT.txt` is e-sh's LICENSE word for word ("Copyright (c) 2026 Nexetry").
   - Every file that borrows e-sh code starts with:

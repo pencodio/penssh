@@ -9,16 +9,19 @@ publish.workspace = true
 
 [dependencies]
 penssh-core.workspace = true
-slint.workspace = true
-png = { version = "0.17", optional = true }
+eframe.workspace = true
+egui_extras.workspace = true
+windows-sys.workspace = true
 
 [features]
 # `--preview <screen> [--screenshot <png>]`: opens a design screen with fixture data
-# (docs/brief.md, "Design first").
-design-preview = ["dep:png"]
+# (docs/brief.md, "Design first"). Never part of a release build.
+design-preview = []
+
+[dev-dependencies]
+egui_kittest.workspace = true
 
 [build-dependencies]
-slint-build.workspace = true
 winresource.workspace = true
 
 [lints]
