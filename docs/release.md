@@ -27,8 +27,8 @@ None of it has been run yet. Action versions are pinned to majors (`@v4`, `@v2`)
 4. Push and check that CI is green (the first run shows whether `rustup show` installs the pinned
    toolchain and whether the deny action works with `deny.toml`).
 5. **Open decision:** installer or portable zip only. The workflow builds the zip only.
-6. **Open decision:** code signing, yes or no. Unsigned exes trigger SmartScreen warnings; the
-   README should say so if unsigned.
+6. **Decided: no code signing.** Unsigned exes trigger SmartScreen warnings, so the README
+   says so and tells users to choose "More info" > "Run anyway".
 7. **Open decision:** the version number of the first release and its changelog. The version is
    `version` in the root `Cargo.toml` (now 0.1.0). The draft's notes are generated from commits;
    edit them before publishing.
