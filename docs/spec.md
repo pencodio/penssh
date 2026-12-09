@@ -563,10 +563,12 @@ page and one connection shared by windows of the same host stay for later (brief
 - **Toolbar**: Upload sends the local selection to the remote folder, Download the remote
   selection to the local folder. Off while not connected (tooltip "Not connected.") or with
   nothing selected in that pane ("Select files in the local pane first." / "Select files on the
-  server first."). The milestone 6 tooltip "Transfers come in the next version" is gone.
+  server first."), and before the panes' first listing ("The folders are still loading.").
+  The milestone 6 tooltip "Transfers come in the next version" is gone.
 - **Right-click on rows** (2.6): local rows "Upload to <remote folder>"; remote rows "Download
   to <local folder>" and "Download to…" (the Windows folder picker, starting in the local pane's
-  folder). Off with the toolbar's tooltips.
+  folder). Off with the toolbar's tooltips. A picked folder without a drive letter shows the
+  error banner "Could not download to that folder." "Pick a folder on a drive with a letter."
 - **Dragging rows** (2.9): pressing selected rows and moving more than 6 points starts a drag;
   over the other pane it shows the drop target "Drop to upload <what> to <folder>" or "Drop to
   download <what> to <folder>"; releasing there starts the transfer; anywhere else, or Escape,
@@ -602,7 +604,8 @@ page and one connection shared by windows of the same host stay for later (brief
   updates the remembered size and time, so after Keep both or Don't upload the next save asks
   again.
 - Saves made while disconnected wait (status "Paused") and upload after reconnecting.
-- **Stop** ends the watch, removes the row and deletes the temp folder. Closing the window does
+- **Stop** ends the watch, removes the row and deletes the temp folder; it is its own core
+  command (step 3 sends `CancelRow` for it until step 5 adds that command). Closing the window does
   the same for all its opened files. A copy still locked by its app stays until PenSSH next
   starts: at start PenSSH empties `%LOCALAPPDATA%\penssh\temp`.
 - Opened copies exist only in that temp folder; the Log has their paths, never their content.
