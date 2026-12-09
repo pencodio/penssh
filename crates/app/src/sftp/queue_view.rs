@@ -10,9 +10,9 @@
 use eframe::egui::{self, Color32, Pos2, Rect, ScrollArea, Sense, Ui, Vec2};
 #[cfg(any(test, feature = "design-preview"))]
 use penssh_core::fixtures::{self, TransferState};
-
 #[cfg(any(test, feature = "design-preview"))]
-use crate::sftp::pane::format_size;
+use penssh_core::transfer::queue::format_size;
+
 use crate::ui::icons::Icon;
 use crate::ui::pen::{self, Button, ButtonSize};
 use crate::ui::theme::theme;

@@ -410,6 +410,11 @@ page and one connection shared by windows of the same host stay for later (brief
   window's SSH connection (opened when needed, closed after 30 s without work), so one channel's
   SSH window does not cap all transfers together. The pane listings keep the first session. If
   the server refuses another channel, transfers share the sessions already open.
+- **Channel window 8 MiB** (step 2, measured): every channel of an SFTP window's connection
+  offers the server an 8 MiB receive window instead of russh's 2 MiB, since a download moves at
+  most one window per round trip. On `cayhost-buondua` (~210 ms) a 64 MiB download went from
+  4.3 to 9.1 MB/s (scp.exe 5.4 MB/s). Requests: 32 in flight of 128 KiB, so the unacknowledged
+  data of one file stays near 4 MiB. Only SFTP windows use `ssh/connect.rs`.
 - **Never a half file under the real name**: an upload writes `.<name>.penssh-part` in the
   destination folder, a download writes `<name>.penssh-part` (hidden attribute) in the local
   folder; the part file gets its name only when it is complete and its time is set. For an
@@ -641,18 +646,21 @@ the step 2 commit.
   shown in red under the name), `state: RowState` (`:32`: Checking, Waiting, Running, Asking,
   Paused, Done, Failed, Editing), `status` (the status column text: "Checking…", "Waiting",
   "37 s", "Asking…", "Paused", "Done", "Failed", "Editing"), `progress: f32` (0 to 1), `size`
-  (the total, "5.1 MB"; empty while checking), `speed` (empty when not running), `button:
-  Option<RowButton>` (`:60`: Cancel, Retry, Stop), plus the raw `bytes_done`, `bytes_total`,
-  `speed_bytes`.
-- `QueueSummary` (`transfer/queue.rs:99`): `counts` ("1 of 5 done · 1 failed") and `rate`
-  ("38 % · 14.6 MB/s · about 1 min left", or "38 % · paused" while disconnected).
+  (the total, "5.1 MB" or "612 MB"; empty while checking), `speed` (empty when not running),
+  `button: Option<RowButton>` (`:60`: Cancel, Retry, Stop), plus the raw `bytes_done`,
+  `bytes_total`, `speed_bytes`.
+- `QueueSummary` (`transfer/queue.rs:99`): `counts` ("1 of 5 done · 1 failed"), `progress:
+  f32` (0 to 1, the summary bar) and `rate` ("38 % · 14.6 MB/s · about 1 min left", or
+  "38 % · paused" while disconnected).
 - `BusyCounts` (`transfer/queue.rs:110`): `running`, `waiting` (Checking, Waiting, Asking and
-  Paused rows), `editing: Vec<String>` (file names); `any()` and `transfers()`.
-- `FileExistsQuestion` (`transfer/conflict.rs:393`): `serial`, `row`, `direction`, `name`,
+  Paused rows), `editing: Vec<String>` (file names); `any()` and `transfers()`. The 2.5
+  banners count the paused rows themselves (`QueueRow.state == RowState::Paused`), since
+  `waiting` includes them.
+- `FileExistsQuestion` (`transfer/conflict.rs:407`): `serial`, `row`, `direction`, `name`,
   `folder`, the existing and incoming sizes and times, `incoming_newer`, `free_name` (for Keep
   both), `others` (other clashes of the same row still to ask), `suggested: ClashAnswer` (the
   option to select: Overwrite if newer at first, then the last answer given). Text helpers:
-  `title()` (`:421`), `existing_label()`, `incoming_label()`, `keep_both_note()`,
+  `title()` (`:435`), `existing_label()`, `incoming_label()`, `keep_both_note()`,
   `others_text()` (None when `others` is 0: hide the checkbox), `cancel_label()`.
 - `ClashAnswer` (`transfer/conflict.rs:59`): Overwrite, OverwriteIfNewer, Skip, KeepBoth.
 - `SftpCommand` (`sftp/mod.rs`) gains:
@@ -667,8 +675,8 @@ the step 2 commit.
   - `AnswerFileExists { serial, answer, same_for_others }` (`:364`): answers the open question;
     a stale serial is ignored.
 - Formatting helpers the UI may reuse (`transfer/queue.rs`): `format_size` (`:1583`),
-  `format_speed` (`:1608`), `format_time_left` (`:1616`), `summarize` (`:1670`),
-  `busy_counts` (`:1731`).
+  `format_speed` (`:1609`), `format_time_left` (`:1617`), `summarize` (`:1671`),
+  `busy_counts` (`:1743`).
 - Settings: `settings::read` (`settings.rs:48`) gives `[transfers] parallel` (1 to 8, default 4)
   and a warning line for the Log when the value is wrong.
 - `SftpHandle::fixtures` (`sftp/mod.rs:449`) answers all of the commands above in memory.

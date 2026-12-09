@@ -379,7 +379,7 @@ impl Core {
                 });
             }
             SftpCommand::Upload { paths, to } => {
-                self.transfers.upload(paths, to, &mut self.snapshot);
+                self.transfers.upload(paths, to);
             }
             SftpCommand::Download { from, names, to } => {
                 let listing = self.snapshot.remote.listing.as_ref();

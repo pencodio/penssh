@@ -41,10 +41,15 @@ const FILES_ROW: usize = 50;
 
 /// What a transfer job reports back to the window's task.
 pub(super) enum TransferDone {
-    /// Upload rows, after the picked paths were looked at.
-    Rows(Vec<RowRequest>),
+    /// Upload rows, after the picked paths were looked at, with the Log line saying what goes.
+    Rows {
+        line: String,
+        rows: Vec<RowRequest>,
+    },
     /// The Checking of a row ended.
     Checked {
+        /// The serial of the check, so a stale result is ignored.
+        serial: u64,
         row: RowId,
         result: Result<Checked, String>,
     },
@@ -58,6 +63,10 @@ pub(super) enum TransferDone {
     },
     Times {
         job: JobId,
+    },
+    /// The part files of cancelled rows were removed; these could not be.
+    Cleaned {
+        left: Vec<String>,
     },
 }
 
@@ -84,6 +93,9 @@ struct Pool {
     refused: bool,
     /// Counts the connections; a lease of an older one is dropped.
     generation: u64,
+    /// Upload part files a stopped job could not remove (the connection was gone), with their
+    /// rows. A restart of the row removes them; Cancel of the row hands them to the clean-up.
+    leftovers: Vec<(RowId, String)>,
 }
 
 /// The pool, shared with the running jobs.
@@ -221,7 +233,16 @@ pub(super) struct Transfers {
     done: mpsc::UnboundedSender<TransferDone>,
     /// The stop flags and tasks of the running jobs.
     jobs: std::collections::HashMap<JobId, (watch::Sender<bool>, JoinHandle<()>)>,
-    checking: Option<JoinHandle<()>>,
+    /// The running check and its serial.
+    checking: Option<(u64, JoinHandle<()>)>,
+    check_serial: u64,
+    /// Part files of cancelled rows still to remove on the server.
+    orphans: Vec<String>,
+    /// The orphans are being removed: no job starts meanwhile, so none can make a part file
+    /// of the same name.
+    cleaning: bool,
+    /// Log lines of the transfers that are not the queue's.
+    logs: Vec<(LogLevel, String)>,
     /// The rows changed since the last publish.
     dirty: bool,
     last_publish: Instant,
@@ -241,6 +262,10 @@ impl Transfers {
             done,
             jobs: std::collections::HashMap::new(),
             checking: None,
+            check_serial: 0,
+            orphans: Vec::new(),
+            cleaning: false,
+            logs: Vec::new(),
             dirty: false,
             last_publish: Instant::now(),
         }
@@ -262,6 +287,7 @@ impl Transfers {
         }
         self.queue.set_online(true);
         self.dirty = true;
+        self.clean();
         self.pump();
     }
 
@@ -284,7 +310,7 @@ impl Transfers {
     ///
     /// @return the tasks, which delete their part files before they end.
     pub(super) fn stop_all(&mut self) -> Vec<JoinHandle<()>> {
-        if let Some(checking) = self.checking.take() {
+        if let Some((_, checking)) = self.checking.take() {
             checking.abort();
         }
         self.jobs
@@ -306,7 +332,7 @@ impl Transfers {
                 let _ = stop.send(true);
             }
         }
-        if stop_check && let Some(checking) = self.checking.take() {
+        if stop_check && let Some((_, checking)) = self.checking.take() {
             checking.abort();
         }
     }
@@ -315,21 +341,21 @@ impl Transfers {
     ///
     /// @param paths the local files, folders and links, in the order picked.
     /// @param to the remote folder.
-    /// @param log the window's snapshot, for the Log line.
-    pub(super) fn upload(&mut self, paths: Vec<PathBuf>, to: Folder, log: &mut SftpSnapshot) {
+    pub(super) fn upload(&mut self, paths: Vec<PathBuf>, to: Folder) {
         if paths.is_empty() {
             return;
         }
-        log.add_log(
-            LogLevel::Info,
-            &format!("Upload {} to {}", what_text(&paths), to.text()),
-        );
         let done = self.done.clone();
         tokio::spawn(async move {
-            let rows = tokio::task::spawn_blocking(move || upload_rows(&paths, &to))
-                .await
-                .unwrap_or_default();
-            let _ = done.send(TransferDone::Rows(rows));
+            // Both look at the local paths, which can block (a mapped drive that is offline).
+            let looked = tokio::task::spawn_blocking(move || {
+                let line = format!("Upload {} to {}", what_text(&paths), to.text());
+                (line, upload_rows(&paths, &to))
+            })
+            .await;
+            if let Ok((line, rows)) = looked {
+                let _ = done.send(TransferDone::Rows { line, rows });
+            }
         });
     }
 
@@ -375,7 +401,18 @@ impl Transfers {
         if let Some((jobs, stop_check)) = self.queue.cancel(row) {
             self.stop_jobs(&jobs, stop_check);
         }
+        {
+            let mut pool = lock(&self.pool);
+            let (cancelled, kept): (Vec<_>, Vec<_>) = pool
+                .leftovers
+                .drain(..)
+                .partition(|(owner, _)| *owner == row);
+            pool.leftovers = kept;
+            self.orphans
+                .extend(cancelled.into_iter().map(|(_, part)| part));
+        }
         self.dirty = true;
+        self.clean();
         self.pump();
     }
 
@@ -418,12 +455,21 @@ impl Transfers {
     pub(super) fn finished(&mut self, done: TransferDone) {
         let now = Instant::now();
         match done {
-            TransferDone::Rows(rows) => {
+            TransferDone::Rows { line, rows } => {
+                self.logs.push((LogLevel::Info, line));
                 for row in rows {
                     self.queue.add(row);
                 }
             }
-            TransferDone::Checked { row, result } => {
+            TransferDone::Checked {
+                serial,
+                row,
+                result,
+            } => {
+                if self.checking.as_ref().map(|(running, _)| *running) != Some(serial) {
+                    // A check that was stopped (Cancel, a lost connection) answered anyway.
+                    return;
+                }
                 self.checking = None;
                 match result {
                     Ok(checked) => self.queue.checked(
@@ -448,13 +494,42 @@ impl Transfers {
                 self.jobs.remove(&job);
                 self.queue.times_set(job, now);
             }
+            TransferDone::Cleaned { left } => {
+                self.cleaning = false;
+                self.orphans.extend(left);
+            }
         }
         self.dirty = true;
         self.pump();
     }
 
+    /// Removes the part files of cancelled rows with the first session, when connected.
+    fn clean(&mut self) {
+        if self.cleaning || self.orphans.is_empty() {
+            return;
+        }
+        let Some(main) = lock(&self.pool).main.clone() else {
+            return;
+        };
+        self.cleaning = true;
+        let parts = std::mem::take(&mut self.orphans);
+        let done = self.done.clone();
+        tokio::spawn(async move {
+            let mut left = Vec::new();
+            for part in parts {
+                if !pipelined::remove_remote_part(&main, &part).await {
+                    left.push(part);
+                }
+            }
+            let _ = done.send(TransferDone::Cleaned { left });
+        });
+    }
+
     /// Starts what the queue says can start now.
     fn pump(&mut self) {
+        if self.cleaning {
+            return;
+        }
         for work in self.queue.next_work(Instant::now()) {
             match work {
                 Work::Check { row, request } => self.start_check(row, request),
@@ -482,19 +557,33 @@ impl Transfers {
     fn start_check(&mut self, row: RowId, request: RowRequest) {
         let main = lock(&self.pool).main.clone();
         let done = self.done.clone();
-        self.checking = Some(tokio::spawn(async move {
+        self.check_serial += 1;
+        let serial = self.check_serial;
+        let task = tokio::spawn(async move {
             let result = match main {
                 Some(sftp) => check(&sftp, request).await,
                 None => Err(crate::errors::RESET.to_owned()),
             };
-            let _ = done.send(TransferDone::Checked { row, result });
-        }));
+            let _ = done.send(TransferDone::Checked {
+                serial,
+                row,
+                result,
+            });
+        });
+        self.checking = Some((serial, task));
     }
 
     /// Starts one file.
     ///
     /// @param job the file.
     fn start_file(&mut self, job: FileJob) {
+        if job.direction == Direction::Upload {
+            // The job removes an old part file of its own before it sends.
+            let part = pipelined::upload_part_path(&job);
+            lock(&self.pool)
+                .leftovers
+                .retain(|(_, leftover)| *leftover != part);
+        }
         let (stop, mut stop_receiver) = watch::channel(false);
         let pool = self.pool.clone();
         let limit = self.parallel;
@@ -615,6 +704,9 @@ impl Transfers {
     /// @param connected the window is connected (else the summary says "paused").
     /// @param now the time.
     pub(super) fn fill(&mut self, snapshot: &mut SftpSnapshot, connected: bool, now: Instant) {
+        for (level, line) in self.logs.drain(..) {
+            snapshot.add_log(level, &line);
+        }
         for (level, line) in self.queue.take_logs() {
             snapshot.add_log(level, &line);
         }
@@ -628,8 +720,8 @@ impl Transfers {
     }
 }
 
-/// Runs one file: takes a session, sends the file, gives the session back. A stop deletes
-/// the part file.
+/// Runs one file: takes a session, sends the file, gives the session back. A stop lets a
+/// protected step finish (see [`pipelined::Protect`]), then deletes the part file.
 ///
 /// @param pool the sessions.
 /// @param limit the most slot sessions.
@@ -655,45 +747,64 @@ async fn run_file(
         Ok(lease) => lease,
         Err(reason) => return FileOutcome::Failed(reason),
     };
-    let outcome = tokio::select! {
-        outcome = transfer(&lease.session, job) => outcome,
-        () = stopped(stop) => {
-            match job.direction {
-                Direction::Upload => {
-                    // The slot's channel still carries the writes that were in flight, so the
-                    // part file is removed through the first session, and the slot session
-                    // is closed instead of given back.
-                    let main = lock(pool).main.clone();
-                    let cleaner = main.unwrap_or_else(|| lease.session.clone());
-                    pipelined::remove_upload_part(&cleaner, job).await;
-                    discard(pool, lease);
-                }
-                Direction::Download => {
-                    pipelined::remove_download_part(job).await;
-                    discard(pool, lease);
-                }
-            }
-            return FileOutcome::Cancelled;
+    let (protect, mut protected) = pipelined::Protect::new();
+    let finished = {
+        let mut sending = std::pin::pin!(transfer(&lease.session, job, &protect));
+        let finished = tokio::select! {
+            outcome = &mut sending => Some(outcome),
+            () = stopped(stop) => None,
+        };
+        match finished {
+            Some(outcome) => Some(outcome),
+            // Stopped: a protected step runs to its end (or the file finishes meanwhile).
+            None => tokio::select! {
+                outcome = &mut sending => Some(outcome),
+                () = pipelined::unprotected(&mut protected) => None,
+            },
         }
     };
-    release(pool, lease);
-    outcome
+    if let Some(outcome) = finished {
+        release(pool, lease);
+        return outcome;
+    }
+    match job.direction {
+        Direction::Upload => {
+            // The slot's channel still carries the writes that were in flight, so the part
+            // file is removed through the first session, and the slot session is closed
+            // instead of given back.
+            let main = lock(pool).main.clone();
+            let cleaner = main.unwrap_or_else(|| lease.session.clone());
+            if !pipelined::remove_upload_part(&cleaner, job).await {
+                lock(pool)
+                    .leftovers
+                    .push((job.row, pipelined::upload_part_path(job)));
+            }
+            discard(pool, lease);
+        }
+        Direction::Download => {
+            pipelined::remove_download_part(job).await;
+            discard(pool, lease);
+        }
+    }
+    FileOutcome::Cancelled
 }
 
 /// Sends one file the way its job says.
 ///
 /// @param sftp the session.
 /// @param job the file.
+/// @param protect marks the steps a stop lets finish.
 /// @return how it ended.
-async fn transfer(sftp: &SftpSession, job: &FileJob) -> FileOutcome {
+async fn transfer(sftp: &SftpSession, job: &FileJob, protect: &pipelined::Protect) -> FileOutcome {
     job.progress.store(0, Ordering::Relaxed);
     match job.direction {
-        Direction::Upload => pipelined::upload(sftp, job).await,
-        Direction::Download => pipelined::download(sftp, job).await,
+        Direction::Upload => pipelined::upload(sftp, job, protect).await,
+        Direction::Download => pipelined::download(sftp, job, protect).await,
     }
 }
 
 /// The Log text of what an upload sends: "IMG_1.jpg", "Holiday/", "3 files", "4 items".
+/// Blocks (it looks at the paths): run it in `spawn_blocking`.
 ///
 /// @param paths the picked paths.
 /// @return the text.
@@ -904,9 +1015,91 @@ async fn list_one(
 
 #[cfg(test)]
 mod tests {
-    use super::upload_rows;
+    use std::time::Instant;
+
+    use tokio::sync::mpsc;
+
+    use super::{TransferDone, Transfers, lock, upload_rows};
     use crate::sftp::Folder;
-    use crate::transfer::queue::RowLabel;
+    use crate::transfer::Direction;
+    use crate::transfer::queue::{RowLabel, RowRequest, RowState};
+
+    fn request() -> RowRequest {
+        RowRequest {
+            direction: Direction::Upload,
+            sources: vec![r"D:\Photos\IMG_1.jpg".to_owned()],
+            destination: Folder::remote(vec!["srv".to_owned()]),
+            label: RowLabel::One {
+                name: "IMG_1.jpg".to_owned(),
+                folder: false,
+            },
+        }
+    }
+
+    #[test]
+    fn a_stale_check_result_is_ignored() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (done, mut reports) = mpsc::unbounded_channel();
+            let mut transfers = Transfers::new(4, done);
+            transfers.queue.set_online(true);
+            transfers.finished(TransferDone::Rows {
+                line: "Upload IMG_1.jpg to /srv".to_owned(),
+                rows: vec![request()],
+            });
+            let serial = transfers
+                .checking
+                .as_ref()
+                .map(|(serial, _)| *serial)
+                .unwrap();
+            let row = transfers.queue.rows(Instant::now())[0].id;
+            transfers.finished(TransferDone::Checked {
+                serial: serial - 1,
+                row,
+                result: Err("An older check.".to_owned()),
+            });
+            assert!(
+                transfers.checking.is_some(),
+                "the running check can still be stopped"
+            );
+            assert_eq!(
+                transfers.queue.rows(Instant::now())[0].state,
+                RowState::Checking
+            );
+            // The running check ends (no session here) and counts.
+            let report = reports.recv().await.unwrap();
+            transfers.finished(report);
+            assert!(transfers.checking.is_none());
+            assert_eq!(
+                transfers.queue.rows(Instant::now())[0].state,
+                RowState::Failed
+            );
+        });
+    }
+
+    #[test]
+    fn cancel_hands_the_part_files_of_its_row_to_the_clean_up() {
+        let (done, _reports) = mpsc::unbounded_channel();
+        let mut transfers = Transfers::new(4, done);
+        lock(&transfers.pool).leftovers = vec![
+            (1, "/srv/.a.jpg.penssh-part".to_owned()),
+            (2, "/srv/.b.jpg.penssh-part".to_owned()),
+        ];
+        transfers.cancel(1);
+        assert_eq!(
+            transfers.orphans,
+            vec!["/srv/.a.jpg.penssh-part".to_owned()]
+        );
+        assert_eq!(
+            lock(&transfers.pool).leftovers,
+            vec![(2, "/srv/.b.jpg.penssh-part".to_owned())]
+        );
+        // Not connected: the clean-up waits for the next connection.
+        assert!(!transfers.cleaning);
+    }
 
     #[test]
     fn fifty_plain_files_of_one_folder_are_one_row() {

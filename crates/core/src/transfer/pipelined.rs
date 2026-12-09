@@ -19,6 +19,7 @@ use russh_sftp::client::SftpSession;
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::watch;
 
 use super::conflict::{self, DestEntry};
 use super::queue::{FileJob, FileOutcome};
@@ -46,7 +47,9 @@ pub const PART_ENDING: &str = ".penssh-part";
 /// @return the settings.
 pub fn session_config() -> russh_sftp::client::Config {
     russh_sftp::client::Config {
-        // Room for a full 256 KiB read reply and its header.
+        // Room for a full REQUEST_SIZE read reply and its header; russh-sftp also takes its
+        // read size from this. It caps every packet of every session, the window's first one
+        // (listings) included: an OpenSSH directory reply holds at most 100 names, far below.
         max_packet_len: REQUEST_SIZE + 1024,
         max_concurrent_reads: IN_FLIGHT,
         max_concurrent_writes: IN_FLIGHT,
@@ -89,6 +92,57 @@ pub fn download_part_name(name: &str) -> String {
     format!("{name}{PART_ENDING}")
 }
 
+/// The remote path of an upload's part file.
+///
+/// @param job the file.
+/// @return the path.
+pub fn upload_part_path(job: &FileJob) -> String {
+    join(&job.folder, &upload_part_name(&job.name))
+}
+
+/// Marks the steps of one file that Cancel must let finish: creating the part file (so the
+/// clean-up after a stop never runs before it) and giving the part file its name (so a
+/// replaced file is never removed without its new copy in place).
+pub struct Protect {
+    flag: watch::Sender<bool>,
+}
+
+/// Lifts the protection of a step when dropped.
+pub struct ProtectGuard<'protect> {
+    protect: &'protect Protect,
+}
+
+impl Drop for ProtectGuard<'_> {
+    fn drop(&mut self) {
+        self.protect.flag.send_replace(false);
+    }
+}
+
+impl Protect {
+    /// A new protection, off.
+    ///
+    /// @return the protection, and the receiver [`unprotected`] waits on.
+    pub fn new() -> (Protect, watch::Receiver<bool>) {
+        let (flag, receiver) = watch::channel(false);
+        (Protect { flag }, receiver)
+    }
+
+    /// Protects the step until the guard is dropped.
+    ///
+    /// @return the guard.
+    fn guard(&self) -> ProtectGuard<'_> {
+        self.flag.send_replace(true);
+        ProtectGuard { protect: self }
+    }
+}
+
+/// Waits until no protected step is running.
+///
+/// @param receiver the receiver from [`Protect::new`].
+pub async fn unprotected(receiver: &mut watch::Receiver<bool>) {
+    let _ = receiver.wait_for(|protected| !*protected).await;
+}
+
 /// Tells whether an SFTP error says the file is not there.
 ///
 /// @param error the error.
@@ -105,15 +159,21 @@ fn sftp_time(modified: Option<i64>) -> Option<u32> {
     modified.and_then(|time| u32::try_from(time).ok())
 }
 
-/// Sends one file to the server. The caller handles Cancel by dropping the future and calling
-/// [`remove_upload_part`].
+/// Sends one file to the server. The caller handles Cancel by dropping the future (after any
+/// protected step) and calling [`remove_upload_part`].
 ///
 /// @param sftp the slot's session.
 /// @param job the file.
+/// @param protect marks the steps Cancel must let finish.
 /// @return how it ended.
-pub async fn upload(sftp: &SftpSession, job: &FileJob) -> FileOutcome {
+pub async fn upload(sftp: &SftpSession, job: &FileJob, protect: &Protect) -> FileOutcome {
     let destination = join(&job.folder, &job.name);
-    let part = join(&job.folder, &upload_part_name(&job.name));
+    let part = upload_part_path(job);
+    if job.recheck {
+        // A restart after a lost connection: the stopped try's part file may still be there,
+        // also when the file is not sent again (already there, or the answer is Skip).
+        let _ = sftp.remove_file(part.as_str()).await;
+    }
     let mut permissions = None;
     if job.recheck || job.overwrite {
         match sftp.metadata(destination.as_str()).await {
@@ -139,9 +199,12 @@ pub async fn upload(sftp: &SftpSession, job: &FileJob) -> FileOutcome {
             Err(error) => return FileOutcome::Failed(errors::sftp_text(&error)),
         }
     }
-    let result = send(sftp, job, &part, permissions).await;
+    let result = send(sftp, job, &part, permissions, protect).await;
     let result = match result {
-        Ok(()) => finish_upload(sftp, job, &part, &destination).await,
+        Ok(()) => {
+            let _protected = protect.guard();
+            finish_upload(sftp, job, &part, &destination).await
+        }
         Err(reason) => Err(reason),
     };
     match result {
@@ -159,22 +222,26 @@ pub async fn upload(sftp: &SftpSession, job: &FileJob) -> FileOutcome {
 /// @param job the file.
 /// @param part the part file's path.
 /// @param permissions the permission bits to copy (an agreed overwrite).
+/// @param protect marks the creation of the part file as a step Cancel lets finish.
 /// @return the reason as a sentence when it failed.
 async fn send(
     sftp: &SftpSession,
     job: &FileJob,
     part: &str,
     permissions: Option<u32>,
+    protect: &Protect,
 ) -> Result<(), String> {
     // An old PenSSH part file of the same name goes first; EXCLUDE then never truncates.
     let _ = sftp.remove_file(part).await;
-    let mut remote = sftp
-        .open_with_flags(
+    let mut remote = {
+        let _protected = protect.guard();
+        sftp.open_with_flags(
             part,
             OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
         )
         .await
-        .map_err(|error| errors::sftp_text(&error))?;
+        .map_err(|error| errors::sftp_text(&error))?
+    };
     if let Some(bits) = permissions {
         let attributes = FileAttributes {
             permissions: Some(bits),
@@ -260,9 +327,23 @@ async fn finish_upload(
 ///
 /// @param sftp the session.
 /// @param job the file.
-pub async fn remove_upload_part(sftp: &SftpSession, job: &FileJob) {
-    let part = join(&job.folder, &upload_part_name(&job.name));
-    let _ = tokio::time::timeout(CLEANUP_TIMEOUT, sftp.remove_file(part.as_str())).await;
+/// @return true when the part file is gone.
+pub async fn remove_upload_part(sftp: &SftpSession, job: &FileJob) -> bool {
+    remove_remote_part(sftp, &upload_part_path(job)).await
+}
+
+/// Removes a remote part file (best effort).
+///
+/// @param sftp the session.
+/// @param part the part file's path.
+/// @return true when it is gone (or was never there), false when the server could not be
+///   reached or refused.
+pub async fn remove_remote_part(sftp: &SftpSession, part: &str) -> bool {
+    match tokio::time::timeout(CLEANUP_TIMEOUT, sftp.remove_file(part)).await {
+        Ok(Ok(())) => true,
+        Ok(Err(error)) => is_missing(&error),
+        Err(_) => false,
+    }
 }
 
 /// The local paths of a download: the real file and its part file.
@@ -295,13 +376,14 @@ fn local_entry(path: &Path, name: &str) -> Result<Option<DestEntry>, String> {
     }
 }
 
-/// Brings one file from the server. The caller handles Cancel by dropping the future and
-/// calling [`remove_download_part`].
+/// Brings one file from the server. The caller handles Cancel by dropping the future (after
+/// any protected step) and calling [`remove_download_part`].
 ///
 /// @param sftp the slot's session.
 /// @param job the file.
+/// @param protect marks the steps Cancel must let finish.
 /// @return how it ended.
-pub async fn download(sftp: &SftpSession, job: &FileJob) -> FileOutcome {
+pub async fn download(sftp: &SftpSession, job: &FileJob, protect: &Protect) -> FileOutcome {
     let (destination, part) = download_paths(job);
     if job.recheck {
         let checked = {
@@ -326,7 +408,7 @@ pub async fn download(sftp: &SftpSession, job: &FileJob) -> FileOutcome {
             Err(_) => return FileOutcome::Failed(STOPPED.to_owned()),
         }
     }
-    match receive(sftp, job, &part).await {
+    match receive(sftp, job, &part, protect).await {
         Ok(()) => {}
         Err(reason) => {
             remove_local(part).await;
@@ -335,6 +417,7 @@ pub async fn download(sftp: &SftpSession, job: &FileJob) -> FileOutcome {
     }
     let overwrite = job.overwrite;
     let finish = {
+        let _protected = protect.guard();
         let part = part.clone();
         tokio::task::spawn_blocking(move || {
             local::set_hidden(&part, false)?;
@@ -364,9 +447,16 @@ const STOPPED: &str = "The transfer stopped unexpectedly.";
 /// @param sftp the session.
 /// @param job the file.
 /// @param part the part file.
+/// @param protect marks the creation of the part file as a step Cancel lets finish.
 /// @return the reason as a sentence when it failed.
-async fn receive(sftp: &SftpSession, job: &FileJob, part: &Path) -> Result<(), String> {
+async fn receive(
+    sftp: &SftpSession,
+    job: &FileJob,
+    part: &Path,
+    protect: &Protect,
+) -> Result<(), String> {
     let created = {
+        let _protected = protect.guard();
         let part = part.to_path_buf();
         tokio::task::spawn_blocking(move || {
             use std::os::windows::fs::OpenOptionsExt;
@@ -523,7 +613,32 @@ pub fn set_local_folder_times(times: &[(String, i64)]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{download_part_name, upload_part_name};
+    use std::time::Duration;
+
+    use super::{Protect, download_part_name, unprotected, upload_part_name};
+
+    #[test]
+    fn a_stop_waits_for_a_protected_step() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (protect, mut protected) = Protect::new();
+            // Nothing protected: no wait.
+            tokio::time::timeout(Duration::from_millis(50), unprotected(&mut protected))
+                .await
+                .unwrap();
+            let guard = protect.guard();
+            let waited =
+                tokio::time::timeout(Duration::from_millis(50), unprotected(&mut protected)).await;
+            assert!(waited.is_err(), "the protected step is not cut");
+            drop(guard);
+            tokio::time::timeout(Duration::from_millis(50), unprotected(&mut protected))
+                .await
+                .unwrap();
+        });
+    }
 
     #[test]
     fn part_names_hide_the_unfinished_file() {

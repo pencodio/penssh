@@ -376,28 +376,27 @@ impl Row {
     ///
     /// @return the bytes.
     fn moved(&self) -> u64 {
-        self.moved_finished
-            + self
-                .items
+        self.moved_finished.saturating_add(saturating_sum(
+            self.items
                 .iter()
                 .filter(|item| matches!(item.state, ItemState::Running(_)))
-                .map(Item::running_bytes)
-                .sum::<u64>()
+                .map(Item::running_bytes),
+        ))
     }
 
     /// The bytes done and in all, for the bar.
     ///
     /// @return (done, total).
     fn bytes(&self) -> (u64, u64) {
-        let mut done = 0;
+        let mut done: u64 = 0;
         let mut total = 0;
         for item in &self.items {
-            total += item.size;
-            done += match item.state {
+            total = item.size.saturating_add(total);
+            done = done.saturating_add(match item.state {
                 ItemState::Done | ItemState::Skipped => item.size,
                 ItemState::Running(_) => item.running_bytes().min(item.size),
                 _ => 0,
-            };
+            });
         }
         (done, total)
     }
@@ -588,7 +587,7 @@ impl Queue {
             }
             for item in &mut row.items {
                 if let ItemState::Running(_) = item.state {
-                    row.moved_finished += item.running_bytes();
+                    row.moved_finished = row.moved_finished.saturating_add(item.running_bytes());
                     item.state = ItemState::Pending;
                     item.recheck = true;
                     item.progress = None;
@@ -1156,7 +1155,7 @@ impl Queue {
             .items
             .iter()
             .filter_map(|item| match &item.state {
-                ItemState::Failed(reason) if !again => Some(format!(
+                ItemState::Failed(reason) => Some(format!(
                     "{}: {reason}",
                     if item.source.is_empty() {
                         row.folder_of(&item.relative).path_of(&item.name)
@@ -1239,7 +1238,7 @@ impl Queue {
                 item.recheck = true;
             }
         }
-        row.moved_finished += moved;
+        row.moved_finished = row.moved_finished.saturating_add(moved);
         if let Some(line) = failure {
             self.logs.push((LogLevel::Error, line));
         }
@@ -1571,12 +1570,13 @@ pub fn fraction(done: u64, total: u64, finished: bool) -> f32 {
     if total == 0 {
         return if finished { 1.0 } else { 0.0 };
     }
-    // Per-mille in integers keeps the value small enough for an exact f32.
-    let per_mille = u16::try_from(done.min(total) * 1000 / total).unwrap_or(1000);
+    // Per-mille in integers keeps the value small enough for an exact f32; u128 cannot overflow.
+    let per_mille = u128::from(done.min(total)) * 1000 / u128::from(total);
+    let per_mille = u16::try_from(per_mille).unwrap_or(1000);
     f32::from(per_mille) / 1000.0
 }
 
-/// A size as the panes show it: "512 B", "5.1 MB", "612.0 MB".
+/// A size as the queue shows it: "512 B", "5.1 MB", "612 MB" (a whole number drops its ".0").
 ///
 /// @param bytes the size.
 /// @return the text.
@@ -1592,13 +1592,14 @@ pub fn format_size(bytes: u64) -> String {
         divisor *= 1024;
         unit += 1;
     }
-    let tenths = (bytes * 10 + divisor / 2) / divisor;
-    format!(
-        "{}.{} {}",
-        tenths / 10,
-        tenths % 10,
-        UNITS.get(unit).copied().unwrap_or("TB")
-    )
+    // u128 so that sizes near u64::MAX from a server cannot overflow.
+    let tenths = (u128::from(bytes) * 10 + u128::from(divisor / 2)) / u128::from(divisor);
+    let unit = UNITS.get(unit).copied().unwrap_or("TB");
+    if tenths % 10 == 0 {
+        format!("{} {unit}", tenths / 10)
+    } else {
+        format!("{}.{} {unit}", tenths / 10, tenths % 10)
+    }
 }
 
 /// A speed: "11.4 MB/s".
@@ -1691,20 +1692,23 @@ pub fn summarize(rows: &[QueueRow], paused: bool) -> Option<QueueSummary> {
     if editing > 0 {
         counts.push_str(&format!(" · {editing} open for editing"));
     }
-    let bytes_done: u64 = transfers.iter().map(|row| row.bytes_done).sum();
-    let bytes_total: u64 = transfers.iter().map(|row| row.bytes_total).sum();
+    let bytes_done = saturating_sum(transfers.iter().map(|row| row.bytes_done));
+    let bytes_total = saturating_sum(transfers.iter().map(|row| row.bytes_total));
     let all_done = !transfers.is_empty() && done == transfers.len();
-    let percent = match (bytes_done.min(bytes_total) * 100).checked_div(bytes_total) {
+    let percent = match (u128::from(bytes_done.min(bytes_total)) * 100)
+        .checked_div(u128::from(bytes_total))
+    {
         Some(percent) => percent,
         None if all_done => 100,
         None => 0,
     };
-    let speed: u64 = transfers.iter().map(|row| row.speed_bytes).sum();
-    let remaining: u64 = transfers
-        .iter()
-        .filter(|row| !matches!(row.state, RowState::Done | RowState::Failed))
-        .map(|row| row.bytes_total.saturating_sub(row.bytes_done))
-        .sum();
+    let speed = saturating_sum(transfers.iter().map(|row| row.speed_bytes));
+    let remaining = saturating_sum(
+        transfers
+            .iter()
+            .filter(|row| !matches!(row.state, RowState::Done | RowState::Failed))
+            .map(|row| row.bytes_total.saturating_sub(row.bytes_done)),
+    );
     let rate = if paused {
         format!("{percent} % · paused")
     } else {
@@ -1722,6 +1726,14 @@ pub fn summarize(rows: &[QueueRow], paused: bool) -> Option<QueueSummary> {
         progress: fraction(bytes_done, bytes_total, all_done),
         rate,
     })
+}
+
+/// Adds numbers from a server without overflowing: the sum stops at `u64::MAX`.
+///
+/// @param values the numbers.
+/// @return the sum.
+fn saturating_sum(values: impl Iterator<Item = u64>) -> u64 {
+    values.fold(0, u64::saturating_add)
 }
 
 /// What closing the window would stop.
@@ -1752,12 +1764,15 @@ mod tests {
     use super::{
         FileJob, FileOutcome, Queue, QueueRow, RowButton, RowLabel, RowRequest, RowState, Work,
         busy_counts, format_duration, format_queue_time_left, format_size, format_speed,
-        format_time_left, summarize,
+        format_time_left, fraction, summarize,
     };
     use crate::sftp::Folder;
     use crate::ssh::LogLevel;
     use crate::transfer::Direction;
-    use crate::transfer::conflict::{ClashAnswer, DestEntry, Planned, PlannedFile, PlannedFolder};
+    use crate::transfer::conflict::{
+        ClashAnswer, DestEntry, Planned, PlannedFile, PlannedFolder, plan,
+    };
+    use crate::transfer::walk::{WalkEntry, WalkKind};
 
     fn request(name: &str, folder: bool) -> RowRequest {
         RowRequest {
@@ -1810,16 +1825,27 @@ mod tests {
     /// Runs a queue's folder jobs by hand and gives back the file jobs it starts.
     fn start(queue: &mut Queue, now: Instant) -> Vec<FileJob> {
         let mut started = Vec::new();
-        for work in queue.next_work(now) {
-            match work {
-                Work::Folders { job, .. } => {
-                    queue.folders_made(job, Vec::new(), now);
-                    started.extend(files(&queue.next_work(now)));
+        let mut work = queue.next_work(now);
+        while !work.is_empty() {
+            let mut handled_jobs = false;
+            for item in work {
+                match item {
+                    Work::Folders { job, .. } => {
+                        queue.folders_made(job, Vec::new(), now);
+                        handled_jobs = true;
+                    }
+                    Work::File(job) => started.push(job),
+                    Work::FolderTimes { job, .. } => {
+                        queue.times_set(job, now);
+                        handled_jobs = true;
+                    }
+                    Work::Check { .. } => {}
                 }
-                Work::File(job) => started.push(job),
-                Work::FolderTimes { job, .. } => queue.times_set(job, now),
-                Work::Check { .. } => {}
             }
+            if !handled_jobs {
+                break;
+            }
+            work = queue.next_work(now);
         }
         started
     }
@@ -1845,6 +1871,14 @@ mod tests {
     fn sizes_speeds_and_times_are_written_out() {
         assert_eq!(format_size(512), "512 B");
         assert_eq!(format_size(5_347_738), "5.1 MB");
+        assert_eq!(format_size(641_728_512), "612 MB");
+        assert_eq!(format_size(186_368), "182 KB");
+        assert_eq!(format_size(222_717_542), "212.4 MB");
+        assert_eq!(format_speed(11_534_336), "11 MB/s");
+        // Sizes from a server near u64::MAX (a sparse file) do not overflow.
+        assert_eq!(format_size(u64::MAX), "16777216 TB");
+        let near = u64::MAX - 1;
+        assert!((fraction(near, u64::MAX, false) - 0.999).abs() < f32::EPSILON);
         assert_eq!(format_speed(11_953_766), "11.4 MB/s");
         assert_eq!(format_time_left(0), "1 s");
         assert_eq!(format_time_left(37), "37 s");
@@ -1966,7 +2000,7 @@ mod tests {
         let logs = queue.take_logs();
         assert_eq!(
             logs.last().map(|(_, line)| line.as_str()),
-            Some("Done Holiday/ in 3 s (651.0 KB/s)")
+            Some("Done Holiday/ in 3 s (651 KB/s)")
         );
         let summary = summarize(&queue.rows(now), false).expect("a summary");
         assert_eq!(
@@ -2137,6 +2171,60 @@ mod tests {
     }
 
     #[test]
+    fn keep_both_never_picks_a_name_the_row_itself_creates() {
+        let now = Instant::now();
+        let mut queue = Queue::new(4);
+        queue.set_online(true);
+        queue.add(request("Holiday", true));
+        let file = |name: &str| WalkEntry {
+            relative: vec!["Holiday".to_owned(), name.to_owned()],
+            kind: WalkKind::File {
+                source: format!("D:\\Photos\\Holiday\\{name}"),
+                size: 5,
+                modified: Some(2_000),
+            },
+        };
+        let entries = vec![
+            WalkEntry {
+                relative: vec!["Holiday".to_owned()],
+                kind: WalkKind::Folder { modified: None },
+            },
+            file("a.jpg"),
+            file("a (1).jpg"),
+        ];
+        let mut listings = HashMap::new();
+        listings.insert(
+            Vec::new(),
+            vec![DestEntry {
+                name: "Holiday".to_owned(),
+                folder: true,
+                size: 0,
+                modified: None,
+            }],
+        );
+        listings.insert(
+            vec!["Holiday".to_owned()],
+            vec![DestEntry {
+                name: "a.jpg".to_owned(),
+                folder: false,
+                size: 1,
+                modified: Some(1_000),
+            }],
+        );
+        let planned = plan(&entries, &listings, Direction::Upload);
+        check_row(&mut queue, planned, now);
+        let started = start(&mut queue, now);
+        assert_eq!(started.len(), 1);
+        assert_eq!(started[0].name, "a (1).jpg");
+        let question = queue.question().expect("a question");
+        assert_eq!(question.free_name, "a (2).jpg");
+        queue.answer(question.serial, ClashAnswer::KeepBoth, false);
+        let kept = files(&queue.next_work(now));
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].name, "a (2).jpg");
+    }
+
+    #[test]
     fn a_row_waiting_for_the_dialog_is_asking() {
         let now = Instant::now();
         let mut queue = Queue::new(4);
@@ -2221,6 +2309,46 @@ mod tests {
         assert_eq!(failed.note, "Permission denied");
         let summary = summarize(&queue.rows(now), false).expect("a summary");
         assert_eq!(summary.counts, "0 of 1 done · 1 failed");
+    }
+
+    #[test]
+    fn a_failure_found_by_the_check_of_a_retry_is_logged() {
+        let now = Instant::now();
+        let mut queue = Queue::new(4);
+        queue.set_online(true);
+        queue.add(request("Holiday", true));
+        check_row(&mut queue, folder_plan("Holiday", 1, 10), now);
+        let jobs = start(&mut queue, now);
+        queue.file_finished(
+            jobs[0].job,
+            FileOutcome::Failed("Connection lost.".to_owned()),
+            now,
+        );
+        let _ = start(&mut queue, now);
+        let _ = queue.take_logs();
+        queue.retry_failed();
+        let mut plan = folder_plan("Holiday", 1, 10);
+        plan.files[0].failed = Some("The file is gone.".to_owned());
+        check_row(&mut queue, plan, now);
+        let _ = start(&mut queue, now);
+        let _ = start(&mut queue, now);
+        assert_eq!(row_of(&queue, now, 0).state, RowState::Failed);
+        assert!(queue.take_logs().contains(&(
+            LogLevel::Error,
+            "D:\\Photos\\Holiday\\f0: The file is gone.".to_owned()
+        )));
+    }
+
+    #[test]
+    fn the_summary_of_huge_rows_does_not_overflow() {
+        let (mut rows, _) = crate::fixtures::queue_2_1b(false);
+        for row in &mut rows {
+            row.bytes_total = u64::MAX;
+            row.bytes_done = u64::MAX / 2;
+            row.speed_bytes = u64::MAX;
+        }
+        let summary = summarize(&rows, false).expect("a summary");
+        assert!(summary.rate.starts_with("100 % · "), "{}", summary.rate);
     }
 
     #[test]

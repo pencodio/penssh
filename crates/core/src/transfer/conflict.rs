@@ -373,6 +373,20 @@ pub fn plan(
             list.iter().map(|entry| entry.name.clone()).collect(),
         );
     }
+    // The names the row itself will create are taken too, so Keep both never picks one.
+    let created = planned
+        .files
+        .iter()
+        .map(|file| &file.relative)
+        .chain(planned.folders.iter().map(|folder| &folder.relative));
+    for relative in created {
+        if let Some((name, parent)) = relative.split_last() {
+            let names = planned.taken.entry(parent.to_vec()).or_default();
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+    }
     planned
 }
 

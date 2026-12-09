@@ -508,10 +508,13 @@ fn a_clash_is_answered_with_each_choice() {
     );
 
     // Overwrite replaces it and keeps the permission bits.
+    let remote_file = format!("{}/one.bin", remote.text());
+    remote_shell(&format!("chmod 600 '{remote_file}'"));
     upload_and_answer(&mut window, &file, ClashAnswer::Overwrite);
     let listed = list_remote(&mut window, &remote);
     assert_eq!(entry(&listed, "one.bin").size, 20_000);
     assert_eq!(entry(&listed, "one.bin").modified, Some(OLD_SIGNED - 100));
+    assert_eq!(remote_shell(&format!("stat -c %a '{remote_file}'")), "600");
 
     // Overwrite if newer with a newer file replaces it.
     write_file(&file, 30_000, OLD_TIME + 500);
@@ -574,6 +577,19 @@ fn a_cancelled_upload_leaves_no_part_file() {
             .iter()
             .any(|line| line.text == "Cancelled big.bin")
     );
+}
+
+/// Runs a command on the test server with `ssh.exe` and gives its output, trimmed.
+///
+/// @param command the command.
+/// @return its output.
+fn remote_shell(command: &str) -> String {
+    let output = Command::new("ssh.exe")
+        .args(["-o", "BatchMode=yes", HOST, command])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "ssh {command} failed");
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
 /// Runs `scp.exe` with the test server's config and gives the seconds it took.
