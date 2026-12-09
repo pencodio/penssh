@@ -5,6 +5,9 @@
 //! the window can pass it on to core.
 
 use eframe::egui::{self, Color32, FontId, Key, Vec2};
+use penssh_core::time::{format_local_minutes, format_minutes};
+use penssh_core::transfer::conflict::{ClashAnswer, FileExistsQuestion};
+use penssh_core::transfer::queue::format_size;
 
 use crate::sftp::pane::group_thousands;
 use crate::ui::dialog::{self, Badge, Head};
@@ -12,48 +15,73 @@ use crate::ui::icons::Icon;
 use crate::ui::pen::{self, Button, ButtonKind};
 use crate::ui::theme::theme;
 
-/// The file the file-exists dialog asks about.
-#[derive(Debug, Clone, Default)]
-pub struct ConflictInfo {
-    pub name: String,
-    pub folder: String,
-    pub existing_size: String,
-    pub existing_modified: String,
-    pub incoming_size: String,
-    pub incoming_modified: String,
-    pub incoming_is_newer: bool,
-    pub renamed: String,
-    /// How many other files of the same transfer already exist.
-    pub others: usize,
+/// What the user answered in the file-exists dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileExistsAnswer {
+    /// Go on with the chosen option (Continue, Enter).
+    Continue,
+    /// Cancel the whole row (Cancel upload / Cancel download, Escape).
+    CancelRow,
 }
 
-/// Draws the file-exists dialog (screen 2.2).
+/// The options of the file-exists dialog, top to bottom.
+const CLASH_OPTIONS: [ClashAnswer; 4] = [
+    ClashAnswer::Overwrite,
+    ClashAnswer::OverwriteIfNewer,
+    ClashAnswer::Skip,
+    ClashAnswer::KeepBoth,
+];
+
+/// Writes a modified time for a card.
+///
+/// @param unix seconds since 1970 UTC, or None when the file has no time.
+/// @param local_times true to show the local time zone.
+/// @return "2026-11-24 18:17", or "" without a time.
+fn time_text(unix: Option<i64>, local_times: bool) -> String {
+    match unix {
+        None => String::new(),
+        Some(unix) if local_times => format_local_minutes(unix),
+        Some(unix) => format_minutes(unix),
+    }
+}
+
+/// Draws the file-exists dialog (screen 2.2) for an upload or a download. Continue is the
+/// default (Enter); Escape cancels the whole row.
 ///
 /// @param ctx the egui context.
 /// @param id the dialog id.
-/// @param info the file it asks about.
-/// @param choice the chosen option: 0 Overwrite, 1 Overwrite if newer, 2 Skip, 3 Keep both.
-/// @param same the "Do the same for the other files" box.
-/// @return true when the dialog closes.
+/// @param question the open question from core.
+/// @param local_times true to show times in the local time zone.
+/// @param choice the chosen option.
+/// @param same the "Do the same for the other files" box; ignored when the question has no
+///   other clash.
+/// @return the answer once the user gives one, or None while the dialog stays open.
 pub fn file_exists_dialog(
     ctx: &egui::Context,
     id: egui::Id,
-    info: &ConflictInfo,
-    choice: &mut usize,
+    question: &FileExistsQuestion,
+    local_times: bool,
+    choice: &mut ClashAnswer,
     same: &mut bool,
-) -> bool {
+) -> Option<FileExistsAnswer> {
     let theme = theme();
-    let mut close = false;
-    let title = format!("{} already exists", info.name);
+    let mut answer = None;
+    let title = question.title();
     let subtitle = [
         ("in ", theme.body(13.0), theme.muted),
-        (info.folder.as_str(), theme.mono(12.0), theme.muted),
+        (question.folder.as_str(), theme.mono(12.0), theme.muted),
     ];
     let head = Head {
         badge: Badge::Icon(Icon::File, theme.primary, theme.primary_tint),
         title: &title,
         subtitle: &subtitle,
     };
+    let existing_size = format_size(question.existing_size);
+    let existing_modified = time_text(question.existing_modified, local_times);
+    let incoming_size = format_size(question.incoming_size);
+    let incoming_modified = time_text(question.incoming_modified, local_times);
+    let keep_both = question.keep_both_note();
+    let others = question.others_text();
     let escape = dialog::show(
         ctx,
         id,
@@ -66,28 +94,22 @@ pub fn file_exists_dialog(
                 file_card(
                     ui,
                     width,
-                    "On the server",
-                    &info.existing_size,
-                    &info.existing_modified,
+                    question.existing_label(),
+                    &existing_size,
+                    &existing_modified,
                     false,
                 );
-                let label = if info.incoming_is_newer {
-                    "Uploading (newer)"
-                } else {
-                    "Uploading"
-                };
                 file_card(
                     ui,
                     width,
-                    label,
-                    &info.incoming_size,
-                    &info.incoming_modified,
-                    info.incoming_is_newer,
+                    question.incoming_label(),
+                    &incoming_size,
+                    &incoming_modified,
+                    question.incoming_newer,
                 );
             });
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
-                let keep_both = format!("(upload as {})", info.renamed);
                 let options: [&[(&str, FontId, Color32)]; 4] = [
                     &[("Overwrite", theme.body(13.0), theme.ink)],
                     &[("Overwrite if newer", theme.body(13.0), theme.ink)],
@@ -97,30 +119,35 @@ pub fn file_exists_dialog(
                         (keep_both.as_str(), theme.body(13.0), theme.muted),
                     ],
                 ];
-                for (index, label) in options.iter().enumerate() {
-                    if pen::radio(ui, *choice == index, label).clicked() {
-                        *choice = index;
+                for (option, label) in CLASH_OPTIONS.iter().zip(options.iter()) {
+                    if pen::radio(ui, *choice == *option, label).clicked() {
+                        *choice = *option;
                     }
                 }
             });
-            let others = format!(
-                "Do the same for the other {} files that already exist",
-                info.others
-            );
-            pen::checkbox(ui, same, &[(others.as_str(), theme.body(13.0), theme.ink)]);
+            if let Some(text) = &others {
+                pen::checkbox(ui, same, &[(text.as_str(), theme.body(13.0), theme.ink)]);
+            }
         },
         |ui| {
-            if Button::new("Cancel upload").show(ui).clicked() {
-                close = true;
+            if Button::new(question.cancel_label()).show(ui).clicked() {
+                answer = Some(FileExistsAnswer::CancelRow);
             }
             dialog::right_side(ui, |ui| {
                 if Button::primary("Continue").show(ui).clicked() {
-                    close = true;
+                    answer = Some(FileExistsAnswer::Continue);
                 }
             });
         },
     );
-    close || escape
+    if answer.is_none() {
+        if escape {
+            answer = Some(FileExistsAnswer::CancelRow);
+        } else if ctx.input(|input| input.key_pressed(Key::Enter)) {
+            answer = Some(FileExistsAnswer::Continue);
+        }
+    }
+    answer
 }
 
 /// Draws a card of one side of the file-exists and changed-on-the-server dialogs.
@@ -405,13 +432,20 @@ fn transfers_word(count: usize) -> String {
     }
 }
 
+/// Picks "is" or "are" for a count.
+///
+/// @param count the count.
+/// @return "is" for 1, else "are".
+fn verb(count: usize) -> &'static str {
+    if count == 1 { "is" } else { "are" }
+}
+
 /// Writes the sentence about transfers of the close dialog; a part with 0 is left out.
 ///
 /// @param running transfers that are running.
 /// @param waiting transfers that are waiting (checking, asking and paused ones too).
 /// @return the paragraph, or None when no transfer is left.
 pub fn transfers_text(running: usize, waiting: usize) -> Option<String> {
-    let verb = |count: usize| if count == 1 { "is" } else { "are" };
     let status = match (running, waiting) {
         (0, 0) => return None,
         (running, 0) => format!("{} {} running.", transfers_word(running), verb(running)),

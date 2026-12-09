@@ -45,6 +45,7 @@ The files in `screens/` are built by `build-screens.js`. Change the script, then
 | 2.6 | Right-click on the selected files | [`screens/2.6-row-menu.html`](screens/2.6-row-menu.html) | `crates/app/src/ui/menu.rs` |
 | 2.6b | Right-click on empty space | [`screens/2.6b-empty-menu.html`](screens/2.6b-empty-menu.html) | `crates/app/src/ui/menu.rs` |
 | 2.6c | Drive list open (other drop-down lists look the same) | [`screens/2.6c-drive-list.html`](screens/2.6c-drive-list.html) | `crates/app/src/ui/menu.rs` |
+| 2.6d | Right-click on a selected server file | [`screens/2.6d-remote-row-menu.html`](screens/2.6d-remote-row-menu.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/ui/menu.rs` |
 | 2.7 | Delete confirmation (Cancel is the default) | [`screens/2.7-delete.html`](screens/2.7-delete.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/ui/dialog.rs` |
 | 2.8 | Rename (New folder uses the same dialog) | [`screens/2.8-rename.html`](screens/2.8-rename.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/ui/dialog.rs` |
 | 2.9 | Dragging files over the other pane (also from Explorer) | [`screens/2.9-drag.html`](screens/2.9-drag.html) | `crates/app/src/sftp/pane_view.rs`, `crates/app/src/sftp/window.rs` |

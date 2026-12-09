@@ -6,28 +6,37 @@
 //! menus and dialogs, dragging rows between the panes and dropping files from Explorer. The
 //! Queue tab is drawn in `queue_view.rs`, the transfer dialogs in `transfer_dialogs.rs`.
 //!
-//! The work runs in core (`penssh_core::sftp`): the window reads its snapshot each frame and
-//! sends commands. Transfers come with the next milestone: their buttons and menu lines are off
-//! and the Queue tab only shows the fixture transfers of the design screens.
+//! The work runs in core (`penssh_core::sftp`): the window reads its snapshot each frame (rows
+//! of the Queue tab, the open file-exists question, the counts of work left) and sends commands.
 
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 use eframe::egui::{self, Color32, Event, FontId, Key, Pos2, Rect, ScrollArea, Sense, Ui, Vec2};
 use penssh_core::agent::{AgentKeys, Notify};
 use penssh_core::engine::Engine;
 use penssh_core::entry::{Entry, EntryKind};
+#[cfg(any(test, feature = "design-preview"))]
+use penssh_core::fixtures;
 use penssh_core::secrets::Secret;
 use penssh_core::sftp::{
     ConnectionState, Folder, ListKind, OpenPrompt, SftpCommand, SftpHandle, SftpSnapshot,
 };
 use penssh_core::ssh::plan::{HostRef, Plan};
 use penssh_core::ssh::{LogLevel, Prompt, PromptAnswer, Settings};
+#[cfg(any(test, feature = "design-preview"))]
+use penssh_core::transfer::Direction;
+use penssh_core::transfer::conflict::ClashAnswer;
+#[cfg(any(test, feature = "design-preview"))]
+use penssh_core::transfer::queue::{self, QueueRow, QueueSummary};
 
+use crate::main_window::quit::BusyWindow;
 use crate::sftp::pane::{KeyOutcome, Opened, Pane, group_thousands};
 use crate::sftp::pane_view::{self, PaneEvent, PaneLook, PaneView};
-use crate::sftp::queue_view::{self, QueueItem};
+use crate::sftp::queue_view;
 use crate::sftp::transfer_dialogs::{
-    self, CloseAnswer, CloseBusyInfo, ConflictInfo, EditChangedInfo, EditChoice,
+    self, CloseAnswer, CloseBusyInfo, EditChangedInfo, EditChoice, FileExistsAnswer,
 };
 use crate::ui::dialog::{self, Badge, Head};
 use crate::ui::icons::Icon;
@@ -37,19 +46,13 @@ use crate::ui::theme::theme;
 
 /// The height of the bottom panel with its border (`.bottom`).
 const BOTTOM_HEIGHT: f32 = 172.0;
-/// The tooltip of the transfer buttons and menu lines while transfers are off.
-pub const TRANSFERS_LATER: &str = "Transfers come in the next version";
 /// A listing that takes longer than this (seconds) gets the spinner cover.
 const COVER_AFTER: f64 = 0.2;
 
 /// The dialog open over the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SftpDialog {
-    /// Screen 2.2; only the design preview shows it until transfers come.
-    #[cfg_attr(
-        not(any(test, feature = "design-preview")),
-        expect(dead_code, reason = "the file-exists dialog comes with transfers")
-    )]
+    /// Screen 2.2: the file-exists question of the snapshot.
     FileExists,
     /// Screen 2.2b; only the design preview shows it until opened files come.
     #[cfg_attr(
@@ -60,14 +63,7 @@ pub enum SftpDialog {
         )
     )]
     EditChanged,
-    /// Screen 2.10; only the design preview shows it until closing asks about work left.
-    #[cfg_attr(
-        not(any(test, feature = "design-preview")),
-        expect(
-            dead_code,
-            reason = "the close dialog comes with the transfer queue in core"
-        )
-    )]
+    /// Screen 2.10: closing the window with work left.
     CloseBusy,
     HostKeyNew,
     HostKeyChanged,
@@ -125,7 +121,10 @@ struct NameDialog {
 enum MenuAction {
     None,
     Open,
+    /// Upload to, or Download to, the other pane's folder.
     Transfer,
+    /// Download to… a folder picked in the Windows folder picker.
+    DownloadTo,
     Rename,
     CopyPath,
     Delete,
@@ -176,24 +175,22 @@ pub struct SftpWindow {
     dialog: Option<SftpDialog>,
     delete: DeleteInfo,
     name: Option<NameDialog>,
-    pub queue: Vec<QueueItem>,
-    /// The progress line of the Queue tab while transfers run: "38 % · 14.6 MB/s · …".
-    queue_rate: String,
-    queue_progress: f32,
-    /// How many transfers the lost-connection banners say are paused.
-    paused_transfers: usize,
     /// 0 Queue, 1 Log.
     pub bottom_tab: usize,
     drag: Option<Drag>,
     /// The prompt the open host key or password dialog answers.
     prompt: Option<OpenPrompt>,
     save_host_key: bool,
-    conflict: ConflictInfo,
-    conflict_choice: usize,
+    /// The serial of the file-exists question the dialog was opened (or answered) for, so an
+    /// answered question that core still shows does not open it again.
+    asked_serial: Option<u64>,
+    conflict_choice: ClashAnswer,
     conflict_same: bool,
     edit_changed: EditChangedInfo,
     edit_choice: EditChoice,
     close_busy: CloseBusyInfo,
+    /// The user answered Close window in the 2.10 dialog: the next close request goes through.
+    close_confirmed: bool,
     /// Typed in the Password dialog; wiped when it closes and never logged.
     password: String,
     remember_password: bool,
@@ -238,20 +235,17 @@ impl SftpWindow {
             dialog: None,
             delete: DeleteInfo::default(),
             name: None,
-            queue: Vec::new(),
-            queue_rate: String::new(),
-            queue_progress: 0.0,
-            paused_transfers: 0,
             bottom_tab: 0,
             drag: None,
             prompt: None,
             save_host_key: true,
-            conflict: ConflictInfo::default(),
-            conflict_choice: 1,
+            asked_serial: None,
+            conflict_choice: ClashAnswer::OverwriteIfNewer,
             conflict_same: true,
             edit_changed: EditChangedInfo::default(),
             edit_choice: EditChoice::default(),
             close_busy: CloseBusyInfo::default(),
+            close_confirmed: false,
             password: String::new(),
             remember_password: true,
             focus_password: false,
@@ -384,7 +378,16 @@ impl SftpWindow {
             self.dialog = None;
             self.wipe_password();
         }
+        if self.dialog == Some(SftpDialog::FileExists) {
+            // The question comes back after the prompt.
+            self.asked_serial = None;
+        }
         self.prompt = prompt;
+        self.show_prompt_dialog();
+    }
+
+    /// Opens the dialog of the open prompt, if there is one.
+    fn show_prompt_dialog(&mut self) {
         let Some(open) = self.prompt.as_ref() else {
             return;
         };
@@ -587,6 +590,8 @@ impl SftpWindow {
             theme.line,
         );
         let mut action = None;
+        let upload_off = self.transfer_blocker(true);
+        let download_off = self.transfer_blocker(false);
         pen::place(
             ui,
             rect.shrink2(Vec2::new(12.0, 10.0)),
@@ -594,16 +599,34 @@ impl SftpWindow {
             "sftp-toolbar",
             |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                Button::primary("Upload")
+                let upload = Button::primary("Upload")
                     .icon(Icon::Upload)
-                    .enabled(false)
-                    .show(ui)
-                    .on_hover_text(TRANSFERS_LATER);
-                Button::new("Download")
+                    .enabled(upload_off.is_none())
+                    .show(ui);
+                match upload_off {
+                    Some(reason) => {
+                        upload.on_hover_text(reason);
+                    }
+                    None => {
+                        if upload.clicked() {
+                            action = Some("upload");
+                        }
+                    }
+                }
+                let download = Button::new("Download")
                     .icon(Icon::Download)
-                    .enabled(false)
-                    .show(ui)
-                    .on_hover_text(TRANSFERS_LATER);
+                    .enabled(download_off.is_none())
+                    .show(ui);
+                match download_off {
+                    Some(reason) => {
+                        download.on_hover_text(reason);
+                    }
+                    None => {
+                        if download.clicked() {
+                            action = Some("download");
+                        }
+                    }
+                }
                 toolbar_separator(ui);
                 if Button::new("New folder")
                     .icon(Icon::NewFolder)
@@ -636,6 +659,8 @@ impl SftpWindow {
         );
         let local = self.active_local;
         match action {
+            Some("upload") => self.start_transfer(true, None),
+            Some("download") => self.start_transfer(false, None),
             Some("new-folder") => self.show_new_folder(local),
             Some("delete") => self.show_delete(local),
             Some("refresh") => self.refresh(local),
@@ -746,7 +771,7 @@ impl SftpWindow {
             egui::Stroke::new(1.0, border),
             egui::StrokeKind::Inside,
         );
-        let paused = match self.paused_transfers {
+        let paused = match queue_view::paused_count(&self.snapshot.queue) {
             0 => String::new(),
             1 => " 1 transfer is paused".to_owned(),
             count => format!(" {count} transfers are paused"),
@@ -947,10 +972,11 @@ impl SftpWindow {
             tabs.bottom() - 1.0,
             theme.divider,
         );
-        let count = if self.queue.is_empty() {
+        let queue = Arc::clone(&self.snapshot.queue);
+        let count = if queue.is_empty() {
             String::new()
         } else {
-            self.queue.len().to_string()
+            queue.len().to_string()
         };
         let mut tab_clicked = None;
         let mut tool = None;
@@ -973,13 +999,15 @@ impl SftpWindow {
                     },
                 ];
                 tab_clicked = pen::segmented(ui, &segments, self.bottom_tab, 28.0, None);
-                if self.bottom_tab == 0 && !self.queue.is_empty() {
-                    queue_view::summary(ui, &self.queue, self.queue_progress, &self.queue_rate);
+                if self.bottom_tab == 0
+                    && let Some(summary) = &self.snapshot.queue_summary
+                {
+                    queue_view::summary(ui, summary);
                 }
                 ui.with_layout(pen::row_from_right(), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if self.bottom_tab == 0 {
-                        queue_tool = queue_view::header_buttons(ui, &self.queue);
+                        queue_tool = queue_view::header_buttons(ui, &queue);
                     } else {
                         if Button::new("Clear")
                             .size(ButtonSize::Small)
@@ -1005,7 +1033,7 @@ impl SftpWindow {
             self.bottom_tab = tab;
         }
         if let Some(queue_tool) = queue_tool {
-            queue_view::apply_tool(&mut self.queue, queue_tool);
+            self.handle.send(queue_tool.command());
         }
         match tool {
             Some("clear-log") => self.handle.send(SftpCommand::ClearLog),
@@ -1027,16 +1055,14 @@ impl SftpWindow {
         );
         if self.bottom_tab == 1 {
             self.log_tab(ui, body);
-        } else if self.queue.is_empty() {
+        } else if queue.is_empty() {
             pen::empty_state(
                 ui,
                 body.shrink(10.0),
                 "No transfers. Drag files between the panes, or use Upload and Download.",
             );
-        } else {
-            if let Some(action) = queue_view::tab(ui, body, &self.queue) {
-                queue_view::apply_row_action(&mut self.queue, action);
-            }
+        } else if let Some(action) = queue_view::tab(ui, body, &queue) {
+            self.handle.send(action.command());
         }
     }
 
@@ -1151,8 +1177,7 @@ impl SftpWindow {
                 PaneEvent::Released { row, dragged } => self.pane(local).release(row, dragged),
                 PaneEvent::Opened(row) => self.open_row(local, row),
                 PaneEvent::ContextMenu { row, pos } => self.open_context_menu(ctx, local, row, pos),
-                // Dragging rows between the panes transfers them: that comes with transfers.
-                PaneEvent::DragStarted => {}
+                PaneEvent::DragStarted => self.start_drag(local, None),
             }
         }
     }
@@ -1328,31 +1353,40 @@ impl SftpWindow {
                     Icon::Download,
                 )
             };
-            (
-                vec![
-                    MenuItem::new("Open", "Enter", Some(Icon::File)).off_when(off, ""),
-                    MenuItem::new(label, "", Some(icon)).off_when(true, TRANSFERS_LATER),
-                    MenuItem::separator(),
-                    MenuItem::new("Rename", "F2", None).off_when(off, ""),
-                    MenuItem::new("Copy path", "", Some(Icon::Copy)),
-                    MenuItem::separator(),
-                    MenuItem {
-                        danger: true,
-                        ..MenuItem::new("Delete", "Del", Some(Icon::Trash))
-                    }
-                    .off_when(off, ""),
-                ],
-                vec![
-                    MenuAction::Open,
-                    MenuAction::Transfer,
-                    MenuAction::None,
-                    MenuAction::Rename,
-                    MenuAction::CopyPath,
-                    MenuAction::None,
-                    MenuAction::Delete,
-                ],
-                236.0,
-            )
+            // The transfer lines are off for the same reasons as the toolbar buttons.
+            let blocker = self.transfer_blocker(local);
+            let tooltip = blocker.unwrap_or("");
+            let mut items = vec![
+                MenuItem::new("Open", "Enter", Some(Icon::File)).off_when(off, ""),
+                MenuItem::new(label, "", Some(icon)).off_when(blocker.is_some(), tooltip),
+            ];
+            let mut actions = vec![MenuAction::Open, MenuAction::Transfer];
+            if !local {
+                items.push(
+                    MenuItem::new("Download to…", "", Some(Icon::Download))
+                        .off_when(blocker.is_some(), tooltip),
+                );
+                actions.push(MenuAction::DownloadTo);
+            }
+            items.extend([
+                MenuItem::separator(),
+                MenuItem::new("Rename", "F2", None).off_when(off, ""),
+                MenuItem::new("Copy path", "", Some(Icon::Copy)),
+                MenuItem::separator(),
+                MenuItem {
+                    danger: true,
+                    ..MenuItem::new("Delete", "Del", Some(Icon::Trash))
+                }
+                .off_when(off, ""),
+            ]);
+            actions.extend([
+                MenuAction::None,
+                MenuAction::Rename,
+                MenuAction::CopyPath,
+                MenuAction::None,
+                MenuAction::Delete,
+            ]);
+            (items, actions, 236.0)
         } else {
             (
                 vec![
@@ -1448,8 +1482,8 @@ impl SftpWindow {
                     self.open_row(local, row);
                 }
             }
-            // Off until transfers come.
-            MenuAction::Transfer => {}
+            MenuAction::Transfer => self.start_transfer(local, None),
+            MenuAction::DownloadTo => self.pick_download_folder(),
             MenuAction::Rename => self.show_rename(local),
             MenuAction::CopyPath => self.copy_paths(ctx, local),
             MenuAction::Delete => self.show_delete(local),
@@ -1470,7 +1504,6 @@ impl SftpWindow {
     ///
     /// @param local the pane the rows come from.
     /// @param pos a fixed pointer position (design preview), or None.
-    #[cfg(any(test, feature = "design-preview"))]
     fn start_drag(&mut self, local: bool, pos: Option<Pos2>) {
         let label = describe(&self.pane(local).selected_entries());
         self.drag = Some(Drag {
@@ -1480,8 +1513,9 @@ impl SftpWindow {
         });
     }
 
-    /// Draws rows being dragged over the other pane with its drop target (screen 2.9). Only the
-    /// design preview starts a drag until transfers come.
+    /// Draws rows being dragged over the other pane with its drop target (screen 2.9) and
+    /// starts the transfer when the button is released over it. There is no drop target while
+    /// the transfer cannot start (not connected, nothing selected).
     ///
     /// @param ui the window.
     fn drag_and_drop(&mut self, ui: &mut Ui) {
@@ -1497,7 +1531,9 @@ impl SftpWindow {
         } else {
             self.local_view.rect
         };
-        if pointer.is_some_and(|pos| target.contains(pos)) {
+        let over_target = pointer.is_some_and(|pos| target.contains(pos))
+            && self.transfer_blocker(drag.from_local).is_none();
+        if over_target {
             let what = &drag.label;
             let hint = if drag.from_local {
                 format!("Drop to upload {what} to {}", self.remote.path_text())
@@ -1516,6 +1552,95 @@ impl SftpWindow {
         }
         if drag.pos.is_none() && ctx.input(|input| !input.pointer.primary_down()) {
             self.drag = None;
+            if over_target {
+                self.start_transfer(drag.from_local, None);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ starting transfers
+
+    /// Gives a pane to read.
+    ///
+    /// @param local true for the local pane.
+    /// @return the pane.
+    fn pane_of(&self, local: bool) -> &Pane {
+        if local { &self.local } else { &self.remote }
+    }
+
+    /// Tells why a transfer from a pane cannot start (the tooltip of the off Upload and Download
+    /// buttons and menu lines).
+    ///
+    /// @param from_local true for an upload (the local pane's selection), false for a download.
+    /// @return the reason, or None when the transfer can start.
+    fn transfer_blocker(&self, from_local: bool) -> Option<&'static str> {
+        if !self.connected() {
+            return Some("Not connected.");
+        }
+        if self.pane_of(from_local).selected_entries().is_empty() {
+            return Some(if from_local {
+                "Select files in the local pane first."
+            } else {
+                "Select files on the server first."
+            });
+        }
+        if !self.local.loaded || !self.remote.loaded {
+            return Some("The folders are still loading.");
+        }
+        None
+    }
+
+    /// Sends the selection of a pane to the current folder of the other pane (or to a picked
+    /// folder) and shows the Queue tab. Core logs the "Upload … to …" line.
+    ///
+    /// @param from_local true to upload the local selection, false to download the remote one.
+    /// @param folder the local folder of a download picked with "Download to…", or None for the
+    ///   local pane's folder.
+    fn start_transfer(&mut self, from_local: bool, folder: Option<Folder>) {
+        if self.transfer_blocker(from_local).is_some() {
+            return;
+        }
+        let names: Vec<String> = self
+            .pane_of(from_local)
+            .selected_entries()
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect();
+        if from_local {
+            let paths = names
+                .iter()
+                .map(|name| PathBuf::from(self.local.path_of(name)))
+                .collect();
+            let to = self.remote.folder();
+            self.handle.send(SftpCommand::Upload { paths, to });
+        } else {
+            let from = self.remote.folder();
+            let to = folder.unwrap_or_else(|| self.local.folder());
+            self.handle.send(SftpCommand::Download { from, names, to });
+        }
+        self.bottom_tab = 0;
+    }
+
+    /// Asks for a local folder with the Windows folder picker (starting in the local pane's
+    /// folder) and downloads the remote selection into it.
+    fn pick_download_folder(&mut self) {
+        if self.transfer_blocker(false).is_some() {
+            return;
+        }
+        let mut picker = rfd::FileDialog::new().set_title("Download to");
+        let start = PathBuf::from(self.local.path_text());
+        if start.is_dir() {
+            picker = picker.set_directory(start);
+        }
+        let Some(path) = picker.pick_folder() else {
+            return;
+        };
+        match Folder::from_local_path(&path) {
+            Some(folder) => self.start_transfer(false, Some(folder)),
+            None => self.handle.send(SftpCommand::ReportError {
+                title: "Could not download to that folder.".to_owned(),
+                reason: "Pick a folder on a drive with a letter.".to_owned(),
+            }),
         }
     }
 
@@ -1658,6 +1783,7 @@ impl SftpWindow {
     ///
     /// @param ctx the egui context.
     fn show_dialog(&mut self, ctx: &egui::Context) {
+        self.follow_file_exists();
         let Some(open) = self.dialog else { return };
         let id = pen::id(("sftp-dialog", self.title.as_str()));
         let close = match open {
@@ -1674,6 +1800,10 @@ impl SftpWindow {
             self.dialog = None;
             self.name = None;
             self.wipe_password();
+            if open == SftpDialog::CloseBusy {
+                // Cancel: a prompt the close dialog covered comes back.
+                self.show_prompt_dialog();
+            }
         }
     }
 
@@ -1837,19 +1967,69 @@ impl SftpWindow {
         false
     }
 
-    /// Draws the file-exists dialog (screen 2.2).
+    /// Opens the file-exists dialog for the question core shows, and closes it when the
+    /// question went away (the row was cancelled). An answered question that core still shows
+    /// does not open it again.
+    fn follow_file_exists(&mut self) {
+        let serial = self
+            .snapshot
+            .file_exists
+            .as_ref()
+            .map(|question| question.serial);
+        if self.dialog == Some(SftpDialog::FileExists)
+            && (serial.is_none() || serial != self.asked_serial)
+        {
+            self.dialog = None;
+        }
+        if self.dialog.is_some() {
+            return;
+        }
+        let Some(question) = self.snapshot.file_exists.as_ref() else {
+            return;
+        };
+        if Some(question.serial) == self.asked_serial {
+            return;
+        }
+        self.asked_serial = Some(question.serial);
+        self.conflict_choice = question.suggested;
+        self.conflict_same = question.others > 0;
+        self.menu = None;
+        self.dialog = Some(SftpDialog::FileExists);
+    }
+
+    /// Draws the file-exists dialog (screen 2.2) and sends its answer to core.
     ///
     /// @param ctx the egui context.
     /// @param id the dialog id.
     /// @return true when it closes.
     fn file_exists_dialog(&mut self, ctx: &egui::Context, id: egui::Id) -> bool {
-        transfer_dialogs::file_exists_dialog(
+        let Some(question) = self.snapshot.file_exists.clone() else {
+            return true;
+        };
+        let answer = transfer_dialogs::file_exists_dialog(
             ctx,
             id,
-            &self.conflict,
+            &question,
+            self.local.local_times,
             &mut self.conflict_choice,
             &mut self.conflict_same,
-        )
+        );
+        match answer {
+            None => false,
+            Some(FileExistsAnswer::Continue) => {
+                self.handle.send(SftpCommand::AnswerFileExists {
+                    serial: question.serial,
+                    answer: self.conflict_choice,
+                    same_for_others: self.conflict_same && question.others > 0,
+                });
+                true
+            }
+            Some(FileExistsAnswer::CancelRow) => {
+                self.handle
+                    .send(SftpCommand::CancelRow { row: question.row });
+                true
+            }
+        }
     }
 
     /// Draws the changed-on-the-server dialog (screen 2.2b). The answer is not passed on until
@@ -1863,16 +2043,66 @@ impl SftpWindow {
             .is_some()
     }
 
-    /// Draws the dialog for closing with work left (screen 2.10). The answer is not passed on
-    /// until closing asks about work left.
+    /// Draws the dialog for closing with work left (screen 2.10). Close window lets the next
+    /// close request through; Cancel keeps the window.
     ///
     /// @param ctx the egui context.
     /// @param id the dialog id.
     /// @return true when it closes.
     fn close_busy_dialog(&mut self, ctx: &egui::Context, id: egui::Id) -> bool {
-        let answer: Option<CloseAnswer> =
-            transfer_dialogs::close_busy_dialog(ctx, id, &self.close_busy);
-        answer.is_some()
+        match transfer_dialogs::close_busy_dialog(ctx, id, &self.close_busy) {
+            Some(CloseAnswer::Close) => {
+                self.close_confirmed = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                true
+            }
+            Some(CloseAnswer::Cancel) => true,
+            None => false,
+        }
+    }
+
+    /// Decides what to do with a request to close the window (the title bar x): closes it, or
+    /// cancels the close and asks first when transfers are left or files are open for editing
+    /// (screen 2.10).
+    ///
+    /// @param ctx the egui context of the window.
+    /// @return true when the window may close now.
+    pub fn allow_close(&mut self, ctx: &egui::Context) -> bool {
+        if self.close_confirmed || !self.snapshot.busy.any() {
+            return true;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        if self.dialog == Some(SftpDialog::FileExists) {
+            // The question comes back after the close dialog.
+            self.asked_serial = None;
+        }
+        let busy = &self.snapshot.busy;
+        self.close_busy = CloseBusyInfo {
+            title: self.snapshot.title.clone(),
+            running: busy.running,
+            waiting: busy.waiting,
+            editing: busy.editing.clone(),
+        };
+        self.menu = None;
+        self.name = None;
+        self.dialog = Some(SftpDialog::CloseBusy);
+        ctx.request_repaint();
+        false
+    }
+
+    /// What this window still has to do, for the Quit dialog (screen 1.5).
+    ///
+    /// @return the title and counts, or None when nothing is left.
+    pub fn busy_window(&self) -> Option<BusyWindow> {
+        let busy = &self.snapshot.busy;
+        if !busy.any() {
+            return None;
+        }
+        Some(BusyWindow {
+            title: self.snapshot.title.clone(),
+            transfers: busy.transfers(),
+            editing: busy.editing.len(),
+        })
     }
 
     /// Draws the first-connection host key dialog (screen 2.3).
@@ -2192,15 +2422,17 @@ impl SftpWindow {
 
     // ------------------------------------------------------------------ design preview
 
-    /// Fills the Queue tab with the fixture transfers (screen 2.1b).
+    /// Fills the Queue tab with fixture rows, the way core would publish them.
     ///
-    /// @param paused true to show running transfers as paused (screens 2.5 and 2.5b).
+    /// @param rows the rows.
+    /// @param summary the summary next to the tabs.
     #[cfg(any(test, feature = "design-preview"))]
-    pub fn show_fixture_queue(&mut self, paused: bool) {
-        let fixture = queue_view::fixture_queue(paused);
-        self.queue = fixture.items;
-        self.queue_progress = fixture.progress;
-        self.queue_rate = fixture.rate;
+    fn show_fixture_queue(&mut self, rows: Vec<QueueRow>, summary: QueueSummary) {
+        self.edit_snapshot(move |snapshot| {
+            snapshot.busy = queue::busy_counts(&rows);
+            snapshot.queue = Arc::new(rows);
+            snapshot.queue_summary = Some(summary);
+        });
     }
 
     /// Changes the fixture snapshot and takes it over at once (design preview and tests).
@@ -2231,10 +2463,18 @@ impl SftpWindow {
         };
         match screen {
             "2.1" => {}
-            "2.1b" => self.show_fixture_queue(false),
+            "2.1b" => {
+                let (rows, summary) = fixtures::queue_2_1b(false);
+                self.show_fixture_queue(rows, summary);
+            }
             "2.1c" => {
-                self.show_fixture_queue(false);
+                let (rows, summary) = fixtures::queue_2_1b(false);
+                self.show_fixture_queue(rows, summary);
                 self.bottom_tab = 1;
+            }
+            "2.1f" => {
+                let (rows, summary) = fixtures::queue_2_1f();
+                self.show_fixture_queue(rows, summary);
             }
             "2.1d" => self.edit_snapshot(|snapshot| {
                 snapshot.connection = ConnectionState::Failed {
@@ -2245,22 +2485,16 @@ impl SftpWindow {
                 snapshot.show_error("Could not delete logs.", "Permission denied.");
             }),
             "2.2" => {
-                self.show_fixture_queue(false);
-                self.conflict = ConflictInfo {
-                    name: "IMG_20261124_181744.jpg".to_owned(),
-                    folder: "/var/www/shop/uploads".to_owned(),
-                    existing_size: "5.0 MB".to_owned(),
-                    existing_modified: "2026-11-20 09:02".to_owned(),
-                    incoming_size: "5.3 MB".to_owned(),
-                    incoming_modified: "2026-11-24 18:17".to_owned(),
-                    incoming_is_newer: true,
-                    renamed: "IMG_20261124_181744 (1).jpg".to_owned(),
-                    others: 6,
-                };
-                self.dialog = Some(SftpDialog::FileExists);
+                let (rows, summary) = fixtures::queue_2_1b(false);
+                self.show_fixture_queue(rows, summary);
+                self.edit_snapshot(|snapshot| {
+                    snapshot.file_exists =
+                        Some(fixtures::file_exists_question(Direction::Upload));
+                });
             }
             "2.2b" => {
-                self.show_fixture_queue(false);
+                let (rows, summary) = fixtures::queue_2_1f();
+                self.show_fixture_queue(rows, summary);
                 self.edit_changed = EditChangedInfo {
                     name: "config.php".to_owned(),
                     folder: "/var/www/shop".to_owned(),
@@ -2303,8 +2537,8 @@ impl SftpWindow {
                 "sample-pw!".clone_into(&mut self.password);
             }
             "2.5" | "2.5b" => {
-                self.show_fixture_queue(true);
-                self.paused_transfers = 2;
+                let (rows, summary) = fixtures::queue_2_1b(true);
+                self.show_fixture_queue(rows, summary);
                 let reconnecting = screen == "2.5b";
                 self.edit_snapshot(move |snapshot| {
                     snapshot.connection = if reconnecting {
@@ -2329,6 +2563,7 @@ impl SftpWindow {
             "2.6" => self.open_context_menu(ctx, true, 4, Pos2::new(236.0, 320.0)),
             "2.6b" => self.open_context_menu(ctx, false, -1, Pos2::new(760.0, 334.0)),
             "2.6c" => self.open_drive_menu(ctx, Pos2::new(88.0, 102.0)),
+            "2.6d" => self.open_context_menu(ctx, false, 6, Pos2::new(760.0, 386.0)),
             "2.7" => self.show_delete(true),
             "2.8" => {
                 self.local.press(3, false, false);
@@ -2338,14 +2573,9 @@ impl SftpWindow {
             }
             "2.9" => self.start_drag(true, Some(Pos2::new(760.0, 312.0))),
             "2.10" => {
-                self.show_fixture_queue(false);
-                self.close_busy = CloseBusyInfo {
-                    title: "web-01".to_owned(),
-                    running: 2,
-                    waiting: 1,
-                    editing: vec!["config.php".to_owned()],
-                };
-                self.dialog = Some(SftpDialog::CloseBusy);
+                let (rows, summary) = fixtures::queue_2_1f();
+                self.show_fixture_queue(rows, summary);
+                self.allow_close(ctx);
             }
             _ => return false,
         }
@@ -2362,10 +2592,34 @@ impl SftpWindow {
 
     /// Gives the file-exists dialog's choice and the "same for the others" box (tests).
     ///
-    /// @return the chosen option (0 to 3) and the box.
+    /// @return the chosen option and the box.
     #[cfg(test)]
-    pub fn conflict_answer(&self) -> (usize, bool) {
+    pub fn conflict_answer(&self) -> (ClashAnswer, bool) {
         (self.conflict_choice, self.conflict_same)
+    }
+
+    /// Tells whether the user answered Close window in the 2.10 dialog (tests).
+    ///
+    /// @return true after that answer.
+    #[cfg(test)]
+    pub fn close_confirmed(&self) -> bool {
+        self.close_confirmed
+    }
+
+    /// Gives the tab shown in the bottom panel (tests).
+    ///
+    /// @return 0 for Queue, 1 for Log.
+    #[cfg(test)]
+    pub fn bottom_tab(&self) -> usize {
+        self.bottom_tab
+    }
+
+    /// Changes the fixture snapshot and takes it over at once (tests).
+    ///
+    /// @param change what to change.
+    #[cfg(test)]
+    pub fn change_snapshot(&mut self, change: impl FnOnce(&mut SftpSnapshot)) {
+        self.edit_snapshot(change);
     }
 
     /// Gives a pane (tests).

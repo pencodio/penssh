@@ -506,35 +506,61 @@ pub fn count_f32(count: usize) -> f32 {
 /// @return the response of the whole line.
 pub fn checkbox(ui: &mut Ui, checked: &mut bool, label: &[(&str, FontId, Color32)]) -> Response {
     let theme = theme();
-    let response = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-            if *checked {
-                ui.painter()
-                    .rect_filled(rect, CornerRadius::same(4), theme.primary);
-                Icon::Check.paint(
-                    ui,
-                    Rect::from_center_size(rect.center(), Vec2::splat(12.0)),
-                    theme.on_primary,
-                );
-            } else {
-                ui.painter().rect(
-                    rect,
-                    CornerRadius::same(4),
-                    theme.surface,
-                    theme.control_stroke(),
-                    StrokeKind::Inside,
-                );
-            }
-            spans(ui, label);
-        })
-        .response;
+    let response = line_of_text(ui, |ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+        if *checked {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(4), theme.primary);
+            Icon::Check.paint(
+                ui,
+                Rect::from_center_size(rect.center(), Vec2::splat(12.0)),
+                theme.on_primary,
+            );
+        } else {
+            ui.painter().rect(
+                rect,
+                CornerRadius::same(4),
+                theme.surface,
+                theme.control_stroke(),
+                StrokeKind::Inside,
+            );
+        }
+        spans(ui, label);
+    });
     let response = response.interact(Sense::click());
     if response.clicked() {
         *checked = !*checked;
     }
+    let text = plain_text(label);
+    let state = *checked;
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, state, &text));
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Lays out a control and its label on one line that is as high as the text (the mockups'
+/// `.check` and `.radio` rows), not as high as the theme's 24-point control height.
+///
+/// @param ui where to draw.
+/// @param content draws the control and the label, left to right 8 points apart.
+/// @return the response of the whole line.
+fn line_of_text(ui: &mut Ui, content: impl FnOnce(&mut Ui)) -> Response {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 0.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            content(ui);
+        })
+        .response
+    })
+    .inner
+}
+
+/// Joins the parts of a label into plain text.
+///
+/// @param label the parts.
+/// @return the text.
+fn plain_text(label: &[(&str, FontId, Color32)]) -> String {
+    label.iter().map(|(part, _, _)| *part).collect()
 }
 
 /// Draws a radio button with its label (`.radio`).
@@ -545,25 +571,24 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, label: &[(&str, FontId, Color32
 /// @return the response of the whole line; `clicked()` chooses it.
 pub fn radio(ui: &mut Ui, selected: bool, label: &[(&str, FontId, Color32)]) -> Response {
     let theme = theme();
-    let response = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-            if selected {
-                ui.painter()
-                    .circle_filled(rect.center(), 8.0, theme.primary);
-                ui.painter()
-                    .circle_filled(rect.center(), 3.0, theme.surface);
-            } else {
-                ui.painter()
-                    .circle(rect.center(), 7.25, theme.surface, theme.control_stroke());
-            }
-            spans(ui, label);
-        })
-        .response;
+    let response = line_of_text(ui, |ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+        if selected {
+            ui.painter()
+                .circle_filled(rect.center(), 8.0, theme.primary);
+            ui.painter()
+                .circle_filled(rect.center(), 3.0, theme.surface);
+        } else {
+            ui.painter()
+                .circle(rect.center(), 7.25, theme.surface, theme.control_stroke());
+        }
+        spans(ui, label);
+    });
+    let response = response.interact(Sense::click());
+    let text = plain_text(label);
     response
-        .interact(Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, &text));
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// One part of a [`segmented`] control.

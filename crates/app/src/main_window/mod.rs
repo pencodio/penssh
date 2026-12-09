@@ -47,13 +47,6 @@ pub enum MainDialog {
     DeleteProfile,
     About,
     /// Quit with work left in SFTP windows (screen 1.5).
-    #[cfg_attr(
-        not(any(test, feature = "design-preview")),
-        expect(
-            dead_code,
-            reason = "quitting does not ask about work left until the transfer queue is in core"
-        )
-    )]
     QuitBusy,
 }
 
@@ -72,8 +65,10 @@ enum OpenList {
 pub enum MainAction {
     /// Open an SFTP window for a profile or a host of `~/.ssh/config`.
     OpenSftp(HostRef),
-    /// Close the app.
+    /// File > Quit: the app closes, or asks first when SFTP windows have work left.
     Quit,
+    /// The user answered Quit in the 1.5 dialog: close the app now.
+    QuitNow,
 }
 
 /// Where the window's data comes from.
@@ -344,7 +339,7 @@ impl MainWindow {
             }
             "1.4" => self.open_dialog(MainDialog::About),
             "1.5" => {
-                self.busy_windows = vec![
+                self.ask_quit(vec![
                     BusyWindow {
                         title: "web-01".to_owned(),
                         transfers: 3,
@@ -355,12 +350,19 @@ impl MainWindow {
                         transfers: 1,
                         editing: 0,
                     },
-                ];
-                self.open_dialog(MainDialog::QuitBusy);
+                ]);
             }
             _ => return false,
         }
         true
+    }
+
+    /// Opens the "Quit PenSSH?" dialog (screen 1.5).
+    ///
+    /// @param windows the SFTP windows with work left, one line each.
+    pub fn ask_quit(&mut self, windows: Vec<BusyWindow>) {
+        self.busy_windows = windows;
+        self.open_dialog(MainDialog::QuitBusy);
     }
 
     /// Draws the window and handles its input.
@@ -418,7 +420,7 @@ impl MainWindow {
                 match quit::quit_busy_dialog(ui.ctx(), id, &self.busy_windows) {
                     Some(QuitAnswer::Quit) => {
                         self.dialog = None;
-                        action = Some(MainAction::Quit);
+                        action = Some(MainAction::QuitNow);
                     }
                     Some(QuitAnswer::Cancel) => self.dialog = None,
                     None => {}

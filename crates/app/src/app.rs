@@ -8,6 +8,7 @@ use penssh_core::agent::{AgentSnapshot, AgentStatus, KeyAgent, Notify};
 use penssh_core::engine::Engine;
 use penssh_core::ssh::plan::HostRef;
 
+use crate::main_window::quit::BusyWindow;
 use crate::main_window::{MainAction, MainWindow};
 use crate::sftp::window::{SftpAction, SftpWindow};
 
@@ -23,6 +24,9 @@ pub struct PensshApp {
     sftp_windows: Vec<OpenSftp>,
     /// Counts the SFTP windows opened, for their ids.
     opened: u64,
+    /// The user answered Quit in the 1.5 dialog (or nothing was left to stop): the next close
+    /// request of the main window goes through.
+    quit_confirmed: bool,
     /// The design preview of an SFTP screen draws that window in the main window's place.
     #[cfg(feature = "design-preview")]
     pub root_sftp: Option<SftpWindow>,
@@ -43,6 +47,7 @@ impl PensshApp {
             main: MainWindow::with_fixtures(),
             sftp_windows: Vec::new(),
             opened: 0,
+            quit_confirmed: false,
             #[cfg(feature = "design-preview")]
             root_sftp: None,
             repaint: None,
@@ -73,6 +78,7 @@ impl PensshApp {
             main: MainWindow::load(agent),
             sftp_windows: Vec::new(),
             opened: 0,
+            quit_confirmed: false,
             #[cfg(feature = "design-preview")]
             root_sftp: None,
             repaint: Some(ctx.clone()),
@@ -121,6 +127,36 @@ impl PensshApp {
         true
     }
 
+    /// Lists the SFTP windows that still have transfers or files open for editing.
+    ///
+    /// @return one entry per busy window.
+    fn busy_windows(&self) -> Vec<BusyWindow> {
+        self.sftp_windows
+            .iter()
+            .filter_map(|open| open.window.busy_window())
+            .collect()
+    }
+
+    /// Quits, or asks first when SFTP windows still have work (screen 1.5).
+    ///
+    /// @param ctx the egui context of the main window.
+    fn quit(&mut self, ctx: &egui::Context) {
+        let busy = self.busy_windows();
+        if busy.is_empty() {
+            self.quit_now(ctx);
+        } else {
+            self.main.ask_quit(busy);
+        }
+    }
+
+    /// Closes the main window, which ends the app.
+    ///
+    /// @param ctx the egui context of the main window.
+    fn quit_now(&mut self, ctx: &egui::Context) {
+        self.quit_confirmed = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
     /// Draws the SFTP windows, each in its own native window, and forgets the closed ones.
     ///
     /// @param ctx the egui context.
@@ -132,8 +168,11 @@ impl PensshApp {
                 if let Some(action) = open.window.show(ui) {
                     actions.push(action);
                 }
-                // Dropping the window drops its handle, which ends the connection.
-                !ui.input(|input| input.viewport().close_requested())
+                // With work left, the close request is cancelled and the window asks first
+                // (screen 2.10). Dropping the window drops its handle, which ends the
+                // connection.
+                let close_requested = ui.input(|input| input.viewport().close_requested());
+                !(close_requested && open.window.allow_close(ui.ctx()))
             })
         });
         for action in actions {
@@ -151,12 +190,21 @@ impl eframe::App for PensshApp {
             let _ = window.show(ui);
             return;
         }
+        let ctx = ui.ctx().clone();
+        // Closing the main window with SFTP work left asks first, like File > Quit.
+        if !self.quit_confirmed && ctx.input(|input| input.viewport().close_requested()) {
+            let busy = self.busy_windows();
+            if !busy.is_empty() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.main.ask_quit(busy);
+            }
+        }
         match self.main.show(ui) {
-            Some(MainAction::Quit) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+            Some(MainAction::Quit) => self.quit(&ctx),
+            Some(MainAction::QuitNow) => self.quit_now(&ctx),
             Some(MainAction::OpenSftp(target)) => self.open_sftp(&target),
             None => {}
         }
-        let ctx = ui.ctx().clone();
         self.show_sftp_windows(&ctx);
     }
 }

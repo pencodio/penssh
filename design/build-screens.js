@@ -244,7 +244,8 @@ var REMOTE_ROWS = [
  * Builds a whole SFTP window.
  * @param {object} o - state: status ('connected', 'connecting', 'disconnected'), bottom ('empty',
  *   'queue', 'log'), banner (HTML or ''), overlay (HTML drawn above everything or ''), queue
- *   (optional jobs and summary for queuePanel).
+ *   (optional jobs and summary for queuePanel), remoteRows and remoteFoot (optional: a remote
+ *   pane with other rows or another footer).
  * @returns {string} HTML of the window.
  */
 function sftpWindow(o) {
@@ -286,8 +287,8 @@ function sftpWindow(o) {
   var remoteFoot;
   var remoteClass = 'pane';
   if (o.status === 'connected') {
-    remoteBody = REMOTE_ROWS.map(fileRow).join('');
-    remoteFoot = '12 items';
+    remoteBody = (o.remoteRows || REMOTE_ROWS).map(fileRow).join('');
+    remoteFoot = o.remoteFoot || '12 items';
   } else if (o.status === 'connecting') {
     remoteBody = '';
     remoteFoot = '';
@@ -1029,8 +1030,33 @@ var rowMenu = menu([
 
 screens.push({
   number: '2.6', file: '2.6-row-menu.html', title: 'SFTP · Right-click on files', size: [1100, 640],
-  description: 'Right-click menu on the three selected local files. Remote rows show Download instead of Upload.',
+  description: 'Right-click menu on the three selected local files (remote rows: screen 2.6d).',
   css: SFTP_CSS, body: sftpWindow({ status: 'connected', bottom: 'empty', overlay: rowMenu })
+});
+
+var remoteRowMenu = menu([
+  ['Open', 'Enter', '', 'file'],
+  ['Download to D:\\Photos\\2026', '', 'hov', 'download'],
+  ['Download to…', '', '', 'download'],
+  'sep',
+  ['Rename', 'F2', '', ''],
+  ['Copy path', '', '', 'copy'],
+  'sep',
+  ['Delete', 'Del', 'danger', 'trash']
+], 760, 386, 236);
+
+var remoteSelectedRows = REMOTE_ROWS.map(function (row, index) {
+  return index === 6 ? row.slice(0, 4).concat(['sel']) : row;
+});
+
+screens.push({
+  number: '2.6d', file: '2.6d-remote-row-menu.html', title: 'SFTP · Right-click on server files', size: [1100, 640],
+  description: 'Right-click menu on a selected file of the remote pane: Download to the local folder, or Download to… with the Windows folder picker.',
+  css: SFTP_CSS,
+  body: sftpWindow({
+    status: 'connected', bottom: 'empty', overlay: remoteRowMenu,
+    remoteRows: remoteSelectedRows, remoteFoot: '12 items · 1 selected (2.1 KB)'
+  })
 });
 
 var emptyMenu = menu([
