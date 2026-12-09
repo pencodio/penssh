@@ -20,15 +20,21 @@ Follow the approach of `E:\pendevo` (read its `CLAUDE.md`, `Cargo.toml`, `design
   `crates/app` (`penssh.exe`: UI only, reads state, sends commands). A third crate
   `crates/askpass` comes with the `SSH_ASKPASS` helper.
 - UI in Slint: `.slint` files under `crates/app/ui/` (`dialogs/`, `widgets/`), compiled with
-  `slint-build`, Fluent style (Windows 11 look). Slint is pinned exactly. Theme as a Slint
-  `global Theme` kept in sync with `design/tokens.json`.
+  `slint-build`. Slint is pinned exactly. Theme as a Slint `global Theme` kept in sync with
+  `design/tokens.json`.
+- Look (chosen 2026-12-09, style C in `design/demo/style-fluent-vs-pendevo.html`): pendevo's
+  colours, font (Noto Sans, shipped with the app), 1.5 px bordered buttons and 7/10 px radii, with
+  Fluent's compact spacing: a toolbar instead of a page title, 12 px gutters, 32 px rows. The
+  widgets (button, input, tabs, menu, list rows) are our own in `crates/app/ui/widgets/`, drawn
+  from the tokens. Slint's Fluent `std-widgets` stay only where we have no widget of our own yet.
+  Light theme only at first.
 - Each window has one `.slint` file, one Rust file that connects it to the core
   (`main_window.rs`, `sftp_window.rs`, `keys_window.rs`) and its design screens.
 - Design first: one HTML mockup per screen in `design/screens/`, `design/tokens.json`,
   `design/INDEX.md`, and a preview mode (`--preview <screen> --screenshot <png>`, feature
   `design-preview`, with fixture data) to compare the app with the mockup. Planned screens:
   1.1 main, 1.1b main with search, 1.2 profile edit, 1.3 keys, 1.4 about; 2.1 SFTP, 2.1b queue,
-  2.1c log, 2.2 file exists, 2.3 host key, 2.4 password, 2.5 disconnected.
+  2.1c log, 2.2 file exists, 2.3 host key, 2.4 password, 2.5 disconnected, 2.5b reconnecting.
 - Planned core modules: `command.rs`, `snapshot.rs`, `engine.rs` (tokio thread), `profiles/`
   (`store.rs`, `ssh_config.rs`), `secrets.rs`, `agent/` (`keys.rs`, `pipe.rs`, `server.rs`),
   `ssh/` (`connect.rs`, `auth.rs`, `host_keys.rs`), `sftp/`, `transfer/` (`queue.rs`,
@@ -62,7 +68,7 @@ Also in the prototype screens (fake data, no real actions):
 - Queue: per-item and total progress, speed, ETA, Cancel, Retry for failed items, Clear finished.
 - File-exists dialog for transfers: Overwrite, Skip, Rename, Overwrite if newer, with "apply to all".
 - Host key prompt (first connect and changed key), password / key passphrase prompt, and a
-  "Disconnected, Reconnect" state in the SFTP window.
+  "Reconnecting, attempt n of 5" state followed by "Disconnected, Reconnect" in the SFTP window.
 - Main window: search box over the host list, and a top-level menu with an About dialog that shows
   the `AboutSlint` widget (licence condition, see below).
 
@@ -83,7 +89,7 @@ and from Explorer.
 - `ListView` has no multi-select: keep the selection in the Rust model. Pressing an already selected
   row must not clear the selection until release, or dragging a selection carries only one row.
 - `ContextMenuArea` menus do not support shortcuts (only `MenuBar` does).
-- The Fluent scrollbar is thin until hovered; check that it is easy to grab.
+- The Fluent scrollbar is thin until hovered; check that it is easy to grab (or draw our own).
 
 ## Later milestones (not in the prototype)
 
@@ -101,8 +107,13 @@ and from Explorer.
     secrets and keys"). Ask the user before the app writes to `known_hosts`.
   - Auth: key (built-in agent or passphrase prompt), password, as in e-sh `ssh.rs`; secrets per
     "Profiles, secrets and keys".
-  - ProxyJump chains (borrow e-sh's nested handshake), keepalive from `ServerAliveInterval`, and
-    Reconnect after a dropped connection.
+  - ProxyJump chains (borrow e-sh's nested handshake) and keepalive from `ServerAliveInterval`.
+  - Automatic reconnect (decided 2026-12-09): after a dropped connection, retry up to 5 times,
+    waiting 2, 5, 10, 20 and 30 s. The SFTP window shows "Reconnecting, attempt n of 5" with a
+    countdown, Reconnect now and Stop (screen 2.5b). After the last attempt, or on Stop, it shows
+    the Disconnected banner with a manual Reconnect (screen 2.5). No retry when retrying cannot
+    help: host key changed, password or key rejected; those stop at once and ask the user.
+    Transfers pause while disconnected and continue after reconnecting.
   - ssh config: support `Include` and `Host *` defaults, and reload when the file changes.
 - Transfer behaviour e-sh lacks:
   - Never overwrite silently (e-sh opens remote files with TRUNCATE): use the file-exists dialog.

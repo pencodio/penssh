@@ -4,5 +4,12 @@
 //! starting terminals. The app crate only reads state from here and sends commands.
 //! See `docs/brief.md` for the plan.
 
-/// The app's name, used for window titles and per-user folders.
+pub mod entry;
+pub mod fixtures;
+pub mod time;
+
+/// The app's name for per-user folders, pipes and the exe (`%APPDATA%\penssh`).
 pub const APP_NAME: &str = "penssh";
+
+/// The app's name as people see it, in window titles and dialogs.
+pub const DISPLAY_NAME: &str = "PenSSH";

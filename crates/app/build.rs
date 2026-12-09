@@ -8,7 +8,7 @@
 /// @return Ok when both were built, or the error that stopped the build.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
-    slint_build::compile_with_config("ui/main-window.slint", config)?;
+    slint_build::compile_with_config("ui/app.slint", config)?;
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target_os != "windows" {

@@ -30,7 +30,7 @@ the report.
    - Drag rows from one pane to the other (`Ui::drag_source` / `Ui::drop_target`).
    - Drop files from Explorer and tell which pane they landed on.
    - Queue tab with live progress bars, Log tab.
-   - Vietnamese file names (dấu tiếng Việt) in the list and in a text field, typed with the IME.
+   - Vietnamese file names (with diacritics) in the list and in a text field, typed with the IME.
 4. **Measure** (release build, same machine): time to open an SFTP window, sort 10 500 rows,
    frame time while scrolling fast, **CPU use while idle and while scrolling** (CPU renderer),
    RAM with 3 windows, exe size, cold and warm build time.

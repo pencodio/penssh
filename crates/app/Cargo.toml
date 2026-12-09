@@ -10,6 +10,12 @@ publish.workspace = true
 [dependencies]
 penssh-core.workspace = true
 slint.workspace = true
+png = { version = "0.17", optional = true }
+
+[features]
+# `--preview <screen> [--screenshot <png>]`: opens a design screen with fixture data
+# (docs/brief.md, "Design first").
+design-preview = ["dep:png"]
 
 [build-dependencies]
 slint-build.workspace = true

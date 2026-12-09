@@ -1,0 +1,267 @@
+// One file pane of the SFTP window: Back/Up, drive list (local only), breadcrumb path, hidden
+// files toggle (remote only), filter box, column headers, the file list and a footer.
+// Design screens: 2.1, 2.1b, 2.1c, 2.2, 2.3, 2.3b, 2.4, 2.5.
+
+import { ListView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { PenButton, ButtonKind, ButtonSize } from "button.slint";
+import { FilterBox, Icon } from "basics.slint";
+
+export enum RowKind { folder, symlink, file, parent }
+
+// One row of a file list, already formatted for display.
+export struct FileRow {
+    name: string,
+    kind: RowKind,
+    // "4.7 MB", empty for folders.
+    size: string,
+    // "2026-11-24 18:15", empty when unknown.
+    modified: string,
+    // Where a symlink points, empty otherwise.
+    link-target: string,
+    hidden: bool,
+    selected: bool,
+}
+
+// Column widths shared by the header and the rows.
+global Columns {
+    out property <length> size: 84px;
+    out property <length> modified: 124px;
+    out property <length> gap: 10px;
+    out property <length> padding: 12px;
+}
+
+component FileRowView inherits Rectangle {
+    in property <FileRow> item;
+    in property <bool> first;
+    callback pressed(PointerEvent);
+    callback double-clicked();
+
+    property <color> name-color: root.item.selected ? Theme.primary-dark
+        : (root.item.hidden ? Theme.muted : Theme.ink);
+
+    height: Theme.row-height;
+    background: root.item.selected ? Theme.primary-tint : (touch.has-hover ? Theme.hover : transparent);
+
+    if !root.first: Rectangle {
+        y: 0px;
+        height: 1px;
+        background: Theme.divider;
+    }
+
+    HorizontalLayout {
+        padding-left: Columns.padding;
+        padding-right: Columns.padding;
+        spacing: Columns.gap;
+
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: 8px;
+            Icon {
+                source: root.item.kind == RowKind.file ? @image-url("../icons/file.svg")
+                    : (root.item.kind == RowKind.symlink ? @image-url("../icons/link.svg") : @image-url("../icons/folder.svg"));
+                color: root.item.kind == RowKind.folder || root.item.kind == RowKind.parent ? Theme.primary : Theme.muted;
+            }
+            Text {
+                text: root.item.name;
+                color: root.name-color;
+                font-size: Theme.text-body;
+                font-weight: root.item.hidden ? 400 : 500;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: root.item.link-target == "" ? 1 : 0;
+            }
+            if root.item.link-target != "": Text {
+                text: "→ " + root.item.link-target;
+                color: Theme.muted;
+                font-size: Theme.text-small;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+        }
+        Text {
+            width: Columns.size;
+            text: root.item.size;
+            color: Theme.muted;
+            font-size: Theme.text-small;
+            vertical-alignment: center;
+        }
+        Text {
+            width: Columns.modified;
+            text: root.item.modified;
+            color: Theme.muted;
+            font-size: Theme.text-small;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                root.pressed(event);
+            }
+        }
+        double-clicked => { root.double-clicked(); }
+    }
+}
+
+export component FilePane inherits Rectangle {
+    in property <bool> local: true;
+    in property <string> drive: "D:";
+    // Path parts after the root: ["Photos", "2026"].
+    in property <[string]> path-parts;
+    in property <[FileRow]> rows;
+    in property <string> footer;
+    in property <bool> show-hidden: true;
+    // Dimmed after the connection dropped (screen 2.5).
+    in property <bool> dimmed: false;
+    // Shows a spinner instead of the list while connecting (screens 2.3, 2.3b, 2.4).
+    in property <bool> connecting: false;
+    in-out property <string> filter;
+
+    callback row-pressed(int, bool, bool);
+    callback row-opened(int);
+    callback back();
+    callback up();
+    callback toggle-hidden();
+    callback filter-edited(string);
+
+    background: Theme.surface;
+    border-width: Theme.stroke-line;
+    border-color: Theme.line;
+    border-radius: Theme.radius-card;
+    clip: true;
+
+    VerticalLayout {
+        padding: Theme.stroke-line;
+
+        // Address bar.
+        HorizontalLayout {
+            padding: Theme.address-bar-padding;
+            spacing: 6px;
+            opacity: root.dimmed ? 0.45 : 1;
+
+            PenButton { icon: @image-url("../icons/back.svg"); size: ButtonSize.small; icon-only: true; clicked => { root.back(); } }
+            PenButton { icon: @image-url("../icons/up.svg"); size: ButtonSize.small; icon-only: true; clicked => { root.up(); } }
+            if root.local: Rectangle {
+                height: Theme.small-control-height;
+                width: drive-row.preferred-width;
+                border-width: Theme.stroke-control;
+                border-color: Theme.control;
+                border-radius: Theme.radius-control;
+                drive-row := HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 6px;
+                    spacing: 4px;
+                    Text { text: root.drive; font-size: Theme.text-body; font-weight: 500; color: Theme.ink; vertical-alignment: center; }
+                    Icon { source: @image-url("../icons/chevron.svg"); color: Theme.muted; size: 14px; }
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                height: Theme.small-control-height;
+                background: Theme.surface;
+                border-width: Theme.stroke-line;
+                border-color: Theme.control;
+                border-radius: Theme.radius-input;
+                clip: true;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 4px;
+                    alignment: start;
+                    Text {
+                        text: root.local ? root.drive : "/";
+                        font-family: Theme.font-mono;
+                        font-size: Theme.text-small;
+                        color: Theme.ink;
+                        vertical-alignment: center;
+                    }
+                    for part[index] in root.path-parts: HorizontalLayout {
+                        spacing: 4px;
+                        if root.local || index > 0: Text {
+                            text: root.local ? "\\" : "/";
+                            font-family: Theme.font-mono;
+                            font-size: Theme.text-small;
+                            color: Theme.disabled;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: part;
+                            font-family: Theme.font-mono;
+                            font-size: Theme.text-small;
+                            color: Theme.ink;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+            if !root.local: PenButton {
+                icon: @image-url("../icons/eye.svg");
+                size: ButtonSize.small;
+                icon-only: true;
+                kind: root.show-hidden ? ButtonKind.toggled : ButtonKind.normal;
+                clicked => { root.toggle-hidden(); }
+            }
+            FilterBox {
+                text <=> root.filter;
+                edited(text) => { root.filter-edited(text); }
+            }
+        }
+
+        // Column headers.
+        Rectangle {
+            height: Theme.list-header;
+            background: Theme.subtle;
+            opacity: root.dimmed ? 0.45 : 1;
+            HorizontalLayout {
+                padding-left: Columns.padding;
+                padding-right: Columns.padding;
+                spacing: Columns.gap;
+                Text { horizontal-stretch: 1; text: "Name ↑"; color: Theme.ink; font-size: Theme.text-small; font-weight: 500; vertical-alignment: center; }
+                Text { width: Columns.size; text: "Size"; color: Theme.muted; font-size: Theme.text-small; font-weight: 500; vertical-alignment: center; }
+                Text { width: Columns.modified; text: "Modified"; color: Theme.muted; font-size: Theme.text-small; font-weight: 500; vertical-alignment: center; }
+            }
+        }
+
+        // The list.
+        Rectangle {
+            vertical-stretch: 1;
+            if !root.connecting: ListView {
+                opacity: root.dimmed ? 0.45 : 1;
+                for row[index] in root.rows: FileRowView {
+                    item: row;
+                    first: index == 0;
+                    pressed(event) => { root.row-pressed(index, event.modifiers.control, event.modifiers.shift); }
+                    double-clicked => { root.row-opened(index); }
+                }
+            }
+            if root.connecting: VerticalLayout {
+                alignment: center;
+                spacing: 10px;
+                Image {
+                    source: @image-url("../icons/refresh.svg");
+                    colorize: Theme.primary;
+                    width: 16px;
+                    height: 16px;
+                }
+                Text { text: "Connecting…"; color: Theme.muted; font-size: Theme.text-body; horizontal-alignment: center; }
+            }
+        }
+
+        // Footer.
+        Rectangle {
+            height: Theme.pane-footer;
+            background: Theme.paper;
+            Rectangle { y: 0px; height: 1px; background: Theme.line; }
+            Text {
+                x: Columns.padding;
+                text: root.footer;
+                color: Theme.muted;
+                font-size: Theme.text-small;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

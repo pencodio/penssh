@@ -1,0 +1,426 @@
+// The SFTP window: toolbar, connection banner, local and remote panes, Queue/Log panel, and its
+// dialogs drawn over the window.
+// Design screens: 2.1, 2.1b, 2.1c, 2.2, 2.3, 2.3b, 2.4, 2.5, 2.5b.
+
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { PenButton, ButtonKind, ButtonSize } from "widgets/button.slint";
+import { Dot, Icon, ToolbarSeparator, SegmentedTabs, EmptyState } from "widgets/basics.slint";
+import { FilePane, FileRow, RowKind } from "widgets/file-pane.slint";
+import { DialogScrim } from "widgets/dialog.slint";
+import {
+    FileExistsDialog, HostKeyNewDialog, HostKeyChangedDialog, PasswordDialog,
+    ConflictInfo, ConflictChoice, HostKeyInfo
+} from "dialogs/sftp-dialogs.slint";
+
+export { FileRow, RowKind, ConflictInfo, ConflictChoice, HostKeyInfo }
+
+export enum ConnectionState { connecting, connected, reconnecting, disconnected }
+
+// The dialog shown over the window, if any.
+export enum SftpDialog { none, file-exists, host-key-new, host-key-changed, password }
+
+export enum QueueState { waiting, running, done, failed, paused }
+
+// One transfer in the Queue tab, already formatted.
+export struct QueueItem {
+    name: string,
+    // Why it failed, empty otherwise.
+    note: string,
+    upload: bool,
+    // 0 to 1.
+    progress: float,
+    size: string,
+    speed: string,
+    // "1 s" while running; the state name otherwise.
+    status: string,
+    state: QueueState,
+}
+
+// One line of the Log tab.
+export struct LogLine {
+    time: string,
+    text: string,
+    // 0 info, 1 warning, 2 error.
+    level: int,
+}
+
+// A thin progress bar.
+component ProgressBar inherits Rectangle {
+    in property <float> value;
+    in property <color> fill: Theme.primary;
+
+    height: 6px;
+    border-radius: 3px;
+    background: Theme.chip;
+    clip: true;
+    Rectangle {
+        x: 0px;
+        width: parent.width * clamp(root.value, 0, 1);
+        background: root.fill;
+    }
+}
+
+component QueueRow inherits Rectangle {
+    in property <QueueItem> item;
+    in property <bool> first;
+    callback act();
+
+    property <color> state-color: root.item.state == QueueState.done ? Theme.ok
+        : (root.item.state == QueueState.failed ? Theme.error-text
+        : (root.item.state == QueueState.paused ? Theme.warn-text : Theme.muted));
+
+    height: Theme.queue-row-height;
+    background: root.item.state == QueueState.failed ? #FDF7F6 : transparent;
+    if !root.first: Rectangle { y: 0px; height: 1px; background: Theme.divider; }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        Icon {
+            source: root.item.upload ? @image-url("icons/upload.svg") : @image-url("icons/download.svg");
+            color: Theme.muted;
+        }
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: 6px;
+            Text { text: root.item.name; color: Theme.ink; vertical-alignment: center; overflow: elide; }
+            if root.item.note != "": Text {
+                text: "· " + root.item.note;
+                color: Theme.error-text;
+                font-size: Theme.text-small;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+        }
+        VerticalLayout {
+            width: 150px;
+            alignment: center;
+            ProgressBar {
+                value: root.item.progress;
+                fill: root.item.state == QueueState.done ? Theme.ok : (root.item.state == QueueState.failed ? Theme.error-dot : Theme.primary);
+            }
+        }
+        Text { width: 64px; text: root.item.size; color: Theme.muted; font-size: Theme.text-small; vertical-alignment: center; }
+        Text { width: 74px; text: root.item.speed; color: Theme.muted; font-size: Theme.text-small; vertical-alignment: center; }
+        Text { width: 60px; text: root.item.status; color: root.state-color; font-size: Theme.text-small; vertical-alignment: center; }
+        HorizontalLayout {
+            width: 64px;
+            alignment: end;
+            if root.item.state == QueueState.failed: VerticalLayout {
+                alignment: center;
+                PenButton { text: "Retry"; size: ButtonSize.tiny; clicked => { root.act(); } }
+            }
+            if root.item.state == QueueState.running || root.item.state == QueueState.waiting || root.item.state == QueueState.paused: VerticalLayout {
+                alignment: center;
+                PenButton { text: "Cancel"; size: ButtonSize.tiny; clicked => { root.act(); } }
+            }
+        }
+    }
+}
+
+// The coloured strip under the toolbar while reconnecting or disconnected.
+component ConnectionBanner inherits Rectangle {
+    in property <bool> error;
+    in property <string> title;
+    in property <string> text;
+    in property <string> lost-at;
+    callback reconnect();
+    callback stop();
+
+    background: root.error ? Theme.error-box : Theme.warn-box;
+    border-width: Theme.stroke-line;
+    border-color: root.error ? Theme.error-border : #EBD49A;
+    border-radius: 8px;
+    HorizontalLayout {
+        padding-top: 8px;
+        padding-bottom: 8px;
+        padding-left: 12px;
+        padding-right: 8px;
+        spacing: 10px;
+        Icon {
+            source: root.error ? @image-url("icons/plug.svg") : @image-url("icons/refresh.svg");
+            color: root.error ? Theme.error-dot : Theme.warn;
+        }
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: 6px;
+            Text { text: root.title; color: root.error ? Theme.error-text : Theme.warn-text; font-weight: 600; vertical-alignment: center; }
+            Text { horizontal-stretch: 1; text: root.text; color: root.error ? Theme.error-text : Theme.warn-text; vertical-alignment: center; overflow: elide; }
+        }
+        if !root.error: PenButton { text: "Stop"; size: ButtonSize.small; clicked => { root.stop(); } }
+        PenButton {
+            text: root.error ? "Reconnect" : "Reconnect now";
+            icon: @image-url("icons/refresh.svg");
+            size: ButtonSize.small;
+            kind: ButtonKind.primary;
+            clicked => { root.reconnect(); }
+        }
+    }
+}
+
+export component SftpWindow inherits Window {
+    in property <string> address;
+    in property <ConnectionState> state: connected;
+    // "12:41", when the connection dropped.
+    in property <string> lost-at;
+    // "Connection reset by peer."
+    in property <string> lost-reason;
+    // While reconnecting: attempt number, attempts in all, seconds to the next attempt.
+    in property <int> attempt: 1;
+    in property <int> attempts: 5;
+    in property <int> next-attempt-in: 0;
+    in property <int> paused-transfers: 0;
+
+    in property <[string]> local-path;
+    in property <[FileRow]> local-rows;
+    in property <string> local-footer;
+    in property <[string]> remote-path;
+    in property <[FileRow]> remote-rows;
+    in property <string> remote-footer;
+    in property <bool> show-hidden: true;
+
+    in property <[QueueItem]> queue;
+    // "1 of 5 done · 1 failed"
+    in property <string> queue-summary;
+    in property <float> queue-progress;
+    // "38 % · 14.6 MB/s · about 1 min left"
+    in property <string> queue-rate;
+    in property <[LogLine]> log-lines;
+    in-out property <int> bottom-tab: 0;
+
+    in property <SftpDialog> dialog: none;
+    in property <ConflictInfo> conflict;
+    in property <HostKeyInfo> host-key;
+    in property <string> password-target;
+
+    callback local-row-pressed(int, bool, bool);
+    callback remote-row-pressed(int, bool, bool);
+    callback toggle-hidden();
+    callback reconnect();
+    callback stop-reconnecting();
+    callback dialog-closed();
+
+    title: "SFTP · " + root.address + " · PenSSH";
+    icon: @image-url("../assets/penssh-64.png");
+    min-width: 1100px;
+    min-height: 640px;
+    preferred-width: 1100px;
+    preferred-height: 640px;
+    background: Theme.paper;
+    default-font-family: Theme.font-ui;
+    default-font-size: Theme.text-body;
+
+    property <bool> online: root.state == ConnectionState.connected;
+    property <bool> offline: root.state == ConnectionState.disconnected || root.state == ConnectionState.reconnecting;
+
+    VerticalLayout {
+        // Toolbar.
+        Rectangle {
+            background: Theme.surface;
+            HorizontalLayout {
+                padding-top: Theme.toolbar-padding-y;
+                padding-bottom: Theme.toolbar-padding-y + Theme.stroke-line;
+                padding-left: Theme.toolbar-padding-x;
+                padding-right: Theme.toolbar-padding-x;
+                spacing: Theme.toolbar-gap;
+
+                PenButton { text: "Upload"; icon: @image-url("icons/upload.svg"); kind: ButtonKind.primary; enabled: root.online; }
+                PenButton { text: "Download"; icon: @image-url("icons/download.svg"); enabled: root.online; }
+                ToolbarSeparator { }
+                PenButton { text: "New folder"; icon: @image-url("icons/newfolder.svg"); }
+                PenButton { text: "Delete"; icon: @image-url("icons/trash.svg"); }
+                PenButton { text: "Refresh"; icon: @image-url("icons/refresh.svg"); }
+                ToolbarSeparator { }
+                PenButton { text: "Open terminal"; icon: @image-url("icons/terminal.svg"); }
+                Rectangle { horizontal-stretch: 1; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    horizontal-stretch: 0;
+                    alignment: end;
+                    VerticalLayout {
+                        alignment: center;
+                        Dot {
+                            background: root.state == ConnectionState.connected ? Theme.ok
+                                : (root.state == ConnectionState.disconnected ? Theme.error-dot : Theme.warn);
+                        }
+                    }
+                    Text {
+                        text: root.state == ConnectionState.connected ? "Connected ·"
+                            : (root.state == ConnectionState.connecting ? "Connecting to"
+                            : (root.state == ConnectionState.reconnecting ? "Reconnecting ·" : "Disconnected ·"));
+                        color: root.state == ConnectionState.disconnected ? Theme.error-text
+                            : (root.state == ConnectionState.reconnecting ? Theme.warn-text : Theme.muted);
+                        font-size: Theme.text-small;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.address + (root.state == ConnectionState.connecting ? "…" : "");
+                        color: Theme.muted;
+                        font-family: Theme.font-mono;
+                        font-size: Theme.text-small;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+        }
+
+        // Connection banner.
+        if root.offline: HorizontalLayout {
+            padding-top: Theme.gutter;
+            padding-left: Theme.gutter;
+            padding-right: Theme.gutter;
+            ConnectionBanner {
+                error: root.state == ConnectionState.disconnected;
+                title: root.state == ConnectionState.disconnected
+                    ? "Disconnected since " + root.lost-at + "."
+                    : "Connection lost at " + root.lost-at + ". Reconnecting, attempt " + root.attempt + " of " + root.attempts
+                        + " in " + root.next-attempt-in + " s…";
+                text: root.state == ConnectionState.disconnected
+                    ? root.attempts + " attempts to reconnect failed. " + root.paused-transfers + " transfers are paused and continue after reconnecting."
+                    : root.lost-reason + " " + root.paused-transfers + " transfers are paused.";
+                reconnect => { root.reconnect(); }
+                stop => { root.stop-reconnecting(); }
+            }
+        }
+
+        // The two panes.
+        HorizontalLayout {
+            vertical-stretch: 1;
+            padding-top: Theme.gutter;
+            padding-left: Theme.gutter;
+            padding-right: Theme.gutter;
+            spacing: Theme.pane-gap;
+
+            FilePane {
+                horizontal-stretch: 1;
+                local: true;
+                drive: "D:";
+                path-parts: root.local-path;
+                rows: root.local-rows;
+                footer: root.local-footer;
+                row-pressed(index, control, shift) => { root.local-row-pressed(index, control, shift); }
+            }
+            FilePane {
+                horizontal-stretch: 1;
+                local: false;
+                path-parts: root.remote-path;
+                rows: root.remote-rows;
+                footer: root.remote-footer;
+                show-hidden: root.show-hidden;
+                dimmed: root.offline;
+                connecting: root.state == ConnectionState.connecting;
+                row-pressed(index, control, shift) => { root.remote-row-pressed(index, control, shift); }
+                toggle-hidden => { root.toggle-hidden(); }
+            }
+        }
+
+        // Queue / Log panel.
+        HorizontalLayout {
+            padding: Theme.gutter;
+            Rectangle {
+                height: Theme.bottom-panel-height;
+                background: Theme.surface;
+                border-width: Theme.stroke-line;
+                border-color: Theme.line;
+                border-radius: Theme.radius-card;
+                clip: true;
+
+                VerticalLayout {
+                    padding: Theme.stroke-line;
+                    Rectangle {
+                        HorizontalLayout {
+                            padding-top: 8px;
+                            padding-bottom: 8px;
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            SegmentedTabs {
+                                labels: ["Queue", "Log"];
+                                counts: [root.queue.length > 0 ? root.queue.length : "", ""];
+                                current <=> root.bottom-tab;
+                            }
+                            if root.bottom-tab == 0 && root.queue.length > 0: HorizontalLayout {
+                                spacing: 8px;
+                                horizontal-stretch: 0;
+                                alignment: start;
+                                Text { text: root.queue-summary + " ·"; color: Theme.muted; font-size: Theme.text-small; vertical-alignment: center; }
+                                VerticalLayout { width: 90px; alignment: center; ProgressBar { value: root.queue-progress; } }
+                                Text { text: root.queue-rate; color: Theme.muted; font-size: Theme.text-small; vertical-alignment: center; }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            if root.bottom-tab == 0 && root.queue.length > 0: PenButton { text: "Retry failed"; size: ButtonSize.small; }
+                            if root.bottom-tab == 0: PenButton { text: "Clear finished"; size: ButtonSize.small; enabled: root.queue.length > 0; }
+                            if root.bottom-tab == 1: PenButton { text: "Copy"; icon: @image-url("icons/copy.svg"); size: ButtonSize.small; }
+                            if root.bottom-tab == 1: PenButton { text: "Clear"; size: ButtonSize.small; }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.divider; }
+                    }
+                    if root.bottom-tab == 0 && root.queue.length == 0: HorizontalLayout {
+                        vertical-stretch: 1;
+                        padding: 10px;
+                        EmptyState { message: "No transfers. Drag files between the panes, or use Upload and Download."; }
+                    }
+                    if root.bottom-tab == 0 && root.queue.length > 0: ListView {
+                        vertical-stretch: 1;
+                        for item[index] in root.queue: QueueRow { item: item; first: index == 0; }
+                    }
+                    if root.bottom-tab == 1: HorizontalLayout {
+                        vertical-stretch: 1;
+                        padding: 8px;
+                        Rectangle {
+                            background: Theme.log-bg;
+                            border-radius: Theme.radius-control;
+                            clip: true;
+                            ListView {
+                                for line in root.log-lines: HorizontalLayout {
+                                    height: 20px;
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 12px;
+                                    Text { text: line.time; color: Theme.disabled; font-family: Theme.font-mono; font-size: Theme.text-small; vertical-alignment: center; }
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: line.text;
+                                        color: line.level == 2 ? #F0A194 : (line.level == 1 ? Theme.warn : Theme.log-text);
+                                        font-family: Theme.font-mono;
+                                        font-size: Theme.text-small;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Dialogs, drawn over the whole window.
+    if root.dialog != SftpDialog.none: DialogScrim {
+        if root.dialog == SftpDialog.file-exists: FileExistsDialog {
+            info: root.conflict;
+            cancel-transfer => { root.dialog-closed(); }
+            continue-transfer(choice, all) => { root.dialog-closed(); }
+        }
+        if root.dialog == SftpDialog.host-key-new: HostKeyNewDialog {
+            info: root.host-key;
+            cancel => { root.dialog-closed(); }
+            trust(save) => { root.dialog-closed(); }
+        }
+        if root.dialog == SftpDialog.host-key-changed: HostKeyChangedDialog {
+            info: root.host-key;
+            cancel => { root.dialog-closed(); }
+            replace => { root.dialog-closed(); }
+        }
+        if root.dialog == SftpDialog.password: PasswordDialog {
+            target: root.password-target;
+            cancel => { root.dialog-closed(); }
+            submit(secret, remember) => { root.dialog-closed(); }
+        }
+    }
+}

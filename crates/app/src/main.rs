@@ -16,12 +16,24 @@ mod ui {
     slint::include_modules!();
 }
 
-use slint::ComponentHandle;
-use ui::MainWindow;
+mod main_window;
+#[cfg(feature = "design-preview")]
+mod preview;
+mod sftp_window;
 
-fn main() -> Result<(), slint::PlatformError> {
-    let main_window = MainWindow::new()?;
-    main_window.set_app_name(penssh_core::APP_NAME.into());
-    main_window.set_app_version(env!("CARGO_PKG_VERSION").into());
-    main_window.run()
+use slint::ComponentHandle;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature = "design-preview")]
+    {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if let Some(request) = preview::parse_args(&args) {
+            return preview::run(request);
+        }
+    }
+
+    // UI prototype: the windows show fixture data until the core milestones land.
+    let main_window = main_window::open_fixture_window()?;
+    main_window.run()?;
+    Ok(())
 }

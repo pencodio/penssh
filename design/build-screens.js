@@ -1,0 +1,793 @@
+// Builds the standalone penssh design screens in design/screens/.
+// Each output file is self-contained HTML; this script only avoids copying the same CSS by hand.
+// Edit the screens here, not in the HTML files, then run from the repo root:
+//   node design/build-screens.js design/screens
+
+var fs = require('fs');
+var path = require('path');
+
+var outDir = process.argv[2];
+
+var LOGO_SVG = fs.readFileSync(path.join(__dirname, 'penssh-icon-pack', 'svg', 'penssh-icon-small.svg'), 'utf8');
+
+/**
+ * Returns the PenSSH logo (the small icon from penssh-icon-pack) inlined at a given size.
+ * @param {number} size - width and height in points.
+ * @returns {string} SVG markup.
+ */
+function logo(size) {
+  return LOGO_SVG.replace('width="200" height="200"', 'width="' + size + '" height="' + size + '" aria-hidden="true"');
+}
+
+// ---------------------------------------------------------------- shared pieces
+
+var ICONS = {
+  upload: '<path d="M12 16V4M7 9l5-5 5 5M4 20h16"/>',
+  download: '<path d="M12 4v12M7 11l5 5 5-5M4 20h16"/>',
+  newfolder: '<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4l2 2h9A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/><path d="M12 10v6M9 13h6"/>',
+  folder: '<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4l2 2h9A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/>',
+  file: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>',
+  link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
+  trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+  refresh: '<path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/>',
+  terminal: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/>',
+  back: '<path d="M15 5l-7 7 7 7"/>',
+  up: '<path d="M12 19V5M5 12l7-7 7 7"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',
+  chevron: '<path d="M6 9l6 6 6-6"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  x: '<path d="M6 6l12 12M18 6 6 18"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  server: '<rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.5h.01M7 16.5h.01"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/>',
+  settings: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  unlock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/>',
+  more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+  import: '<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>',
+  warn: '<path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17h.01"/>',
+  shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>',
+  check: '<path d="M5 12l5 5 9-10"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M4 16V4h12"/>',
+  plug: '<path d="M9 3v5M15 3v5M7 8h10v4a5 5 0 0 1-10 0zM12 17v4"/>',
+  arrowRight: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  retry: '<path d="M4 12a8 8 0 1 0 2.3-5.7M4 4v5h5"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/>'
+};
+
+/**
+ * Returns an inline SVG icon drawn with 2 px strokes.
+ * @param {string} name - key in ICONS.
+ * @param {number} size - width and height in points (default 16).
+ * @param {string} colour - stroke colour (default currentColor).
+ * @returns {string} SVG markup.
+ */
+function icon(name, size, colour) {
+  var s = size || 16;
+  var c = colour || 'currentColor';
+  return '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="none" stroke="' + c +
+    '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICONS[name] + '</svg>';
+}
+
+var BASE_CSS = [
+  "@font-face{font-family:'Noto Sans';src:url('../../crates/app/assets/fonts/NotoSans-Regular.ttf') format('truetype');font-weight:400 500}",
+  "@font-face{font-family:'Noto Sans';src:url('../../crates/app/assets/fonts/NotoSans-SemiBold.ttf') format('truetype');font-weight:600 800}",
+  "@font-face{font-family:'Noto Sans Mono';src:url('../../crates/app/assets/fonts/NotoSansMono-Regular.ttf') format('truetype')}",
+  "",
+  "body{margin:0;font:13px 'Noto Sans',sans-serif;color:#2B2B28;background:#FCFBF8;overflow:hidden}",
+  "svg{flex:none}",
+  ".mono{font-family:'Noto Sans Mono',monospace}",
+  ".btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border:1.5px solid #B5B5AF;border-radius:7px;background:#FFFFFF;color:#2B2B28;font:500 13px 'Noto Sans',sans-serif;white-space:nowrap;box-sizing:border-box}",
+  ".btn-p{background:#2E54B8;border-color:#2E54B8;color:#FFFFFF}",
+  ".btn-d{background:#FFFFFF;border-color:#E9C4BE;color:#A3301F}",
+  ".btn-dp{background:#A3301F;border-color:#A3301F;color:#FFFFFF}",
+  ".btn-s{height:28px;padding:0 9px}",
+  ".btn-t{height:24px;padding:0 8px;font-size:12px;border-radius:6px}",
+  ".btn-i{width:28px;padding:0;justify-content:center}",
+  ".btn-on{background:#E8EEFB;border-color:#2E54B8;color:#1E3A7B}",
+  ".btn-off{color:#A3A39D;border-color:#D9D8D1}",
+  ".dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:none}",
+  ".sep{width:1px;height:20px;background:#E7E6E0;margin:0 4px}",
+  ".chip{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 7px;border-radius:5px;background:#EFEEE8;color:#4E4E4A;font-size:12px;white-space:nowrap}",
+  ".chip-ok{background:#E6F1EA;color:#267A4A}",
+  ".chip-warn{background:#FBF1D9;color:#7A5200}",
+  ".chip-p{background:#E8EEFB;color:#1E3A7B}",
+  ".input{display:flex;align-items:center;gap:6px;height:32px;padding:0 10px;border:1px solid #B5B5AF;border-radius:6px;background:#FFFFFF;box-sizing:border-box;font-size:13px;min-width:0}",
+  ".input.focus{border:1.5px solid #2E54B8;box-shadow:0 0 0 3px #E8EEFB}",
+  ".ph{color:#A3A39D}",
+  ".muted{color:#6B6B66}",
+  ".small{font-size:12px}",
+  ".hatch{background-image:repeating-linear-gradient(-45deg,#D9D8D1 0 1px,transparent 1px 7px)}",
+  ".empty{display:flex;align-items:center;justify-content:center;color:#6B6B66;font-size:13px;border-radius:7px}",
+  ".empty span{background:#FFFFFF;padding:4px 10px;border-radius:5px}",
+  ".seg{display:flex;border:1.5px solid #B5B5AF;border-radius:7px;overflow:hidden;height:28px;box-sizing:border-box}",
+  ".seg span{display:flex;align-items:center;gap:6px;padding:0 11px;font-size:13px;background:#FFFFFF}",
+  ".seg span + span{border-left:1px solid #E7E6E0}",
+  ".seg .on{background:#2E54B8;color:#FFFFFF}",
+  ".seg .count{padding:0;background:none;border:0;font-size:11px}",
+  ".scrim{position:absolute;inset:0;background:rgba(43,43,40,0.32);display:flex;align-items:center;justify-content:center;z-index:5}",
+  ".dialog{width:460px;max-height:600px;background:#FFFFFF;border-radius:12px;box-shadow:0 18px 48px rgba(43,43,40,.24);display:flex;flex-direction:column;overflow:hidden}",
+  ".dialog h2{margin:0;font-size:18px;font-weight:600;line-height:1.3}",
+  ".dlg-head{display:flex;align-items:flex-start;gap:12px;padding:20px 20px 4px}",
+  ".dlg-body{padding:12px 20px 4px;display:flex;flex-direction:column;gap:12px;overflow:auto;min-height:0}",
+  ".dlg-foot{display:flex;align-items:center;gap:8px;padding:16px 20px 20px}",
+  ".field{display:flex;flex-direction:column;gap:5px}",
+  ".field > label{font-size:12px;font-weight:500;color:#4E4E4A}",
+  ".hint{font-size:12px;color:#6B6B66}",
+  ".check{display:flex;align-items:center;gap:8px;font-size:13px}",
+  ".box{width:16px;height:16px;border:1.5px solid #B5B5AF;border-radius:4px;box-sizing:border-box;display:flex;align-items:center;justify-content:center;background:#FFFFFF;flex:none}",
+  ".box.on{background:#2E54B8;border-color:#2E54B8;color:#FFFFFF}",
+  ".radio{width:16px;height:16px;border:1.5px solid #B5B5AF;border-radius:50%;box-sizing:border-box;flex:none;background:#FFFFFF}",
+  ".radio.on{border:5px solid #2E54B8}",
+  ".code{font:12px 'Noto Sans Mono',monospace;background:#F5F4EF;border-radius:6px;padding:8px 10px;word-break:break-all}",
+  ".note{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-radius:8px;font-size:13px}",
+  ".note-warn{background:#FBF1D9;color:#7A5200}",
+  ".note-err{background:#FBEAE7;color:#A3301F;border:1px solid #E9C4BE}",
+  ".note-info{background:#F5F4EF;color:#4E4E4A}",
+  ".menu{position:absolute;width:220px;background:#FFFFFF;border:1px solid #E7E6E0;border-radius:10px;padding:6px;box-shadow:0 10px 28px rgba(43,43,40,.16);font-size:13px;z-index:4;box-sizing:border-box}",
+  ".mi{display:flex;align-items:center;gap:10px;height:30px;padding:0 10px;border-radius:7px;color:#2B2B28}",
+  ".mi.hov{background:#EFEEE8}",
+  ".mi .k{margin-left:auto;font-size:11px;color:#6B6B66}",
+  ".mi.danger{color:#A3301F}",
+  ".msep{height:1px;background:#EFEEE8;margin:5px 0}"
+].join('\n');
+
+/**
+ * Wraps a screen body into a complete standalone HTML file.
+ * @param {object} screen - number, title, size [w, h], description, css, body.
+ * @returns {string} the HTML file.
+ */
+function page(screen) {
+  var w = screen.size[0];
+  var h = screen.size[1];
+  return '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n' +
+    '<meta name="penssh-screen" content="' + screen.number + '">\n' +
+    '<meta name="penssh-size" content="' + w + 'x' + h + '">\n' +
+    '<title>' + screen.number + ' ' + screen.title + '</title>\n' +
+    '<!-- penssh design screen ' + screen.number + ': ' + screen.description + '\n' +
+    '     Size ' + w + 'x' + h + ' logical points (the window\'s client area, without the Windows title bar).\n' +
+    '     Values come from design/tokens.json. The spec text wins over this file. -->\n' +
+    '<style>\n' + BASE_CSS + '\n' +
+    'html,body{width:' + w + 'px;height:' + h + 'px}\n' +
+    (screen.css || '') + '\n</style>\n</head>\n<body>\n' + screen.body + '\n</body>\n</html>\n';
+}
+
+// ---------------------------------------------------------------- SFTP window
+
+var SFTP_CSS = [
+  ".window{position:relative;width:1100px;height:640px;display:flex;flex-direction:column}",
+  ".toolbar{display:flex;align-items:center;gap:6px;padding:10px 12px;flex:none;background:#FFFFFF;border-bottom:1px solid #E7E6E0}",
+  ".status{display:flex;align-items:center;gap:6px;font-size:12px;color:#6B6B66;white-space:nowrap}",
+  ".banner{display:flex;align-items:center;gap:10px;margin:12px 12px 0;padding:8px 8px 8px 12px;border-radius:8px;font-size:13px}",
+  ".panes{flex:1;min-height:0;display:flex;gap:12px;padding:12px 12px 0}",
+  ".pane{position:relative;flex:1;min-width:0;display:flex;flex-direction:column;background:#FFFFFF;border:1px solid #E7E6E0;border-radius:10px;overflow:hidden}",
+  ".pane-head{display:flex;align-items:center;gap:6px;padding:8px}",
+  ".drive{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 6px 0 8px;border:1.5px solid #B5B5AF;border-radius:7px;font-weight:500;box-sizing:border-box}",
+  ".path{flex:1;min-width:0;height:28px;display:flex;align-items:center;gap:2px;padding:0 8px;border:1px solid #B5B5AF;border-radius:6px;background:#FFFFFF;font:12px 'Noto Sans Mono',monospace;white-space:nowrap;overflow:hidden;box-sizing:border-box}",
+  ".path a{color:#2B2B28;text-decoration:none;padding:1px 3px;border-radius:4px}",
+  ".path .slash{color:#A3A39D}",
+  ".filter{display:flex;align-items:center;gap:6px;width:132px;height:28px;padding:0 8px;border:1px solid #B5B5AF;border-radius:6px;color:#6B6B66;font-size:12px;box-sizing:border-box}",
+  ".cols,.row{display:grid;grid-template-columns:minmax(0,1fr) 84px 124px;gap:10px;align-items:center;padding:0 12px}",
+  ".cols{height:30px;background:#F5F4EF;font-size:12px;color:#6B6B66;font-weight:500}",
+  ".cols .sorted{color:#2B2B28}",
+  ".list{flex:1;min-height:0;overflow:hidden}",
+  ".row{height:32px;border-top:1px solid #EFEEE8}",
+  ".row.sel{background:#E8EEFB}",
+  ".row.sel .nm{color:#1E3A7B}",
+  ".nm{display:flex;align-items:center;gap:8px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}",
+  ".nm .ic{display:flex;color:#6B6B66}",
+  ".nm .ic.folder{color:#2E54B8}",
+  ".row .mu{font-size:12px;color:#6B6B66;white-space:nowrap}",
+  ".row.hidden .nm{color:#6B6B66;font-weight:400}",
+  ".foot{height:28px;display:flex;align-items:center;gap:6px;padding:0 12px;font-size:12px;color:#6B6B66;border-top:1px solid #E7E6E0;background:#FCFBF8}",
+  ".pane.dim .list,.pane.dim .cols,.pane.dim .pane-head{opacity:.45}",
+  ".pane-cover{position:absolute;left:0;right:0;top:46px;bottom:28px;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px}",
+  ".bottom{height:170px;flex:none;margin:12px;background:#FFFFFF;border:1px solid #E7E6E0;border-radius:10px;display:flex;flex-direction:column;overflow:hidden}",
+  ".tabs{display:flex;align-items:center;gap:10px;padding:8px 10px;border-bottom:1px solid #EFEEE8}",
+  ".bottom .empty{flex:1;margin:10px}",
+  ".job{display:grid;grid-template-columns:18px minmax(0,1fr) 150px 64px 74px 60px 64px;gap:10px;align-items:center;height:30px;padding:0 12px;font-size:13px;border-top:1px solid #EFEEE8}",
+  ".job:first-child{border-top:0}",
+  ".job .nm2{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+  ".job .mu{font-size:12px;color:#6B6B66;white-space:nowrap}",
+  ".bar{height:6px;border-radius:3px;background:#EFEEE8;overflow:hidden}",
+  ".bar i{display:block;height:100%;background:#2E54B8}",
+  ".bar.ok i{background:#267A4A}",
+  ".bar.err i{background:#C2372B}",
+  ".job.failed{background:#FDF7F6}",
+  ".log{flex:1;min-height:0;margin:8px;border-radius:7px;background:#2B2B28;color:#E7E6E0;font:12px/20px 'Noto Sans Mono',monospace;padding:6px 10px;overflow:hidden;white-space:nowrap}",
+  ".log .t{color:#A3A39D}",
+  ".log .w{color:#E3AE34}",
+  ".log .e{color:#F0A194}",
+  ".spin{width:16px;height:16px;border:2px solid #E8EEFB;border-top-color:#2E54B8;border-radius:50%;box-sizing:border-box}"
+].join('\n');
+
+/**
+ * Builds one file row of a pane.
+ * @param {Array} row - [kind, name, size, modified, extra class, link target].
+ * @returns {string} HTML of the row.
+ */
+function fileRow(row) {
+  var kind = row[0];
+  var cls = 'row' + (row[4] ? ' ' + row[4] : '');
+  var iconClass = kind === 'folder' ? 'ic folder' : 'ic';
+  var target = row[5] ? ' <span class="mu" style="font-weight:400">→ ' + row[5] + '</span>' : '';
+  return '<div class="' + cls + '"><span class="nm"><span class="' + iconClass + '">' + icon(kind) + '</span>' + row[1] + target +
+    '</span><span class="mu">' + row[2] + '</span><span class="mu">' + row[3] + '</span></div>';
+}
+
+var LOCAL_ROWS = [
+  ['folder', 'Holiday', '', '2026-12-01 09:14'],
+  ['folder', 'Screenshots', '', '2026-11-28 17:02'],
+  ['file', 'IMG_20261124_181502.jpg', '4.7 MB', '2026-11-24 18:15'],
+  ['file', 'IMG_20261124_181530.jpg', '5.1 MB', '2026-11-24 18:15', 'sel'],
+  ['file', 'IMG_20261124_181611.jpg', '4.9 MB', '2026-11-24 18:16', 'sel'],
+  ['file', 'IMG_20261124_181744.jpg', '5.3 MB', '2026-11-24 18:17', 'sel'],
+  ['file', 'IMG_20261124_182015.jpg', '4.6 MB', '2026-11-24 18:20'],
+  ['file', 'IMG_20261124_182240.jpg', '5.0 MB', '2026-11-24 18:22'],
+  ['file', 'VID_20261124_183001.mp4', '212.4 MB', '2026-11-24 18:31']
+];
+
+var REMOTE_ROWS = [
+  ['folder', '..', '', ''],
+  ['folder', 'html', '', '2026-12-05 11:20'],
+  ['folder', 'logs', '', '2026-12-09 07:59'],
+  ['folder', 'uploads', '', '2026-12-08 23:14'],
+  ['link', 'current', '', '2026-12-05 11:21', '', 'releases/42'],
+  ['file', '.env', '612 B', '2026-11-30 10:02', 'hidden'],
+  ['file', 'composer.json', '2.1 KB', '2026-11-18 15:44'],
+  ['file', 'index.php', '418 B', '2026-11-02 09:12'],
+  ['file', 'robots.txt', '68 B', '2026-08-02 12:00']
+];
+
+/**
+ * Builds a whole SFTP window.
+ * @param {object} o - state: status ('connected', 'connecting', 'disconnected'), bottom ('empty',
+ *   'queue', 'log'), banner (HTML or ''), overlay (HTML drawn above everything or '').
+ * @returns {string} HTML of the window.
+ */
+function sftpWindow(o) {
+  var connected = o.status === 'connected';
+  var remoteOff = connected ? '' : ' btn-off';
+  var statusHtml;
+  if (o.status === 'connected') {
+    statusHtml = '<span class="dot" style="background:#267A4A"></span>Connected · <span class="mono">deploy@web-01.example.com:22</span>';
+  } else if (o.status === 'connecting') {
+    statusHtml = '<span class="dot" style="background:#E3AE34"></span>Connecting to <span class="mono">deploy@web-01.example.com:22</span>…';
+  } else if (o.status === 'reconnecting') {
+    statusHtml = '<span class="dot" style="background:#E3AE34"></span><span style="color:#7A5200">Reconnecting</span> ·<span class="mono">deploy@web-01.example.com:22</span>';
+  } else {
+    statusHtml = '<span class="dot" style="background:#C2372B"></span><span style="color:#A3301F">Disconnected</span> ·<span class="mono">deploy@web-01.example.com:22</span>';
+  }
+
+  var toolbar = '<div class="toolbar">' +
+    '<span class="btn btn-p' + (connected ? '' : ' btn-off') + '"' + (connected ? '' : ' style="background:#FFFFFF"') + '>' + icon('upload') + 'Upload</span>' +
+    '<span class="btn' + remoteOff + '">' + icon('download') + 'Download</span><span class="sep"></span>' +
+    '<span class="btn">' + icon('newfolder') + 'New folder</span>' +
+    '<span class="btn">' + icon('trash') + 'Delete</span>' +
+    '<span class="btn">' + icon('refresh') + 'Refresh</span><span class="sep"></span>' +
+    '<span class="btn">' + icon('terminal') + 'Open terminal</span>' +
+    '<span style="flex:1"></span><span class="status">' + statusHtml + '</span></div>';
+
+  var localRows = LOCAL_ROWS.map(fileRow).join('');
+  var localPane = '<section class="pane" aria-label="Local"><div class="pane-head">' +
+    '<span class="btn btn-s btn-i" aria-label="Back">' + icon('back') + '</span>' +
+    '<span class="btn btn-s btn-i" aria-label="Up">' + icon('up') + '</span>' +
+    '<span class="drive" aria-label="Drive">D:' + icon('chevron', 14, '#6B6B66') + '</span>' +
+    '<div class="path"><a>D:</a><span class="slash">\\</span><a>Photos</a><span class="slash">\\</span><a>2026</a></div>' +
+    '<label class="filter">' + icon('search', 14) + 'Filter</label></div>' +
+    '<div class="cols"><span class="sorted">Name ↑</span><span>Size</span><span>Modified</span></div>' +
+    '<div class="list">' + localRows + '</div><div class="foot">10 512 items · 3 selected (15.3 MB)</div></section>';
+
+  var remoteBody;
+  var remoteFoot;
+  var remoteClass = 'pane';
+  if (o.status === 'connected') {
+    remoteBody = REMOTE_ROWS.map(fileRow).join('');
+    remoteFoot = '12 items';
+  } else if (o.status === 'connecting') {
+    remoteBody = '';
+    remoteFoot = '';
+  } else {
+    remoteBody = REMOTE_ROWS.map(fileRow).join('');
+    remoteFoot = '12 items · as of 12:41';
+    remoteClass = 'pane dim';
+  }
+  var cover = '';
+  if (o.status === 'connecting') {
+    cover = '<div class="pane-cover"><div class="spin"></div><div class="muted">Connecting…</div></div>';
+  }
+  var remotePane = '<section class="' + remoteClass + '" aria-label="Remote"><div class="pane-head">' +
+    '<span class="btn btn-s btn-i" aria-label="Back">' + icon('back') + '</span>' +
+    '<span class="btn btn-s btn-i" aria-label="Up">' + icon('up') + '</span>' +
+    '<div class="path"><a>/</a><a>var</a><span class="slash">/</span><a>www</a><span class="slash">/</span><a>shop</a></div>' +
+    '<span class="btn btn-s btn-i btn-on" aria-label="Hidden files shown">' + icon('eye') + '</span>' +
+    '<label class="filter">' + icon('search', 14) + 'Filter</label></div>' +
+    '<div class="cols"><span class="sorted">Name ↑</span><span>Size</span><span>Modified</span></div>' +
+    '<div class="list">' + remoteBody + '</div>' + cover + '<div class="foot">' + remoteFoot + '</div></section>';
+
+  var bottom;
+  if (o.bottom === 'queue') {
+    bottom = queuePanel();
+    if (o.status === 'disconnected' || o.status === 'reconnecting') {
+      bottom = bottom.split(' · 14.6 MB/s · about 1 min left').join(' · paused')
+        .split('<span class="mu">3.2 MB/s</span><span class="mu" style="color:#6B6B66">1 s</span>').join('<span class="mu"></span><span class="mu" style="color:#7A5200">Paused</span>')
+        .split('<span class="mu">11.4 MB/s</span><span class="mu" style="color:#6B6B66">37 s</span>').join('<span class="mu"></span><span class="mu" style="color:#7A5200">Paused</span>');
+    }
+  } else if (o.bottom === 'log') {
+    bottom = logPanel();
+  } else {
+    bottom = '<div class="bottom"><div class="tabs">' +
+      '<div class="seg" role="tablist" aria-label="Bottom panel"><span class="on" role="tab" aria-selected="true">Queue</span><span role="tab" aria-selected="false">Log</span></div>' +
+      '<span style="flex:1"></span><span class="btn btn-s btn-off">Clear finished</span></div>' +
+      '<div class="empty hatch"><span>No transfers. Drag files between the panes, or use Upload and Download.</span></div></div>';
+  }
+
+  return '<div class="window">' + toolbar + (o.banner || '') + '<div class="panes">' + localPane + remotePane + '</div>' +
+    bottom + (o.overlay || '') + '</div>';
+}
+
+/**
+ * Builds the bottom panel with the Queue tab full of transfers.
+ * @returns {string} HTML of the panel.
+ */
+function queuePanel() {
+  var jobs = [
+    ['ok', 'IMG_20261124_181530.jpg', 1.0, '5.1 MB', '', 'Done', ''],
+    ['run', 'IMG_20261124_181611.jpg', 0.64, '4.9 MB', '3.2 MB/s', '1 s', 'Cancel'],
+    ['run', 'Holiday/ (128 files, tar stream)', 0.31, '612 MB', '11.4 MB/s', '37 s', 'Cancel'],
+    ['err', 'IMG_20261124_181744.jpg', 0.12, '5.3 MB', '', 'Failed', 'Retry'],
+    ['wait', 'VID_20261124_183001.mp4', 0, '212.4 MB', '', 'Waiting', 'Cancel']
+  ];
+  var rows = '';
+  for (var i = 0; i < jobs.length; i++) {
+    var j = jobs[i];
+    var barClass = j[0] === 'ok' ? 'bar ok' : (j[0] === 'err' ? 'bar err' : 'bar');
+    var stateColour = j[0] === 'ok' ? '#267A4A' : (j[0] === 'err' ? '#A3301F' : '#6B6B66');
+    var action = j[6] ? '<span class="btn btn-t">' + j[6] + '</span>' : '';
+    rows += '<div class="job' + (j[0] === 'err' ? ' failed' : '') + '"><span style="display:flex;color:#6B6B66">' + icon('upload') + '</span>' +
+      '<span class="nm2">' + j[1] + (j[0] === 'err' ? ' <span class="small" style="color:#A3301F">· Permission denied (uploads/ is read-only)</span>' : '') + '</span>' +
+      '<span class="' + barClass + '"><i style="width:' + Math.round(j[2] * 100) + '%"></i></span>' +
+      '<span class="mu">' + j[3] + '</span><span class="mu">' + j[4] + '</span>' +
+      '<span class="mu" style="color:' + stateColour + '">' + j[5] + '</span><span style="display:flex;justify-content:flex-end">' + action + '</span></div>';
+  }
+  return '<div class="bottom"><div class="tabs">' +
+    '<div class="seg" role="tablist" aria-label="Bottom panel"><span class="on" role="tab" aria-selected="true">Queue <span class="count" style="color:#E8EEFB">5</span></span><span role="tab" aria-selected="false">Log</span></div>' +
+    '<span class="small muted" style="display:flex;align-items:center;gap:8px">1 of 5 done · 1 failed · <span style="display:inline-block;width:90px" class="bar"><i style="width:38%"></i></span> 38 % · 14.6 MB/s · about 1 min left</span>' +
+    '<span style="flex:1"></span><span class="btn btn-s">Retry failed</span><span class="btn btn-s">Clear finished</span></div>' +
+    '<div style="flex:1;min-height:0;overflow:hidden">' + rows + '</div></div>';
+}
+
+/**
+ * Builds the bottom panel with the Log tab.
+ * @returns {string} HTML of the panel.
+ */
+function logPanel() {
+  var lines = [
+    ['12:40:02', '', 'Connecting to web-01.example.com:22 (via ProxyJump bastion.example.com)'],
+    ['12:40:03', '', 'Host key ED25519 SHA256:q3Vt…X9w matches ~/.ssh/known_hosts'],
+    ['12:40:03', '', 'Authenticated as deploy with key servers_ed25519 (built-in agent)'],
+    ['12:40:04', '', 'SFTP ready, home /home/deploy, tar found on the server'],
+    ['12:41:10', '', 'Upload 3 files to /var/www/shop/uploads'],
+    ['12:41:12', 'w', 'IMG_20261124_181744.jpg: Permission denied, will not retry'],
+    ['12:41:15', '', 'Upload Holiday/ as a tar stream (128 files, 612 MB)']
+  ];
+  var html = '';
+  for (var i = 0; i < lines.length; i++) {
+    var cls = lines[i][1] ? ' class="' + lines[i][1] + '"' : '';
+    html += '<div><span class="t">' + lines[i][0] + '</span>  <span' + cls + '>' + lines[i][2] + '</span></div>';
+  }
+  return '<div class="bottom"><div class="tabs">' +
+    '<div class="seg" role="tablist" aria-label="Bottom panel"><span role="tab" aria-selected="false">Queue <span class="count" style="color:#6B6B66">5</span></span><span class="on" role="tab" aria-selected="true">Log</span></div>' +
+    '<span style="flex:1"></span><span class="btn btn-s">' + icon('copy') + 'Copy</span><span class="btn btn-s">Clear</span></div>' +
+    '<div class="log">' + html + '</div></div>';
+}
+
+/**
+ * Wraps dialog parts in a scrim and a dialog box.
+ * @param {object} d - icon (HTML), iconBg, title, subtitle, body, foot, width.
+ * @returns {string} HTML of the overlay.
+ */
+function dialog(d) {
+  var badgeSize = d.iconBg === 'transparent' ? 'auto' : '36px';
+  var badge = d.icon ? '<div style="width:' + badgeSize + ';height:' + badgeSize + ';border-radius:9px;display:flex;align-items:center;justify-content:center;flex:none;background:' + d.iconBg + '">' + d.icon + '</div>' : '';
+  var width = d.width ? ' style="width:' + d.width + 'px"' : '';
+  return '<div class="scrim"><div class="dialog" role="dialog" aria-label="' + d.title + '"' + width + '>' +
+    '<div class="dlg-head">' + badge + '<div style="flex:1;min-width:0"><h2>' + d.title + '</h2>' +
+    (d.subtitle ? '<div class="muted" style="margin-top:2px">' + d.subtitle + '</div>' : '') + '</div></div>' +
+    '<div class="dlg-body">' + d.body + '</div><div class="dlg-foot">' + d.foot + '</div></div></div>';
+}
+
+// ---------------------------------------------------------------- main window
+
+var MAIN_CSS = [
+  ".window{position:relative;width:900px;height:600px;display:flex;flex-direction:column}",
+  ".menubar{height:28px;display:flex;align-items:center;gap:2px;padding:0 6px;background:#FFFFFF;border-bottom:1px solid #E7E6E0;font-size:13px;flex:none}",
+  ".menubar span{padding:3px 9px;border-radius:5px}",
+  ".menubar span.open{background:#EFEEE8}",
+  ".shell{flex:1;min-height:0;display:flex}",
+  "nav{width:200px;flex:none;background:#F7F6F1;border-right:1px solid #E7E6E0;display:flex;flex-direction:column;gap:2px;padding:14px 10px;box-sizing:border-box}",
+  ".brand{display:flex;align-items:center;gap:10px;padding:0 6px 14px;font:600 18px 'Noto Sans',sans-serif}",
+  ".nav{display:flex;align-items:center;gap:10px;height:32px;padding:0 10px;border-radius:7px;color:#4E4E4A;font-weight:500}",
+  ".nav.on{background:#E8EEFB;color:#1E3A7B}",
+  ".nav .n{margin-left:auto;font-size:11px;color:#6B6B66}",
+  ".agent{margin-top:auto;padding:10px;border-radius:8px;background:#FFFFFF;border:1px solid #E7E6E0;font-size:12px;display:flex;flex-direction:column;gap:4px}",
+  "main{flex:1;min-width:0;display:flex;flex-direction:column}",
+  ".toolbar{display:flex;align-items:center;gap:6px;padding:10px 12px;flex:none;background:#FFFFFF;border-bottom:1px solid #E7E6E0}",
+  ".content{flex:1;min-height:0;padding:12px;display:flex;flex-direction:column;gap:12px}",
+  ".card{background:#FFFFFF;border:1px solid #E7E6E0;border-radius:10px;overflow:hidden;display:flex;flex-direction:column}",
+  ".card-head{display:flex;align-items:center;gap:8px;height:34px;padding:0 12px;background:#F5F4EF;font-size:12px;font-weight:600;color:#4E4E4A}",
+  ".card-head .muted{font-weight:400}",
+  ".hrow{display:grid;grid-template-columns:136px minmax(0,1fr) 124px 204px;gap:10px;align-items:center;height:36px;padding:0 12px;border-top:1px solid #EFEEE8}",
+  ".hrow .chip{max-width:124px;overflow:hidden;text-overflow:ellipsis;box-sizing:border-box}",
+  ".hcols{display:grid;grid-template-columns:136px minmax(0,1fr) 124px 204px;gap:10px;align-items:center;height:26px;padding:0 12px;font-size:11px;color:#6B6B66;font-weight:500;border-top:1px solid #EFEEE8}",
+  ".hrow.sel{background:#E8EEFB}",
+  ".hname{display:flex;align-items:center;gap:8px;min-width:0;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+  ".hname .ic{display:flex;color:#6B6B66}",
+  ".addr{font:12px 'Noto Sans Mono',monospace;color:#4E4E4A;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+  ".acts{display:flex;gap:6px;justify-content:flex-end}",
+  "mark{background:#FBF1D9;color:inherit;border-radius:3px;padding:0}",
+  ".krow{display:grid;grid-template-columns:minmax(0,1fr) 150px 140px;gap:10px;align-items:center;min-height:52px;padding:6px 12px;border-top:1px solid #EFEEE8;box-sizing:border-box}"
+].join('\n');
+
+var PROFILES = [
+  ['web-01', 'deploy@web-01.example.com', '22', ['chip-p', icon('key', 12) + 'servers_ed25519'], 'Windows Terminal'],
+  ['shop-staging', 'deploy@staging.shop.example.com', '2222', ['chip-p', icon('key', 12) + 'servers_ed25519'], 'Windows Terminal'],
+  ['db-backup', 'backup@10.0.4.17', '22', ['', icon('lock', 12) + 'Password'], 'PowerShell 7'],
+  ['storage', 'files@storage.example.net', '22', ['chip-p', icon('key', 12) + 'storage.ppk'], 'Windows Terminal']
+];
+
+var CONFIG_HOSTS = [
+  ['bastion', 'ops@bastion.example.com', '22', ['', icon('key', 12) + 'ops_rsa'], ''],
+  ['build-runner', 'ci@build.example.com', '22', ['', 'via bastion'], ''],
+  ['pi-home', 'pi@192.168.1.40', '22', ['', 'Password'], '']
+];
+
+/**
+ * Builds one host row.
+ * @param {Array} h - [name, user@host, port, [chip class, chip html], terminal].
+ * @param {boolean} fromConfig - true for a host read from ~/.ssh/config.
+ * @param {string} cls - extra row class.
+ * @param {string} highlight - text to mark in the name, or ''.
+ * @returns {string} HTML of the row.
+ */
+function hostRow(h, fromConfig, cls, highlight) {
+  var name = h[0];
+  var address = h[1] + (h[2] !== '22' ? ':' + h[2] : '');
+  if (highlight) {
+    name = name.replace(highlight, '<mark>' + highlight + '</mark>');
+    address = address.replace(highlight, '<mark>' + highlight + '</mark>');
+  }
+  var extra = fromConfig
+    ? '<span class="btn btn-t">' + icon('import', 12) + 'Import</span>'
+    : '<span class="btn btn-t btn-i" style="width:24px" aria-label="More">' + icon('more', 14) + '</span>';
+  return '<div class="hrow' + (cls ? ' ' + cls : '') + '"><span class="hname"><span class="ic">' + icon('server') + '</span>' + name + '</span>' +
+    '<span class="addr">' + address + '</span><span><span class="chip ' + h[3][0] + '">' + h[3][1] + '</span></span>' +
+    '<span class="acts"><span class="btn btn-t">' + icon('terminal', 12) + 'Terminal</span><span class="btn btn-t">SFTP</span>' + extra + '</span></div>';
+}
+
+/**
+ * Builds the main window.
+ * @param {object} o - page ('hosts' or 'keys'), search (text or ''), overlay, menuOpen.
+ * @returns {string} HTML of the window.
+ */
+function mainWindow(o) {
+  var menubar = '<div class="menubar"><span>File</span><span>View</span><span' + (o.menuOpen ? ' class="open"' : '') + '>Help</span></div>';
+  var nav = '<nav><div class="brand">' + logo(28) + 'PenSSH</div>' +
+    '<span class="nav' + (o.page === 'hosts' ? ' on' : '') + '">' + icon('server') + 'Hosts<span class="n">7</span></span>' +
+    '<span class="nav' + (o.page === 'keys' ? ' on' : '') + '">' + icon('key') + 'Keys<span class="n">3</span></span>' +
+    '<span class="nav">' + icon('settings') + 'Settings</span>' +
+    '<div class="agent"><div style="display:flex;align-items:center;gap:6px;font-weight:600;color:#2B2B28"><span class="dot" style="background:#267A4A"></span>Agent running</div>' +
+    '<div class="muted">2 keys unlocked</div></div></nav>';
+
+  var main;
+  if (o.page === 'hosts') {
+    main = hostsPage(o.search);
+  } else {
+    main = keysPage();
+  }
+  return '<div class="window">' + menubar + '<div class="shell">' + nav + '<main>' + main + '</main></div>' + (o.overlay || '') + '</div>';
+}
+
+/**
+ * Builds the Hosts page.
+ * @param {string} search - search text, or '' for no search.
+ * @returns {string} HTML of the page.
+ */
+function hostsPage(search) {
+  var searchBox = search
+    ? '<span class="input focus" style="width:240px;height:32px">' + icon('search', 14, '#6B6B66') + '<span>' + search + '</span><span style="width:1px;height:16px;background:#2B2B28;margin-left:-5px"></span><span style="flex:1"></span>' + icon('x', 14, '#6B6B66') + '</span>'
+    : '<span class="input" style="width:240px;height:32px">' + icon('search', 14, '#6B6B66') + '<span class="ph">Search hosts</span><span style="flex:1"></span><span class="small ph">Ctrl+F</span></span>';
+  var toolbar = '<div class="toolbar"><span class="btn btn-p">' + icon('plus') + 'New profile</span>' +
+    '<span class="btn">' + icon('refresh') + 'Reload ssh config</span><span style="flex:1"></span>' + searchBox + '</div>';
+
+  var profiles = PROFILES;
+  var hosts = CONFIG_HOSTS;
+  if (search) {
+    profiles = PROFILES.filter(function (h) { return (h[0] + h[1]).indexOf(search) >= 0; });
+    hosts = CONFIG_HOSTS.filter(function (h) { return (h[0] + h[1]).indexOf(search) >= 0; });
+  }
+  var cols = '<div class="hcols"><span>Name</span><span>User and host</span><span>Login</span><span></span></div>';
+  var profileRows = profiles.map(function (h, i) { return hostRow(h, false, (!search && i === 0) ? 'sel' : '', search); }).join('');
+  var hostRows = hosts.map(function (h) { return hostRow(h, true, '', search); }).join('');
+  var profileCard = '<div class="card"><div class="card-head">Profiles <span class="muted">· ' + profiles.length + (search ? ' of ' + PROFILES.length : '') + '</span></div>' + cols + profileRows + '</div>';
+  var configCard = '<div class="card"><div class="card-head">From ~/.ssh/config <span class="muted">· ' + hosts.length + (search ? ' of ' + CONFIG_HOSTS.length : '') + ' · read only, Import makes a profile</span></div>' +
+    (hosts.length ? cols + hostRows : '<div class="empty hatch" style="height:64px;margin:8px"><span>No host in ~/.ssh/config matches "' + search + '".</span></div>') + '</div>';
+  return toolbar + '<div class="content">' + profileCard + configCard + '</div>';
+}
+
+/**
+ * Builds the Keys page.
+ * @returns {string} HTML of the page.
+ */
+function keysPage() {
+  var toolbar = '<div class="toolbar"><span class="btn btn-p">' + icon('unlock') + 'Unlock key…</span><span class="btn">' + icon('lock') + 'Lock all</span>' +
+    '<span style="flex:1"></span><span class="small muted" style="display:flex;align-items:center;gap:6px">Lock unlocked keys after</span>' +
+    '<span class="input" style="height:28px;width:110px;justify-content:space-between">1 hour' + icon('chevron', 14, '#6B6B66') + '</span></div>';
+  var keys = [
+    ['servers_ed25519', 'ED25519', 'SHA256:q3VtR0hN6l1y…Pz8X9w', '~/.ssh/servers_ed25519', 'unlocked', 'Unlocked · locks in 48 min', ''],
+    ['storage.ppk', 'RSA 4096 · PPK v3', 'SHA256:7bK2mWcE9aQh…Lr41dQ', 'D:\\keys\\storage.ppk', 'unlocked', 'Unlocked · locks in 12 min', ''],
+    ['ops_rsa', 'RSA 3072', 'SHA256:Zx0pYv5uTnQ8…a7HcE2', '~/.ssh/ops_rsa', 'locked', 'Locked', 'No passphrase: anyone who copies this file can log in']
+  ];
+  var rows = '';
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    var unlocked = k[4] === 'unlocked';
+    var stateChip = unlocked
+      ? '<span class="chip chip-ok">' + icon('unlock', 12) + 'Unlocked</span><div class="small muted" style="margin-top:2px">' + k[5].replace('Unlocked · ', '') + '</div>'
+      : '<span class="chip">' + icon('lock', 12) + 'Locked</span>';
+    var warn = k[6] ? '<div class="small" style="color:#7A5200;display:flex;align-items:center;gap:5px;margin-top:2px">' + icon('warn', 12, '#E3AE34') + k[6] + '</div>' : '';
+    rows += '<div class="krow"><div style="min-width:0"><div style="display:flex;align-items:center;gap:8px;font-weight:600">' + icon('key', 16, '#6B6B66') + k[0] + ' <span class="chip">' + k[1] + '</span></div>' +
+      '<div class="small muted mono" style="margin:2px 0 0 24px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + k[3] + ' · ' + k[2] + '</div>' + (warn ? '<div style="margin-left:24px">' + warn + '</div>' : '') + '</div>' +
+      '<span>' + stateChip + '</span>' +
+      '<span class="acts">' + (unlocked ? '<span class="btn btn-t">' + icon('lock', 12) + 'Lock</span>' : '<span class="btn btn-t">' + icon('unlock', 12) + 'Unlock</span>') +
+      '<span class="btn btn-t">Remove</span></span></div>';
+  }
+  var head = '<div class="card-head" style="display:grid;grid-template-columns:minmax(0,1fr) 150px 140px;gap:10px;font-weight:500;font-size:11px;color:#6B6B66;height:28px"><span>Key · file · fingerprint</span><span>State</span><span></span></div>';
+  var info = '<div class="note note-info">' + icon('info', 16, '#6B6B66') + '<div>Unlocked keys stay in PenSSH\'s memory only and are wiped when they lock or PenSSH closes. Terminals reach them through the pipe <span class="mono small">\\\\.\\pipe\\penssh-agent-dev</span>, open to your Windows account only.</div></div>';
+  return toolbar + '<div class="content"><div class="card">' + head + rows + '</div>' + info + '</div>';
+}
+
+// ---------------------------------------------------------------- screens
+
+var screens = [];
+
+screens.push({
+  number: '1.1', file: '1.1-main.html', title: 'Main window · Hosts', size: [900, 600],
+  description: 'Main window, Hosts page: app profiles and the hosts of ~/.ssh/config, first profile selected.',
+  css: MAIN_CSS, body: mainWindow({ page: 'hosts', search: '' })
+});
+
+screens.push({
+  number: '1.1b', file: '1.1b-main-search.html', title: 'Main window · Hosts, searching', size: [900, 600],
+  description: 'Main window, Hosts page while searching "st": matches are marked, both lists are filtered.',
+  css: MAIN_CSS, body: mainWindow({ page: 'hosts', search: 'st' })
+});
+
+/**
+ * Builds a labelled form field.
+ * @param {string} label - field label.
+ * @param {string} control - control HTML.
+ * @param {string} hint - hint under the control, or ''.
+ * @returns {string} HTML of the field.
+ */
+function field(label, control, hint) {
+  return '<div class="field"><label>' + label + '</label>' + control + (hint ? '<div class="hint">' + hint + '</div>' : '') + '</div>';
+}
+
+var profileForm =
+  '<div style="display:grid;grid-template-columns:1fr;gap:12px">' +
+  field('Name', '<span class="input focus">shop-staging</span>', '') +
+  '<div style="display:grid;grid-template-columns:1fr 80px;gap:10px">' + field('Host', '<span class="input mono small">staging.shop.example.com</span>', '') + field('Port', '<span class="input mono small">2222</span>', '') + '</div>' +
+  '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' + field('User', '<span class="input">deploy</span>', '') +
+  field('Login with', '<div class="seg" style="height:32px"><span class="on">Key</span><span>Password</span><span>Agent</span></div>', '') + '</div>' +
+  field('Key file', '<div style="display:flex;gap:6px"><span class="input mono small" style="flex:1">~/.ssh/servers_ed25519</span><span class="btn">Browse…</span></div>', 'PenSSH reads the key where it is and never copies it. .ppk files work as they are.') +
+  field('ProxyJump', '<span class="input"><span class="ph">none</span></span>', '') +
+  '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' + field('Terminal', '<span class="input" style="justify-content:space-between">Windows Terminal' + icon('chevron', 14, '#6B6B66') + '</span>', '') +
+  field('Remote folder', '<span class="input mono small">/var/www/shop</span>', '') + '</div></div>';
+
+screens.push({
+  number: '1.2', file: '1.2-profile-edit.html', title: 'Edit profile', size: [900, 600],
+  description: 'Edit profile dialog over the main window.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    page: 'hosts', search: '',
+    overlay: dialog({
+      title: 'Edit profile', subtitle: 'Saved in %APPDATA%\\penssh\\profiles.toml. No password or passphrase is stored there.',
+      body: profileForm, width: 500,
+      foot: '<span class="btn btn-d">' + icon('trash', 14) + 'Delete profile</span><span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Save</span>'
+    })
+  })
+});
+
+screens.push({
+  number: '1.3', file: '1.3-keys.html', title: 'Main window · Keys', size: [900, 600],
+  description: 'Main window, Keys page: keys of the built-in agent, two unlocked, one locked with a warning.',
+  css: MAIN_CSS, body: mainWindow({ page: 'keys' })
+});
+
+var aboutBody =
+  '<div style="display:flex;flex-direction:column;gap:4px"><div>Version 0.1.0 · MIT License · © 2026 trananhmanh89</div>' +
+  '<div class="muted small">An SSH profile manager and two-pane SFTP client for Windows.</div></div>' +
+  '<div class="note note-info" style="font-size:12px;display:block">Contains code based on e-sh (github.com/Nexetry/e-sh), Copyright (c) 2026 Nexetry, MIT License. Fonts: Noto Sans, SIL Open Font License 1.1.</div>' +
+  '<div style="display:flex;align-items:center;gap:12px;border:1px dashed #B5B5AF;border-radius:8px;padding:10px 12px">' +
+  '<div style="width:96px;height:44px;border-radius:6px;background:#F5F4EF;display:flex;align-items:center;justify-content:center;font-size:11px;color:#6B6B66;text-align:center;line-height:1.2">AboutSlint<br>widget</div>' +
+  '<div class="small muted">Drawn by Slint\'s own <span class="mono">AboutSlint</span> widget ("Made with Slint"), required by the Slint Royalty-free License.</div></div>' +
+  '<div style="display:flex;gap:14px;font-size:12px"><a style="color:#2E54B8">Third-party licences</a><a style="color:#2E54B8">github.com/trananhmanh89/penssh</a></div>';
+
+screens.push({
+  number: '1.4', file: '1.4-about.html', title: 'About PenSSH', size: [900, 600],
+  description: 'About dialog, opened from Help in the menu bar, over the main window.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    page: 'hosts', search: '', menuOpen: false,
+    overlay: dialog({
+      title: 'PenSSH',
+      icon: logo(44),
+      iconBg: 'transparent', body: aboutBody,
+      foot: '<span style="flex:1"></span><span class="btn btn-p">Close</span>'
+    })
+  })
+});
+
+screens.push({
+  number: '2.1', file: '2.1-sftp.html', title: 'SFTP', size: [1100, 640],
+  description: 'SFTP window, connected, three local files selected, empty queue.',
+  css: SFTP_CSS, body: sftpWindow({ status: 'connected', bottom: 'empty' })
+});
+
+screens.push({
+  number: '2.1b', file: '2.1b-sftp-queue.html', title: 'SFTP · Queue', size: [1100, 640],
+  description: 'SFTP window, Queue tab with transfers running, one done, one failed, one waiting.',
+  css: SFTP_CSS, body: sftpWindow({ status: 'connected', bottom: 'queue' })
+});
+
+screens.push({
+  number: '2.1c', file: '2.1c-sftp-log.html', title: 'SFTP · Log', size: [1100, 640],
+  description: 'SFTP window, Log tab.',
+  css: SFTP_CSS, body: sftpWindow({ status: 'connected', bottom: 'log' })
+});
+
+var conflictBody =
+  '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' +
+  '<div style="border:1px solid #E7E6E0;border-radius:8px;padding:10px 12px"><div class="small muted">On the server</div><div style="font-weight:600;margin-top:2px">5.0 MB</div><div class="small muted">2026-11-20 09:02</div></div>' +
+  '<div style="border:1.5px solid #2E54B8;border-radius:8px;padding:10px 12px;background:#F7F9FE"><div class="small muted">Uploading (newer)</div><div style="font-weight:600;margin-top:2px">5.3 MB</div><div class="small muted">2026-11-24 18:17</div></div></div>' +
+  '<div style="display:flex;flex-direction:column;gap:8px">' +
+  '<div class="check"><span class="radio"></span>Overwrite</div>' +
+  '<div class="check"><span class="radio on"></span>Overwrite if newer</div>' +
+  '<div class="check"><span class="radio"></span>Skip</div>' +
+  '<div class="check"><span class="radio"></span>Keep both <span class="muted">(upload as IMG_20261124_181744 (1).jpg)</span></div></div>' +
+  '<div class="check"><span class="box on">' + icon('check', 12) + '</span>Do the same for the other 6 files that already exist</div>';
+
+screens.push({
+  number: '2.2', file: '2.2-file-exists.html', title: 'File already exists', size: [1100, 640],
+  description: 'File-exists dialog during an upload, over the SFTP window with the queue open.',
+  css: SFTP_CSS,
+  body: sftpWindow({
+    status: 'connected', bottom: 'queue',
+    overlay: dialog({
+      title: 'IMG_20261124_181744.jpg already exists',
+      subtitle: 'in <span class="mono small">/var/www/shop/uploads</span>',
+      icon: icon('file', 20, '#2E54B8'), iconBg: '#E8EEFB',
+      body: conflictBody,
+      foot: '<span class="btn">Cancel upload</span><span style="flex:1"></span><span class="btn btn-p">Continue</span>'
+    })
+  })
+});
+
+var hostKeyBody =
+  '<div>PenSSH has not connected to this server before. Check that the fingerprint matches the one your server admin gave you.</div>' +
+  '<div style="display:grid;grid-template-columns:90px 1fr;gap:6px 10px;font-size:13px"><span class="muted">Host</span><span class="mono small">web-01.example.com:22</span>' +
+  '<span class="muted">Key type</span><span>ED25519</span><span class="muted">Fingerprint</span><span class="mono small">SHA256:q3VtR0hN6l1yW8cKsB2fJ5eD0aTgUu4oMiPz8X9w</span></div>' +
+  '<div class="check"><span class="box on">' + icon('check', 12) + '</span>Save it in <span class="mono small">~/.ssh/known_hosts</span> (also used by ssh.exe)</div>';
+
+screens.push({
+  number: '2.3', file: '2.3-host-key-new.html', title: 'Unknown host key', size: [1100, 640],
+  description: 'Host key prompt on the first connection, over the SFTP window while it connects.',
+  css: SFTP_CSS,
+  body: sftpWindow({
+    status: 'connecting', bottom: 'empty',
+    overlay: dialog({
+      title: 'Trust this server?', icon: icon('shield', 20, '#2E54B8'), iconBg: '#E8EEFB',
+      body: hostKeyBody,
+      foot: '<span class="btn">Cancel</span><span style="flex:1"></span><span class="btn btn-p">Trust and connect</span>'
+    })
+  })
+});
+
+var hostKeyChangedBody =
+  '<div class="note note-err">' + icon('warn', 16, '#C2372B') + '<div>The server\'s key is not the one saved in <span class="mono small">~/.ssh/known_hosts</span>. Someone may be intercepting the connection, or the server was reinstalled.</div></div>' +
+  '<div style="display:grid;grid-template-columns:90px 1fr;gap:6px 10px;font-size:13px"><span class="muted">Host</span><span class="mono small">web-01.example.com:22</span>' +
+  '<span class="muted">Saved key</span><span class="mono small">ED25519 SHA256:q3VtR0hN6l1yW8cKsB2fJ5eD0aTgUu4oMiPz8X9w</span>' +
+  '<span class="muted">New key</span><span class="mono small" style="color:#A3301F">ED25519 SHA256:H7nLw2QeR9sTzY0vXc3bK8pMaJ1uGd6fE4iO5lNq</span></div>' +
+  '<div class="hint">Ask the server admin whether the key changed before you replace it.</div>';
+
+screens.push({
+  number: '2.3b', file: '2.3b-host-key-changed.html', title: 'Host key changed', size: [1100, 640],
+  description: 'Host key changed warning, over the SFTP window while it connects. Cancel is the default.',
+  css: SFTP_CSS,
+  body: sftpWindow({
+    status: 'connecting', bottom: 'empty',
+    overlay: dialog({
+      title: 'The server\'s key has changed', icon: icon('warn', 20, '#C2372B'), iconBg: '#FBEAE7', width: 500,
+      body: hostKeyChangedBody,
+      foot: '<span class="btn btn-d">Replace the saved key</span><span style="flex:1"></span><span class="btn btn-p">Cancel</span>'
+    })
+  })
+});
+
+var passwordBody =
+  field('Password', '<span class="input focus" style="letter-spacing:2px">••••••••••<span style="width:1px;height:16px;background:#2B2B28;margin-left:1px"></span></span>', '') +
+  '<div class="check"><span class="box on">' + icon('check', 12) + '</span>Remember in Windows Credential Manager</div>' +
+  '<div class="hint" style="margin-top:-6px;padding-left:24px">Saved only after the login works. Forget it later from the profile.</div>';
+
+screens.push({
+  number: '2.4', file: '2.4-password.html', title: 'Password', size: [1100, 640],
+  description: 'Password prompt, over the SFTP window while it connects. The key passphrase prompt has the same shape.',
+  css: SFTP_CSS,
+  body: sftpWindow({
+    status: 'connecting', bottom: 'empty',
+    overlay: dialog({
+      title: 'Password for backup@10.0.4.17', icon: icon('lock', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 420,
+      body: passwordBody,
+      foot: '<span class="btn">Cancel</span><span style="flex:1"></span><span class="btn btn-p">Connect</span>'
+    })
+  })
+});
+
+var disconnectedBanner = '<div class="banner note-err" style="border:1px solid #E9C4BE">' + icon('plug', 16, '#C2372B') +
+  '<span><b style="font-weight:600">Disconnected since 12:41.</b> 5 attempts to reconnect failed. 2 transfers are paused and continue after reconnecting.</span>' +
+  '<span style="flex:1"></span><span class="btn btn-s btn-p">' + icon('refresh', 14) + 'Reconnect</span></div>';
+
+screens.push({
+  number: '2.5', file: '2.5-disconnected.html', title: 'SFTP · Disconnected', size: [1100, 640],
+  description: 'SFTP window after the connection dropped: banner with Reconnect, the remote pane dimmed, remote actions off.',
+  css: SFTP_CSS,
+  body: sftpWindow({ status: 'disconnected', bottom: 'queue', banner: disconnectedBanner })
+});
+
+var reconnectingBanner = '<div class="banner note-warn" style="border:1px solid #EBD49A">' +
+  '<div class="spin" style="border-color:#F3E2B3;border-top-color:#E3AE34"></div>' +
+  '<span><b style="font-weight:600">Connection lost at 12:41. Reconnecting, attempt 2 of 5 in 4 s…</b> Connection reset by peer. 2 transfers are paused.</span>' +
+  '<span style="flex:1"></span><span class="btn btn-s">Stop</span><span class="btn btn-s btn-p">' + icon('refresh', 14) + 'Reconnect now</span></div>';
+
+screens.push({
+  number: '2.5b', file: '2.5b-reconnecting.html', title: 'SFTP · Reconnecting', size: [1100, 640],
+  description: 'SFTP window while it reconnects by itself (up to 5 attempts, 2 to 30 s apart): countdown, Reconnect now and Stop. After the last attempt it becomes 2.5.',
+  css: SFTP_CSS,
+  body: sftpWindow({ status: 'reconnecting', bottom: 'queue', banner: reconnectingBanner })
+});
+
+// ---------------------------------------------------------------- write
+
+/**
+ * Builds index.html: every screen on one page, each in an iframe with its own HTML inlined
+ * (srcdoc), so the overview works where a page may not load other local files.
+ * @returns {string} the HTML file.
+ */
+function overviewPage() {
+  var sections = '';
+  for (var i = 0; i < screens.length; i++) {
+    var s = screens[i];
+    var html = page(s).split('&').join('&amp;').split('"').join('&quot;');
+    sections += '<section><h2>' + s.number + ' · ' + s.title + ' <a href="' + s.file + '">' + s.file + '</a></h2>' +
+      '<p>' + s.description + '</p>' +
+      '<iframe width="' + s.size[0] + '" height="' + s.size[1] + '" srcdoc="' + html + '"></iframe></section>\n';
+  }
+  return '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>PenSSH design screens</title>\n' +
+    '<!-- Built by design/build-screens.js: all screens on one page. -->\n<style>\n' +
+    "@font-face{font-family:'Noto Sans';src:url('../../crates/app/assets/fonts/NotoSans-Regular.ttf') format('truetype');font-weight:400 500}\n" +
+    "@font-face{font-family:'Noto Sans';src:url('../../crates/app/assets/fonts/NotoSans-SemiBold.ttf') format('truetype');font-weight:600 800}\n" +
+    "body{margin:0;padding:24px;background:#EFEEE8;font:13px 'Noto Sans',sans-serif;color:#2B2B28}\n" +
+    'h1{font-size:20px;margin:0 0 4px}\nh2{font-size:15px;margin:0 0 2px}\nh2 a{font-weight:400;font-size:12px;color:#2E54B8;margin-left:8px}\n' +
+    'p{margin:0 0 8px;color:#6B6B66}\nsection{margin-top:28px}\niframe{display:block;border:1px solid #D9D8D1;background:#FFFFFF}\n' +
+    '</style>\n</head>\n<body>\n<h1>PenSSH design screens</h1>\n<p>' + screens.length + ' screens. The list with the Slint files that draw them is in design/INDEX.md.</p>\n' +
+    sections + '</body>\n</html>\n';
+}
+
+for (var i = 0; i < screens.length; i++) {
+  var target = path.join(outDir, screens[i].file);
+  fs.writeFileSync(target, page(screens[i]));
+  console.log('wrote ' + target);
+}
+fs.writeFileSync(path.join(outDir, 'index.html'), overviewPage());
+console.log('wrote ' + path.join(outDir, 'index.html'));
