@@ -23,20 +23,20 @@ The files in `screens/` are built by `build-screens.js`. Change the script, then
 | 1.3c | Unlock key after a wrong passphrase | [`screens/1.3c-unlock-wrong.html`](screens/1.3c-unlock-wrong.html) | `crates/app/src/main_window/keys.rs`, `crates/app/src/ui/dialog.rs` |
 | 1.3d | Keys when the agent is not running: red agent card, the note gives the reason | [`screens/1.3d-keys-agent-down.html`](screens/1.3d-keys-agent-down.html) | `crates/app/src/main_window/keys.rs`, `crates/app/src/main_window/mod.rs` |
 | 1.4 | About dialog | [`screens/1.4-about.html`](screens/1.4-about.html) | `crates/app/src/main_window.rs`, `crates/app/src/ui/dialog.rs` |
-| 1.5 | Quit while SFTP windows have unfinished transfers or files open for editing (Cancel is the default) | [`screens/1.5-quit-busy.html`](screens/1.5-quit-busy.html) | `crates/app/src/main_window/mod.rs`, `crates/app/src/app.rs`, `crates/app/src/ui/dialog.rs` |
+| 1.5 | Quit while SFTP windows have unfinished transfers or files open for editing (Cancel is the default) | [`screens/1.5-quit-busy.html`](screens/1.5-quit-busy.html) | `crates/app/src/main_window/quit.rs`, `crates/app/src/main_window/mod.rs`, `crates/app/src/ui/dialog.rs` |
 
 ## SFTP window (1100×640)
 
 | Screen | Title | File | Drawn by |
 |---|---|---|---|
 | 2.1 | Connected, three local files selected, empty queue | [`screens/2.1-sftp.html`](screens/2.1-sftp.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/sftp/pane_view.rs` |
-| 2.1b | Queue tab: running, done, failed and waiting transfers | [`screens/2.1b-sftp-queue.html`](screens/2.1b-sftp-queue.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/sftp/pane_view.rs` |
+| 2.1b | Queue tab: running, done, failed and waiting transfers | [`screens/2.1b-sftp-queue.html`](screens/2.1b-sftp-queue.html) | `crates/app/src/sftp/queue_view.rs`, `crates/app/src/sftp/window.rs` |
 | 2.1c | Log tab | [`screens/2.1c-sftp-log.html`](screens/2.1c-sftp-log.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/sftp/pane_view.rs` |
 | 2.1d | First connection failed: banner with the reason and Retry, remote pane empty | [`screens/2.1d-connect-failed.html`](screens/2.1d-connect-failed.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/sftp/pane_view.rs` |
 | 2.1e | A file operation failed: red banner with the reason and an x | [`screens/2.1e-operation-error.html`](screens/2.1e-operation-error.html) | `crates/app/src/sftp/window.rs` |
 | 2.1f | Queue tab with a remote file open for editing, a download, files sent as one tar stream and a folder being checked | [`screens/2.1f-sftp-queue-edit.html`](screens/2.1f-sftp-queue-edit.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/sftp/queue_view.rs` |
-| 2.2 | File already exists during an upload (a download has the same shape) | [`screens/2.2-file-exists.html`](screens/2.2-file-exists.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/ui/dialog.rs` |
-| 2.2b | A save of an edited file when the file changed on the server (Keep both is the default) | [`screens/2.2b-edit-changed.html`](screens/2.2b-edit-changed.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/ui/dialog.rs` |
+| 2.2 | File already exists during an upload (a download has the same shape) | [`screens/2.2-file-exists.html`](screens/2.2-file-exists.html) | `crates/app/src/sftp/transfer_dialogs.rs`, `crates/app/src/ui/dialog.rs` |
+| 2.2b | A save of an edited file when the file changed on the server (Keep both is the default) | [`screens/2.2b-edit-changed.html`](screens/2.2b-edit-changed.html) | `crates/app/src/sftp/transfer_dialogs.rs`, `crates/app/src/ui/dialog.rs` |
 | 2.3 | Unknown host key on first connect | [`screens/2.3-host-key-new.html`](screens/2.3-host-key-new.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/ui/dialog.rs` |
 | 2.3b | Host key changed (Cancel is the default) | [`screens/2.3b-host-key-changed.html`](screens/2.3b-host-key-changed.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/ui/dialog.rs` |
 | 2.4 | Password prompt (the passphrase prompt has the same shape) | [`screens/2.4-password.html`](screens/2.4-password.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/ui/dialog.rs` |
@@ -48,4 +48,4 @@ The files in `screens/` are built by `build-screens.js`. Change the script, then
 | 2.7 | Delete confirmation (Cancel is the default) | [`screens/2.7-delete.html`](screens/2.7-delete.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/ui/dialog.rs` |
 | 2.8 | Rename (New folder uses the same dialog) | [`screens/2.8-rename.html`](screens/2.8-rename.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/ui/dialog.rs` |
 | 2.9 | Dragging files over the other pane (also from Explorer) | [`screens/2.9-drag.html`](screens/2.9-drag.html) | `crates/app/src/sftp/pane_view.rs`, `crates/app/src/sftp/window.rs` |
-| 2.10 | Closing an SFTP window with unfinished transfers or files open for editing (Cancel is the default) | [`screens/2.10-close-busy.html`](screens/2.10-close-busy.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/app.rs`, `crates/app/src/ui/dialog.rs` |
+| 2.10 | Closing an SFTP window with unfinished transfers or files open for editing (Cancel is the default) | [`screens/2.10-close-busy.html`](screens/2.10-close-busy.html) | `crates/app/src/sftp/transfer_dialogs.rs`, `crates/app/src/sftp/window.rs`, `crates/app/src/ui/dialog.rs` |

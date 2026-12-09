@@ -1,9 +1,10 @@
-// Design screens: 2.1, 2.1b, 2.1c, 2.1d, 2.1e, 2.2, 2.3, 2.3b, 2.4, 2.5, 2.5b, 2.6, 2.6b, 2.6c,
-// 2.7, 2.8, 2.9.
+// Design screens: 2.1, 2.1b, 2.1c, 2.1d, 2.1e, 2.2, 2.2b, 2.3, 2.3b, 2.4, 2.5, 2.5b, 2.6, 2.6b,
+// 2.6c, 2.7, 2.8, 2.9, 2.10.
 
 //! The SFTP window: the toolbar and connection status, the banners (connect failed, lost
 //! connection, a failed operation), the local and remote panes, the Queue and Log tabs, the
-//! menus and dialogs, dragging rows between the panes and dropping files from Explorer.
+//! menus and dialogs, dragging rows between the panes and dropping files from Explorer. The
+//! Queue tab is drawn in `queue_view.rs`, the transfer dialogs in `transfer_dialogs.rs`.
 //!
 //! The work runs in core (`penssh_core::sftp`): the window reads its snapshot each frame and
 //! sends commands. Transfers come with the next milestone: their buttons and menu lines are off
@@ -15,10 +16,6 @@ use eframe::egui::{self, Color32, Event, FontId, Key, Pos2, Rect, ScrollArea, Se
 use penssh_core::agent::{AgentKeys, Notify};
 use penssh_core::engine::Engine;
 use penssh_core::entry::{Entry, EntryKind};
-#[cfg(any(test, feature = "design-preview"))]
-use penssh_core::fixtures;
-#[cfg(any(test, feature = "design-preview"))]
-use penssh_core::fixtures::TransferState;
 use penssh_core::secrets::Secret;
 use penssh_core::sftp::{
     ConnectionState, Folder, ListKind, OpenPrompt, SftpCommand, SftpHandle, SftpSnapshot,
@@ -26,10 +23,12 @@ use penssh_core::sftp::{
 use penssh_core::ssh::plan::{HostRef, Plan};
 use penssh_core::ssh::{LogLevel, Prompt, PromptAnswer, Settings};
 
-#[cfg(any(test, feature = "design-preview"))]
-use crate::sftp::pane::format_size;
 use crate::sftp::pane::{KeyOutcome, Opened, Pane, group_thousands};
 use crate::sftp::pane_view::{self, PaneEvent, PaneLook, PaneView};
+use crate::sftp::queue_view::{self, QueueItem};
+use crate::sftp::transfer_dialogs::{
+    self, CloseAnswer, CloseBusyInfo, ConflictInfo, EditChangedInfo, EditChoice,
+};
 use crate::ui::dialog::{self, Badge, Head};
 use crate::ui::icons::Icon;
 use crate::ui::menu::{Menu, MenuItem, MenuOutcome};
@@ -52,6 +51,24 @@ pub enum SftpDialog {
         expect(dead_code, reason = "the file-exists dialog comes with transfers")
     )]
     FileExists,
+    /// Screen 2.2b; only the design preview shows it until opened files come.
+    #[cfg_attr(
+        not(any(test, feature = "design-preview")),
+        expect(
+            dead_code,
+            reason = "the changed-on-the-server dialog comes with opened files"
+        )
+    )]
+    EditChanged,
+    /// Screen 2.10; only the design preview shows it until closing asks about work left.
+    #[cfg_attr(
+        not(any(test, feature = "design-preview")),
+        expect(
+            dead_code,
+            reason = "the close dialog comes with the transfer queue in core"
+        )
+    )]
+    CloseBusy,
     HostKeyNew,
     HostKeyChanged,
     Password,
@@ -64,53 +81,6 @@ pub enum SftpDialog {
 pub enum SftpAction {
     /// Open a terminal for the same profile or config host (toolbar).
     OpenTerminal(HostRef),
-}
-
-/// The state of a transfer in the Queue tab.
-#[cfg_attr(
-    not(any(test, feature = "design-preview")),
-    allow(
-        dead_code,
-        reason = "only the design preview shows transfers until the transfer milestone"
-    )
-)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum QueueState {
-    Waiting,
-    Running,
-    Done,
-    Failed,
-    Paused,
-}
-
-/// One line of the Queue tab.
-#[derive(Debug, Clone)]
-pub struct QueueItem {
-    pub name: String,
-    /// Why it failed, or "".
-    pub note: String,
-    pub upload: bool,
-    /// From 0 to 1.
-    pub progress: f32,
-    pub size: String,
-    pub speed: String,
-    pub status: String,
-    pub state: QueueState,
-}
-
-/// The file the file-exists dialog asks about.
-#[derive(Debug, Clone, Default)]
-pub struct ConflictInfo {
-    pub name: String,
-    pub folder: String,
-    pub existing_size: String,
-    pub existing_modified: String,
-    pub incoming_size: String,
-    pub incoming_modified: String,
-    pub incoming_is_newer: bool,
-    pub renamed: String,
-    /// How many other files of the same transfer already exist.
-    pub others: usize,
 }
 
 /// The texts of the Delete dialog and what it deletes.
@@ -221,6 +191,9 @@ pub struct SftpWindow {
     conflict: ConflictInfo,
     conflict_choice: usize,
     conflict_same: bool,
+    edit_changed: EditChangedInfo,
+    edit_choice: EditChoice,
+    close_busy: CloseBusyInfo,
     /// Typed in the Password dialog; wiped when it closes and never logged.
     password: String,
     remember_password: bool,
@@ -276,6 +249,9 @@ impl SftpWindow {
             conflict: ConflictInfo::default(),
             conflict_choice: 1,
             conflict_same: true,
+            edit_changed: EditChangedInfo::default(),
+            edit_choice: EditChoice::default(),
+            close_busy: CloseBusyInfo::default(),
             password: String::new(),
             remember_password: true,
             focus_password: false,
@@ -978,6 +954,7 @@ impl SftpWindow {
         };
         let mut tab_clicked = None;
         let mut tool = None;
+        let mut queue_tool = None;
         pen::place(
             ui,
             tabs.shrink2(Vec2::new(10.0, 8.0)),
@@ -997,33 +974,12 @@ impl SftpWindow {
                 ];
                 tab_clicked = pen::segmented(ui, &segments, self.bottom_tab, 28.0, None);
                 if self.bottom_tab == 0 && !self.queue.is_empty() {
-                    self.queue_summary(ui);
+                    queue_view::summary(ui, &self.queue, self.queue_progress, &self.queue_rate);
                 }
                 ui.with_layout(pen::row_from_right(), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if self.bottom_tab == 0 {
-                        let finished = self.queue.iter().any(|item| item.state == QueueState::Done);
-                        let failed = self
-                            .queue
-                            .iter()
-                            .any(|item| item.state == QueueState::Failed);
-                        if Button::new("Clear finished")
-                            .size(ButtonSize::Small)
-                            .enabled(finished)
-                            .show(ui)
-                            .clicked()
-                        {
-                            tool = Some("clear-finished");
-                        }
-                        if !self.queue.is_empty()
-                            && Button::new("Retry failed")
-                                .size(ButtonSize::Small)
-                                .enabled(failed)
-                                .show(ui)
-                                .clicked()
-                        {
-                            tool = Some("retry-failed");
-                        }
+                        queue_tool = queue_view::header_buttons(ui, &self.queue);
                     } else {
                         if Button::new("Clear")
                             .size(ButtonSize::Small)
@@ -1048,19 +1004,10 @@ impl SftpWindow {
         if let Some(tab) = tab_clicked {
             self.bottom_tab = tab;
         }
+        if let Some(queue_tool) = queue_tool {
+            queue_view::apply_tool(&mut self.queue, queue_tool);
+        }
         match tool {
-            Some("clear-finished") => self.queue.retain(|item| item.state != QueueState::Done),
-            Some("retry-failed") => {
-                for item in self
-                    .queue
-                    .iter_mut()
-                    .filter(|item| item.state == QueueState::Failed)
-                {
-                    item.state = QueueState::Waiting;
-                    "Waiting".clone_into(&mut item.status);
-                    item.note.clear();
-                }
-            }
             Some("clear-log") => self.handle.send(SftpCommand::ClearLog),
             Some(_) => {
                 let text: Vec<String> = self
@@ -1087,89 +1034,9 @@ impl SftpWindow {
                 "No transfers. Drag files between the panes, or use Upload and Download.",
             );
         } else {
-            self.queue_tab(ui, body);
-        }
-    }
-
-    /// Draws the summary of the queue next to the tabs: counts, a bar and the speed.
-    ///
-    /// @param ui the tab row.
-    fn queue_summary(&self, ui: &mut Ui) {
-        let theme = theme();
-        let done = self
-            .queue
-            .iter()
-            .filter(|item| item.state == QueueState::Done)
-            .count();
-        let failed = self
-            .queue
-            .iter()
-            .filter(|item| item.state == QueueState::Failed)
-            .count();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let summary = format!("{done} of {} done · {failed} failed ·", self.queue.len());
-            pen::text(ui, &summary, theme.body(12.0), theme.muted);
-            let (bar, _) = ui.allocate_exact_size(Vec2::new(90.0, 6.0), Sense::hover());
-            progress_bar(ui, bar, self.queue_progress, theme.primary);
-            let rate = if self.queue_rate.is_empty() {
-                "waiting"
-            } else {
-                self.queue_rate.as_str()
-            };
-            pen::text(ui, rate, theme.body(12.0), theme.muted);
-        });
-    }
-
-    /// Draws the transfers of the Queue tab (`.job`).
-    ///
-    /// @param ui the window.
-    /// @param rect the tab body.
-    fn queue_tab(&mut self, ui: &mut Ui, rect: Rect) {
-        let theme = theme();
-        let height = theme.queue_row_height;
-        let mut cancel = None;
-        let mut retry = None;
-        let items = &self.queue;
-        pen::place(
-            ui,
-            rect,
-            egui::Layout::top_down(egui::Align::Min),
-            "queue",
-            |ui| {
-                ScrollArea::vertical()
-                    .id_salt("queue-rows")
-                    .auto_shrink(false)
-                    .show_rows(ui, height, items.len(), |ui, range| {
-                        ui.spacing_mut().item_spacing = Vec2::ZERO;
-                        for index in range {
-                            let Some(item) = items.get(index) else {
-                                continue;
-                            };
-                            let (line, _) = ui.allocate_exact_size(
-                                Vec2::new(ui.available_width(), height),
-                                Sense::hover(),
-                            );
-                            if let Some(action) = queue_row(ui, line, item, index) {
-                                if action {
-                                    retry = Some(index);
-                                } else {
-                                    cancel = Some(index);
-                                }
-                            }
-                        }
-                    });
-            },
-        );
-        if let Some(index) = cancel
-            && index < self.queue.len()
-        {
-            self.queue.remove(index);
-        }
-        if let Some(item) = retry.and_then(|index| self.queue.get_mut(index)) {
-            item.state = QueueState::Waiting;
-            "Waiting".clone_into(&mut item.status);
-            item.note.clear();
+            if let Some(action) = queue_view::tab(ui, body, &self.queue) {
+                queue_view::apply_row_action(&mut self.queue, action);
+            }
         }
     }
 
@@ -1797,6 +1664,8 @@ impl SftpWindow {
             SftpDialog::Delete => self.delete_dialog(ctx, id),
             SftpDialog::Name => self.name_dialog(ctx, id),
             SftpDialog::FileExists => self.file_exists_dialog(ctx, id),
+            SftpDialog::EditChanged => self.edit_changed_dialog(ctx, id),
+            SftpDialog::CloseBusy => self.close_busy_dialog(ctx, id),
             SftpDialog::HostKeyNew => self.host_key_dialog(ctx, id),
             SftpDialog::HostKeyChanged => self.host_key_changed_dialog(ctx, id),
             SftpDialog::Password => self.password_dialog(ctx, id),
@@ -1830,7 +1699,7 @@ impl SftpWindow {
             &head,
             |ui| {
                 pen::wrapped(ui, &info.intro, theme.body(13.0), theme.ink);
-                code_box(ui, &info.names.join("\n"));
+                pen::code_box(ui, &info.names.join("\n"));
                 pen::wrapped(ui, &info.note, theme.body(12.0), theme.muted);
             },
             |ui| {
@@ -1974,88 +1843,36 @@ impl SftpWindow {
     /// @param id the dialog id.
     /// @return true when it closes.
     fn file_exists_dialog(&mut self, ctx: &egui::Context, id: egui::Id) -> bool {
-        let theme = theme();
-        let mut close = false;
-        let info = self.conflict.clone();
-        let title = format!("{} already exists", info.name);
-        let subtitle = [
-            ("in ", theme.body(13.0), theme.muted),
-            (info.folder.as_str(), theme.mono(12.0), theme.muted),
-        ];
-        let head = Head {
-            badge: Badge::Icon(Icon::File, theme.primary, theme.primary_tint),
-            title: &title,
-            subtitle: &subtitle,
-        };
-        let choice = &mut self.conflict_choice;
-        let same = &mut self.conflict_same;
-        let escape = dialog::show(
+        transfer_dialogs::file_exists_dialog(
             ctx,
             id,
-            460.0,
-            &head,
-            |ui| {
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    let width = (ui.available_width() - 10.0) / 2.0;
-                    file_card(
-                        ui,
-                        width,
-                        "On the server",
-                        &info.existing_size,
-                        &info.existing_modified,
-                        false,
-                    );
-                    let label = if info.incoming_is_newer {
-                        "Uploading (newer)"
-                    } else {
-                        "Uploading"
-                    };
-                    file_card(
-                        ui,
-                        width,
-                        label,
-                        &info.incoming_size,
-                        &info.incoming_modified,
-                        info.incoming_is_newer,
-                    );
-                });
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 8.0;
-                    let keep_both = format!("(upload as {})", info.renamed);
-                    let options: [&[(&str, FontId, Color32)]; 4] = [
-                        &[("Overwrite", theme.body(13.0), theme.ink)],
-                        &[("Overwrite if newer", theme.body(13.0), theme.ink)],
-                        &[("Skip", theme.body(13.0), theme.ink)],
-                        &[
-                            ("Keep both ", theme.body(13.0), theme.ink),
-                            (keep_both.as_str(), theme.body(13.0), theme.muted),
-                        ],
-                    ];
-                    for (index, label) in options.iter().enumerate() {
-                        if pen::radio(ui, *choice == index, label).clicked() {
-                            *choice = index;
-                        }
-                    }
-                });
-                let others = format!(
-                    "Do the same for the other {} files that already exist",
-                    info.others
-                );
-                pen::checkbox(ui, same, &[(others.as_str(), theme.body(13.0), theme.ink)]);
-            },
-            |ui| {
-                if Button::new("Cancel upload").show(ui).clicked() {
-                    close = true;
-                }
-                dialog::right_side(ui, |ui| {
-                    if Button::primary("Continue").show(ui).clicked() {
-                        close = true;
-                    }
-                });
-            },
-        );
-        close || escape
+            &self.conflict,
+            &mut self.conflict_choice,
+            &mut self.conflict_same,
+        )
+    }
+
+    /// Draws the changed-on-the-server dialog (screen 2.2b). The answer is not passed on until
+    /// opened files come.
+    ///
+    /// @param ctx the egui context.
+    /// @param id the dialog id.
+    /// @return true when it closes.
+    fn edit_changed_dialog(&mut self, ctx: &egui::Context, id: egui::Id) -> bool {
+        transfer_dialogs::edit_changed_dialog(ctx, id, &self.edit_changed, &mut self.edit_choice)
+            .is_some()
+    }
+
+    /// Draws the dialog for closing with work left (screen 2.10). The answer is not passed on
+    /// until closing asks about work left.
+    ///
+    /// @param ctx the egui context.
+    /// @param id the dialog id.
+    /// @return true when it closes.
+    fn close_busy_dialog(&mut self, ctx: &egui::Context, id: egui::Id) -> bool {
+        let answer: Option<CloseAnswer> =
+            transfer_dialogs::close_busy_dialog(ctx, id, &self.close_busy);
+        answer.is_some()
     }
 
     /// Draws the first-connection host key dialog (screen 2.3).
@@ -2380,57 +2197,10 @@ impl SftpWindow {
     /// @param paused true to show running transfers as paused (screens 2.5 and 2.5b).
     #[cfg(any(test, feature = "design-preview"))]
     pub fn show_fixture_queue(&mut self, paused: bool) {
-        let mut size_sum: u64 = 0;
-        let mut done_sum: u64 = 0;
-        let mut speed_sum: u64 = 0;
-        self.queue.clear();
-        for transfer in fixtures::transfers() {
-            size_sum += transfer.size;
-            done_sum += transfer.done;
-            let mut state = match transfer.state {
-                TransferState::Waiting => QueueState::Waiting,
-                TransferState::Running => QueueState::Running,
-                TransferState::Done => QueueState::Done,
-                TransferState::Failed => QueueState::Failed,
-                TransferState::Paused => QueueState::Paused,
-            };
-            if paused && state == QueueState::Running {
-                state = QueueState::Paused;
-            }
-            let (speed, status) = match state {
-                QueueState::Running => {
-                    speed_sum += transfer.speed;
-                    (
-                        format!("{}/s", format_size(transfer.speed)),
-                        format!("{} s", transfer.seconds_left),
-                    )
-                }
-                QueueState::Done => (String::new(), "Done".to_owned()),
-                QueueState::Failed => (String::new(), "Failed".to_owned()),
-                QueueState::Paused => (String::new(), "Paused".to_owned()),
-                QueueState::Waiting => (String::new(), "Waiting".to_owned()),
-            };
-            self.queue.push(QueueItem {
-                name: transfer.name.to_owned(),
-                note: transfer.note.to_owned(),
-                upload: true,
-                progress: fraction(transfer.done, transfer.size),
-                size: format_size(transfer.size),
-                speed,
-                status,
-                state,
-            });
-        }
-        let percent = (done_sum * 100 + size_sum / 2) / size_sum.max(1);
-        self.queue_progress = fraction(done_sum, size_sum);
-        self.queue_rate = if paused {
-            format!("{percent} % · paused")
-        } else {
-            format!(
-                "{percent} % · {}/s · about 1 min left",
-                format_size(speed_sum)
-            )
-        };
+        let fixture = queue_view::fixture_queue(paused);
+        self.queue = fixture.items;
+        self.queue_progress = fixture.progress;
+        self.queue_rate = fixture.rate;
     }
 
     /// Changes the fixture snapshot and takes it over at once (design preview and tests).
@@ -2488,6 +2258,24 @@ impl SftpWindow {
                     others: 6,
                 };
                 self.dialog = Some(SftpDialog::FileExists);
+            }
+            "2.2b" => {
+                self.show_fixture_queue(false);
+                self.edit_changed = EditChangedInfo {
+                    name: "config.php".to_owned(),
+                    folder: "/var/www/shop".to_owned(),
+                    server: Some(transfer_dialogs::FileFacts {
+                        size: "3.6 KB".to_owned(),
+                        modified: "2026-12-09 12:46".to_owned(),
+                    }),
+                    copy: transfer_dialogs::FileFacts {
+                        size: "3.4 KB".to_owned(),
+                        modified: "2026-12-09 12:47".to_owned(),
+                    },
+                    renamed: "config (1).php".to_owned(),
+                };
+                self.edit_choice = EditChoice::default();
+                self.dialog = Some(SftpDialog::EditChanged);
             }
             "2.3" => self.edit_snapshot(prompt(Prompt::HostKeyNew {
                 hop: "web-01".to_owned(),
@@ -2549,6 +2337,16 @@ impl SftpWindow {
                 self.show_rename(true);
             }
             "2.9" => self.start_drag(true, Some(Pos2::new(760.0, 312.0))),
+            "2.10" => {
+                self.show_fixture_queue(false);
+                self.close_busy = CloseBusyInfo {
+                    title: "web-01".to_owned(),
+                    running: 2,
+                    waiting: 1,
+                    editing: vec!["config.php".to_owned()],
+                };
+                self.dialog = Some(SftpDialog::CloseBusy);
+            }
             _ => return false,
         }
         true
@@ -2560,6 +2358,14 @@ impl SftpWindow {
     #[cfg(test)]
     pub fn dialog(&self) -> Option<SftpDialog> {
         self.dialog
+    }
+
+    /// Gives the file-exists dialog's choice and the "same for the others" box (tests).
+    ///
+    /// @return the chosen option (0 to 3) and the box.
+    #[cfg(test)]
+    pub fn conflict_answer(&self) -> (usize, bool) {
+        (self.conflict_choice, self.conflict_same)
     }
 
     /// Gives a pane (tests).
@@ -2619,146 +2425,6 @@ fn toolbar_separator(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(9.0, 20.0), Sense::hover());
     let rect = Rect::from_center_size(rect.center(), Vec2::new(1.0, 20.0));
     ui.painter().rect_filled(rect, 0.0, theme().line);
-}
-
-/// Draws a progress bar (`.bar`): 6 points high, round ends.
-///
-/// @param ui where to draw.
-/// @param rect the bar.
-/// @param progress from 0 to 1.
-/// @param color the colour of the done part.
-fn progress_bar(ui: &Ui, rect: Rect, progress: f32, color: Color32) {
-    let theme = theme();
-    ui.painter().rect_filled(rect, 3.0, theme.divider);
-    if progress > 0.0 {
-        let done = Rect::from_min_size(
-            rect.min,
-            Vec2::new(rect.width() * progress.clamp(0.0, 1.0), rect.height()),
-        );
-        ui.painter()
-            .with_clip_rect(done)
-            .rect_filled(rect, 3.0, color);
-    }
-}
-
-/// Draws one transfer of the Queue tab (`.job`).
-///
-/// @param ui the list.
-/// @param line the row.
-/// @param item the transfer.
-/// @param index its index, for button ids.
-/// @return Some(true) when Retry was clicked, Some(false) for Cancel.
-fn queue_row(ui: &mut Ui, line: Rect, item: &QueueItem, index: usize) -> Option<bool> {
-    let theme = theme();
-    if item.state == QueueState::Failed {
-        ui.painter().rect_filled(line, 0.0, theme.error_row);
-    }
-    if index > 0 {
-        pen::hline(ui, line.left(), line.right(), line.top(), theme.divider);
-    }
-    // grid-template-columns: 18px 1fr 150px 64px 74px 60px 64px, gap 10, padding 0 12.
-    let action_x = line.right() - 12.0 - 64.0;
-    let status_x = action_x - 10.0 - 60.0;
-    let speed_x = status_x - 10.0 - 74.0;
-    let size_x = speed_x - 10.0 - 64.0;
-    let bar_x = size_x - 10.0 - 150.0;
-    let name_x = line.left() + 12.0 + 18.0 + 10.0;
-    let y = line.center().y;
-    let direction = if item.upload {
-        Icon::Upload
-    } else {
-        Icon::Download
-    };
-    direction.paint(
-        ui,
-        Rect::from_center_size(Pos2::new(line.left() + 12.0 + 8.0, y), Vec2::splat(16.0)),
-        theme.muted,
-    );
-    let mut job = egui::text::LayoutJob::default();
-    job.append(
-        &item.name,
-        0.0,
-        egui::TextFormat {
-            font_id: theme.body(13.0),
-            color: theme.ink,
-            ..Default::default()
-        },
-    );
-    if !item.note.is_empty() {
-        job.append(
-            &format!(" · {}", item.note),
-            0.0,
-            egui::TextFormat {
-                font_id: theme.body(12.0),
-                color: theme.error_text,
-                ..Default::default()
-            },
-        );
-    }
-    job.wrap.max_width = bar_x - 10.0 - name_x;
-    job.wrap.max_rows = 1;
-    job.wrap.break_anywhere = true;
-    let galley = ui.painter().layout_job(job);
-    ui.painter().galley(
-        Pos2::new(name_x, y - galley.size().y / 2.0),
-        galley,
-        theme.ink,
-    );
-    let bar_color = match item.state {
-        QueueState::Done => theme.ok,
-        QueueState::Failed => theme.error_dot,
-        _ => theme.primary,
-    };
-    progress_bar(
-        ui,
-        Rect::from_min_size(Pos2::new(bar_x, y - 3.0), Vec2::new(150.0, 6.0)),
-        item.progress,
-        bar_color,
-    );
-    pen::paint_text(
-        ui,
-        Pos2::new(size_x, y),
-        &item.size,
-        theme.body(12.0),
-        theme.muted,
-    );
-    pen::paint_text(
-        ui,
-        Pos2::new(speed_x, y),
-        &item.speed,
-        theme.body(12.0),
-        theme.muted,
-    );
-    let status_color = match item.state {
-        QueueState::Done => theme.ok,
-        QueueState::Failed => theme.error_text,
-        QueueState::Paused => theme.warn_text,
-        _ => theme.muted,
-    };
-    pen::paint_text(
-        ui,
-        Pos2::new(status_x, y),
-        &item.status,
-        theme.body(12.0),
-        status_color,
-    );
-    let label = match item.state {
-        QueueState::Failed => "Retry",
-        QueueState::Running | QueueState::Waiting => "Cancel",
-        QueueState::Done | QueueState::Paused => return None,
-    };
-    let place = Rect::from_min_max(
-        Pos2::new(action_x, line.top()),
-        Pos2::new(line.right() - 12.0, line.bottom()),
-    );
-    let clicked = pen::place(
-        ui,
-        place,
-        pen::row_from_right(),
-        ("queue-action", index),
-        |ui| Button::new(label).size(ButtonSize::Tiny).show(ui).clicked(),
-    );
-    clicked.then_some(item.state == QueueState::Failed)
 }
 
 /// Draws the drop target over a pane and its label (screen 2.9).
@@ -2851,60 +2517,6 @@ fn drag_chip(ui: &Ui, pos: Pos2, label: &str) {
     );
 }
 
-/// Draws a grey code box with lines of names (`.code`).
-///
-/// @param ui the dialog body.
-/// @param text the lines.
-fn code_box(ui: &mut Ui, text: &str) {
-    let theme = theme();
-    egui::Frame::new()
-        .fill(theme.subtle)
-        .corner_radius(theme.corner(theme.radius_input))
-        .inner_margin(egui::Margin::symmetric(10, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 2.0;
-            for line in text.lines() {
-                pen::text(ui, line, theme.mono(12.0), theme.ink);
-            }
-        });
-}
-
-/// Draws a card of one side of the file-exists dialog.
-///
-/// @param ui the row.
-/// @param width the card width.
-/// @param label "On the server".
-/// @param size "5.0 MB".
-/// @param modified "2026-11-20 09:02".
-/// @param newer true for the newer file: a blue border.
-fn file_card(ui: &mut Ui, width: f32, label: &str, size: &str, modified: &str, newer: bool) {
-    let theme = theme();
-    let (fill, stroke) = if newer {
-        (theme.newer_card, egui::Stroke::new(1.5, theme.primary))
-    } else {
-        (theme.surface, egui::Stroke::new(1.0, theme.line))
-    };
-    ui.allocate_ui_with_layout(
-        Vec2::new(width, 0.0),
-        egui::Layout::top_down(egui::Align::Min),
-        |ui| {
-            egui::Frame::new()
-                .fill(fill)
-                .stroke(stroke)
-                .corner_radius(egui::CornerRadius::same(8))
-                .inner_margin(egui::Margin::symmetric(12, 10))
-                .show(ui, |ui| {
-                    ui.set_width(width - 24.0);
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    pen::text(ui, label, theme.body(12.0), theme.muted);
-                    pen::text(ui, size, theme.bold(13.0), theme.ink);
-                    pen::text(ui, modified, theme.body(12.0), theme.muted);
-                });
-        },
-    );
-}
-
 /// Draws the label / value table of the host key dialogs: labels 90 points wide.
 ///
 /// @param ui the dialog body.
@@ -2980,23 +2592,9 @@ fn items_word(count: usize) -> String {
     }
 }
 
-///
-/// @param done bytes done.
-/// @param total bytes in all.
-/// @return done / total from 0 to 1, or 0 when total is 0.
-#[cfg(any(test, feature = "design-preview"))]
-fn fraction(done: u64, total: u64) -> f32 {
-    if total == 0 {
-        return 0.0;
-    }
-    // Per-mille in integers keeps the value small enough for an exact f32.
-    let per_mille = u16::try_from(done.min(total) * 1000 / total).unwrap_or(1000);
-    f32::from(per_mille) / 1000.0
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{describe_counts, fraction};
+    use super::describe_counts;
 
     #[test]
     fn describes_selections() {
@@ -3005,12 +2603,5 @@ mod tests {
         assert_eq!(describe_counts(1, 1), "1 folder");
         assert_eq!(describe_counts(2, 2), "2 folders");
         assert_eq!(describe_counts(4, 1), "4 items");
-    }
-
-    #[test]
-    fn fractions_stay_between_zero_and_one() {
-        assert!((fraction(1, 2) - 0.5).abs() < f32::EPSILON);
-        assert!(fraction(0, 0).abs() < f32::EPSILON);
-        assert!((fraction(5, 2) - 1.0).abs() < f32::EPSILON);
     }
 }

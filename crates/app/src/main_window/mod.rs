@@ -1,4 +1,4 @@
-// Design screens: 1.1, 1.1b, 1.1c, 1.2, 1.2b, 1.2c, 1.3, 1.3b, 1.3c, 1.3d, 1.4; its drop-down lists look like 2.6c.
+// Design screens: 1.1, 1.1b, 1.1c, 1.2, 1.2b, 1.2c, 1.3, 1.3b, 1.3c, 1.3d, 1.4, 1.5; its drop-down lists look like 2.6c.
 
 //! The main window: the menu bar, the sidebar with the agent card, the Hosts and Keys pages, and
 //! the profile, Unlock key and About dialogs. The Hosts page and the profile dialogs are in
@@ -9,6 +9,7 @@
 
 mod hosts;
 mod keys;
+pub mod quit;
 
 use std::path::PathBuf;
 
@@ -22,6 +23,7 @@ use penssh_core::profiles::{FieldErrors, ProfileFields};
 use penssh_core::ssh::plan::HostRef;
 use penssh_core::terminal::{TerminalCommand, TerminalKind};
 
+use crate::main_window::quit::{BusyWindow, QuitAnswer};
 use crate::ui::dialog::{self, Badge, Head};
 use crate::ui::icons::Icon;
 use crate::ui::menu::{Menu, MenuItem, MenuOutcome};
@@ -44,6 +46,15 @@ pub enum MainDialog {
     /// Delete profile confirmation (screen 1.2c), over Edit profile.
     DeleteProfile,
     About,
+    /// Quit with work left in SFTP windows (screen 1.5).
+    #[cfg_attr(
+        not(any(test, feature = "design-preview")),
+        expect(
+            dead_code,
+            reason = "quitting does not ask about work left until the transfer queue is in core"
+        )
+    )]
+    QuitBusy,
 }
 
 /// Which list or menu is open.
@@ -143,6 +154,8 @@ pub struct MainWindow {
     pub focus_search: bool,
     /// The dialog's first field gets the keyboard when the dialog opens.
     focus_dialog: bool,
+    /// The SFTP windows with work left that the Quit dialog lists.
+    busy_windows: Vec<BusyWindow>,
     /// When the files were last checked for changes (egui time, seconds).
     last_file_check: f64,
     /// Terminals asked for while showing fixtures, which start nothing (for tests).
@@ -233,6 +246,7 @@ impl MainWindow {
             menu: None,
             focus_search: false,
             focus_dialog: false,
+            busy_windows: Vec::new(),
             last_file_check: 0.0,
             launched: Vec::new(),
         }
@@ -329,6 +343,21 @@ impl MainWindow {
                 });
             }
             "1.4" => self.open_dialog(MainDialog::About),
+            "1.5" => {
+                self.busy_windows = vec![
+                    BusyWindow {
+                        title: "web-01".to_owned(),
+                        transfers: 3,
+                        editing: 1,
+                    },
+                    BusyWindow {
+                        title: "storage".to_owned(),
+                        transfers: 1,
+                        editing: 0,
+                    },
+                ];
+                self.open_dialog(MainDialog::QuitBusy);
+            }
             _ => return false,
         }
         true
@@ -384,6 +413,17 @@ impl MainWindow {
             Some(MainDialog::Profile) => self.profile_dialog(ui.ctx()),
             Some(MainDialog::DeleteProfile) => self.delete_profile_dialog(ui.ctx()),
             Some(MainDialog::About) => self.about_dialog(ui.ctx()),
+            Some(MainDialog::QuitBusy) => {
+                let id = pen::id("quit-busy-dialog");
+                match quit::quit_busy_dialog(ui.ctx(), id, &self.busy_windows) {
+                    Some(QuitAnswer::Quit) => {
+                        self.dialog = None;
+                        action = Some(MainAction::Quit);
+                    }
+                    Some(QuitAnswer::Cancel) => self.dialog = None,
+                    None => {}
+                }
+            }
             None => {
                 if let Some(prompt) = self.agent_view.prompt.clone() {
                     self.unlock_dialog(ui.ctx(), &prompt);

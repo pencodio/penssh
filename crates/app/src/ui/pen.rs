@@ -881,6 +881,25 @@ pub fn note(
     });
 }
 
+/// Draws a grey code box with lines of names (`.code`).
+///
+/// @param ui the dialog body.
+/// @param lines the lines, separated by newlines.
+pub fn code_box(ui: &mut Ui, lines: &str) {
+    let theme = theme();
+    Frame::new()
+        .fill(theme.subtle)
+        .corner_radius(theme.corner(theme.radius_input))
+        .inner_margin(Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for line in lines.lines() {
+                text(ui, line, theme.mono(12.0), theme.ink);
+            }
+        });
+}
+
 /// Draws a horizontal divider line across a rect.
 ///
 /// @param ui where to draw.
