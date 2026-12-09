@@ -47,7 +47,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(|creation_context| {
             ui::fonts::install(&creation_context.egui_ctx);
-            Ok(Box::new(app::PensshApp::load()))
+            Ok(Box::new(app::PensshApp::load(&creation_context.egui_ctx)))
         }),
     )
 }

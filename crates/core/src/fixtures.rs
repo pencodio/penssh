@@ -3,6 +3,9 @@
 //! The listings match the mockups in `design/screens/`. The local folder is as big as the user's
 //! real photo folder (about 10 500 entries) so sorting and scrolling are tested at that size.
 
+use std::time::{Duration, Instant};
+
+use crate::agent::{AgentSnapshot, AgentStatus, KeyState, KeyView, LockAfter, UnlockPrompt};
 use crate::entry::{Entry, EntryKind, sort_by_name};
 use crate::profiles::ssh_config::ConfigHost;
 use crate::profiles::{Login, Profile};
@@ -278,54 +281,77 @@ pub fn config_hosts() -> Vec<ConfigHost> {
     ]
 }
 
-/// One key of the built-in agent (screen 1.3).
-pub struct KeyFixture {
-    /// The key file name.
-    pub name: &'static str,
-    /// "ED25519", "RSA 4096 · PPK v3".
-    pub key_type: &'static str,
-    /// The SHA256 fingerprint, shortened.
-    pub fingerprint: &'static str,
-    /// The key file path.
-    pub path: &'static str,
-    /// Minutes until it locks itself, or None when it is locked.
-    pub unlocked_minutes_left: Option<u32>,
-    /// A warning about the key, empty when none.
-    pub warning: &'static str,
-}
-
-/// Builds the fixture keys: two unlocked, one locked without a passphrase.
+/// Builds the fixture agent: running, two keys unlocked, one locked without a passphrase
+/// (screen 1.3).
 ///
-/// @return three keys.
-pub fn keys() -> Vec<KeyFixture> {
-    vec![
-        KeyFixture {
-            name: "servers_ed25519",
-            key_type: "ED25519",
-            fingerprint: "SHA256:q3VtR0hN6l1y…Pz8X9w",
-            path: "~/.ssh/servers_ed25519",
-            unlocked_minutes_left: Some(48),
-            warning: "",
-        },
-        KeyFixture {
-            name: "storage.ppk",
-            key_type: "RSA 4096 · PPK v3",
-            fingerprint: "SHA256:7bK2mWcE9aQh…Lr41dQ",
-            path: "D:\\keys\\storage.ppk",
-            unlocked_minutes_left: Some(12),
-            warning: "",
-        },
-        KeyFixture {
-            name: "ops_rsa",
-            key_type: "RSA 3072",
-            fingerprint: "SHA256:Zx0pYv5uTnQ8…a7HcE2",
-            path: "~/.ssh/ops_rsa",
-            unlocked_minutes_left: None,
-            warning: "No passphrase: anyone who copies this file can log in",
-        },
-    ]
+/// @return the snapshot.
+pub fn agent_snapshot() -> AgentSnapshot {
+    let now = Instant::now();
+    let key =
+        |name: &str, key_type: &str, fingerprint: &str, path: &str, minutes: Option<u64>| KeyView {
+            id: path.to_owned(),
+            name: name.to_owned(),
+            path: path.to_owned(),
+            type_label: Some(key_type.to_owned()),
+            fingerprint: Some(fingerprint.to_owned()),
+            state: match minutes {
+                Some(minutes) => KeyState::Unlocked {
+                    locks_at: Some(now + Duration::from_secs(minutes * 60)),
+                },
+                None => KeyState::Locked,
+            },
+            warnings: Vec::new(),
+            can_unlock: true,
+        };
+    let mut ops = key(
+        "ops_rsa",
+        "RSA 3072",
+        "SHA256:Zx0pYv5uTnQ8…a7HcE2",
+        "~/.ssh/ops_rsa",
+        None,
+    );
+    ops.warnings
+        .push(crate::agent::keys::NO_PASSPHRASE_WARNING.to_owned());
+    AgentSnapshot {
+        pipe_name: r"\\.\pipe\penssh-agent-dev".to_owned(),
+        status: AgentStatus::Running,
+        lock_after: LockAfter::Hour1,
+        keys: vec![
+            key(
+                "servers_ed25519",
+                "ED25519",
+                "SHA256:q3VtR0hN6l1y…Pz8X9w",
+                "~/.ssh/servers_ed25519",
+                Some(48),
+            ),
+            key(
+                "storage.ppk",
+                "RSA 4096 · PPK v3",
+                "SHA256:7bK2mWcE9aQh…Lr41dQ",
+                r"D:\keys\storage.ppk",
+                Some(12),
+            ),
+            ops,
+        ],
+        prompt: None,
+        message: None,
+    }
 }
 
+/// The Unlock key dialog of screens 1.3b and 1.3c, for a key picked with Unlock key….
+///
+/// @param wrong true after a wrong passphrase (screen 1.3c).
+/// @return the prompt.
+pub fn unlock_prompt(wrong: bool) -> UnlockPrompt {
+    UnlockPrompt {
+        key: "~/.ssh/work_ed25519".to_owned(),
+        name: "work_ed25519".to_owned(),
+        path: "~/.ssh/work_ed25519".to_owned(),
+        type_label: Some("ED25519".to_owned()),
+        wrong,
+        checking: false,
+    }
+}
 /// The state of a fixture transfer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransferState {

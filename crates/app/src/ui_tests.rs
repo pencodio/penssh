@@ -4,6 +4,8 @@ use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
+use penssh_core::agent::AgentCommand;
+
 use crate::main_window::{MainDialog, MainWindow, Page};
 use crate::sftp::window::{SftpDialog, SftpWindow};
 
@@ -258,7 +260,9 @@ fn every_design_screen_draws() {
 
 #[test]
 fn every_main_screen_draws() {
-    for screen in ["1.1", "1.1b", "1.1c", "1.2", "1.2b", "1.2c", "1.3", "1.4"] {
+    for screen in [
+        "1.1", "1.1b", "1.1c", "1.2", "1.2b", "1.2c", "1.3", "1.3b", "1.3c", "1.3d", "1.4",
+    ] {
         let mut harness = main_window();
         assert!(harness.state_mut().show_screen(screen), "screen {screen}");
         harness.run_steps(STEPS);
@@ -339,6 +343,8 @@ fn import_and_terminal_buttons() {
     let args = &launched[0].args;
     assert_eq!(args[..4], ["new-tab", "--title", "web-01", "ssh"]);
     assert!(args.contains(&"IdentitiesOnly=yes".to_owned()));
+    // The fixture agent runs, so ssh is pointed at its pipe.
+    assert!(args.contains(&r"IdentityAgent=\\\\.\\pipe\\penssh-agent-dev".to_owned()));
     assert_eq!(
         args.last().map(String::as_str),
         Some("deploy@web-01.example.com")
@@ -356,4 +362,87 @@ fn the_error_banner_closes() {
         PointerButton::Primary,
     );
     assert_eq!(harness.state().banner, None);
+}
+
+#[test]
+fn the_unlock_dialog_sends_the_passphrase_and_wipes_the_field() {
+    let mut harness = main_window();
+    harness.state_mut().show_screen("1.3b");
+    harness.run_steps(STEPS);
+    harness.state_mut().remember_passphrase = true;
+    // The dialog's Unlock, drawn after the page's Unlock buttons.
+    harness.get_all_by_label("Unlock").last().unwrap().click();
+    harness.run_steps(STEPS);
+    let sent = harness.state().agent.sent().to_vec();
+    match sent.as_slice() {
+        [
+            AgentCommand::SubmitPassphrase {
+                key,
+                passphrase,
+                remember,
+            },
+        ] => {
+            assert_eq!(key, "~/.ssh/work_ed25519");
+            assert_eq!(passphrase.expose(), "fixture-text");
+            assert!(remember);
+        }
+        other => panic!("unexpected commands {other:?}"),
+    }
+    assert!(harness.state().passphrase_is_empty());
+}
+
+#[test]
+fn cancel_closes_the_unlock_dialog() {
+    let mut harness = main_window();
+    harness.state_mut().show_screen("1.3c");
+    harness.run_steps(STEPS);
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(STEPS);
+    assert!(matches!(
+        harness.state().agent.sent(),
+        [AgentCommand::CancelPrompt]
+    ));
+}
+
+#[test]
+fn key_buttons_send_commands() {
+    let mut harness = main_window();
+    harness.state_mut().show_screen("1.3");
+    harness.run_steps(STEPS);
+    harness.get_all_by_label("Lock").next().unwrap().click();
+    harness.run_steps(STEPS);
+    harness.get_by_label("Unlock").click();
+    harness.run_steps(STEPS);
+    harness.get_all_by_label("Remove").last().unwrap().click();
+    harness.run_steps(STEPS);
+    harness.get_by_label("Lock all").click();
+    harness.run_steps(STEPS);
+    let sent: Vec<String> = harness
+        .state()
+        .agent
+        .sent()
+        .iter()
+        .map(|command| format!("{command:?}"))
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            r#"Lock("~/.ssh/servers_ed25519")"#,
+            r#"Unlock("~/.ssh/ops_rsa")"#,
+            r#"Remove("~/.ssh/ops_rsa")"#,
+            "LockAll",
+        ]
+    );
+}
+
+#[test]
+fn terminals_skip_the_agent_when_it_does_not_run() {
+    let mut harness = main_window();
+    harness.state_mut().show_screen("1.3d");
+    harness.state_mut().page = Page::Hosts;
+    harness.run_steps(STEPS);
+    harness.get_all_by_label("Terminal").next().unwrap().click();
+    harness.run_steps(STEPS);
+    let args = &harness.state().launched[0].args;
+    assert!(!args.iter().any(|arg| arg.starts_with("IdentityAgent=")));
 }

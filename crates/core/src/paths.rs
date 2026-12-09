@@ -42,6 +42,34 @@ pub fn profiles_file() -> Option<PathBuf> {
     app_data_dir().map(|dir| dir.join("profiles.toml"))
 }
 
+/// The key list of the Keys page: `%APPDATA%\penssh\keys.toml`.
+///
+/// @return the file path, or None when `APPDATA` is not set.
+pub fn keys_file() -> Option<PathBuf> {
+    app_data_dir().map(|dir| dir.join("keys.toml"))
+}
+
+/// Writes a path under the user folder with `~`, the way the Keys page and `keys.toml` show it.
+///
+/// @param path a full path: `C:\Users\dev\.ssh\id_ed25519`.
+/// @param home the user folder, or None when it is unknown.
+/// @return `~/.ssh/id_ed25519` for a path under the user folder, else the path as it is.
+pub fn contract_tilde(path: &Path, home: Option<&Path>) -> String {
+    if let Some(home) = home
+        && let Ok(rest) = path.strip_prefix(home)
+    {
+        let parts: Vec<String> = rest
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        if parts.is_empty() {
+            return "~".to_owned();
+        }
+        return format!("~/{}", parts.join("/"));
+    }
+    path.display().to_string()
+}
+
 /// Turns a path that starts with `~` into one under the user folder.
 ///
 /// @param path a path as the user typed it: `~/.ssh/id_ed25519`, `D:\keys\a.ppk`.
@@ -63,7 +91,7 @@ pub fn expand_tilde(path: &str, home: Option<&Path>) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::expand_tilde;
+    use super::{contract_tilde, expand_tilde};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -83,5 +111,22 @@ mod tests {
             PathBuf::from(r"D:\keys\a.ppk")
         );
         assert_eq!(expand_tilde("~/x", None), PathBuf::from("~/x"));
+    }
+
+    #[test]
+    fn paths_under_the_user_folder_get_a_tilde() {
+        let home = Path::new(r"C:\Users\dev");
+        assert_eq!(
+            contract_tilde(Path::new(r"C:\Users\dev\.ssh\id_ed25519"), Some(home)),
+            "~/.ssh/id_ed25519"
+        );
+        assert_eq!(
+            contract_tilde(Path::new(r"D:\keys\a.ppk"), Some(home)),
+            r"D:\keys\a.ppk"
+        );
+        assert_eq!(
+            contract_tilde(Path::new(r"C:\Users\dev\a"), None),
+            r"C:\Users\dev\a"
+        );
     }
 }

@@ -1,7 +1,11 @@
 //! The app: the main window and the SFTP windows opened from it. Each SFTP window is a native
 //! window of its own (an egui viewport).
 
+use std::sync::Arc;
+
 use eframe::egui;
+use penssh_core::agent::{AgentSnapshot, AgentStatus, KeyAgent};
+use penssh_core::engine::Engine;
 
 use crate::main_window::{MainAction, MainWindow};
 use crate::sftp::window::SftpWindow;
@@ -21,13 +25,16 @@ pub struct PensshApp {
     /// The design preview of an SFTP screen draws that window in the main window's place.
     #[cfg(feature = "design-preview")]
     pub root_sftp: Option<SftpWindow>,
+    /// The engine thread (the agent's pipe). Declared last, so it stops after the windows are
+    /// gone; stopping it wipes the unlocked keys.
+    _engine: Option<Engine>,
 }
 
 impl PensshApp {
     /// The app with the fixture data of the design screens.
     ///
     /// @return the app.
-    #[cfg(any(test, feature = "design-preview"))]
+    #[cfg(feature = "design-preview")]
     pub fn with_fixtures() -> PensshApp {
         PensshApp {
             main: MainWindow::with_fixtures(),
@@ -35,19 +42,36 @@ impl PensshApp {
             opened: 0,
             #[cfg(feature = "design-preview")]
             root_sftp: None,
+            _engine: None,
         }
     }
 
-    /// The app with the user's profiles and `~/.ssh/config`.
+    /// The app with the user's profiles, `~/.ssh/config` and the built-in agent.
     ///
+    /// @param ctx the egui context, redrawn when the agent changes.
     /// @return the app.
-    pub fn load() -> PensshApp {
+    pub fn load(ctx: &egui::Context) -> PensshApp {
+        let (engine, agent) = match Engine::start() {
+            Ok(engine) => {
+                let repaint = ctx.clone();
+                let notify = Arc::new(move || repaint.request_repaint());
+                let agent = KeyAgent::start(&engine, penssh_core::paths::keys_file(), notify);
+                (Some(engine), agent)
+            }
+            Err(error) => {
+                let mut snapshot = AgentSnapshot::starting(&penssh_core::agent::pipe::pipe_name());
+                snapshot.status =
+                    AgentStatus::NotRunning(format!("The engine thread did not start: {error}."));
+                (None, KeyAgent::fixed(snapshot))
+            }
+        };
         PensshApp {
-            main: MainWindow::load(),
+            main: MainWindow::load(agent),
             sftp_windows: Vec::new(),
             opened: 0,
             #[cfg(feature = "design-preview")]
             root_sftp: None,
+            _engine: engine,
         }
     }
 

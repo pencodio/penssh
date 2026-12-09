@@ -1,0 +1,226 @@
+//! Windows Credential Manager: passphrases (and, from milestone 6, passwords) that the user asked
+//! PenSSH to remember.
+//!
+//! Secrets are generic credentials (`CRED_TYPE_GENERIC`, kept for this Windows account on this
+//! machine), protected by DPAPI. They never go to files, logs, command lines or environment
+//! variables. Target names: `penssh/key/<SHA256 fingerprint>` for key passphrases,
+//! `penssh/<profile id>` for passwords.
+
+use std::fmt;
+
+use windows_sys::Win32::Foundation::{ERROR_NOT_FOUND, GetLastError};
+use windows_sys::Win32::Security::Credentials::{
+    CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW,
+    CredWriteW,
+};
+use zeroize::{Zeroize, Zeroizing};
+
+/// A passphrase or password in memory. It is wiped when dropped and never printed.
+#[derive(Clone, Default)]
+pub struct Secret(Zeroizing<String>);
+
+impl Secret {
+    /// Takes a secret out of a text field, leaving the field empty and wiped.
+    ///
+    /// @param text the text; it is emptied.
+    /// @return the secret.
+    pub fn take(text: &mut String) -> Secret {
+        let secret = Secret(Zeroizing::new(text.clone()));
+        text.zeroize();
+        secret
+    }
+
+    /// The secret text.
+    ///
+    /// @return the text.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for Secret {
+    fn from(text: &str) -> Secret {
+        Secret(Zeroizing::new(text.to_owned()))
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Secret(hidden)")
+    }
+}
+
+/// Why Credential Manager refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("Windows Credential Manager error {code} for {target}")]
+pub struct SecretError {
+    /// The target name.
+    pub target: String,
+    /// The Win32 error code.
+    pub code: u32,
+}
+
+/// The target name of a key passphrase.
+///
+/// @param fingerprint the key's SHA256 fingerprint: `SHA256:q3Vt…`.
+/// @return `penssh/key/<fingerprint>`.
+pub fn key_target(fingerprint: &str) -> String {
+    format!("{}/key/{fingerprint}", crate::APP_NAME)
+}
+
+/// Stores a secret, replacing the one with the same target.
+///
+/// @param target the target name: `penssh/key/SHA256:…`.
+/// @param secret the secret.
+/// @return an error when Credential Manager refused.
+pub fn write(target: &str, secret: &Secret) -> Result<(), SecretError> {
+    let target_wide = wide(target);
+    let user_wide = wide(crate::APP_NAME);
+    let mut blob = Zeroizing::new(secret.expose().as_bytes().to_vec());
+    let blob_size = u32::try_from(blob.len()).map_err(|_| SecretError {
+        target: target.to_owned(),
+        code: 0,
+    })?;
+    let credential = CREDENTIALW {
+        Flags: 0,
+        Type: CRED_TYPE_GENERIC,
+        TargetName: target_wide.as_ptr().cast_mut(),
+        Comment: std::ptr::null_mut(),
+        LastWritten: windows_sys::Win32::Foundation::FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        },
+        CredentialBlobSize: blob_size,
+        CredentialBlob: blob.as_mut_ptr(),
+        Persist: CRED_PERSIST_LOCAL_MACHINE,
+        AttributeCount: 0,
+        Attributes: std::ptr::null_mut(),
+        TargetAlias: std::ptr::null_mut(),
+        UserName: user_wide.as_ptr().cast_mut(),
+    };
+    // SAFETY: every pointer in `credential` points to a buffer that lives until the call returns.
+    let written = unsafe { CredWriteW(&raw const credential, 0) };
+    if written == 0 {
+        return Err(last_error(target));
+    }
+    Ok(())
+}
+
+/// Reads a stored secret.
+///
+/// @param target the target name.
+/// @return the secret, None when there is none, or an error when Credential Manager refused.
+pub fn read(target: &str) -> Result<Option<Secret>, SecretError> {
+    let target_wide = wide(target);
+    let mut credential: *mut CREDENTIALW = std::ptr::null_mut();
+    // SAFETY: the target is a NUL-terminated wide string; `credential` receives a buffer that
+    // Credential Manager allocates and `CredFree` releases below.
+    let found = unsafe {
+        CredReadW(
+            target_wide.as_ptr(),
+            CRED_TYPE_GENERIC,
+            0,
+            &raw mut credential,
+        )
+    };
+    if found == 0 {
+        let error = last_error(target);
+        if error.code == ERROR_NOT_FOUND {
+            return Ok(None);
+        }
+        return Err(error);
+    }
+    if credential.is_null() {
+        return Ok(None);
+    }
+    // SAFETY: CredReadW succeeded, so `credential` points to a valid CREDENTIALW.
+    let record = unsafe { &*credential };
+    let size = usize::try_from(record.CredentialBlobSize).unwrap_or(0);
+    let bytes = if record.CredentialBlob.is_null() || size == 0 {
+        Zeroizing::new(Vec::new())
+    } else {
+        // SAFETY: the blob holds `CredentialBlobSize` bytes owned by the credential buffer.
+        let blob = unsafe { std::slice::from_raw_parts_mut(record.CredentialBlob, size) };
+        let copy = Zeroizing::new(blob.to_vec());
+        blob.zeroize();
+        copy
+    };
+    // SAFETY: `credential` came from CredReadW and is freed once.
+    unsafe { CredFree(credential.cast()) };
+    let text = String::from_utf8(bytes.to_vec()).map_err(|error| {
+        let mut bytes = error.into_bytes();
+        bytes.zeroize();
+        SecretError {
+            target: target.to_owned(),
+            code: 0,
+        }
+    })?;
+    Ok(Some(Secret(Zeroizing::new(text))))
+}
+
+/// Deletes a stored secret. A secret that is not there is not an error.
+///
+/// @param target the target name.
+/// @return an error when Credential Manager refused.
+pub fn delete(target: &str) -> Result<(), SecretError> {
+    let target_wide = wide(target);
+    // SAFETY: the target is a NUL-terminated wide string that lives until the call returns.
+    let deleted = unsafe { CredDeleteW(target_wide.as_ptr(), CRED_TYPE_GENERIC, 0) };
+    if deleted == 0 {
+        let error = last_error(target);
+        if error.code != ERROR_NOT_FOUND {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+/// The error of the last failed Win32 call.
+///
+/// @param target the target name, for the message.
+/// @return the error.
+fn last_error(target: &str) -> SecretError {
+    // SAFETY: GetLastError only reads the calling thread's last error value.
+    let code = unsafe { GetLastError() };
+    SecretError {
+        target: target.to_owned(),
+        code,
+    }
+}
+
+/// Turns text into a NUL-terminated UTF-16 string for Win32.
+///
+/// @param text the text.
+/// @return the wide string.
+pub(crate) fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Secret, delete, read, write};
+
+    #[test]
+    fn a_secret_never_prints() {
+        let secret = Secret::from("hunter2");
+        assert_eq!(format!("{secret:?}"), "Secret(hidden)");
+        let mut field = "typed".to_owned();
+        let taken = Secret::take(&mut field);
+        assert!(field.is_empty());
+        assert_eq!(taken.expose(), "typed");
+    }
+
+    #[test]
+    fn credential_manager_round_trip() {
+        let target = format!("penssh/test/{}", crate::profiles::new_id(&[]));
+        assert!(read(&target).unwrap().is_none());
+        write(&target, &Secret::from("first passphrase")).unwrap();
+        write(&target, &Secret::from("second passphrase")).unwrap();
+        let stored = read(&target).unwrap().unwrap();
+        assert_eq!(stored.expose(), "second passphrase");
+        delete(&target).unwrap();
+        assert!(read(&target).unwrap().is_none());
+        // Deleting again is fine.
+        delete(&target).unwrap();
+    }
+}

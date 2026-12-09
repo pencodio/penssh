@@ -90,9 +90,14 @@ pub struct TerminalCommand {
 ///
 /// @param profile the profile.
 /// @param home the user folder, to expand `~` in the key file.
+/// @param agent_pipe the built-in agent's pipe while it runs, for `-o IdentityAgent=`.
 /// @return the arguments after `ssh`.
-pub fn ssh_args_for_profile(profile: &Profile, home: Option<&Path>) -> Vec<String> {
-    let mut args = Vec::new();
+pub fn ssh_args_for_profile(
+    profile: &Profile,
+    home: Option<&Path>,
+    agent_pipe: Option<&str>,
+) -> Vec<String> {
+    let mut args = identity_agent_args(agent_pipe);
     if profile.port != 22 {
         args.push("-p".to_owned());
         args.push(profile.port.to_string());
@@ -121,6 +126,34 @@ pub fn ssh_args_for_profile(profile: &Profile, home: Option<&Path>) -> Vec<Strin
         args.push(format!("{}@{}", profile.user, profile.host));
     }
     args
+}
+
+/// Builds the `ssh` arguments for a host of `~/.ssh/config`: ssh reads the rest from the config.
+///
+/// @param name the host name in the config.
+/// @param agent_pipe the built-in agent's pipe while it runs, for `-o IdentityAgent=`.
+/// @return the arguments after `ssh`.
+pub fn ssh_args_for_config_host(name: &str, agent_pipe: Option<&str>) -> Vec<String> {
+    let mut args = identity_agent_args(agent_pipe);
+    args.push(name.to_owned());
+    args
+}
+
+/// The option that points ssh at the built-in agent. The pipe name is not a secret.
+///
+/// @param agent_pipe the pipe while the agent runs, or None.
+/// @return `-o IdentityAgent=<pipe>`, or nothing.
+fn identity_agent_args(agent_pipe: Option<&str>) -> Vec<String> {
+    match agent_pipe {
+        Some(pipe) => vec![
+            "-o".to_owned(),
+            format!(
+                "IdentityAgent={}",
+                crate::agent::pipe::identity_agent_value(pipe)
+            ),
+        ],
+        None => Vec::new(),
+    }
 }
 
 /// Builds the command that opens `ssh` with some arguments in a terminal.
@@ -230,7 +263,7 @@ fn powershell_quote(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{TerminalKind, command, ssh_args_for_profile};
+    use super::{TerminalKind, command, ssh_args_for_config_host, ssh_args_for_profile};
     use crate::profiles::{Login, Profile};
     use std::path::Path;
 
@@ -253,7 +286,7 @@ mod tests {
     fn ssh_args_follow_the_login() {
         let home = Path::new(r"C:\Users\dev");
         assert_eq!(
-            ssh_args_for_profile(&profile(Login::Key), Some(home)),
+            ssh_args_for_profile(&profile(Login::Key), Some(home), None),
             [
                 "-p",
                 "2222",
@@ -271,13 +304,38 @@ mod tests {
         agent.user.clear();
         agent.proxy_jump.clear();
         assert_eq!(
-            ssh_args_for_profile(&agent, Some(home)),
+            ssh_args_for_profile(&agent, Some(home), None),
             ["staging.shop.example.com"]
         );
-        let password = ssh_args_for_profile(&profile(Login::Password), Some(home));
+        let password = ssh_args_for_profile(&profile(Login::Password), Some(home), None);
         assert!(
             password.contains(&"PreferredAuthentications=password,keyboard-interactive".to_owned())
         );
+    }
+
+    #[test]
+    fn the_agent_pipe_goes_first() {
+        let pipe = Some(r"\\.\pipe\penssh-agent-dev");
+        let mut agent = profile(Login::Agent);
+        agent.port = 22;
+        agent.proxy_jump.clear();
+        assert_eq!(
+            ssh_args_for_profile(&agent, None, pipe),
+            [
+                "-o",
+                r"IdentityAgent=\\\\.\\pipe\\penssh-agent-dev",
+                "deploy@staging.shop.example.com"
+            ]
+        );
+        assert_eq!(
+            ssh_args_for_config_host("bastion", pipe),
+            [
+                "-o",
+                r"IdentityAgent=\\\\.\\pipe\\penssh-agent-dev",
+                "bastion"
+            ]
+        );
+        assert_eq!(ssh_args_for_config_host("bastion", None), ["bastion"]);
     }
 
     #[test]

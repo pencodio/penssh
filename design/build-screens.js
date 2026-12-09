@@ -471,7 +471,8 @@ function hostRow(h, fromConfig, cls, highlight) {
 
 /**
  * Builds the main window.
- * @param {object} o - page ('hosts' or 'keys'), search (text or ''), banner (HTML or ''), overlay, menuOpen.
+ * @param {object} o - page ('hosts' or 'keys'), search (text or ''), banner (HTML or ''), overlay, menuOpen,
+ *   agentDown (true when the agent pipe could not be created).
  * @returns {string} HTML of the window.
  */
 function mainWindow(o) {
@@ -480,14 +481,17 @@ function mainWindow(o) {
     '<span class="nav' + (o.page === 'hosts' ? ' on' : '') + '">' + icon('server') + 'Hosts<span class="n">7</span></span>' +
     '<span class="nav' + (o.page === 'keys' ? ' on' : '') + '">' + icon('key') + 'Keys<span class="n">3</span></span>' +
     '<span class="nav">' + icon('settings') + 'Settings</span>' +
-    '<div class="agent"><div style="display:flex;align-items:center;gap:6px;font-weight:600;color:#2B2B28"><span class="dot" style="background:#267A4A"></span>Agent running</div>' +
-    '<div class="muted">2 keys unlocked</div></div></nav>';
+    (o.agentDown
+      ? '<div class="agent"><div style="display:flex;align-items:center;gap:6px;font-weight:600;color:#2B2B28"><span class="dot" style="background:#C2372B"></span>Agent not running</div>' +
+        '<div class="muted">Terminals ask for passphrases</div></div></nav>'
+      : '<div class="agent"><div style="display:flex;align-items:center;gap:6px;font-weight:600;color:#2B2B28"><span class="dot" style="background:#267A4A"></span>Agent running</div>' +
+        '<div class="muted">2 keys unlocked</div></div></nav>');
 
   var main;
   if (o.page === 'hosts') {
     main = hostsPage(o.search, o.banner || '');
   } else {
-    main = keysPage();
+    main = keysPage(o.agentDown);
   }
   return '<div class="window">' + menubar + '<div class="shell">' + nav + '<main>' + main + '</main></div>' + (o.overlay || '') + '</div>';
 }
@@ -522,9 +526,11 @@ function hostsPage(search, banner) {
 
 /**
  * Builds the Keys page.
+ * @param {boolean} agentDown - true when the agent pipe could not be created: every key is locked
+ *   and the note says why.
  * @returns {string} HTML of the page.
  */
-function keysPage() {
+function keysPage(agentDown) {
   var toolbar = '<div class="toolbar"><span class="btn btn-p">' + icon('unlock') + 'Unlock key…</span><span class="btn">' + icon('lock') + 'Lock all</span>' +
     '<span style="flex:1"></span><span class="small muted" style="display:flex;align-items:center;gap:6px">Lock unlocked keys after</span>' +
     '<span class="input" style="height:28px;width:110px;justify-content:space-between">1 hour' + icon('chevron', 14, '#6B6B66') + '</span></div>';
@@ -533,6 +539,9 @@ function keysPage() {
     ['storage.ppk', 'RSA 4096 · PPK v3', 'SHA256:7bK2mWcE9aQh…Lr41dQ', 'D:\\keys\\storage.ppk', 'unlocked', 'Unlocked · locks in 12 min', ''],
     ['ops_rsa', 'RSA 3072', 'SHA256:Zx0pYv5uTnQ8…a7HcE2', '~/.ssh/ops_rsa', 'locked', 'Locked', 'No passphrase: anyone who copies this file can log in']
   ];
+  if (agentDown) {
+    keys = keys.map(function (k) { return [k[0], k[1], k[2], k[3], 'locked', 'Locked', k[6]]; });
+  }
   var rows = '';
   for (var i = 0; i < keys.length; i++) {
     var k = keys[i];
@@ -549,6 +558,9 @@ function keysPage() {
   }
   var head = '<div class="card-head" style="display:grid;grid-template-columns:minmax(0,1fr) 150px 140px;gap:10px;font-weight:500;font-size:11px;color:#6B6B66;height:28px"><span>Key · file · fingerprint</span><span>State</span><span></span></div>';
   var info = '<div class="note note-info">' + icon('info', 16, '#6B6B66') + '<div>Unlocked keys stay in PenSSH\'s memory only and are wiped when they lock or PenSSH closes. Terminals reach them through the pipe <span class="mono small">\\\\.\\pipe\\penssh-agent-dev</span>, open to your Windows account only.</div></div>';
+  if (agentDown) {
+    info = '<div class="note note-err">' + icon('warn', 16, '#C2372B') + '<div><b>The agent is not running.</b> Another PenSSH (or another program) already uses the agent pipe. Terminals ask for passphrases until PenSSH is started again.</div></div>';
+  }
   return toolbar + '<div class="content"><div class="card">' + head + rows + '</div>' + info + '</div>';
 }
 
@@ -712,6 +724,12 @@ screens.push({
       foot: '<span class="btn">Cancel</span><span style="flex:1"></span><span class="btn btn-p">Unlock</span>'
     })
   })
+});
+
+screens.push({
+  number: '1.3d', file: '1.3d-keys-agent-down.html', title: 'Main window · Keys, agent not running', size: [900, 600],
+  description: 'Keys page when the agent pipe could not be created (another PenSSH runs, or an error): the agent card is red, the note gives the reason, terminals get no IdentityAgent option.',
+  css: MAIN_CSS, body: mainWindow({ page: 'keys', agentDown: true })
 });
 
 screens.push({

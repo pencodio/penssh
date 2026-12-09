@@ -4,10 +4,13 @@
 //! starting terminals. The app crate only reads state from here and sends commands.
 //! See `docs/brief.md` for the plan.
 
+pub mod agent;
+pub mod engine;
 pub mod entry;
 pub mod fixtures;
 pub mod paths;
 pub mod profiles;
+pub mod secrets;
 pub mod terminal;
 pub mod time;
 

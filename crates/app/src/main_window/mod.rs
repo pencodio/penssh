@@ -1,17 +1,21 @@
-// Design screens: 1.1, 1.1b, 1.1c, 1.2, 1.2b, 1.2c, 1.3, 1.4; its drop-down lists look like 2.6c.
+// Design screens: 1.1, 1.1b, 1.1c, 1.2, 1.2b, 1.2c, 1.3, 1.3b, 1.3c, 1.3d, 1.4; its drop-down lists look like 2.6c.
 
-//! The main window: the menu bar, the sidebar, the Hosts and Keys pages, and the profile and
-//! About dialogs. The Hosts page and the profile dialogs are in `hosts.rs`.
+//! The main window: the menu bar, the sidebar with the agent card, the Hosts and Keys pages, and
+//! the profile, Unlock key and About dialogs. The Hosts page and the profile dialogs are in
+//! `hosts.rs`, the Keys page and the Unlock key dialog in `keys.rs`.
 //!
 //! The Hosts page shows the profile store and `~/.ssh/config` from `penssh_core`; the Keys page
-//! and the agent card still show fixtures until the agent milestone.
+//! and the agent card show the built-in agent's snapshot.
 
 mod hosts;
+mod keys;
 
 use std::path::PathBuf;
 
-use eframe::egui::{self, Color32, Key, Pos2, Rect, Sense, Ui, Vec2, text::LayoutJob};
-use penssh_core::fixtures::{self, KeyFixture};
+use eframe::egui::{self, Color32, Key, Pos2, Rect, Sense, Ui, Vec2};
+use penssh_core::agent::{AgentCommand, AgentSnapshot, AgentStatus, KeyAgent, LockAfter};
+#[cfg(any(test, feature = "design-preview"))]
+use penssh_core::fixtures;
 use penssh_core::profiles::ssh_config::SshConfig;
 use penssh_core::profiles::store::ProfileStore;
 use penssh_core::profiles::{FieldErrors, ProfileFields};
@@ -19,8 +23,8 @@ use penssh_core::terminal::{TerminalCommand, TerminalKind};
 
 use crate::ui::dialog::{self, Badge, Head};
 use crate::ui::icons::Icon;
-use crate::ui::menu::{Menu, MenuItem, MenuOutcome, dropdown_box};
-use crate::ui::pen::{self, Button, ButtonSize, ChipKind};
+use crate::ui::menu::{Menu, MenuItem, MenuOutcome};
+use crate::ui::pen::{self, Button};
 use crate::ui::theme::theme;
 
 /// The pages of the sidebar.
@@ -102,9 +106,6 @@ pub struct ProfileDialog {
     pub save_error: Option<String>,
 }
 
-/// The lock times offered on the Keys page.
-const LOCK_TIMES: [&str; 4] = ["15 minutes", "1 hour", "4 hours", "Never"];
-
 /// How often the profile store and `~/.ssh/config` are checked for changes, in seconds.
 const FILE_CHECK_SECONDS: f64 = 1.0;
 
@@ -115,7 +116,17 @@ pub struct MainWindow {
     source: Source,
     pub store: ProfileStore,
     pub config: SshConfig,
-    keys: Vec<KeyFixture>,
+    /// The built-in agent, and what it showed at the start of this frame.
+    pub agent: KeyAgent,
+    agent_view: AgentSnapshot,
+    /// The Unlock key dialog's passphrase field; wiped when the dialog closes.
+    passphrase: String,
+    /// The text box of the passphrase, to drop its state with the passphrase.
+    passphrase_id: egui::Id,
+    pub remember_passphrase: bool,
+    focus_passphrase: bool,
+    /// The dialog seen last frame (key and wrong), to notice it opening and closing.
+    prompt_seen: Option<(String, bool)>,
     /// The terminal of config hosts and new profiles.
     default_terminal: TerminalKind,
     /// The selected profile, by id.
@@ -123,7 +134,6 @@ pub struct MainWindow {
     pub search: String,
     pub profile: ProfileDialog,
     pub banner: Option<Banner>,
-    pub lock_after: String,
     /// The open list or menu, and where.
     menu: Option<(OpenList, Menu)>,
     /// Put the keyboard in the search box next frame.
@@ -149,6 +159,7 @@ impl MainWindow {
             Source::Fixtures,
             store,
             config,
+            KeyAgent::fixed(fixtures::agent_snapshot()),
             TerminalKind::WindowsTerminal,
             selected,
         )
@@ -156,8 +167,9 @@ impl MainWindow {
 
     /// The main window with the user's profiles and `~/.ssh/config`.
     ///
+    /// @param agent the built-in agent, started on the engine thread.
     /// @return the window state; problems reading the files show in the banner.
-    pub fn load() -> MainWindow {
+    pub fn load(agent: KeyAgent) -> MainWindow {
         let home = penssh_core::paths::home_dir();
         let ssh_dir = penssh_core::paths::ssh_dir().unwrap_or_default();
         let config_file = penssh_core::paths::ssh_config_file();
@@ -174,7 +186,7 @@ impl MainWindow {
             ssh_dir,
         };
         let terminal = penssh_core::terminal::default_terminal();
-        let mut window = MainWindow::new(source, store, config, terminal, None);
+        let mut window = MainWindow::new(source, store, config, agent, terminal, None);
         window.show_file_errors();
         window
     }
@@ -184,6 +196,7 @@ impl MainWindow {
     /// @param source where the data comes from.
     /// @param store the profiles.
     /// @param config the hosts of `~/.ssh/config`.
+    /// @param agent the built-in agent.
     /// @param default_terminal the terminal of config hosts and new profiles.
     /// @param selected the selected profile id.
     /// @return the window state.
@@ -191,28 +204,43 @@ impl MainWindow {
         source: Source,
         store: ProfileStore,
         config: SshConfig,
+        agent: KeyAgent,
         default_terminal: TerminalKind,
         selected: Option<String>,
     ) -> MainWindow {
+        let agent_view = agent.snapshot();
         MainWindow {
             page: Page::Hosts,
             dialog: None,
             source,
             store,
             config,
-            keys: fixtures::keys(),
+            agent,
+            agent_view,
+            passphrase: String::new(),
+            passphrase_id: egui::Id::NULL,
+            remember_passphrase: false,
+            focus_passphrase: false,
+            prompt_seen: None,
             default_terminal,
             selected,
             search: String::new(),
             profile: ProfileDialog::default(),
             banner: None,
-            lock_after: "1 hour".to_owned(),
             menu: None,
             focus_search: false,
             focus_dialog: false,
             last_file_check: 0.0,
             launched: Vec::new(),
         }
+    }
+
+    /// Whether the Unlock key dialog's passphrase field is empty (tests).
+    ///
+    /// @return true when it holds no text.
+    #[cfg(test)]
+    pub fn passphrase_is_empty(&self) -> bool {
+        self.passphrase.is_empty()
     }
 
     /// Opens a dialog.
@@ -265,6 +293,29 @@ impl MainWindow {
                 self.open_dialog(MainDialog::DeleteProfile);
             }
             "1.3" => self.page = Page::Keys,
+            "1.3b" | "1.3c" => {
+                self.page = Page::Keys;
+                let wrong = screen == "1.3c";
+                if !wrong {
+                    // Fixture text: twelve characters typed, as the mockup shows.
+                    "fixture-text".clone_into(&mut self.passphrase);
+                }
+                self.agent.edit_fixed(|snapshot| {
+                    snapshot.prompt = Some(fixtures::unlock_prompt(wrong));
+                });
+            }
+            "1.3d" => {
+                self.page = Page::Keys;
+                self.agent.edit_fixed(|snapshot| {
+                    snapshot.status = AgentStatus::NotRunning(
+                        "Another PenSSH (or another program) already uses the agent pipe."
+                            .to_owned(),
+                    );
+                    for key in &mut snapshot.keys {
+                        key.state = penssh_core::agent::KeyState::Locked;
+                    }
+                });
+            }
             "1.4" => self.open_dialog(MainDialog::About),
             _ => return false,
         }
@@ -281,6 +332,8 @@ impl MainWindow {
         ui.painter().rect_filled(whole, 0.0, theme.paper);
         let mut action = None;
         self.check_files(ui.ctx());
+        self.agent_view = self.agent.snapshot();
+        self.follow_prompt(ui.ctx());
 
         if self.dialog.is_none() && self.menu.is_none() {
             let (find, escape) = ui.input_mut(|input| {
@@ -319,7 +372,11 @@ impl MainWindow {
             Some(MainDialog::Profile) => self.profile_dialog(ui.ctx()),
             Some(MainDialog::DeleteProfile) => self.delete_profile_dialog(ui.ctx()),
             Some(MainDialog::About) => self.about_dialog(ui.ctx()),
-            None => {}
+            None => {
+                if let Some(prompt) = self.agent_view.prompt.clone() {
+                    self.unlock_dialog(ui.ctx(), &prompt);
+                }
+            }
         }
         if let Some(menu_action) = self.show_menu(ui.ctx()) {
             action = Some(menu_action);
@@ -496,7 +553,12 @@ impl MainWindow {
                 "Hosts",
                 (self.store.profiles().len() + self.config.hosts.len()).to_string(),
             ),
-            (Page::Keys, Icon::Key, "Keys", self.keys.len().to_string()),
+            (
+                Page::Keys,
+                Icon::Key,
+                "Keys",
+                self.agent_view.keys.len().to_string(),
+            ),
             (Page::Settings, Icon::Settings, "Settings", String::new()),
         ];
         for (page, icon, label, count) in pages {
@@ -543,12 +605,32 @@ impl MainWindow {
             y = item.bottom() + 2.0;
         }
 
-        let unlocked = self
-            .keys
-            .iter()
-            .filter(|key| key.unlocked_minutes_left.is_some())
-            .count();
-        let card = Rect::from_min_max(Pos2::new(inner.left(), inner.bottom() - 59.0), inner.max);
+        let (dot, title, detail) = match self.agent_view.status {
+            AgentStatus::NotRunning(_) => (
+                theme.error_dot,
+                "Agent not running",
+                "Terminals ask for passphrases".to_owned(),
+            ),
+            AgentStatus::Running | AgentStatus::Starting => {
+                let unlocked = self.agent_view.unlocked_count();
+                let keys = if unlocked == 1 {
+                    "1 key unlocked".to_owned()
+                } else {
+                    format!("{unlocked} keys unlocked")
+                };
+                (theme.ok, "Agent running", keys)
+            }
+        };
+        // The second line wraps in the card, which grows upwards for it.
+        let detail = ui.painter().layout_job(egui::text::LayoutJob::simple(
+            detail,
+            theme.body(12.0),
+            theme.muted,
+            inner.width() - 20.0,
+        ));
+        let line = detail.rows.first().map_or(17.0, |row| row.height());
+        let height = 59.0 + detail.size().y - line;
+        let card = Rect::from_min_max(Pos2::new(inner.left(), inner.bottom() - height), inner.max);
         ui.painter().rect(
             card,
             8.0,
@@ -558,273 +640,18 @@ impl MainWindow {
         );
         let first = Pos2::new(card.left() + 10.0, card.top() + 19.0);
         ui.painter()
-            .circle_filled(Pos2::new(first.x + 4.0, first.y), 4.0, theme.ok);
+            .circle_filled(Pos2::new(first.x + 4.0, first.y), 4.0, dot);
         pen::paint_text(
             ui,
             Pos2::new(first.x + 14.0, first.y),
-            "Agent running",
+            title,
             theme.bold(12.0),
             theme.ink,
         );
-        let keys = if unlocked == 1 {
-            "1 key unlocked".to_owned()
-        } else {
-            format!("{unlocked} keys unlocked")
-        };
-        pen::paint_text(
-            ui,
-            Pos2::new(first.x, first.y + 21.0),
-            &keys,
-            theme.body(12.0),
+        ui.painter().galley(
+            Pos2::new(first.x, first.y + 21.0 - line / 2.0),
+            detail,
             theme.muted,
-        );
-    }
-
-    // ------------------------------------------------------------------ Keys page
-
-    /// Draws the Keys page (screen 1.3).
-    ///
-    /// @param ui the window.
-    /// @param rect the page.
-    fn keys_page(&mut self, ui: &mut Ui, rect: Rect) {
-        let theme = theme();
-        let toolbar = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 53.0));
-        ui.painter().rect_filled(toolbar, 0.0, theme.surface);
-        pen::hline(
-            ui,
-            toolbar.left(),
-            toolbar.right(),
-            toolbar.bottom() - 1.0,
-            theme.line,
-        );
-        pen::place(
-            ui,
-            toolbar.shrink2(Vec2::new(12.0, 10.0)),
-            pen::row(),
-            "keys-toolbar",
-            |ui| {
-                Button::primary("Unlock key…").icon(Icon::Unlock).show(ui);
-                Button::new("Lock all").icon(Icon::Lock).show(ui);
-                ui.with_layout(pen::row_from_right(), |ui| {
-                    let response = dropdown_box(ui, 110.0, 28.0, &self.lock_after, false);
-                    if response.clicked() {
-                        let items = LOCK_TIMES
-                            .iter()
-                            .map(|time| MenuItem {
-                                checked: *time == self.lock_after,
-                                ..MenuItem::new(*time, "", None)
-                            })
-                            .collect();
-                        let pos = Pos2::new(response.rect.left(), response.rect.bottom() + 4.0);
-                        self.menu =
-                            Some((OpenList::LockAfter, Menu::new(ui.ctx(), pos, 180.0, items)));
-                    }
-                    ui.add_space(0.0);
-                    pen::text(
-                        ui,
-                        "Lock unlocked keys after",
-                        theme.body(12.0),
-                        theme.muted,
-                    );
-                });
-            },
-        );
-
-        let content = Rect::from_min_max(
-            Pos2::new(rect.left() + 12.0, toolbar.bottom() + 12.0),
-            Pos2::new(rect.right() - 12.0, rect.bottom() - 12.0),
-        );
-        let row_heights: Vec<f32> = self
-            .keys
-            .iter()
-            .map(|key| if key.warning.is_empty() { 54.0 } else { 90.0 })
-            .collect();
-        let card = Rect::from_min_size(
-            content.min,
-            Vec2::new(content.width(), 28.0 + row_heights.iter().sum::<f32>()),
-        );
-        pen::paint_card(ui, card);
-        let clip = ui.painter().with_clip_rect(card.shrink(1.0));
-        let head = Rect::from_min_size(card.min, Vec2::new(card.width(), 28.0));
-        clip.rect_filled(
-            head.shrink(0.5),
-            egui::CornerRadius {
-                nw: 9,
-                ne: 9,
-                sw: 0,
-                se: 0,
-            },
-            theme.subtle,
-        );
-        let state_x = card.right() - 12.0 - 140.0 - 10.0 - 150.0;
-        let actions_x = card.right() - 12.0 - 140.0;
-        pen::paint_text(
-            ui,
-            Pos2::new(card.left() + 12.0, head.center().y),
-            "Key · file · fingerprint",
-            theme.body(11.0),
-            theme.muted,
-        );
-        pen::paint_text(
-            ui,
-            Pos2::new(state_x, head.center().y),
-            "State",
-            theme.body(11.0),
-            theme.muted,
-        );
-
-        let mut y = head.bottom();
-        for (index, key) in self.keys.iter().enumerate() {
-            let height = row_heights.get(index).copied().unwrap_or(54.0);
-            let line =
-                Rect::from_min_size(Pos2::new(card.left(), y), Vec2::new(card.width(), height));
-            pen::hline(
-                ui,
-                card.left() + 1.0,
-                card.right() - 1.0,
-                line.top(),
-                theme.divider,
-            );
-            let left = line.left() + 12.0;
-            let first = line.top() + 6.0 + 11.0;
-            Icon::Key.paint(
-                ui,
-                Rect::from_center_size(Pos2::new(left + 8.0, first), Vec2::splat(16.0)),
-                theme.muted,
-            );
-            let name = pen::paint_text(
-                ui,
-                Pos2::new(left + 24.0, first),
-                key.name,
-                theme.bold(13.0),
-                theme.ink,
-            );
-            pen::place(
-                ui,
-                Rect::from_min_max(
-                    Pos2::new(name.right() + 8.0, first - 11.0),
-                    Pos2::new(state_x, first + 11.0),
-                ),
-                pen::row(),
-                ("key-type", index),
-                |ui| {
-                    pen::chip(ui, None, key.key_type, ChipKind::Grey, 200.0);
-                },
-            );
-            let detail = format!("{} · {}", key.path, key.fingerprint);
-            let galley = pen::elided(ui, &detail, theme.mono(12.0), state_x - 10.0 - left - 24.0);
-            ui.painter()
-                .galley(Pos2::new(left + 24.0, first + 13.0), galley, theme.muted);
-            if !key.warning.is_empty() {
-                let warn_top = first + 32.0;
-                Icon::Warn.paint(
-                    ui,
-                    Rect::from_center_size(
-                        Pos2::new(left + 30.0, warn_top + 8.0),
-                        Vec2::splat(12.0),
-                    ),
-                    theme.warn,
-                );
-                let job = LayoutJob::simple(
-                    key.warning.to_owned(),
-                    theme.body(12.0),
-                    theme.warn_text,
-                    state_x - 10.0 - left - 41.0,
-                );
-                let galley = ui.painter().layout_job(job);
-                ui.painter()
-                    .galley(Pos2::new(left + 41.0, warn_top), galley, theme.warn_text);
-            }
-            let state = Rect::from_min_max(
-                Pos2::new(state_x, line.center().y - 11.0),
-                Pos2::new(actions_x - 10.0, line.center().y + 11.0),
-            );
-            let state = if key.unlocked_minutes_left.is_some() {
-                state.translate(Vec2::new(0.0, -9.0))
-            } else {
-                state
-            };
-            pen::place(ui, state, pen::row(), ("key-state", index), |ui| match key
-                .unlocked_minutes_left
-            {
-                Some(_) => {
-                    pen::chip(ui, Some(Icon::Unlock), "Unlocked", ChipKind::Ok, 150.0);
-                }
-                None => {
-                    pen::chip(ui, Some(Icon::Lock), "Locked", ChipKind::Grey, 150.0);
-                }
-            });
-            if let Some(minutes) = key.unlocked_minutes_left {
-                pen::paint_text(
-                    ui,
-                    Pos2::new(state_x, state.bottom() + 10.0),
-                    &format!("locks in {minutes} min"),
-                    theme.body(12.0),
-                    theme.muted,
-                );
-            }
-            let actions = Rect::from_min_max(
-                Pos2::new(actions_x, line.top()),
-                Pos2::new(card.right() - 12.0, line.bottom()),
-            );
-            pen::place(
-                ui,
-                actions,
-                pen::row_from_right(),
-                ("key-actions", index),
-                |ui| {
-                    Button::new("Remove").size(ButtonSize::Tiny).show(ui);
-                    if key.unlocked_minutes_left.is_some() {
-                        Button::new("Lock")
-                            .icon(Icon::Lock)
-                            .size(ButtonSize::Tiny)
-                            .show(ui);
-                    } else {
-                        Button::new("Unlock")
-                            .icon(Icon::Unlock)
-                            .size(ButtonSize::Tiny)
-                            .show(ui);
-                    }
-                },
-            );
-            y = line.bottom();
-        }
-
-        let note = Rect::from_min_max(
-            Pos2::new(content.left(), card.bottom() + 12.0),
-            Pos2::new(content.right(), content.bottom()),
-        );
-        pen::place(
-            ui,
-            note,
-            egui::Layout::top_down(egui::Align::Min),
-            "keys-note",
-            |ui| {
-                pen::note(
-                    ui,
-                    Some((Icon::Info, theme.muted)),
-                    theme.subtle,
-                    None,
-                    |ui| {
-                        pen::spans(
-                            ui,
-                            &[
-                                (
-                                    "Unlocked keys stay in PenSSH's memory only and are wiped when they lock or PenSSH closes. Terminals reach them through the pipe ",
-                                    theme.body(13.0),
-                                    theme.ink2,
-                                ),
-                                (r"\\.\pipe\penssh-agent-dev", theme.mono(12.0), theme.ink2),
-                                (
-                                    ", open to your Windows account only.",
-                                    theme.body(13.0),
-                                    theme.ink2,
-                                ),
-                            ],
-                        );
-                    },
-                );
-            },
         );
     }
 
@@ -908,14 +735,13 @@ impl MainWindow {
                 None
             }
             MenuOutcome::Chosen(index) => {
-                let label = menu
-                    .items
-                    .get(index)
-                    .map(|item| item.label.clone())
-                    .unwrap_or_default();
                 self.menu = None;
                 match list {
-                    OpenList::LockAfter => self.lock_after = label,
+                    OpenList::LockAfter => {
+                        if let Some(choice) = LockAfter::ALL.get(index) {
+                            self.agent.send(AgentCommand::SetLockAfter(*choice));
+                        }
+                    }
                     OpenList::Terminal => {
                         if let Some(kind) = TerminalKind::ALL.get(index) {
                             self.profile.fields.terminal = Some(*kind);

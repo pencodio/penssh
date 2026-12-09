@@ -160,7 +160,11 @@ impl MainWindow {
         };
         let home = penssh_core::paths::home_dir();
         let kind = profile.terminal.unwrap_or(self.default_terminal);
-        let args = terminal::ssh_args_for_profile(profile, home.as_deref());
+        let args = terminal::ssh_args_for_profile(
+            profile,
+            home.as_deref(),
+            self.agent_view.serving_pipe(),
+        );
         let command = terminal::command(kind, &profile.name, &args);
         let name = profile.name.clone();
         self.start_terminal(&name, command);
@@ -174,7 +178,8 @@ impl MainWindow {
             return;
         };
         let name = host.name.clone();
-        let command = terminal::command(self.default_terminal, &name, std::slice::from_ref(&name));
+        let args = terminal::ssh_args_for_config_host(&name, self.agent_view.serving_pipe());
+        let command = terminal::command(self.default_terminal, &name, &args);
         self.start_terminal(&name, command);
     }
 
