@@ -12,6 +12,7 @@ use crate::entry::{Entry, EntryKind, sort_by_name};
 use crate::fixtures;
 use crate::local::{self, Drive};
 use crate::ssh::{LogLevel, PromptAnswer};
+use crate::transfer::queue::{self, QueueRow, RowIcon, RowState};
 
 /// Where the fake reads folders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +45,10 @@ pub(super) fn empty_snapshot(title: &str, address: &str) -> SftpSnapshot {
         error: None,
         log: Vec::new(),
         drives: Vec::new(),
+        queue: Arc::new(Vec::new()),
+        queue_summary: None,
+        file_exists: None,
+        busy: crate::transfer::queue::BusyCounts::default(),
     }
 }
 
@@ -201,7 +206,134 @@ impl Fake {
                     snapshot.drives = local::drives();
                 }
             }
+            SftpCommand::Upload { paths, to } => {
+                let names: Vec<String> = paths
+                    .iter()
+                    .map(|path| {
+                        path.file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| path.display().to_string())
+                    })
+                    .collect();
+                let from = paths
+                    .first()
+                    .and_then(|path| path.parent())
+                    .and_then(Folder::from_local_path);
+                self.add_rows(snapshot, true, from.as_ref(), &names, &to);
+            }
+            SftpCommand::Download { from, names, to } => {
+                self.add_rows(snapshot, false, Some(&from), &names, &to);
+            }
+            SftpCommand::CancelRow { row } => {
+                let mut rows = (*snapshot.queue).clone();
+                if let Some(index) = rows.iter().position(|candidate| candidate.id == row) {
+                    let removed = rows.remove(index);
+                    snapshot.add_log(LogLevel::Info, &format!("Cancelled {}", removed.name));
+                }
+                if snapshot
+                    .file_exists
+                    .as_ref()
+                    .is_some_and(|question| question.row == row)
+                {
+                    snapshot.file_exists = None;
+                }
+                set_rows(snapshot, rows);
+            }
+            SftpCommand::RetryRow { row } => {
+                let mut rows = (*snapshot.queue).clone();
+                for candidate in rows.iter_mut().filter(|candidate| candidate.id == row) {
+                    back_to_waiting(candidate);
+                }
+                set_rows(snapshot, rows);
+            }
+            SftpCommand::RetryFailed => {
+                let mut rows = (*snapshot.queue).clone();
+                for candidate in &mut rows {
+                    back_to_waiting(candidate);
+                }
+                set_rows(snapshot, rows);
+            }
+            SftpCommand::ClearFinished => {
+                let mut rows = (*snapshot.queue).clone();
+                rows.retain(|candidate| candidate.state != RowState::Done);
+                set_rows(snapshot, rows);
+            }
+            SftpCommand::AnswerFileExists { serial, .. } => {
+                if snapshot
+                    .file_exists
+                    .as_ref()
+                    .is_some_and(|question| question.serial == serial)
+                {
+                    snapshot.file_exists = None;
+                }
+            }
         }
+    }
+
+    /// Adds Waiting rows for an upload or a download, one per name, with the sizes of the
+    /// fixture listing.
+    ///
+    /// @param snapshot the window's snapshot.
+    /// @param upload true for an upload.
+    /// @param from the source folder, when known.
+    /// @param names the picked names.
+    /// @param to the destination folder.
+    fn add_rows(
+        &mut self,
+        snapshot: &mut SftpSnapshot,
+        upload: bool,
+        from: Option<&Folder>,
+        names: &[String],
+        to: &Folder,
+    ) {
+        if names.is_empty() {
+            return;
+        }
+        let entries = from
+            .and_then(|folder| self.read(upload, folder))
+            .map(|(_, entries)| entries)
+            .unwrap_or_default();
+        let mut rows = (*snapshot.queue).clone();
+        let first = rows.iter().map(|row| row.id).max().unwrap_or(0) + 1;
+        for (next, name) in (first..).zip(names) {
+            let entry = entries.iter().find(|entry| entry.name == *name);
+            let folder = entry.is_some_and(Entry::opens_as_folder);
+            let size = entry.map_or(0, |entry| entry.size);
+            rows.push(QueueRow {
+                id: next,
+                icon: if upload {
+                    RowIcon::Upload
+                } else {
+                    RowIcon::Download
+                },
+                name: if folder {
+                    format!("{name}/")
+                } else {
+                    name.clone()
+                },
+                note: String::new(),
+                state: RowState::Waiting,
+                status: "Waiting".to_owned(),
+                progress: 0.0,
+                size: if folder {
+                    String::new()
+                } else {
+                    queue::format_size(size)
+                },
+                speed: String::new(),
+                button: queue::button_for(RowState::Waiting),
+                bytes_done: 0,
+                bytes_total: size,
+                speed_bytes: 0,
+            });
+        }
+        let what = match names {
+            [one] => one.clone(),
+            many => queue::files_text(many.len()),
+        };
+        let verb = if upload { "Upload" } else { "Download" };
+        snapshot.add_log(LogLevel::Info, &format!("{verb} {what} to {}", to.text()));
+        set_rows(snapshot, rows);
     }
 
     /// Lists a folder again after an operation, showing the error banner when it failed.
@@ -399,4 +531,121 @@ impl Fake {
 /// @return owned parts.
 fn owned(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|part| (*part).to_owned()).collect()
+}
+
+/// Puts a changed row list in the snapshot with its summary and busy counts.
+///
+/// @param snapshot the window's snapshot.
+/// @param rows the rows.
+fn set_rows(snapshot: &mut SftpSnapshot, rows: Vec<QueueRow>) {
+    let paused = !matches!(snapshot.connection, ConnectionState::Connected);
+    snapshot.queue_summary = queue::summarize(&rows, paused);
+    snapshot.busy = queue::busy_counts(&rows);
+    snapshot.queue = Arc::new(rows);
+}
+
+/// Puts a failed row back in line.
+///
+/// @param row the row; rows that did not fail stay as they are.
+fn back_to_waiting(row: &mut QueueRow) {
+    if row.state != RowState::Failed {
+        return;
+    }
+    row.state = RowState::Waiting;
+    "Waiting".clone_into(&mut row.status);
+    row.note.clear();
+    row.button = queue::button_for(RowState::Waiting);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use crate::fixtures;
+    use crate::sftp::{Folder, SftpCommand, SftpHandle};
+    use crate::transfer::Direction;
+    use crate::transfer::conflict::ClashAnswer;
+    use crate::transfer::queue::{RowIcon, RowState};
+
+    #[test]
+    fn the_fixture_window_answers_the_queue_commands_in_memory() {
+        let mut handle = SftpHandle::fixtures("web-01");
+        assert!(handle.snapshot().queue.is_empty());
+        assert_eq!(handle.snapshot().queue_summary, None);
+        handle.send(SftpCommand::Upload {
+            paths: vec![
+                PathBuf::from(r"D:\Photos\2026\Holiday"),
+                PathBuf::from(r"D:\Photos\2026\IMG_20261124_181502.jpg"),
+            ],
+            to: Folder::from_remote_path("/var/www/shop"),
+        });
+        let snapshot = handle.snapshot();
+        let names: Vec<&str> = snapshot.queue.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(names, ["Holiday/", "IMG_20261124_181502.jpg"]);
+        assert!(snapshot.queue.iter().all(|row| row.icon == RowIcon::Upload));
+        assert!(
+            snapshot
+                .queue
+                .iter()
+                .all(|row| row.state == RowState::Waiting)
+        );
+        assert_eq!(
+            snapshot.queue_summary.map(|summary| summary.counts),
+            Some("0 of 2 done".to_owned())
+        );
+        assert_eq!(snapshot.busy.waiting, 2);
+        assert_eq!(
+            snapshot.log.last().map(|line| line.text.as_str()),
+            Some("Upload 2 files to /var/www/shop")
+        );
+
+        // The screens' rows and question, then the header and row buttons.
+        handle.edit_fixed(|snapshot| {
+            let (rows, summary) = fixtures::queue_2_1b(false);
+            snapshot.queue = Arc::new(rows);
+            snapshot.queue_summary = Some(summary);
+            snapshot.file_exists = Some(fixtures::file_exists_question(Direction::Upload));
+        });
+        handle.send(SftpCommand::RetryFailed);
+        let snapshot = handle.snapshot();
+        assert!(
+            snapshot
+                .queue
+                .iter()
+                .all(|row| row.state != RowState::Failed)
+        );
+        assert_eq!(snapshot.queue[3].status, "Waiting");
+        assert!(snapshot.queue[3].note.is_empty());
+        handle.send(SftpCommand::ClearFinished);
+        assert_eq!(handle.snapshot().queue.len(), 4);
+        // A stale answer leaves the question; the right one closes it.
+        handle.send(SftpCommand::AnswerFileExists {
+            serial: 99,
+            answer: ClashAnswer::Skip,
+            same_for_others: false,
+        });
+        assert!(handle.snapshot().file_exists.is_some());
+        // Cancel upload in the dialog cancels the question's row.
+        handle.send(SftpCommand::CancelRow { row: 4 });
+        let snapshot = handle.snapshot();
+        assert_eq!(snapshot.queue.len(), 3);
+        assert!(snapshot.queue.iter().all(|row| row.id != 4));
+        assert!(snapshot.file_exists.is_none());
+        assert_eq!(
+            snapshot.log.last().map(|line| line.text.as_str()),
+            Some("Cancelled IMG_20261124_181744.jpg")
+        );
+        handle.send(SftpCommand::Download {
+            from: Folder::from_remote_path("/var/www/shop"),
+            names: vec!["config.php".to_owned()],
+            to: Folder::local("D:", vec!["Photos".to_owned(), "2026".to_owned()]),
+        });
+        let snapshot = handle.snapshot();
+        let last = snapshot
+            .queue
+            .last()
+            .map(|row| (row.icon, row.name.clone()));
+        assert_eq!(last, Some((RowIcon::Download, "config.php".to_owned())));
+    }
 }

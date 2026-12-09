@@ -125,6 +125,7 @@ fn connect_once(
         known_hosts: known_hosts.to_path_buf(),
         credentials: false,
         home: penssh_core::paths::home_dir(),
+        settings_file: None,
     };
     let answers: SharedAnswers = Arc::new(Mutex::new(Answers::default()));
     let asked: Arc<Mutex<Vec<Prompt>>> = Arc::new(Mutex::new(Vec::new()));

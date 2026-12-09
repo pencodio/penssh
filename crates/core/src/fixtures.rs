@@ -11,6 +11,9 @@ use crate::profiles::ssh_config::ConfigHost;
 use crate::profiles::{Login, Profile};
 use crate::terminal::TerminalKind;
 use crate::time::{format_minutes, unix_time};
+use crate::transfer::Direction;
+use crate::transfer::conflict::{ClashAnswer, FileExistsQuestion};
+use crate::transfer::queue::{self, QueueRow, QueueSummary, RowIcon, RowState};
 
 /// Number of entries in the local fixture folder.
 pub const LOCAL_ENTRY_COUNT: usize = 10_512;
@@ -438,6 +441,197 @@ pub fn transfers() -> Vec<TransferFixture> {
             state: TransferState::Waiting,
         },
     ]
+}
+
+/// Builds one fixture queue row.
+///
+/// @param id the row id.
+/// @param icon upload, download or edit.
+/// @param name the name.
+/// @param state the state.
+/// @param bytes (done, total).
+/// @param speed bytes per second while running.
+/// @param status the status text.
+/// @return the row.
+fn queue_row(
+    id: u64,
+    icon: RowIcon,
+    name: &str,
+    state: RowState,
+    bytes: (u64, u64),
+    speed: u64,
+    status: &str,
+) -> QueueRow {
+    let (done, total) = bytes;
+    QueueRow {
+        id,
+        icon,
+        name: name.to_owned(),
+        note: String::new(),
+        state,
+        status: status.to_owned(),
+        progress: queue::fraction(
+            done,
+            total,
+            matches!(state, RowState::Done | RowState::Editing),
+        ),
+        size: queue::format_size(total),
+        speed: if speed > 0 {
+            queue::format_speed(speed)
+        } else {
+            String::new()
+        },
+        button: queue::button_for(state),
+        bytes_done: done,
+        bytes_total: total,
+        speed_bytes: speed,
+    }
+}
+
+/// The Queue tab of screen 2.1b (and, paused, of 2.5 and 2.5b): one done, two running, one
+/// failed, one waiting.
+///
+/// @param paused true to show the running rows as paused (the window is disconnected).
+/// @return the rows and the summary as the mockup shows them.
+pub fn queue_2_1b(paused: bool) -> (Vec<QueueRow>, QueueSummary) {
+    let mut rows = Vec::new();
+    for (index, transfer) in transfers().into_iter().enumerate() {
+        let id = u64::try_from(index).unwrap_or(0) + 1;
+        let mut state = match transfer.state {
+            TransferState::Waiting => RowState::Waiting,
+            TransferState::Running => RowState::Running,
+            TransferState::Done => RowState::Done,
+            TransferState::Failed => RowState::Failed,
+            TransferState::Paused => RowState::Paused,
+        };
+        if paused && state == RowState::Running {
+            state = RowState::Paused;
+        }
+        let status = match state {
+            RowState::Running => queue::format_time_left(transfer.seconds_left),
+            RowState::Done => "Done".to_owned(),
+            RowState::Failed => "Failed".to_owned(),
+            RowState::Paused => "Paused".to_owned(),
+            _ => "Waiting".to_owned(),
+        };
+        let speed = if state == RowState::Running {
+            transfer.speed
+        } else {
+            0
+        };
+        let mut row = queue_row(
+            id,
+            RowIcon::Upload,
+            transfer.name,
+            state,
+            (transfer.done, transfer.size),
+            speed,
+            &status,
+        );
+        transfer.note.clone_into(&mut row.note);
+        rows.push(row);
+    }
+    let rate = if paused {
+        "38 % · paused"
+    } else {
+        "38 % · 14.6 MB/s · about 1 min left"
+    };
+    let summary = QueueSummary {
+        counts: "1 of 5 done · 1 failed".to_owned(),
+        progress: 0.38,
+        rate: rate.to_owned(),
+    };
+    (rows, summary)
+}
+
+/// The Queue tab of screen 2.1f: a file open for editing, a download, selected files sent as
+/// one tar stream, a folder being checked and a running download.
+///
+/// @return the rows and the summary as the mockup shows them.
+pub fn queue_2_1f() -> (Vec<QueueRow>, QueueSummary) {
+    let mut edited = queue_row(
+        1,
+        RowIcon::Edit,
+        "config.php",
+        RowState::Editing,
+        (3_482, 3_482),
+        0,
+        "Saved 12:47",
+    );
+    "open for editing, saves are uploaded".clone_into(&mut edited.note);
+    let mut checking = queue_row(
+        4,
+        RowIcon::Upload,
+        "Holiday/ (128 files)",
+        RowState::Checking,
+        (0, 641_728_512),
+        0,
+        "Checking…",
+    );
+    checking.progress = 0.0;
+    let rows = vec![
+        edited,
+        queue_row(
+            2,
+            RowIcon::Download,
+            "invoice-2026-11.pdf",
+            RowState::Done,
+            (186_368, 186_368),
+            0,
+            "Done",
+        ),
+        queue_row(
+            3,
+            RowIcon::Upload,
+            "412 files (tar stream)",
+            RowState::Running,
+            (55_538_073, 100_978_688),
+            8_598_323,
+            "5 s",
+        ),
+        checking,
+        queue_row(
+            5,
+            RowIcon::Download,
+            "backup-2026-12-08.sql.gz",
+            RowState::Running,
+            (283_467_841, 1_288_490_189),
+            6_396_314,
+            "2 min",
+        ),
+    ];
+    let summary = QueueSummary {
+        counts: "1 of 4 done · 1 open for editing".to_owned(),
+        progress: 0.21,
+        rate: "21 % · 14.3 MB/s · about 3 min left".to_owned(),
+    };
+    (rows, summary)
+}
+
+/// The file-exists question of screen 2.2: an upload onto an older file, six more clashes.
+///
+/// @param direction upload (the mockup) or download (the same shape).
+/// @return the question.
+pub fn file_exists_question(direction: Direction) -> FileExistsQuestion {
+    let folder = match direction {
+        Direction::Upload => "/var/www/shop/uploads",
+        Direction::Download => "D:\\Photos\\2026",
+    };
+    FileExistsQuestion {
+        serial: 1,
+        row: 4,
+        direction,
+        name: "IMG_20261124_181744.jpg".to_owned(),
+        folder: folder.to_owned(),
+        existing_size: 5_242_880,
+        existing_modified: Some(unix_time(2026, 11, 20, 9, 2, 0)),
+        incoming_size: 5_557_453,
+        incoming_modified: Some(unix_time(2026, 11, 24, 18, 17, 44)),
+        incoming_newer: true,
+        free_name: "IMG_20261124_181744 (1).jpg".to_owned(),
+        others: 6,
+        suggested: ClashAnswer::OverwriteIfNewer,
+    }
 }
 
 /// One line of the fixture Log tab.

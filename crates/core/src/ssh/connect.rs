@@ -20,6 +20,11 @@ use super::{LogLevel, Prompt, PromptAnswer, Settings, SharedAnswers, Talk, lock_
 use crate::agent::AgentKeys;
 use crate::errors;
 
+/// The receive window of each channel. Downloads move at most one window per round trip; with
+/// russh's 2 MiB default a 64 MiB download from `cayhost-buondua` (~210 ms) ran at 4.3 MB/s, with
+/// 8 MiB at 8.9 MB/s (see `transfer::pipelined::IN_FLIGHT`).
+const CHANNEL_WINDOW: u32 = 8 * 1024 * 1024;
+
 /// The result of the host key check of one connection try.
 #[derive(Debug, Clone)]
 enum KeyCheck {
@@ -142,7 +147,7 @@ impl Failure {
 /// A connected chain and its SFTP session.
 pub struct Live {
     /// The hops' sessions, the destination last. Dropping them disconnects.
-    pub handles: Vec<Handle<Client>>,
+    pub handles: Vec<Arc<Handle<Client>>>,
     pub sftp: Arc<SftpSession>,
     /// The login folder (`realpath .`).
     pub home: String,
@@ -153,7 +158,7 @@ impl Live {
     ///
     /// @return true when the connection is gone.
     pub fn is_closed(&self) -> bool {
-        self.handles.iter().any(Handle::is_closed)
+        self.handles.iter().any(|handle| handle.is_closed())
     }
 }
 
@@ -172,7 +177,7 @@ pub struct Attempt<'a> {
 /// @return the live connection, or why it stopped.
 pub async fn connect(attempt: &Attempt<'_>) -> Result<Live, Failure> {
     let up = Arc::new(AtomicBool::new(false));
-    let mut handles: Vec<Handle<Client>> = Vec::new();
+    let mut handles: Vec<Arc<Handle<Client>>> = Vec::new();
     let last = attempt.plan.hops.len().saturating_sub(1);
     for (index, hop) in attempt.plan.hops.iter().enumerate() {
         let via = index
@@ -187,7 +192,7 @@ pub async fn connect(attempt: &Attempt<'_>) -> Result<Live, Failure> {
                 .talk
                 .log(LogLevel::Info, format!("Connecting to {}…", hop.address())),
         }
-        let mut handle = open_checked(attempt, hop, handles.last(), &up)
+        let mut handle = open_checked(attempt, hop, handles.last().map(Arc::as_ref), &up)
             .await
             .map_err(|failure| name_jump(failure, hop, index < last))?;
         let method = super::auth::login(&mut handle, hop, attempt)
@@ -197,7 +202,7 @@ pub async fn connect(attempt: &Attempt<'_>) -> Result<Live, Failure> {
             LogLevel::Info,
             format!("Logged in to {} as {} with {method}.", hop.label, hop.user),
         );
-        handles.push(handle);
+        handles.push(Arc::new(handle));
     }
     let Some(destination) = handles.last() else {
         return Err(Failure::needs_user("There is no host to connect to."));
@@ -384,6 +389,7 @@ async fn open(
         keepalive_interval: Some(hop.keepalive_interval),
         keepalive_max: hop.keepalive_max,
         nodelay: true,
+        window_size: CHANNEL_WINDOW,
         ..client::Config::default()
     });
     match via {
@@ -415,12 +421,15 @@ async fn open_sftp(handle: &Handle<Client>) -> Result<SftpSession, Failure> {
         .request_subsystem(true, "sftp")
         .await
         .map_err(|error| Failure::network(errors::ssh_text(&error)))?;
-    SftpSession::new(channel.into_stream())
-        .await
-        .map_err(|error| {
-            Failure::needs_user(format!(
-                "The server did not start SFTP: {}",
-                errors::sftp_text(&error)
-            ))
-        })
+    SftpSession::new_with_config(
+        channel.into_stream(),
+        crate::transfer::pipelined::session_config(),
+    )
+    .await
+    .map_err(|error| {
+        Failure::needs_user(format!(
+            "The server did not start SFTP: {}",
+            errors::sftp_text(&error)
+        ))
+    })
 }

@@ -10,6 +10,7 @@ mod fake;
 pub mod link;
 pub mod remote;
 mod task;
+mod transfers;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -22,6 +23,8 @@ use crate::entry::Entry;
 use crate::local::Drive;
 use crate::ssh::plan::Plan;
 use crate::ssh::{LogLevel, Prompt, PromptAnswer, Settings};
+use crate::transfer::conflict::{ClashAnswer, FileExistsQuestion};
+use crate::transfer::queue::{BusyCounts, QueueRow, QueueSummary, RowId};
 
 pub use link::ConnectionState;
 
@@ -212,6 +215,14 @@ pub struct SftpSnapshot {
     pub log: Vec<LogEntry>,
     /// The drives of the drive list.
     pub drives: Vec<Drive>,
+    /// The Queue tab's rows in order (shared, so a copy of the snapshot does not copy them).
+    pub queue: Arc<Vec<QueueRow>>,
+    /// The summary next to the Queue tab; None while the queue is empty.
+    pub queue_summary: Option<QueueSummary>,
+    /// The open file-exists question (screen 2.2).
+    pub file_exists: Option<FileExistsQuestion>,
+    /// What closing the window would stop (screens 2.10 and 1.5).
+    pub busy: BusyCounts,
 }
 
 impl SftpSnapshot {
@@ -234,6 +245,10 @@ impl SftpSnapshot {
             error: None,
             log: Vec::new(),
             drives: Vec::new(),
+            queue: Arc::new(Vec::new()),
+            queue_summary: None,
+            file_exists: None,
+            busy: BusyCounts::default(),
         }
     }
 
@@ -328,6 +343,30 @@ pub enum SftpCommand {
     ReportError { title: String, reason: String },
     /// Read the drive list again.
     Drives,
+    /// Upload local files, folders and links (the local selection, rows dragged onto the
+    /// remote pane, or files dropped from Explorer) to a remote folder.
+    Upload { paths: Vec<PathBuf>, to: Folder },
+    /// Download entries of a remote folder to a local folder.
+    Download {
+        from: Folder,
+        names: Vec<String>,
+        to: Folder,
+    },
+    /// Cancel a queue row (also Cancel upload / Cancel download in the file-exists dialog).
+    CancelRow { row: RowId },
+    /// Retry a failed queue row.
+    RetryRow { row: RowId },
+    /// Retry failed (the Queue tab's header).
+    RetryFailed,
+    /// Clear finished (the Queue tab's header).
+    ClearFinished,
+    /// Answer the open file-exists question.
+    AnswerFileExists {
+        serial: u64,
+        answer: ClashAnswer,
+        /// "Do the same for the other files that already exist".
+        same_for_others: bool,
+    },
 }
 
 /// The snapshot and a counter of its changes.

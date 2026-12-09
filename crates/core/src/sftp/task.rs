@@ -11,6 +11,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use super::link::Link;
+use super::transfers::{self, Transfers};
 use super::{
     ErrorBanner, Folder, ListKind, Listing, OpenPrompt, SftpCommand, SftpSnapshot, Shared, remote,
 };
@@ -78,7 +79,14 @@ struct Core {
     serial: u64,
     /// The remote folder shown last, opened again after reconnecting.
     remote_folder: Option<Folder>,
+    /// The window's transfer queue and its running jobs.
+    transfers: Transfers,
+    /// When the snapshot was last published by the timer.
+    last_tick_publish: Instant,
 }
+
+/// Without transfers moving, the timer publishes (the reconnect countdown) this often.
+const QUIET_PUBLISH: Duration = Duration::from_millis(500);
 
 /// Runs a window until its handle is dropped.
 ///
@@ -92,7 +100,12 @@ pub(crate) async fn run(
 ) {
     let (events, mut event_receiver) = mpsc::unbounded_channel();
     let (done, mut done_receiver) = mpsc::unbounded_channel();
-    let snapshot = SftpSnapshot::starting(&setup.plan);
+    let (transfer_done, mut transfer_receiver) = mpsc::unbounded_channel();
+    let mut snapshot = SftpSnapshot::starting(&setup.plan);
+    let settings = crate::settings::read(setup.settings.settings_file.as_deref());
+    if let Some(warning) = settings.warning.as_deref() {
+        snapshot.add_log(LogLevel::Warning, warning);
+    }
     let mut core = Core {
         setup,
         shared,
@@ -110,20 +123,39 @@ pub(crate) async fn run(
         latest_remote: 0,
         serial: 0,
         remote_folder: None,
+        transfers: Transfers::new(settings.transfers.parallel, transfer_done),
+        last_tick_publish: Instant::now(),
     };
     core.begin();
-    let mut ticks = tokio::time::interval(Duration::from_millis(500));
+    let mut ticks = tokio::time::interval(transfers::PUBLISH_EVERY);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        tokio::select! {
+        let publish = tokio::select! {
             command = commands.recv() => match command {
-                Some(command) => core.command(command),
+                Some(command) => {
+                    core.command(command);
+                    true
+                }
                 None => break,
             },
-            Some((generation, event)) = event_receiver.recv() => core.event(generation, event),
-            Some(result) = done_receiver.recv() => core.finished(result),
+            Some((generation, event)) = event_receiver.recv() => {
+                core.event(generation, event);
+                true
+            }
+            Some(result) = done_receiver.recv() => {
+                core.finished(result);
+                true
+            }
+            // Transfers finish often (many small files): the timer publishes their changes.
+            Some(result) = transfer_receiver.recv() => {
+                core.transfers.finished(result);
+                false
+            }
             _ = ticks.tick() => core.tick(),
+        };
+        if publish {
+            core.publish();
         }
-        core.publish();
     }
     core.close();
 }
@@ -148,6 +180,11 @@ impl Core {
     /// Copies the snapshot for the window and wakes it.
     fn publish(&mut self) {
         self.snapshot.connection = self.link.state();
+        if self.transfers.dirty() {
+            let connected = self.link.is_connected();
+            self.transfers
+                .fill(&mut self.snapshot, connected, Instant::now());
+        }
         {
             let mut shared = match self.shared.lock() {
                 Ok(guard) => guard,
@@ -159,21 +196,32 @@ impl Core {
         (self.setup.notify)();
     }
 
-    /// Ends the connection and forgets this window's answers.
+    /// Ends the connection and forgets this window's answers. Running transfers stop and
+    /// delete their part files before the connection says goodbye.
     fn close(&mut self) {
         if let Some(attempt) = self.attempt.take() {
             attempt.abort();
         }
-        self.drop_live();
+        let jobs = self.transfers.stop_all();
+        self.drop_live(jobs);
         if let Ok(mut answers) = self.answers.lock() {
             *answers = Answers::default();
         }
     }
 
     /// Drops the live connection, saying goodbye to the server.
-    fn drop_live(&mut self) {
+    ///
+    /// @param first transfer jobs to let end first (at most 5 s), so they can delete their
+    ///   part files on the server.
+    fn drop_live(&mut self, first: Vec<JoinHandle<()>>) {
         if let Some(live) = self.live.take() {
             tokio::spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(5), async {
+                    for job in first {
+                        let _ = job.await;
+                    }
+                })
+                .await;
                 for handle in live.handles.iter().rev() {
                     let _ = handle
                         .disconnect(russh::Disconnect::ByApplication, "", "en")
@@ -330,6 +378,35 @@ impl Core {
                     }
                 });
             }
+            SftpCommand::Upload { paths, to } => {
+                self.transfers.upload(paths, to, &mut self.snapshot);
+            }
+            SftpCommand::Download { from, names, to } => {
+                let listing = self.snapshot.remote.listing.as_ref();
+                let entries: Vec<(String, bool)> = names
+                    .into_iter()
+                    .map(|name| {
+                        let folder = listing
+                            .filter(|listing| listing.folder == from)
+                            .and_then(|listing| {
+                                listing.entries.iter().find(|entry| entry.name == name)
+                            })
+                            .is_some_and(Entry::opens_as_folder);
+                        (name, folder)
+                    })
+                    .collect();
+                self.transfers
+                    .download(&from, entries, &to, &mut self.snapshot);
+            }
+            SftpCommand::CancelRow { row } => self.transfers.cancel(row),
+            SftpCommand::RetryRow { row } => self.transfers.retry(row),
+            SftpCommand::RetryFailed => self.transfers.retry_failed(),
+            SftpCommand::ClearFinished => self.transfers.clear_finished(),
+            SftpCommand::AnswerFileExists {
+                serial,
+                answer,
+                same_for_others,
+            } => self.transfers.answer(serial, answer, same_for_others),
         }
     }
 
@@ -470,7 +547,8 @@ impl Core {
         if !self.link.is_connected() {
             return;
         }
-        self.drop_live();
+        self.transfers.disconnected();
+        self.drop_live(Vec::new());
         self.link
             .lost(Instant::now(), &crate::time::local_hours_minutes(), reason);
         self.log(LogLevel::Warning, &format!("Connection lost: {reason}"));
@@ -568,6 +646,10 @@ impl Core {
         self.link.connected();
         let home = Folder::from_remote_path(&live.home);
         let sftp = live.sftp.clone();
+        if let Some(destination) = live.handles.last() {
+            self.transfers
+                .connected(destination.clone(), live.sftp.clone());
+        }
         self.live = Some(live);
         if reconnected {
             self.log(LogLevel::Info, "Reconnected");
@@ -621,15 +703,32 @@ impl Core {
         });
     }
 
-    /// Runs the automatic reconnect and notices a closed connection.
-    fn tick(&mut self) {
-        if self.link.tick(Instant::now()) {
+    /// Runs the automatic reconnect, notices a closed connection and lets the transfers
+    /// publish their progress.
+    ///
+    /// @return true when the snapshot should be published now.
+    fn tick(&mut self) -> bool {
+        let now = Instant::now();
+        let mut changed = false;
+        if self.link.tick(now) {
             self.log(LogLevel::Info, "Reconnecting…");
             self.connect();
+            changed = true;
         }
         if self.link.is_connected() && self.live.as_ref().is_some_and(Live::is_closed) {
             self.lost(crate::errors::RESET);
+            changed = true;
         }
+        if self.transfers.tick(now) {
+            let connected = self.link.is_connected();
+            self.transfers.fill(&mut self.snapshot, connected, now);
+            changed = true;
+        }
+        if changed || now.saturating_duration_since(self.last_tick_publish) >= QUIET_PUBLISH {
+            self.last_tick_publish = now;
+            return true;
+        }
+        false
     }
 
     /// Adds a Log line.

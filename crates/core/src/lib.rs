@@ -13,10 +13,12 @@ pub mod local;
 pub mod paths;
 pub mod profiles;
 pub mod secrets;
+pub mod settings;
 pub mod sftp;
 pub mod ssh;
 pub mod terminal;
 pub mod time;
+pub mod transfer;
 
 /// The app's name for per-user folders, pipes and the exe (`%APPDATA%\penssh`).
 pub const APP_NAME: &str = "penssh";

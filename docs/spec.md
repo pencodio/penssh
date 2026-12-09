@@ -625,6 +625,58 @@ Nothing new is secret. Transfers use the window's live connection and never ask 
 or passphrase themselves (a reconnect asks as in milestone 6). The tar command line holds only
 paths. The Log never holds file contents.
 
+### Core API for the UI
+
+What step 2 built for step 3 to draw. Paths are under `crates/core/src/`; line numbers are from
+the step 2 commit.
+
+- `SftpSnapshot` (`sftp/mod.rs:203`) gains:
+  - `queue: Arc<Vec<QueueRow>>` (`:219`): the rows in queue order, published at most 10 times a
+    second while something moves.
+  - `queue_summary: Option<QueueSummary>` (`:221`): the header's two texts; None with no rows.
+  - `file_exists: Option<FileExistsQuestion>` (`:223`): the open 2.2 question (one at a time).
+  - `busy: BusyCounts` (`:225`): the counts for 2.10 and 1.5.
+- `QueueRow` (`transfer/queue.rs:71`): `id: RowId`, `icon: RowIcon` (Upload, Download, Edit),
+  `name` (e.g. `Holiday/ (128 files)`, `IMG_1.jpg`, `42 files`), `note` (the failure reason,
+  shown in red under the name), `state: RowState` (`:32`: Checking, Waiting, Running, Asking,
+  Paused, Done, Failed, Editing), `status` (the status column text: "Checking…", "Waiting",
+  "37 s", "Asking…", "Paused", "Done", "Failed", "Editing"), `progress: f32` (0 to 1), `size`
+  (the total, "5.1 MB"; empty while checking), `speed` (empty when not running), `button:
+  Option<RowButton>` (`:60`: Cancel, Retry, Stop), plus the raw `bytes_done`, `bytes_total`,
+  `speed_bytes`.
+- `QueueSummary` (`transfer/queue.rs:99`): `counts` ("1 of 5 done · 1 failed") and `rate`
+  ("38 % · 14.6 MB/s · about 1 min left", or "38 % · paused" while disconnected).
+- `BusyCounts` (`transfer/queue.rs:110`): `running`, `waiting` (Checking, Waiting, Asking and
+  Paused rows), `editing: Vec<String>` (file names); `any()` and `transfers()`.
+- `FileExistsQuestion` (`transfer/conflict.rs:393`): `serial`, `row`, `direction`, `name`,
+  `folder`, the existing and incoming sizes and times, `incoming_newer`, `free_name` (for Keep
+  both), `others` (other clashes of the same row still to ask), `suggested: ClashAnswer` (the
+  option to select: Overwrite if newer at first, then the last answer given). Text helpers:
+  `title()` (`:421`), `existing_label()`, `incoming_label()`, `keep_both_note()`,
+  `others_text()` (None when `others` is 0: hide the checkbox), `cancel_label()`.
+- `ClashAnswer` (`transfer/conflict.rs:59`): Overwrite, OverwriteIfNewer, Skip, KeepBoth.
+- `SftpCommand` (`sftp/mod.rs`) gains:
+  - `Upload { paths, to }` (`:348`): local files and folders into a remote folder. 50 or more
+    plain files of one folder make one `<n> files` row.
+  - `Download { from, names, to }` (`:350`): names of the remote folder into a local folder.
+  - `CancelRow { row }` (`:356`): removes a row and stops its work (part files are removed);
+    also the dialog's Cancel upload / Cancel download.
+  - `RetryRow { row }` (`:358`) and `RetryFailed` (`:360`): check the row again; files already
+    there with the same size and time count as done.
+  - `ClearFinished` (`:362`): drops Done rows.
+  - `AnswerFileExists { serial, answer, same_for_others }` (`:364`): answers the open question;
+    a stale serial is ignored.
+- Formatting helpers the UI may reuse (`transfer/queue.rs`): `format_size` (`:1583`),
+  `format_speed` (`:1608`), `format_time_left` (`:1616`), `summarize` (`:1670`),
+  `busy_counts` (`:1731`).
+- Settings: `settings::read` (`settings.rs:48`) gives `[transfers] parallel` (1 to 8, default 4)
+  and a warning line for the Log when the value is wrong.
+- `SftpHandle::fixtures` (`sftp/mod.rs:449`) answers all of the commands above in memory.
+  Fixture rows and question for the previews: `fixtures::queue_2_1b(paused)` (`fixtures.rs:496`),
+  `fixtures::queue_2_1f()` (`:551`), `fixtures::file_exists_question(direction)` (`:615`).
+- Step 4 puts the tar stream where `Queue::next_work` hands out a checked row's files (comment
+  "Step 4 (tar stream)" in `transfer/queue.rs`).
+
 ### Tests
 
 - Unit tests: Keep both names; clash kinds and the "other <n> files" count; Overwrite if newer

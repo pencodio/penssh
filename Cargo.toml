@@ -54,8 +54,9 @@ russh = { version = "0.66.1", default-features = false, features = [
 # SFTP over a russh channel (docs/spec.md, Milestone 6). Its session takes any async stream, so it
 # brings no russh of its own.
 russh-sftp = "4.0"
-# The engine thread and the agent's named pipe.
-tokio = { version = "1.53", features = ["rt", "net", "io-util", "sync", "time", "macros"] }
+# The engine thread, the agent's named pipe, and transfers' local files (`fs`, docs/spec.md
+# Milestone 7: "spawn_blocking or tokio's file").
+tokio = { version = "1.53", features = ["rt", "net", "io-util", "sync", "time", "macros", "fs"] }
 # Passphrases are wiped from memory after use.
 zeroize = "1.9"
 # The Browse… file picker of Edit profile.

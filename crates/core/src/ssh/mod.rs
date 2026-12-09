@@ -180,6 +180,9 @@ pub struct Settings {
     pub credentials: bool,
     /// The user folder, for `~` in key files.
     pub home: Option<PathBuf>,
+    /// `settings.toml` (the parallel transfers), read when a window opens; None means the
+    /// defaults.
+    pub settings_file: Option<PathBuf>,
 }
 
 impl Settings {
@@ -195,6 +198,7 @@ impl Settings {
             known_hosts,
             credentials: true,
             home,
+            settings_file: crate::paths::settings_file(),
         }
     }
 }

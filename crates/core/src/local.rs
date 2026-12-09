@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, GetDriveTypeW, GetLogicalDrives,
-    GetVolumeInformationW, MoveFileExW,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_WRITE_ATTRIBUTES, GetDriveTypeW, GetFileAttributesW, GetLogicalDrives,
+    GetVolumeInformationW, INVALID_FILE_ATTRIBUTES, MoveFileExW, SetFileAttributesW,
 };
 use windows_sys::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance, CoInitializeEx,
@@ -174,6 +175,66 @@ pub fn rename(from: &Path, to: &Path) -> Result<(), String> {
     }
 }
 
+/// Replaces a file with another one in the same folder (an agreed overwrite), or renames it when
+/// the target does not exist.
+///
+/// @param from the finished part file.
+/// @param to the real name.
+/// @return the reason as a sentence when it failed.
+pub fn replace_file(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::rename(from, to).map_err(|error| errors::io_text(&error))
+}
+
+/// Sets or clears the Hidden attribute of a file.
+///
+/// @param path the file.
+/// @param hidden true to hide it.
+/// @return the reason as a sentence when it failed.
+pub fn set_hidden(path: &Path, hidden: bool) -> Result<(), String> {
+    let wide = wide_path(path);
+    // SAFETY: `wide` is a NUL-terminated wide string that lives for the whole call.
+    let attributes = unsafe { GetFileAttributesW(wide.as_ptr()) };
+    if attributes == INVALID_FILE_ATTRIBUTES {
+        return Err(errors::io_text(&io::Error::last_os_error()));
+    }
+    let changed = if hidden {
+        attributes | FILE_ATTRIBUTE_HIDDEN
+    } else {
+        attributes & !FILE_ATTRIBUTE_HIDDEN
+    };
+    if changed == attributes {
+        return Ok(());
+    }
+    // SAFETY: `wide` is a NUL-terminated wide string that lives for the whole call.
+    let set = unsafe { SetFileAttributesW(wide.as_ptr(), changed) };
+    if set == 0 {
+        return Err(errors::io_text(&io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// Sets the modified (and access) time of a folder; Windows opens folders only with
+/// `FILE_FLAG_BACKUP_SEMANTICS`.
+///
+/// @param path the folder.
+/// @param time the time.
+/// @return the reason as a sentence when it failed.
+pub fn set_folder_time(path: &Path, time: std::time::SystemTime) -> Result<(), String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let folder = std::fs::OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .map_err(|error| errors::io_text(&error))?;
+    folder
+        .set_times(
+            std::fs::FileTimes::new()
+                .set_modified(time)
+                .set_accessed(time),
+        )
+        .map_err(|error| errors::io_text(&error))
+}
+
 /// The sentence for a name that is taken.
 ///
 /// @param path the path with that name.
@@ -186,14 +247,37 @@ fn already_exists(path: &Path) -> String {
     format!("There is already a file or folder named {name} here.")
 }
 
-/// Turns a path into a NUL-terminated UTF-16 string for Win32.
+/// Paths at least this long get the `\\?\` prefix, so Win32 calls take them past 260 characters.
+const LONG_PATH: usize = 240;
+
+/// Turns a path into a NUL-terminated UTF-16 string for Win32. A long absolute path gets the
+/// `\\?\` (or `\\?\UNC\`) prefix, as Rust's own file functions do.
 ///
 /// @param path the path.
 /// @return the wide string.
 fn wide_path(path: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
-    path.as_os_str()
-        .encode_wide()
+    let text = path.as_os_str();
+    let plain: Vec<u16> = text.encode_wide().collect();
+    let as_text = path.to_string_lossy();
+    let prefix: &str = if plain.len() < LONG_PATH || as_text.starts_with(r"\\?\") {
+        ""
+    } else if as_text.starts_with(r"\\") {
+        r"\\?\UNC"
+    } else if as_text.get(1..3) == Some(r":\") {
+        r"\\?\"
+    } else {
+        ""
+    };
+    let body: &[u16] = if prefix == r"\\?\UNC" {
+        // `\\server\share` becomes `\\?\UNC\server\share`: one leading backslash is kept.
+        plain.get(1..).unwrap_or(&plain)
+    } else {
+        &plain
+    };
+    prefix
+        .encode_utf16()
+        .chain(body.iter().copied())
         .chain(std::iter::once(0))
         .collect()
 }
