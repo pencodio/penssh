@@ -33,7 +33,24 @@ toml = { version = "1.2.3", features = ["preserve_order"] }
 thiserror = "2.0.21"
 # The built-in key agent (docs/spec.md, Milestone 5): key files (OpenSSH, PPK v2/v3) and signing
 # through russh's ssh-key, ring instead of aws-lc-rs (which needs CMake and NASM on Windows).
-russh = { version = "0.62.7", default-features = false, features = ["ring", "rsa", "flate2"] }
+# Since 0.66 the key formats, ciphers and key exchanges are features: this list is russh's
+# default set with ring in place of aws-lc-rs.
+russh = { version = "0.66.1", default-features = false, features = [
+    "ring",
+    "flate2",
+    "cipher-aes-cbc",
+    "cipher-aes-ctr",
+    "cipher-aes-gcm",
+    "kex-dh",
+    "kex-ecdh",
+    "kex-mlkem",
+    "kex-mlkem-nistp",
+    "key-ecdsa",
+    "key-mldsa",
+    "key-rsa",
+    "key-encryption",
+    "hash-sha1",
+] }
 # The engine thread and the agent's named pipe.
 tokio = { version = "1.53", features = ["rt", "net", "io-util", "sync", "time", "macros"] }
 # Passphrases are wiped from memory after use.

@@ -11,7 +11,7 @@ Milestones in order. Details for each are in `docs/brief.md`; the full behaviour
    (`--preview <screen> --screenshot <png>`) compared against the mockups.
 4. **Profiles and terminals** (done): profile store, `~/.ssh/config` reading and import, opening
    terminals (wt / pwsh / powershell).
-5. **Keys** (spec in `docs/spec.md`): built-in agent (keys in RAM, named pipe for the current
+5. **Keys** (done): built-in agent (keys in RAM, named pipe for the current
    user only), Keys screen, Credential Manager for passwords and passphrases.
 6. **SFTP**: connect (host keys, auth, ProxyJump, keepalive, reconnect), browse, file operations.
 7. **Transfers**: queue, file-exists dialog, mtime kept, tar stream for many small files,
