@@ -226,8 +226,8 @@ shows its empty state.
 
 ### Decisions
 
-- **Crates**: `russh` 0.66.1 as in milestone 5 and `russh-sftp` 2.4 (its session takes any
-  async stream, so a russh 0.66 channel stream works). Check the licence with `cargo deny check`.
+- **Crates**: `russh` 0.66.1 as in milestone 5 and `russh-sftp` 4.0 (its session takes any
+  async stream, so a russh 0.66 channel stream works; 2.4 pulled in the unmaintained `chrono`). Check the licence with `cargo deny check`.
   No new tokio runtime: connections run as tasks on the engine thread; local folder reads and key
   decryption go through `spawn_blocking`.
 - **One connection per SFTP window.** Two windows to the same host have two connections (sharing

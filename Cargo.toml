@@ -13,11 +13,11 @@ publish = false
 penssh-core = { path = "crates/core" }
 # Pinned exactly, the same versions as pendevo: egui is still 0.x and breaks APIs between
 # releases. OpenGL (glow) only, like pendevo: no wgpu, a smaller exe, and no frozen window after a
-# fast resize (gfx-rs/wgpu#10781).
+# fast resize (gfx-rs/wgpu#10781). No `default_fonts`: PenSSH ships its own Noto fonts
+# (crates/app/src/ui/fonts.rs), so egui's Ubuntu, emoji and icon fonts are left out.
 eframe = { version = "=0.37.0", default-features = false, features = [
     "accesskit",
     "clipboard",
-    "default_fonts",
     "glow",
 ] }
 # The SVG icons in crates/app/assets/icons, drawn by resvg.
@@ -53,7 +53,7 @@ russh = { version = "0.66.1", default-features = false, features = [
 ] }
 # SFTP over a russh channel (docs/spec.md, Milestone 6). Its session takes any async stream, so it
 # brings no russh of its own.
-russh-sftp = "2.4"
+russh-sftp = "4.0"
 # The engine thread and the agent's named pipe.
 tokio = { version = "1.53", features = ["rt", "net", "io-util", "sync", "time", "macros"] }
 # Passphrases are wiped from memory after use.

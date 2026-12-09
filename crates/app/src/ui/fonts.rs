@@ -26,12 +26,12 @@ fn add_font(fonts: &mut FontDefinitions, name: &str, bytes: &'static [u8]) {
 }
 
 /// The font definitions PenSSH uses: Noto Sans for all UI text (SemiBold for titles and names),
-/// Noto Sans Mono for paths and the log. egui's built-in fonts stay last as a fallback for
-/// symbols.
+/// Noto Sans Mono for paths and the log. egui's own fonts are not built in (no `default_fonts`
+/// feature), so these are the only fonts.
 ///
 /// @return the definitions.
 pub fn definitions() -> FontDefinitions {
-    let mut fonts = FontDefinitions::default();
+    let mut fonts = FontDefinitions::empty();
     add_font(
         &mut fonts,
         NOTO_SANS,
@@ -48,34 +48,20 @@ pub fn definitions() -> FontDefinitions {
         include_bytes!("../../assets/fonts/NotoSansMono-Regular.ttf"),
     );
 
-    let built_in_proportional = fonts
-        .families
-        .get(&FontFamily::Proportional)
-        .cloned()
-        .unwrap_or_default();
-    let built_in_monospace = fonts
-        .families
-        .get(&FontFamily::Monospace)
-        .cloned()
-        .unwrap_or_default();
-
     // Noto Sans Mono after the text font covers arrows and other symbols Noto Sans lacks.
-    let mut proportional = vec![NOTO_SANS.to_owned(), NOTO_MONO.to_owned()];
-    proportional.extend(built_in_proportional.iter().cloned());
+    let proportional = vec![NOTO_SANS.to_owned(), NOTO_MONO.to_owned()];
     fonts
         .families
         .insert(FontFamily::Proportional, proportional);
 
-    let mut monospace = vec![NOTO_MONO.to_owned()];
-    monospace.extend(built_in_monospace.iter().cloned());
+    let monospace = vec![NOTO_MONO.to_owned(), NOTO_SANS.to_owned()];
     fonts.families.insert(FontFamily::Monospace, monospace);
 
-    let mut bold = vec![
+    let bold = vec![
         NOTO_SANS_SEMIBOLD.to_owned(),
         NOTO_SANS.to_owned(),
         NOTO_MONO.to_owned(),
     ];
-    bold.extend(built_in_proportional.iter().cloned());
     fonts.families.insert(FontFamily::Name(BOLD.into()), bold);
     fonts
 }
