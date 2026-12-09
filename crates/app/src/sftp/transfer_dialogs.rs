@@ -7,9 +7,8 @@
 use eframe::egui::{self, Color32, FontId, Key, Vec2};
 use penssh_core::time::{format_local_minutes, format_minutes};
 use penssh_core::transfer::conflict::{ClashAnswer, FileExistsQuestion};
-use penssh_core::transfer::queue::format_size;
 
-use crate::sftp::pane::group_thousands;
+use crate::sftp::pane::{format_size, group_thousands};
 use crate::ui::dialog::{self, Badge, Head};
 use crate::ui::icons::Icon;
 use crate::ui::pen::{self, Button, ButtonKind};

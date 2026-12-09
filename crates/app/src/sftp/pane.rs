@@ -765,12 +765,13 @@ pub fn format_size(bytes: u64) -> String {
     }
     // Tenths of a unit in integers, so no float casts are needed.
     let mut unit = 0;
-    let mut divisor: u64 = 1024;
-    while unit + 1 < UNITS.len() && bytes >= divisor * 1024 {
+    let mut divisor: u128 = 1024;
+    while unit + 1 < UNITS.len() && u128::from(bytes) >= divisor * 1024 {
         divisor *= 1024;
         unit += 1;
     }
-    let tenths = (bytes * 10 + divisor / 2) / divisor;
+    // u128 so a size near u64::MAX cannot overflow.
+    let tenths = (u128::from(bytes) * 10 + divisor / 2) / divisor;
     format!("{}.{} {}", tenths / 10, tenths % 10, UNITS[unit])
 }
 
@@ -796,6 +797,12 @@ mod tests {
     use penssh_core::fixtures;
     use penssh_core::sftp::{Folder, ListKind, Listing};
     use std::sync::Arc;
+
+    #[test]
+    fn format_size_does_not_overflow_for_huge_sizes() {
+        assert_eq!(format_size(u64::MAX), "16777216.0 TB");
+        assert_eq!(format_size(5_242_880), "5.0 MB");
+    }
 
     /// A listing of a local fixture folder.
     fn listing(serial: u64, parts: &[&str], kind: ListKind, select: Option<&str>) -> Listing {

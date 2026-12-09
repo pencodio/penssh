@@ -1,5 +1,5 @@
-// Design screens: 2.1, 2.1b, 2.1c, 2.1d, 2.1e, 2.2, 2.2b, 2.3, 2.3b, 2.4, 2.5, 2.5b, 2.6, 2.6b,
-// 2.6c, 2.7, 2.8, 2.9, 2.10.
+// Design screens: 2.1, 2.1b, 2.1c, 2.1d, 2.1e, 2.1f, 2.2, 2.2b, 2.3, 2.3b, 2.4, 2.5, 2.5b, 2.6,
+// 2.6b, 2.6c, 2.6d, 2.7, 2.8, 2.9, 2.10.
 
 //! The SFTP window: the toolbar and connection status, the banners (connect failed, lost
 //! connection, a failed operation), the local and remote panes, the Queue and Log tabs, the
@@ -519,6 +519,8 @@ impl SftpWindow {
         self.handle_pane_events(ui.ctx(), false, events);
 
         self.bottom_panel(ui, bottom);
+        // A dialog that opens now (a file-exists question) ends a drag before it can drop.
+        self.follow_file_exists();
         self.drag_and_drop(ui);
         self.show_dialog(ui.ctx());
         self.show_menu(ui.ctx());
@@ -1519,6 +1521,10 @@ impl SftpWindow {
     ///
     /// @param ui the window.
     fn drag_and_drop(&mut self, ui: &mut Ui) {
+        if self.dialog.is_some() {
+            self.drag = None;
+            return;
+        }
         let Some(drag) = self.drag.clone() else {
             return;
         };
@@ -2085,6 +2091,7 @@ impl SftpWindow {
         };
         self.menu = None;
         self.name = None;
+        self.drag = None;
         self.dialog = Some(SftpDialog::CloseBusy);
         ctx.request_repaint();
         false
@@ -2596,6 +2603,14 @@ impl SftpWindow {
     #[cfg(test)]
     pub fn conflict_answer(&self) -> (ClashAnswer, bool) {
         (self.conflict_choice, self.conflict_same)
+    }
+
+    /// Tells whether rows are being dragged (tests).
+    ///
+    /// @return true during a drag.
+    #[cfg(test)]
+    pub fn drag_active(&self) -> bool {
+        self.drag.is_some()
     }
 
     /// Tells whether the user answered Close window in the 2.10 dialog (tests).

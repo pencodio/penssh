@@ -1453,6 +1453,29 @@ fn close_window_lets_the_next_close_request_through() {
 }
 
 #[test]
+fn a_dialog_that_opens_during_a_drag_ends_the_drag_without_a_drop() {
+    let mut harness = sftp_screen("2.1b");
+    let before = queue_ids(harness.state());
+    harness.drag_at(Pos2::new(150.0, 323.0));
+    harness.run_steps(1);
+    for step in 1..=10_u8 {
+        harness.hover_at(Pos2::new(150.0 + f32::from(step) * 65.0, 323.0));
+        harness.run_steps(1);
+    }
+    assert!(harness.state().drag_active());
+    // A file-exists question arrives while the rows are still held over the remote pane.
+    harness.state_mut().change_snapshot(|snapshot| {
+        snapshot.file_exists = Some(fixtures::file_exists_question(Direction::Upload));
+    });
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), Some(SftpDialog::FileExists));
+    assert!(!harness.state().drag_active());
+    harness.drop_at(Pos2::new(800.0, 323.0));
+    harness.run_steps(STEPS);
+    assert_eq!(queue_ids(harness.state()), before);
+}
+
+#[test]
 fn the_window_reports_its_work_for_the_quit_dialog() {
     let mut harness = sftp_window();
     assert!(harness.state().busy_window().is_none());
