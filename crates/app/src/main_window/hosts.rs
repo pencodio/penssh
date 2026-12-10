@@ -1,9 +1,9 @@
-// Design screens: 1.1, 1.1b, 1.1c, 1.1d, 1.1e, 1.1f, 1.1g (Hosts page), 1.2, 1.2b, 1.2d (profile dialog), 1.2c (Delete
-// profile); the Terminal list looks like 2.6c.
+// Design screens: 1.1, 1.1b, 1.1c, 1.1d, 1.1e, 1.1f, 1.1g, 1.1h (Hosts page), 1.2, 1.2b, 1.2d,
+// 1.2e, 1.2f (profile dialog), 1.2c (Delete profile); the Terminal list looks like 2.6c.
 
 //! The Hosts page of the main window: the profiles, the hosts of `~/.ssh/config`, the error
 //! banner, and the New / Edit / Delete profile dialogs. Saving, importing and starting terminals
-//! go through `penssh_core`.
+//! go through `penssh_core`. The Key field of the profile dialog is in `key_field.rs`.
 
 use std::path::Path;
 
@@ -15,13 +15,15 @@ use penssh_core::secrets;
 use penssh_core::ssh::plan::{self, HostRef, Plan};
 use penssh_core::terminal::{self, TerminalCommand, TerminalKind};
 
+use super::config_open::MISSING_TOOLTIP;
+use super::key_field::{self, KeyFieldView, file_name};
 use super::ssh_setup::BannerButton;
 use super::{
     Banner, MainAction, MainDialog, MainWindow, OpenList, ProfileDialog, Source, field, field_width,
 };
 use crate::ui::dialog::{self, Badge, Head};
 use crate::ui::icons::Icon;
-use crate::ui::menu::{Menu, MenuItem, dropdown_box};
+use crate::ui::menu::{MenuItem, dropdown_box};
 use crate::ui::pen::{self, Button, ButtonKind, ButtonSize, ChipKind, InputStyle, Segment};
 use crate::ui::theme::theme;
 
@@ -44,6 +46,8 @@ enum RowAction {
     Terminal(usize),
     Sftp(usize),
     Import(usize),
+    /// The Open ~/.ssh/config button of the config card.
+    OpenConfig,
 }
 
 /// The height of the green note after an install (screen 1.1g).
@@ -62,13 +66,15 @@ struct BannerEvents {
 impl MainWindow {
     // ------------------------------------------------------------------ actions
 
-    /// Opens the New profile dialog with port 22, a key login and the default terminal.
+    /// Opens the New profile dialog with port 22, a key login with no key yet and the default
+    /// terminal.
     pub fn open_new_profile(&mut self) {
         self.profile = ProfileDialog {
             editing: None,
             fields: ProfileFields::new_profile(self.default_terminal),
             ..ProfileDialog::default()
         };
+        self.open_key_box("");
         self.open_dialog(MainDialog::Profile);
     }
 
@@ -86,12 +92,15 @@ impl MainWindow {
             Source::Fixtures => profile.login == Login::Password,
             Source::Files { .. } => secrets::exists(&plan::profile_password_target(&profile.id)),
         };
+        let key_file = fields.key_file.clone();
         self.profile = ProfileDialog {
             editing: Some(profile.id.clone()),
             fields,
             password_saved,
             ..ProfileDialog::default()
         };
+        // The key's type, state and warnings are read off the UI thread.
+        self.open_key_box(&key_file);
         self.open_dialog(MainDialog::Profile);
     }
 
@@ -407,6 +416,7 @@ impl MainWindow {
             theme.line,
         );
         let mut new_profile = false;
+        let mut open_settings = false;
         pen::place(
             ui,
             toolbar.shrink2(Vec2::new(12.0, 10.0)),
@@ -417,11 +427,22 @@ impl MainWindow {
                     .icon(Icon::Plus)
                     .show(ui)
                     .clicked();
-                ui.with_layout(pen::row_from_right(), |ui| self.search_box(ui));
+                ui.with_layout(pen::row_from_right(), |ui| {
+                    // The gear is the rightmost control; the search box sits left of it.
+                    let gear = Button::new("").icon(Icon::Settings).show(ui);
+                    gear.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, "Settings")
+                    });
+                    open_settings = gear.on_hover_text("Settings").clicked();
+                    self.search_box(ui);
+                });
             },
         );
         if new_profile {
             self.open_new_profile();
+        }
+        if open_settings {
+            self.open_settings();
         }
 
         let mut content = Rect::from_min_max(
@@ -556,6 +577,7 @@ impl MainWindow {
             Some((false, RowAction::Terminal(index))) => self.profile_terminal(index),
             Some((true, RowAction::Terminal(index))) => self.config_terminal(index),
             Some((true, RowAction::Import(index))) => self.import_host(index),
+            Some((true, RowAction::OpenConfig)) => self.open_ssh_config(),
             _ => {}
         }
         None
@@ -819,6 +841,32 @@ impl MainWindow {
             theme.muted,
         );
 
+        let mut action = None;
+        if from_config {
+            // Always shown, also while searching; off while the file does not exist.
+            let exists = self.config.exists;
+            pen::place(
+                ui,
+                Rect::from_min_max(head.min, Pos2::new(head.right() - 12.0, head.bottom())),
+                pen::row_from_right(),
+                "open-config",
+                |ui| {
+                    let response = Button::new("Open ~/.ssh/config")
+                        .icon(Icon::File)
+                        .size(ButtonSize::Tiny)
+                        .enabled(exists)
+                        .show(ui);
+                    if exists {
+                        if response.clicked() {
+                            action = Some(RowAction::OpenConfig);
+                        }
+                    } else {
+                        response.on_hover_text(MISSING_TOOLTIP);
+                    }
+                },
+            );
+        }
+
         let columns = host_columns(rect);
         if rows.is_empty() {
             let area = Rect::from_min_max(
@@ -826,7 +874,7 @@ impl MainWindow {
                 Pos2::new(rect.right() - 8.0, head.bottom() + 72.0),
             );
             pen::empty_state(ui, area, empty);
-            return None;
+            return action;
         }
         let header = Rect::from_min_size(
             Pos2::new(rect.left(), head.bottom()),
@@ -852,7 +900,6 @@ impl MainWindow {
                 theme.muted,
             );
         }
-        let mut action = None;
         let mut y = header.bottom();
         for (position, row) in rows.iter().enumerate() {
             let index = row.index;
@@ -988,15 +1035,19 @@ impl MainWindow {
         let mut close = false;
         let mut save = false;
         let mut delete = false;
-        let mut browse = false;
+        let mut pick_key = false;
+        let mut forget_key = false;
         let mut forget = false;
         let mut terminal_box = None;
         let focus = std::mem::take(&mut self.focus_dialog);
         let default_terminal = self.default_terminal;
         let editing = self.profile.editing.is_some();
+        let key_info = self.key_box.info.clone();
+        let key_message = self.key_box.message.clone();
+        let key_unlocked = self.dialog_key_unlocked();
         let dialog_state = &mut self.profile;
         let subtitle = [(
-            r"Saved in %APPDATA%\penssh\profiles.toml. No password or passphrase is stored there.",
+            r"Saved in %APPDATA%\penssh\profiles.toml, with no passwords.",
             theme.body(13.0),
             theme.muted,
         )];
@@ -1095,31 +1146,18 @@ impl MainWindow {
                 });
                 joined_errors(ui, &[&errors.user]);
                 if form.login == Login::Key {
-                    field(ui, "Key file", |ui| {
-                        ui.horizontal(|ui| {
-                            pen::text_input(
-                                ui,
-                                "key-file",
-                                &mut form.key_file,
-                                "",
-                                full - 87.0,
-                                marked(mono, &errors.key_file),
-                            );
-                            if Button::new("Browse…").show(ui).clicked() {
-                                browse = true;
-                            }
-                        });
-                        match errors.key_file.as_deref() {
-                            Some(error) => error_text(ui, Some(error)),
-                            None => {
-                                pen::text(
-                                    ui,
-                                    "PenSSH reads the key where it is and never copies it. .ppk files work as they are.",
-                                    theme.body(12.0),
-                                    theme.muted,
-                                );
-                            }
-                        }
+                    field(ui, "Key", |ui| {
+                        let view = KeyFieldView {
+                            key_file: &form.key_file,
+                            info: key_info.as_ref(),
+                            unlocked: key_unlocked,
+                            message: key_message.as_deref(),
+                            marked: errors.key_file.is_some(),
+                        };
+                        let events = key_field::show(ui, &view);
+                        pick_key |= events.pick;
+                        forget_key |= events.forget;
+                        error_text(ui, errors.key_file.as_deref());
                     });
                 }
                 if form.login == Login::Password {
@@ -1235,21 +1273,16 @@ impl MainWindow {
                     ..MenuItem::new(kind.label(), "", None)
                 })
                 .collect();
-            self.menu = Some((
-                OpenList::Terminal,
-                Menu::new(
-                    ctx,
-                    Pos2::new(rect.left(), rect.bottom() + 4.0),
-                    rect.width(),
-                    items,
-                ),
-            ));
+            self.open_list(ctx, OpenList::Terminal, rect, items);
         }
         if forget && let Some(id) = self.profile.editing.clone() {
             self.forget_password(&id);
         }
-        if browse {
-            self.browse_key_file();
+        if pick_key {
+            self.pick_key_file();
+        }
+        if forget_key {
+            self.key_box.forget();
         }
         if save && self.save_profile() {
             close = true;
@@ -1261,28 +1294,6 @@ impl MainWindow {
         if close || (escape && self.menu.is_none()) {
             self.dialog = None;
         }
-    }
-
-    /// Lets the user pick a key file with the Windows file picker (Browse…).
-    fn browse_key_file(&mut self) {
-        if matches!(self.source, Source::Fixtures) {
-            return;
-        }
-        let mut picker = rfd::FileDialog::new().set_title("Choose a key file");
-        if let Some(ssh_dir) = penssh_core::paths::ssh_dir().filter(|dir| dir.is_dir()) {
-            picker = picker.set_directory(ssh_dir);
-        }
-        let Some(path) = picker.pick_file() else {
-            return;
-        };
-        let home = penssh_core::paths::home_dir();
-        self.profile.fields.key_file = match home
-            .as_deref()
-            .and_then(|home| path.strip_prefix(home).ok())
-        {
-            Some(rest) => format!("~/{}", rest.display().to_string().replace('\\', "/")),
-            None => path.display().to_string(),
-        };
     }
 
     /// Draws the Delete profile confirmation (screen 1.2c). Cancel is the default and goes back
@@ -1411,6 +1422,9 @@ fn login_from_index(index: usize) -> Login {
 /// @return the row.
 fn profile_row(index: usize, profile: &Profile) -> HostRow {
     let chip = match profile.login {
+        Login::Key if profile.key_file.trim().is_empty() => {
+            (Some(Icon::Warn), "No key".to_owned(), ChipKind::Warn)
+        }
         Login::Key => (
             Some(Icon::Key),
             file_name(&profile.key_file),
@@ -1448,14 +1462,6 @@ fn config_row(index: usize, host: &ConfigHost) -> HostRow {
         address: host.address(),
         chip,
     }
-}
-
-/// The last part of a path written with `/` or `\`.
-///
-/// @param path the path.
-/// @return the file name.
-fn file_name(path: &str) -> String {
-    path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned()
 }
 
 /// The height of a host card with some rows; an empty card has room for the empty state.
@@ -1569,7 +1575,10 @@ fn split_match<'a>(text: &'a str, search: &str) -> (&'a str, &'a str, &'a str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{file_name, split_match};
+    use super::{file_name, profile_row, split_match};
+    use crate::ui::icons::Icon;
+    use crate::ui::pen::ChipKind;
+    use penssh_core::fixtures;
 
     #[test]
     fn splits_around_the_match() {
@@ -1581,5 +1590,26 @@ mod tests {
     fn key_file_names() {
         assert_eq!(file_name("~/.ssh/servers_ed25519"), "servers_ed25519");
         assert_eq!(file_name(r"D:\keys\storage.ppk"), "storage.ppk");
+    }
+
+    #[test]
+    fn a_key_profile_without_a_file_shows_a_yellow_no_key_chip() {
+        let profiles = fixtures::profiles();
+        let no_key = profiles.iter().find(|profile| profile.name == "web-02");
+        let row = profile_row(4, no_key.unwrap());
+        assert_eq!(
+            row.chip,
+            (Some(Icon::Warn), "No key".to_owned(), ChipKind::Warn)
+        );
+        // A key profile with a file shows its name; a password profile says Password.
+        let web = profile_row(0, &profiles[0]);
+        assert_eq!(web.chip.1, "servers_ed25519");
+        assert_eq!(web.chip.2, ChipKind::Primary);
+        let password = profile_row(2, &profiles[2]);
+        assert_eq!(password.chip.1, "Password");
+        // Only spaces are no file either.
+        let mut blank = profiles[0].clone();
+        blank.key_file = "  ".to_owned();
+        assert_eq!(profile_row(0, &blank).chip.1, "No key");
     }
 }

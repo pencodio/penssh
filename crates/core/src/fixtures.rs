@@ -5,6 +5,7 @@
 
 use std::time::{Duration, Instant};
 
+use crate::agent::key_info::KeyInfo;
 use crate::agent::{AgentSnapshot, AgentStatus, KeyState, KeyView, LockAfter, UnlockPrompt};
 use crate::entry::{Entry, EntryKind, sort_by_name};
 use crate::profiles::ssh_config::ConfigHost;
@@ -218,7 +219,7 @@ fn profile(
 
 /// Builds the app's own fixture profiles (screen 1.1).
 ///
-/// @return four profiles.
+/// @return five profiles; the last one logs in with a key but has no key file yet ("No key").
 pub fn profiles() -> Vec<Profile> {
     vec![
         profile(
@@ -251,6 +252,14 @@ pub fn profiles() -> Vec<Profile> {
             22,
             Login::Key,
             r"D:\keys\storage.ppk",
+            TerminalKind::WindowsTerminal,
+        ),
+        profile(
+            "web-02",
+            "deploy@web-02.example.com",
+            22,
+            Login::Key,
+            "",
             TerminalKind::WindowsTerminal,
         ),
     ]
@@ -287,8 +296,8 @@ pub fn config_hosts() -> Vec<ConfigHost> {
     ]
 }
 
-/// Builds the fixture agent: running, two keys unlocked, one locked without a passphrase
-/// (screen 1.3).
+/// Builds the fixture agent: running, two keys unlocked (the first one locks in 12 minutes) and
+/// one locked (screens 1.1 and 1.2f).
 ///
 /// @return the snapshot.
 pub fn agent_snapshot() -> AgentSnapshot {
@@ -300,7 +309,7 @@ pub fn agent_snapshot() -> AgentSnapshot {
             path: path.to_owned(),
             type_label: Some(key_type.to_owned()),
             fingerprint: Some(fingerprint.to_owned()),
-            sha256: None,
+            sha256: Some(fingerprint.to_owned()),
             file: std::path::PathBuf::from(path),
             state: match minutes {
                 Some(minutes) => KeyState::Unlocked {
@@ -316,7 +325,7 @@ pub fn agent_snapshot() -> AgentSnapshot {
         "RSA 3072",
         "SHA256:Zx0pYv5uTnQ8…a7HcE2",
         "~/.ssh/ops_rsa",
-        None,
+        Some(12),
     );
     ops.warnings
         .push(crate::agent::keys::NO_PASSPHRASE_WARNING.to_owned());
@@ -337,7 +346,7 @@ pub fn agent_snapshot() -> AgentSnapshot {
                 "RSA 4096 · PPK v3",
                 "SHA256:7bK2mWcE9aQh…Lr41dQ",
                 r"D:\keys\storage.ppk",
-                Some(12),
+                None,
             ),
             ops,
         ],
@@ -346,9 +355,9 @@ pub fn agent_snapshot() -> AgentSnapshot {
     }
 }
 
-/// The Unlock key dialog of screens 1.3b and 1.3c, for a key picked with Unlock key….
+/// A passphrase dialog that no terminal waits for.
 ///
-/// @param wrong true after a wrong passphrase (screen 1.3c).
+/// @param wrong true after a wrong passphrase.
 /// @return the prompt.
 pub fn unlock_prompt(wrong: bool) -> UnlockPrompt {
     UnlockPrompt {
@@ -377,6 +386,47 @@ pub fn terminal_unlock_prompt(wrong: bool) -> UnlockPrompt {
         profile: Some("web-01".to_owned()),
     }
 }
+
+/// What the profile dialog shows about a fixture profile's key file (screens 1.2 and 1.2f).
+///
+/// @param key_file the profile's key file as stored: `~/.ssh/servers_ed25519`.
+/// @return the key's details, or None for a file the fixtures do not know.
+pub fn key_info(key_file: &str) -> Option<KeyInfo> {
+    let info = |name: &str, type_label: &str, fingerprint: &str, encrypted: bool| KeyInfo {
+        name: name.to_owned(),
+        type_label: Some(type_label.to_owned()),
+        fingerprint: Some(fingerprint.to_owned()),
+        encrypted,
+        warnings: Vec::new(),
+        passphrase_saved: false,
+    };
+    match key_file {
+        "~/.ssh/servers_ed25519" => Some(KeyInfo {
+            warnings: vec![crate::agent::keys::LOOSE_ACL_WARNING.to_owned()],
+            ..info(
+                "servers_ed25519",
+                "ED25519",
+                "SHA256:q3VtR0hN6l1y…Pz8X9w",
+                true,
+            )
+        }),
+        r"D:\keys\storage.ppk" => Some(KeyInfo {
+            passphrase_saved: true,
+            ..info(
+                "storage.ppk",
+                "RSA 4096 · PPK v3",
+                "SHA256:7bK2mWcE9aQh…Lr41dQ",
+                true,
+            )
+        }),
+        "~/.ssh/ops_rsa" => Some(KeyInfo {
+            warnings: vec![crate::agent::keys::NO_PASSPHRASE_WARNING.to_owned()],
+            ..info("ops_rsa", "RSA 3072", "SHA256:Zx0pYv5uTnQ8…a7HcE2", false)
+        }),
+        _ => None,
+    }
+}
+
 /// The state of a fixture transfer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransferState {

@@ -312,6 +312,8 @@ pub enum ChipKind {
     Grey,
     Ok,
     Primary,
+    /// Light yellow with brown text and a yellow icon (`.chip-warn`): "No key".
+    Warn,
 }
 
 /// Draws a chip: 22 points high, radius 5, 12 pt text, an optional icon (`.chip`).
@@ -334,6 +336,12 @@ pub fn chip(
         ChipKind::Grey => (theme.chip, theme.ink2),
         ChipKind::Ok => (theme.ok_tint, theme.ok),
         ChipKind::Primary => (theme.primary_tint, theme.primary_dark),
+        ChipKind::Warn => (theme.warn_box, theme.warn_text),
+    };
+    let icon_color = if kind == ChipKind::Warn {
+        theme.warn
+    } else {
+        color
     };
     let icon_width = if icon.is_some() { 12.0 + 5.0 } else { 0.0 };
     let galley = elided(ui, text, theme.body(12.0), max_width - 14.0 - icon_width);
@@ -346,7 +354,7 @@ pub fn chip(
         icon.paint(
             ui,
             Rect::from_center_size(Pos2::new(x + 6.0, rect.center().y), Vec2::splat(12.0)),
-            color,
+            icon_color,
         );
         x += icon_width;
     }
@@ -707,6 +715,9 @@ pub fn segmented(
         );
         let response = ui.interact(part, ui.scope_id().with(("segment", index)), Sense::click());
         let on = index == selected;
+        let name = segments.get(index).map_or("", |segment| segment.label);
+        response
+            .widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, name));
         if on {
             clip.rect_filled(part, CornerRadius::ZERO, theme.primary);
         } else if response.hovered() {
@@ -899,6 +910,50 @@ pub fn paint_card(ui: &Ui, rect: Rect) {
         theme.line_stroke(),
         StrokeKind::Inside,
     );
+}
+
+/// Paints a dashed border with rounded corners (the empty Key box).
+///
+/// @param ui where to draw.
+/// @param rect the box; the border is drawn inside it.
+/// @param radius the corner radius.
+/// @param color the border colour.
+pub fn paint_dashed_frame(ui: &Ui, rect: Rect, radius: f32, color: Color32) {
+    let rect = rect.shrink(0.5);
+    let corners = [
+        (
+            Pos2::new(rect.left() + radius, rect.top() + radius),
+            180.0_f32,
+        ),
+        (Pos2::new(rect.right() - radius, rect.top() + radius), 270.0),
+        (
+            Pos2::new(rect.right() - radius, rect.bottom() - radius),
+            0.0,
+        ),
+        (
+            Pos2::new(rect.left() + radius, rect.bottom() - radius),
+            90.0,
+        ),
+    ];
+    let mut points = Vec::new();
+    for (center, start) in corners {
+        for step in 0..=6_u8 {
+            let angle = (start + 15.0 * f32::from(step)).to_radians();
+            points.push(Pos2::new(
+                center.x + radius * angle.cos(),
+                center.y + radius * angle.sin(),
+            ));
+        }
+    }
+    if let Some(first) = points.first().copied() {
+        points.push(first);
+    }
+    ui.painter().extend(Shape::dashed_line(
+        &points,
+        Stroke::new(1.0, color),
+        3.0,
+        3.0,
+    ));
 }
 
 /// Draws a field label above a control (`.field > label`).

@@ -1,21 +1,27 @@
-// Design screens: 1.1, 1.1b, 1.1c, 1.1d, 1.1e, 1.1f, 1.1g, 1.2, 1.2b, 1.2c, 1.3, 1.3b, 1.3c, 1.3d, 1.4, 1.4b, 1.5; its drop-down lists look like 2.6c.
+// Design screens: 1.1, 1.1b, 1.1c, 1.1d, 1.1e, 1.1f, 1.1g, 1.1h (menu bar, window layout and status
+// bar), 1.2, 1.2b, 1.2c (dialogs), 1.4, 1.4b, 1.5, 1.6, 1.6b, 1.7, 1.7b (status bar); its
+// drop-down lists look like 2.6c.
 
-//! The main window: the menu bar, the sidebar with the agent card, the Hosts and Keys pages, and
-//! the profile, Unlock key and About dialogs. The Hosts page and the profile dialogs are in
-//! `hosts.rs`, the Keys page and the Unlock key dialog in `keys.rs`.
+//! The main window: the menu bar, the Hosts page at the full width of the window, the status bar
+//! with the unlocked keys, and the dialogs over them. The Hosts page and the profile dialogs are
+//! in `hosts.rs`, the Key field of the profile dialog in `key_field.rs`, the Settings dialog in
+//! `settings.rs` and the passphrase dialog in `unlock.rs`.
 //!
-//! The Hosts page shows the profile store and `~/.ssh/config` from `penssh_core`; the Keys page
-//! and the agent card show the built-in agent's snapshot.
+//! The Hosts page shows the profile store and `~/.ssh/config` from `penssh_core`; the status bar
+//! shows the built-in agent's snapshot.
 
 pub mod about;
+mod config_open;
 mod hosts;
-mod keys;
+mod key_field;
 pub mod quit;
+mod settings;
 mod ssh_setup;
+mod unlock;
 
 use std::path::PathBuf;
 
-use eframe::egui::{self, Color32, Key, Pos2, Rect, Sense, Ui, Vec2};
+use eframe::egui::{self, Key, Pos2, Rect, Sense, Ui, Vec2};
 use penssh_core::agent::{AgentCommand, AgentSnapshot, AgentStatus, KeyAgent, LockAfter};
 #[cfg(any(test, feature = "design-preview"))]
 use penssh_core::fixtures;
@@ -23,25 +29,19 @@ use penssh_core::openssh::OpenSshTools;
 use penssh_core::profiles::ssh_config::SshConfig;
 use penssh_core::profiles::store::{KeySources, ProfileStore};
 use penssh_core::profiles::{FieldErrors, ProfileFields};
-use penssh_core::settings::{SettingsChange, SettingsWriter};
 use penssh_core::ssh::plan::HostRef;
 use penssh_core::terminal::{TerminalCommand, TerminalKind};
 
+use crate::main_window::config_open::ConfigOpen;
+use crate::main_window::key_field::KeyBox;
 use crate::main_window::quit::{BusyWindow, QuitAnswer};
+use crate::main_window::settings::{SettingsDialog, SettingsSaver};
 use crate::main_window::ssh_setup::SshSetup;
 use crate::ui::dialog::{self, Badge, Head};
 use crate::ui::icons::Icon;
 use crate::ui::menu::{Menu, MenuItem, MenuOutcome};
-use crate::ui::pen::{self, Button};
+use crate::ui::pen::{self, Button, ButtonSize};
 use crate::ui::theme::theme;
-
-/// The pages of the sidebar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Page {
-    Hosts,
-    Keys,
-    Settings,
-}
 
 /// The dialog open over the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,16 +53,29 @@ pub enum MainDialog {
     About,
     /// Quit with work left in SFTP windows (screen 1.5).
     QuitBusy,
+    /// Lock time and default terminal (screen 1.7).
+    Settings,
 }
 
 /// Which list or menu is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpenList {
     File,
-    View,
     Help,
+    /// The lock time list of the Settings dialog.
     LockAfter,
+    /// The default terminal list of the Settings dialog.
+    SettingsTerminal,
+    /// The terminal list of the profile dialog.
     Terminal,
+}
+
+/// The File menu lines, in order.
+mod file_menu {
+    pub const NEW_PROFILE: usize = 0;
+    pub const OPEN_SSH_CONFIG: usize = 1;
+    pub const SETTINGS: usize = 2;
+    pub const QUIT: usize = 4;
 }
 
 /// What the window asks the app to do.
@@ -141,7 +154,6 @@ const FILE_CHECK_SECONDS: f64 = 1.0;
 
 /// Everything the main window shows.
 pub struct MainWindow {
-    pub page: Page,
     pub dialog: Option<MainDialog>,
     source: Source,
     pub store: ProfileStore,
@@ -182,8 +194,16 @@ pub struct MainWindow {
     pub launched: Vec<TerminalCommand>,
     /// The About dialog's links: the note under them and, for fixtures, what they opened.
     pub about: about::AboutLinks,
-    /// Saves `settings.toml` off the UI thread; None for fixtures, which write nothing.
-    settings: Option<SettingsWriter>,
+    /// Saves `settings.toml` off the UI thread; writes nothing for fixtures.
+    settings: SettingsSaver,
+    /// The Settings dialog's values.
+    settings_dialog: SettingsDialog,
+    /// The default terminal comes from `settings.toml` (true), or was found on PATH (false).
+    terminal_saved: bool,
+    /// What the Key field of the profile dialog knows about the profile's key file.
+    key_box: KeyBox,
+    /// Opens `~/.ssh/config` in the user's editor.
+    config_open: ConfigOpen,
     /// Terminals waiting for their key in the agent: request id and profile id.
     terminal_requests: Vec<(u64, String)>,
     /// The last terminal request id used.
@@ -258,8 +278,10 @@ impl MainWindow {
             OpenSshTools::real(),
         );
         window.ssh.start_check();
-        window.settings =
-            penssh_core::paths::settings_file().map(|path| SettingsWriter::start(path, notify));
+        window.terminal_saved = saved_terminal.is_some();
+        if let Some(path) = penssh_core::paths::settings_file() {
+            window.settings = SettingsSaver::start(path, notify);
+        }
         window.show_file_errors();
         window
     }
@@ -285,8 +307,8 @@ impl MainWindow {
     ) -> MainWindow {
         let agent_view = agent.snapshot();
         let record_links = matches!(source, Source::Fixtures);
+        let settings_dialog = SettingsDialog::new(agent_view.lock_after, default_terminal);
         MainWindow {
-            page: Page::Hosts,
             dialog: None,
             source,
             store,
@@ -312,7 +334,11 @@ impl MainWindow {
             last_file_check: 0.0,
             launched: Vec::new(),
             about: about::AboutLinks::new(record_links),
-            settings: None,
+            settings: SettingsSaver::none(),
+            settings_dialog,
+            terminal_saved: false,
+            key_box: KeyBox::new(!record_links),
+            config_open: ConfigOpen::new(record_links),
             terminal_requests: Vec::new(),
             next_terminal_request: 0,
         }
@@ -346,6 +372,70 @@ impl MainWindow {
     #[cfg(test)]
     pub fn passphrase_is_empty(&self) -> bool {
         self.passphrase.is_empty()
+    }
+
+    /// Takes a file as if it was chosen in the picker of Import key… (tests).
+    ///
+    /// @param file the file.
+    #[cfg(test)]
+    pub fn choose_key_file(&self, file: &std::path::Path) {
+        self.key_box.choose(file);
+    }
+
+    /// What the Key field knows about the key now (tests).
+    ///
+    /// @return the details, once read.
+    #[cfg(test)]
+    pub fn key_details(&self) -> Option<&penssh_core::agent::key_info::KeyInfo> {
+        self.key_box.info.as_ref()
+    }
+
+    /// The red line under the Key box (tests).
+    ///
+    /// @return the text, if any.
+    #[cfg(test)]
+    pub fn key_message(&self) -> Option<&str> {
+        self.key_box.message.as_deref()
+    }
+
+    /// How often the picker of Import key… and Change… was asked for (tests).
+    ///
+    /// @return the count; fixtures never open it.
+    #[cfg(test)]
+    pub fn key_picks(&self) -> usize {
+        self.key_box.picks
+    }
+
+    /// The files `~/.ssh/config` was asked to be opened for while showing fixtures (tests).
+    ///
+    /// @return the paths, in order.
+    #[cfg(test)]
+    pub fn config_opens(&self) -> &[PathBuf] {
+        &self.config_open.recorded
+    }
+
+    /// The Settings dialog's values (tests).
+    ///
+    /// @return the dialog state.
+    #[cfg(test)]
+    pub fn settings_values(&self) -> &SettingsDialog {
+        &self.settings_dialog
+    }
+
+    /// Makes the window write `settings.toml` at a path, as a real start does (tests).
+    ///
+    /// @param path the file.
+    #[cfg(test)]
+    pub fn save_settings_at(&mut self, path: PathBuf) {
+        self.settings = SettingsSaver::start(path, std::sync::Arc::new(|| {}));
+    }
+
+    /// The default terminal of config hosts and new profiles (tests).
+    ///
+    /// @return the kind.
+    #[cfg(test)]
+    pub fn default_terminal(&self) -> TerminalKind {
+        self.default_terminal
     }
 
     /// Opens a dialog.
@@ -403,7 +493,6 @@ impl MainWindow {
                 "web-02".clone_into(&mut fields.name);
                 "22x".clone_into(&mut fields.port);
                 "deploy".clone_into(&mut fields.user);
-                "~/.ssh/servers_ed25519".clone_into(&mut fields.key_file);
                 self.save_profile();
             }
             "1.2d" => {
@@ -415,21 +504,26 @@ impl MainWindow {
                     .first()
                     .map(|profile| profile.id.clone());
             }
+            "1.2e" => {
+                self.lock_every_key();
+                self.open_new_profile();
+                let fields = &mut self.profile.fields;
+                "web-02".clone_into(&mut fields.name);
+                "web-02.example.com".clone_into(&mut fields.host);
+                "deploy".clone_into(&mut fields.user);
+            }
+            "1.2f" => {
+                // storage: a locked .ppk key whose passphrase is saved.
+                self.open_edit_profile(3);
+                self.selected = self
+                    .store
+                    .profiles()
+                    .first()
+                    .map(|profile| profile.id.clone());
+            }
             "1.2c" => {
                 self.open_edit_profile(0);
                 self.open_dialog(MainDialog::DeleteProfile);
-            }
-            "1.3" => self.page = Page::Keys,
-            "1.3b" | "1.3c" => {
-                self.page = Page::Keys;
-                let wrong = screen == "1.3c";
-                if !wrong {
-                    // Fixture text: twelve characters typed, as the mockup shows.
-                    "fixture-text".clone_into(&mut self.passphrase);
-                }
-                self.agent.edit_fixed(|snapshot| {
-                    snapshot.prompt = Some(fixtures::unlock_prompt(wrong));
-                });
             }
             "1.6" | "1.6b" => {
                 let wrong = screen == "1.6b";
@@ -437,16 +531,16 @@ impl MainWindow {
                     // Fixture text: twelve characters typed, as the mockup shows.
                     "fixture-text".clone_into(&mut self.passphrase);
                 }
+                self.lock_every_key();
                 self.agent.edit_fixed(|snapshot| {
                     snapshot.prompt = Some(fixtures::terminal_unlock_prompt(wrong));
                 });
             }
-            "1.3d" => {
-                self.page = Page::Keys;
+            "1.7" => self.open_settings(),
+            "1.7b" => {
                 self.agent.edit_fixed(|snapshot| {
                     snapshot.status = AgentStatus::NotRunning(
-                        "Another PenSSH (or another program) already uses the agent pipe."
-                            .to_owned(),
+                        "Another PenSSH already uses the agent pipe.".to_owned(),
                     );
                     for key in &mut snapshot.keys {
                         key.state = penssh_core::agent::KeyState::Locked;
@@ -497,13 +591,9 @@ impl MainWindow {
         self.check_files(ui.ctx());
         self.poll_ssh(ui.ctx());
         self.agent_view = self.agent.snapshot();
-        if let Some(message) = self.settings.as_ref().and_then(SettingsWriter::take_error) {
-            self.banner = Some(Banner {
-                title: "The lock time could not be saved.".to_owned(),
-                detail: message,
-            });
-        }
         self.follow_prompt(ui.ctx());
+        self.follow_key_box(ui.ctx());
+        self.follow_config_open(ui.ctx());
         self.take_terminal_outcomes();
 
         if self.dialog.is_none() && self.menu.is_none() {
@@ -513,7 +603,7 @@ impl MainWindow {
                     input.key_pressed(Key::Escape),
                 )
             });
-            if find && self.page == Page::Hosts {
+            if find {
                 self.focus_search = true;
             }
             if escape && !self.search.is_empty() {
@@ -523,26 +613,27 @@ impl MainWindow {
 
         let menubar = Rect::from_min_size(whole.min, Vec2::new(whole.width(), 28.0));
         self.menu_bar(ui, menubar);
-        let nav = Rect::from_min_max(
-            Pos2::new(whole.left(), menubar.bottom()),
-            Pos2::new(whole.left() + theme.sidebar_width, whole.bottom()),
-        );
-        self.sidebar(ui, nav);
-        let main = Rect::from_min_max(Pos2::new(nav.right(), menubar.bottom()), whole.max);
-        match self.page {
-            Page::Hosts => {
-                if let Some(open) = self.hosts_page(ui, main) {
-                    action = Some(open);
-                }
+        let status = self.status_bar_state();
+        let mut main = Rect::from_min_max(Pos2::new(whole.left(), menubar.bottom()), whole.max);
+        if status != StatusBar::Hidden {
+            let bar = Rect::from_min_max(
+                Pos2::new(whole.left(), whole.bottom() - theme.pane_footer),
+                whole.max,
+            );
+            main.max.y = bar.top();
+            if draw_status_bar(ui, bar, &status) {
+                self.agent.send(AgentCommand::LockAll);
             }
-            Page::Keys => self.keys_page(ui, main),
-            Page::Settings => settings_page(ui, main),
+        }
+        if let Some(open) = self.hosts_page(ui, main) {
+            action = Some(open);
         }
 
         match self.dialog {
             Some(MainDialog::Profile) => self.profile_dialog(ui.ctx()),
             Some(MainDialog::DeleteProfile) => self.delete_profile_dialog(ui.ctx()),
             Some(MainDialog::About) => self.about_dialog(ui.ctx()),
+            Some(MainDialog::Settings) => self.settings_dialog(ui.ctx()),
             Some(MainDialog::QuitBusy) => {
                 let id = pen::id("quit-busy-dialog");
                 match quit::quit_busy_dialog(ui.ctx(), id, &self.busy_windows) {
@@ -564,6 +655,55 @@ impl MainWindow {
             action = Some(menu_action);
         }
         action
+    }
+
+    /// What the status bar shows now.
+    ///
+    /// @return the state of the bar for the agent's snapshot of this frame.
+    pub fn status_bar_state(&self) -> StatusBar {
+        status_bar_for(&self.agent_view, std::time::Instant::now())
+    }
+
+    /// Locks every fixture key, as the mockups without a status bar need (fixtures only).
+    #[cfg(any(test, feature = "design-preview"))]
+    fn lock_every_key(&mut self) {
+        self.agent.edit_fixed(|snapshot| {
+            for key in &mut snapshot.keys {
+                key.state = penssh_core::agent::KeyState::Locked;
+            }
+        });
+    }
+
+    /// Opens the ssh config file in the user's editor, off the UI thread (the Open
+    /// ~/.ssh/config button and File > Open SSH config…). Nothing happens when the file does
+    /// not exist: both are off then, and PenSSH never creates the file.
+    pub fn open_ssh_config(&mut self) {
+        if !self.config.exists {
+            return;
+        }
+        let path = match &self.source {
+            Source::Files { config_file, .. } => config_file.clone(),
+            Source::Fixtures => Some(PathBuf::from(r"C:\Users\dev\.ssh\config")),
+        };
+        if let Some(path) = path {
+            self.config_open.open(path);
+        }
+    }
+
+    /// Takes the answer of the open call: a failure shows in the error banner.
+    ///
+    /// @param ctx the egui context, redrawn while the call runs.
+    fn follow_config_open(&mut self, ctx: &egui::Context) {
+        let poll = self.config_open.poll();
+        if let Some(reason) = poll.failure {
+            self.banner = Some(Banner {
+                title: "Could not open ~/.ssh/config.".to_owned(),
+                detail: reason,
+            });
+        }
+        if poll.running {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
     }
 
     /// Takes the answers of the `ssh.exe` check and install, and keeps the page redrawing while
@@ -622,20 +762,6 @@ impl MainWindow {
         self.config = config;
     }
 
-    /// Sends a lock time chosen on the Keys page to be saved in `settings.toml` off the UI
-    /// thread, keeping the saved default
-    /// terminal. Fixtures write nothing.
-    ///
-    /// @param lock_after the chosen time.
-    fn save_lock_after(&mut self, lock_after: LockAfter) {
-        if let Some(writer) = self.settings.as_ref() {
-            writer.save(SettingsChange {
-                lock_after: Some(lock_after),
-                default_terminal: None,
-            });
-        }
-    }
-
     /// Puts a read error of the profile store or `~/.ssh/config` in the banner.
     fn show_file_errors(&mut self) {
         if let Some(error) = self.store.load_error() {
@@ -651,9 +777,9 @@ impl MainWindow {
         }
     }
 
-    // ------------------------------------------------------------------ menu bar and sidebar
+    // ------------------------------------------------------------------ menu bar
 
-    /// Draws the menu bar (File, View, Help).
+    /// Draws the menu bar (File, Help).
     ///
     /// @param ui the window.
     /// @param rect the bar.
@@ -668,11 +794,7 @@ impl MainWindow {
             theme.line,
         );
         let mut x = rect.left() + 6.0;
-        for (name, list) in [
-            ("File", OpenList::File),
-            ("View", OpenList::View),
-            ("Help", OpenList::Help),
-        ] {
+        for (name, list) in [("File", OpenList::File), ("Help", OpenList::Help)] {
             let galley = ui
                 .painter()
                 .layout_no_wrap(name.to_owned(), theme.body(13.0), theme.ink);
@@ -681,6 +803,7 @@ impl MainWindow {
                 Vec2::new(galley.size().x + 18.0, rect.height() - 7.0),
             );
             let response = ui.interact(item, ui.scope_id().with(("menubar", name)), Sense::click());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
             let open = self.menu.as_ref().is_some_and(|(open, _)| *open == list);
             if open || response.hovered() {
                 ui.painter().rect_filled(item, 5.0, theme.chip);
@@ -692,25 +815,7 @@ impl MainWindow {
             );
             if response.clicked() {
                 let items = match list {
-                    OpenList::File => vec![
-                        MenuItem::new("New profile", "", Some(Icon::Plus)),
-                        MenuItem::separator(),
-                        MenuItem::new("Quit", "", None),
-                    ],
-                    OpenList::View => vec![
-                        MenuItem {
-                            checked: self.page == Page::Hosts,
-                            ..MenuItem::new("Hosts", "", None)
-                        },
-                        MenuItem {
-                            checked: self.page == Page::Keys,
-                            ..MenuItem::new("Keys", "", None)
-                        },
-                        MenuItem {
-                            checked: self.page == Page::Settings,
-                            ..MenuItem::new("Settings", "", None)
-                        },
-                    ],
+                    OpenList::File => self.file_menu_items(),
                     _ => vec![MenuItem::new("About PenSSH", "", Some(Icon::Info))],
                 };
                 self.menu = Some((
@@ -727,142 +832,19 @@ impl MainWindow {
         }
     }
 
-    /// Draws the sidebar: logo, pages and the agent card.
+    /// The lines of the File menu: New profile, Open SSH config…, Settings…, a separator and
+    /// Quit. Open SSH config… is off, with its tooltip, while `~/.ssh/config` does not exist.
     ///
-    /// @param ui the window.
-    /// @param rect the sidebar.
-    fn sidebar(&mut self, ui: &mut Ui, rect: Rect) {
-        let theme = theme();
-        ui.painter().rect_filled(rect, 0.0, theme.hover);
-        ui.painter().line_segment(
-            [
-                Pos2::new(rect.right() - 0.5, rect.top()),
-                Pos2::new(rect.right() - 0.5, rect.bottom()),
-            ],
-            theme.line_stroke(),
-        );
-        let inner = rect.shrink2(Vec2::new(10.0, 14.0));
-        let logo = Rect::from_min_size(
-            Pos2::new(inner.left() + 6.0, inner.top()),
-            Vec2::splat(28.0),
-        );
-        egui::Image::new(crate::ui::icons::logo()).paint_at(ui, logo);
-        pen::paint_text(
-            ui,
-            Pos2::new(logo.right() + 10.0, logo.center().y),
-            penssh_core::DISPLAY_NAME,
-            theme.bold(18.0),
-            theme.ink,
-        );
-
-        let mut y = logo.bottom() + 14.0;
-        let pages = [
-            (
-                Page::Hosts,
-                Icon::Server,
-                "Hosts",
-                (self.store.profiles().len() + self.config.hosts.len()).to_string(),
-            ),
-            (
-                Page::Keys,
-                Icon::Key,
-                "Keys",
-                self.agent_view.keys.len().to_string(),
-            ),
-            (Page::Settings, Icon::Settings, "Settings", String::new()),
-        ];
-        for (page, icon, label, count) in pages {
-            let item =
-                Rect::from_min_size(Pos2::new(inner.left(), y), Vec2::new(inner.width(), 32.0));
-            let response = ui.interact(item, ui.scope_id().with(("nav", label)), Sense::click());
-            let on = self.page == page;
-            let (fill, color) = if on {
-                (theme.primary_tint, theme.primary_dark)
-            } else if response.hovered() {
-                (theme.chip, theme.ink2)
-            } else {
-                (Color32::TRANSPARENT, theme.ink2)
-            };
-            ui.painter()
-                .rect_filled(item, theme.corner(theme.radius_control), fill);
-            icon.paint(
-                ui,
-                Rect::from_center_size(
-                    Pos2::new(item.left() + 18.0, item.center().y),
-                    Vec2::splat(16.0),
-                ),
-                color,
-            );
-            pen::paint_text(
-                ui,
-                Pos2::new(item.left() + 36.0, item.center().y),
-                label,
-                theme.body(13.0),
-                color,
-            );
-            if !count.is_empty() {
-                ui.painter().text(
-                    Pos2::new(item.right() - 10.0, item.center().y),
-                    egui::Align2::RIGHT_CENTER,
-                    count,
-                    theme.body(11.0),
-                    theme.muted,
-                );
-            }
-            if response.clicked() {
-                self.page = page;
-            }
-            y = item.bottom() + 2.0;
-        }
-
-        let (dot, title, detail) = match self.agent_view.status {
-            AgentStatus::NotRunning(_) => (
-                theme.error_dot,
-                "Agent not running",
-                "Terminals ask for passphrases".to_owned(),
-            ),
-            AgentStatus::Running | AgentStatus::Starting => {
-                let unlocked = self.agent_view.unlocked_count();
-                let keys = if unlocked == 1 {
-                    "1 key unlocked".to_owned()
-                } else {
-                    format!("{unlocked} keys unlocked")
-                };
-                (theme.ok, "Agent running", keys)
-            }
-        };
-        // The second line wraps in the card, which grows upwards for it.
-        let detail = ui.painter().layout_job(egui::text::LayoutJob::simple(
-            detail,
-            theme.body(12.0),
-            theme.muted,
-            inner.width() - 20.0,
-        ));
-        let line = detail.rows.first().map_or(17.0, |row| row.height());
-        let height = 59.0 + detail.size().y - line;
-        let card = Rect::from_min_max(Pos2::new(inner.left(), inner.bottom() - height), inner.max);
-        ui.painter().rect(
-            card,
-            8.0,
-            theme.surface,
-            theme.line_stroke(),
-            egui::StrokeKind::Inside,
-        );
-        let first = Pos2::new(card.left() + 10.0, card.top() + 19.0);
-        ui.painter()
-            .circle_filled(Pos2::new(first.x + 4.0, first.y), 4.0, dot);
-        pen::paint_text(
-            ui,
-            Pos2::new(first.x + 14.0, first.y),
-            title,
-            theme.bold(12.0),
-            theme.ink,
-        );
-        ui.painter().galley(
-            Pos2::new(first.x, first.y + 21.0 - line / 2.0),
-            detail,
-            theme.muted,
-        );
+    /// @return the lines.
+    fn file_menu_items(&self) -> Vec<MenuItem> {
+        vec![
+            MenuItem::new("New profile", "", Some(Icon::Plus)),
+            MenuItem::new("Open SSH config…", "", Some(Icon::File))
+                .off_when(!self.config.exists, config_open::MISSING_TOOLTIP),
+            MenuItem::new("Settings…", "", Some(Icon::Settings)),
+            MenuItem::separator(),
+            MenuItem::new("Quit", "", None),
+        ]
     }
 
     // ------------------------------------------------------------------ dialogs and lists
@@ -974,8 +956,12 @@ impl MainWindow {
                 match list {
                     OpenList::LockAfter => {
                         if let Some(choice) = LockAfter::ALL.get(index) {
-                            self.agent.send(AgentCommand::SetLockAfter(*choice));
-                            self.save_lock_after(*choice);
+                            self.settings_dialog.lock_after = *choice;
+                        }
+                    }
+                    OpenList::SettingsTerminal => {
+                        if let Some(kind) = TerminalKind::ALL.get(index) {
+                            self.settings_dialog.terminal = *kind;
                         }
                     }
                     OpenList::Terminal => {
@@ -984,16 +970,11 @@ impl MainWindow {
                         }
                     }
                     OpenList::Help => self.open_dialog(MainDialog::About),
-                    OpenList::View => {
-                        self.page = match index {
-                            0 => Page::Hosts,
-                            1 => Page::Keys,
-                            _ => Page::Settings,
-                        };
-                    }
                     OpenList::File => match index {
-                        0 => self.open_new_profile(),
-                        2 => return Some(MainAction::Quit),
+                        file_menu::NEW_PROFILE => self.open_new_profile(),
+                        file_menu::OPEN_SSH_CONFIG => self.open_ssh_config(),
+                        file_menu::SETTINGS => self.open_settings(),
+                        file_menu::QUIT => return Some(MainAction::Quit),
                         _ => {}
                     },
                 }
@@ -1003,16 +984,134 @@ impl MainWindow {
     }
 }
 
-/// Draws the Settings page, which has no design yet.
+/// What the status bar at the bottom of the window shows (screens 1.1 and 1.7b).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusBar {
+    /// No key is unlocked and the agent runs: no bar.
+    Hidden,
+    /// Keys are unlocked: the green dot, the count and Lock all.
+    Unlocked {
+        /// How many keys are unlocked.
+        count: usize,
+        /// The minutes until the first of them locks, rounded up; None when none ever locks
+        /// ("Until PenSSH closes").
+        first_locks_in: Option<u64>,
+    },
+    /// The agent pipe could not be created: the red dot and the reason.
+    AgentDown {
+        /// Why, as the agent said it.
+        reason: String,
+    },
+}
+
+/// Works out what the status bar shows.
+///
+/// @param snapshot what the agent showed this frame.
+/// @param now the current time.
+/// @return the bar's state.
+pub fn status_bar_for(snapshot: &AgentSnapshot, now: std::time::Instant) -> StatusBar {
+    if let AgentStatus::NotRunning(reason) = &snapshot.status {
+        return StatusBar::AgentDown {
+            reason: reason.clone(),
+        };
+    }
+    let count = snapshot.unlocked_count();
+    if count == 0 {
+        return StatusBar::Hidden;
+    }
+    let first_locks_in = snapshot
+        .keys
+        .iter()
+        .filter_map(|key| key.minutes_left(now))
+        .min();
+    StatusBar::Unlocked {
+        count,
+        first_locks_in,
+    }
+}
+
+/// Draws the status bar: white, a line on top, 12 pt text.
 ///
 /// @param ui the window.
-/// @param rect the page.
-fn settings_page(ui: &mut Ui, rect: Rect) {
-    pen::empty_state(
-        ui,
-        rect.shrink(12.0),
-        "Settings come with a later milestone.",
-    );
+/// @param rect the bar.
+/// @param state what to show.
+/// @return true when Lock all was clicked.
+fn draw_status_bar(ui: &mut Ui, rect: Rect, state: &StatusBar) -> bool {
+    let theme = theme();
+    ui.painter().rect_filled(rect, 0.0, theme.surface);
+    pen::hline(ui, rect.left(), rect.right(), rect.top(), theme.line);
+    let mut lock_all = false;
+    let dot = |ui: &Ui, x: f32, color: egui::Color32| {
+        ui.painter()
+            .circle_filled(Pos2::new(x + 4.0, rect.center().y), 4.0, color);
+    };
+    let left = rect.left() + 12.0;
+    match state {
+        StatusBar::Hidden => {}
+        StatusBar::Unlocked {
+            count,
+            first_locks_in,
+        } => {
+            dot(ui, left, theme.ok);
+            let text = if *count == 1 {
+                "1 key unlocked".to_owned()
+            } else {
+                format!("{count} keys unlocked")
+            };
+            let used = pen::paint_text(
+                ui,
+                Pos2::new(left + 16.0, rect.center().y),
+                &text,
+                theme.body(12.0),
+                theme.ink,
+            );
+            let mut right = used.right();
+            if let Some(minutes) = first_locks_in {
+                let note = format!("· the first locks in {minutes} min");
+                right = pen::paint_text(
+                    ui,
+                    Pos2::new(right + 8.0, rect.center().y),
+                    &note,
+                    theme.body(12.0),
+                    theme.muted,
+                )
+                .right();
+            }
+            let slot = Rect::from_min_max(
+                Pos2::new(right + 8.0, rect.top()),
+                Pos2::new(rect.right() - 12.0, rect.bottom()),
+            );
+            pen::place(ui, slot, pen::row(), "status-lock-all", |ui| {
+                lock_all = Button::new("Lock all")
+                    .icon(Icon::Lock)
+                    .size(ButtonSize::Tiny)
+                    .show(ui)
+                    .clicked();
+            });
+        }
+        StatusBar::AgentDown { reason } => {
+            dot(ui, left, theme.error_dot);
+            let title = pen::paint_text(
+                ui,
+                Pos2::new(left + 16.0, rect.center().y),
+                "Agent not running.",
+                theme.bold(12.0),
+                theme.error_text,
+            );
+            let detail = format!(
+                "{}; terminals ask for passphrases.",
+                reason.trim_end_matches('.')
+            );
+            let x = title.right() + 8.0;
+            let galley = pen::elided(ui, &detail, theme.body(12.0), rect.right() - 12.0 - x);
+            ui.painter().galley(
+                Pos2::new(x, rect.center().y - galley.size().y / 2.0),
+                galley,
+                theme.muted,
+            );
+        }
+    }
+    lock_all
 }
 
 /// Draws a labelled field the width of the dialog.

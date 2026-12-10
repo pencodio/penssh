@@ -299,6 +299,7 @@ pub fn dropdown_box(
 ) -> egui::Response {
     let theme = theme();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, text));
     let stroke = if button {
         theme.control_stroke()
     } else {

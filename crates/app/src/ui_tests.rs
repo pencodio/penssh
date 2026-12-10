@@ -25,7 +25,7 @@ use penssh_core::transfer::queue::{RowButton, RowState};
 
 use crate::main_window::about::{self, OpenTarget};
 use crate::main_window::quit::{self, BusyWindow, QuitAnswer};
-use crate::main_window::{MainAction, MainDialog, MainWindow, Page};
+use crate::main_window::{MainAction, MainDialog, MainWindow, StatusBar};
 use crate::sftp::explorer_drag::{DragOutcome, Shell};
 use crate::sftp::queue_view;
 use crate::sftp::transfer_dialogs::{
@@ -1208,7 +1208,8 @@ fn ctrl_f_puts_the_keyboard_in_the_host_search() {
 fn the_help_menu_opens_about() {
     let mut harness = main_window();
     harness.run_steps(STEPS);
-    click_at(&mut harness, Pos2::new(118.0, 14.0), PointerButton::Primary);
+    harness.get_by_label("Help").click();
+    harness.run_steps(STEPS);
     harness.get_by_label("About PenSSH").click();
     harness.run_steps(STEPS);
     assert_eq!(harness.state().dialog, Some(MainDialog::About));
@@ -1280,14 +1281,6 @@ fn a_missing_notices_file_shows_the_note_until_the_dialog_closes() {
 }
 
 #[test]
-fn the_sidebar_switches_pages() {
-    let mut harness = main_window();
-    harness.run_steps(STEPS);
-    click_at(&mut harness, Pos2::new(60.0, 134.0), PointerButton::Primary);
-    assert_eq!(harness.state().page, Page::Keys);
-}
-
-#[test]
 fn every_design_screen_draws() {
     for screen in [
         "2.1", "2.1b", "2.1c", "2.1d", "2.1e", "2.1f", "2.2", "2.2b", "2.3", "2.3b", "2.4", "2.5",
@@ -1307,7 +1300,7 @@ fn every_design_screen_draws() {
 fn every_main_screen_draws() {
     for screen in [
         "1.1", "1.1b", "1.1c", "1.1d", "1.1e", "1.1f", "1.1g", "1.2", "1.2b", "1.2c", "1.2d",
-        "1.3", "1.3b", "1.3c", "1.3d", "1.4", "1.4b", "1.5", "1.6", "1.6b",
+        "1.2e", "1.2f", "1.4", "1.4b", "1.5", "1.6", "1.6b", "1.7", "1.7b",
     ] {
         let mut harness = main_window();
         assert!(harness.state_mut().show_screen(screen), "screen {screen}");
@@ -1329,21 +1322,34 @@ fn save_with_errors_keeps_the_new_profile_dialog_open() {
         errors.port.as_deref(),
         Some("The port is a number from 1 to 65535.")
     );
+    // No key was chosen: the Key box is marked, as on screen 1.2b.
+    assert_eq!(
+        errors.key_file.as_deref(),
+        Some("Import the key file this server accepts.")
+    );
     assert_eq!(harness.state().dialog, Some(MainDialog::Profile));
-    assert_eq!(harness.state().store.profiles().len(), 4);
+    assert_eq!(harness.state().store.profiles().len(), 5);
     assert!(harness.query_by_label("Delete profile").is_none());
 
+    // The fixture list has a web-02 already: names are unique.
+    assert_eq!(
+        harness.state().profile.errors.name.as_deref(),
+        Some("Another profile is called web-02.")
+    );
+    "web-03".clone_into(&mut harness.state_mut().profile.fields.name);
     "web-02.example.com".clone_into(&mut harness.state_mut().profile.fields.host);
     "22".clone_into(&mut harness.state_mut().profile.fields.port);
+    "~/.ssh/servers_ed25519".clone_into(&mut harness.state_mut().profile.fields.key_file);
     harness.get_by_label("Save").click();
     harness.run_steps(STEPS);
     assert_eq!(harness.state().dialog, None);
     let profiles = harness.state().store.profiles();
-    assert_eq!(profiles.len(), 5);
-    assert_eq!(profiles[4].name, "web-02");
+    assert_eq!(profiles.len(), 6);
+    assert_eq!(profiles[5].name, "web-03");
+    assert_eq!(profiles[5].key_file, "~/.ssh/servers_ed25519");
     assert_eq!(
         harness.state().selected.as_deref(),
-        Some(profiles[4].id.as_str())
+        Some(profiles[5].id.as_str())
     );
 }
 
@@ -1380,7 +1386,7 @@ fn delete_profile_asks_first() {
         .iter()
         .map(|profile| profile.name.as_str())
         .collect();
-    assert_eq!(names, ["shop-staging", "db-backup", "storage"]);
+    assert_eq!(names, ["shop-staging", "db-backup", "storage", "web-02"]);
 }
 
 #[test]
@@ -1557,8 +1563,7 @@ fn a_profile_without_a_key_file_opens_edit_profile() {
 
     // With the agent down too: no terminal with an empty `-i`.
     let mut harness = main_window();
-    harness.state_mut().show_screen("1.3d");
-    harness.state_mut().page = Page::Hosts;
+    harness.state_mut().show_screen("1.7b");
     let mut no_key = harness.state().store.profiles()[0].clone();
     no_key.key_file.clear();
     harness.state_mut().store.save_profile(no_key).unwrap();
@@ -1593,7 +1598,7 @@ fn a_terminal_passphrase_dialog_restores_and_focuses_the_main_window() {
         .clone();
     assert!(second.contains(&ViewportCommand::Focus), "{second:?}");
 
-    // The Keys page's own Unlock dialog (1.3b) leaves the window as it is.
+    // A passphrase dialog that no terminal waits for leaves the window as it is.
     let mut harness = main_window();
     harness.run_steps(STEPS);
     harness.state().agent.edit_fixed(|snapshot| {
@@ -1621,81 +1626,9 @@ fn the_error_banner_closes() {
 }
 
 #[test]
-fn the_unlock_dialog_sends_the_passphrase_and_wipes_the_field() {
-    let mut harness = main_window();
-    harness.state_mut().show_screen("1.3b");
-    harness.run_steps(STEPS);
-    harness.state_mut().remember_passphrase = true;
-    // The dialog's Unlock, drawn after the page's Unlock buttons.
-    harness.get_all_by_label("Unlock").last().unwrap().click();
-    harness.run_steps(STEPS);
-    let sent = harness.state().agent.sent().to_vec();
-    match sent.as_slice() {
-        [
-            AgentCommand::SubmitPassphrase {
-                key,
-                passphrase,
-                remember,
-            },
-        ] => {
-            assert_eq!(key, "~/.ssh/work_ed25519");
-            assert_eq!(passphrase.expose(), "fixture-text");
-            assert!(remember);
-        }
-        other => panic!("unexpected commands {other:?}"),
-    }
-    assert!(harness.state().passphrase_is_empty());
-}
-
-#[test]
-fn cancel_closes_the_unlock_dialog() {
-    let mut harness = main_window();
-    harness.state_mut().show_screen("1.3c");
-    harness.run_steps(STEPS);
-    harness.get_by_label("Cancel").click();
-    harness.run_steps(STEPS);
-    assert!(matches!(
-        harness.state().agent.sent(),
-        [AgentCommand::CancelPrompt]
-    ));
-}
-
-#[test]
-fn key_buttons_send_commands() {
-    let mut harness = main_window();
-    harness.state_mut().show_screen("1.3");
-    harness.run_steps(STEPS);
-    harness.get_all_by_label("Lock").next().unwrap().click();
-    harness.run_steps(STEPS);
-    harness.get_by_label("Unlock").click();
-    harness.run_steps(STEPS);
-    harness.get_all_by_label("Remove").last().unwrap().click();
-    harness.run_steps(STEPS);
-    harness.get_by_label("Lock all").click();
-    harness.run_steps(STEPS);
-    let sent: Vec<String> = harness
-        .state()
-        .agent
-        .sent()
-        .iter()
-        .map(|command| format!("{command:?}"))
-        .collect();
-    assert_eq!(
-        sent,
-        [
-            r#"Lock("~/.ssh/servers_ed25519")"#,
-            r#"Unlock("~/.ssh/ops_rsa")"#,
-            r#"Remove("~/.ssh/ops_rsa")"#,
-            "LockAll",
-        ]
-    );
-}
-
-#[test]
 fn terminals_skip_the_agent_when_it_does_not_run() {
     let mut harness = main_window();
-    harness.state_mut().show_screen("1.3d");
-    harness.state_mut().page = Page::Hosts;
+    harness.state_mut().show_screen("1.7b");
     harness.run_steps(STEPS);
     harness.get_all_by_label("Terminal").next().unwrap().click();
     run_until(&mut harness, |window| !window.launched.is_empty());
@@ -2778,4 +2711,534 @@ fn a_failed_install_names_windows_as_the_reason() {
             .detail
             .starts_with("Windows could not add the feature (it may need Windows Update")
     );
+}
+
+// ------------------------------------------------------------------ milestone 10: main window
+
+/// A folder under the temp folder with key files and settings, removed when dropped.
+struct KeyFolder(PathBuf);
+
+impl KeyFolder {
+    /// Makes an empty folder.
+    ///
+    /// @param name what the folder is for.
+    /// @return the folder.
+    fn new(name: &str) -> KeyFolder {
+        let path = std::env::temp_dir().join(format!(
+            "penssh-test-main-{name}-{}-{}",
+            std::process::id(),
+            penssh_core::profiles::new_id(&[])
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        KeyFolder(path)
+    }
+
+    /// Writes a file in the folder.
+    ///
+    /// @param name the file name.
+    /// @param text the content.
+    /// @return the file's path.
+    fn file(&self, name: &str, text: &str) -> PathBuf {
+        let path = self.0.join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+}
+
+impl Drop for KeyFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The unencrypted ED25519 key of the core tests.
+const PLAIN_KEY: &str = include_str!("../../core/src/agent/test_keys/ed25519_plain");
+
+/// A line as `ssh-keygen` writes it into a `.pub` file.
+const PUBLIC_KEY_LINE: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIjSdPufz0NGMqZ0YBjmvrAVhI5BtPWJUGkqzbiygmMp test";
+
+/// Opens the File menu and clicks a line.
+///
+/// @param harness the main window.
+/// @param line the text of the line.
+fn choose_in_file_menu(harness: &mut Harness<'_, MainWindow>, line: &str) {
+    harness.get_by_label("File").click();
+    harness.run_steps(STEPS);
+    harness.get_by_label(line).click();
+    harness.run_steps(STEPS);
+}
+
+#[test]
+fn the_main_window_has_no_sidebar_and_only_the_file_and_help_menus() {
+    let mut harness = main_window();
+    harness.run_steps(STEPS);
+    // No page list and no View menu.
+    for gone in ["Keys", "View", "Hosts", "Unlock key…"] {
+        assert!(harness.query_by_label(gone).is_none(), "{gone}");
+    }
+    assert!(harness.query_by_label("File").is_some());
+    assert!(harness.query_by_label("Help").is_some());
+    // The toolbar starts at the left edge of the window and the cards run to the right edge.
+    let new_profile = harness.get_by_label("New profile").rect();
+    assert!(new_profile.min.x < 30.0, "{new_profile:?}");
+    let last_button = harness.get_all_by_label("Import").last().unwrap().rect();
+    assert!(last_button.max.x > 860.0, "{last_button:?}");
+    // The gear is the rightmost toolbar control.
+    let gear = harness.get_by_label("Settings").rect();
+    assert!((gear.width() - 32.0).abs() < 0.5, "{gear:?}");
+    assert!(gear.min.x > 840.0, "{gear:?}");
+    harness.get_by_label("File").click();
+    harness.run_steps(STEPS);
+    // "New profile" is both the toolbar button and a line of the menu.
+    for line in ["New profile", "Open SSH config…", "Settings…", "Quit"] {
+        assert!(harness.query_all_by_label(line).count() >= 1, "{line}");
+    }
+    assert_eq!(harness.query_all_by_label("New profile").count(), 2);
+}
+
+#[test]
+fn the_gear_and_file_settings_open_the_settings_dialog() {
+    let mut harness = main_window();
+    harness.run_steps(STEPS);
+    harness.get_by_label("Settings").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog, Some(MainDialog::Settings));
+    // The dialog shows the values in use: 1 hour and the fixture terminal.
+    assert!(harness.query_by_label("1 hour").is_some());
+    assert!(harness.query_by_label("Windows Terminal").is_some());
+    harness.key_press(Key::Escape);
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog, None);
+
+    choose_in_file_menu(&mut harness, "Settings…");
+    assert_eq!(harness.state().dialog, Some(MainDialog::Settings));
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog, None);
+    // Cancel changes nothing.
+    assert!(harness.state().agent.sent().is_empty());
+}
+
+#[test]
+fn save_in_settings_applies_the_lock_time_and_the_terminal_at_once() {
+    let mut harness = main_window();
+    harness.state_mut().show_screen("1.7");
+    harness.run_steps(STEPS);
+    harness.get_by_label("1 hour").click();
+    harness.run_steps(STEPS);
+    harness.get_by_label("4 hours").click();
+    harness.run_steps(STEPS);
+    harness.get_by_label("Windows Terminal").click();
+    harness.run_steps(STEPS);
+    harness.get_by_label("Windows PowerShell").click();
+    harness.run_steps(STEPS);
+    // Nothing is applied before Save.
+    assert!(harness.state().agent.sent().is_empty());
+    assert_eq!(
+        harness.state().default_terminal(),
+        penssh_core::terminal::TerminalKind::WindowsTerminal
+    );
+    harness.get_by_label("Save").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog, None);
+    assert!(matches!(
+        harness.state().agent.sent(),
+        [AgentCommand::SetLockAfter(
+            penssh_core::agent::LockAfter::Hours4
+        )]
+    ));
+    assert_eq!(
+        harness.state().default_terminal(),
+        penssh_core::terminal::TerminalKind::Powershell
+    );
+    // A new profile starts with the new default terminal.
+    harness.get_by_label("New profile").click();
+    harness.run_steps(STEPS);
+    assert_eq!(
+        harness.state().profile.fields.terminal,
+        Some(penssh_core::terminal::TerminalKind::Powershell)
+    );
+}
+
+#[test]
+fn settings_are_written_to_settings_toml_off_the_ui_thread() {
+    let folder = KeyFolder::new("settings");
+    let path = folder.0.join("settings.toml");
+    std::fs::write(&path, "[transfers]\nparallel = 6\n").unwrap();
+    let mut harness = main_window();
+    harness.state_mut().save_settings_at(path.clone());
+    harness.state_mut().show_screen("1.7");
+    harness.run_steps(STEPS);
+    harness.get_by_label("1 hour").click();
+    harness.run_steps(STEPS);
+    harness.get_by_label("15 minutes").click();
+    harness.run_steps(STEPS);
+    harness.get_by_label("Windows Terminal").click();
+    harness.run_steps(STEPS);
+    harness.get_by_label("PowerShell 7 (pwsh)").click();
+    harness.run_steps(STEPS);
+    harness.get_by_label("Save").click();
+    run_until(&mut harness, |window| window.dialog.is_none());
+    assert_eq!(harness.state().dialog, None);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("lock_after = \"15m\""), "{text}");
+    assert!(text.contains("default = \"pwsh\""), "{text}");
+    // The other values stay.
+    assert!(text.contains("parallel = 6"), "{text}");
+}
+
+#[test]
+fn a_terminal_that_was_only_found_on_path_is_not_saved_unless_changed() {
+    let folder = KeyFolder::new("settings-found");
+    let path = folder.0.join("settings.toml");
+    let mut harness = main_window();
+    harness.state_mut().save_settings_at(path.clone());
+    harness.state_mut().show_screen("1.7");
+    harness.run_steps(STEPS);
+    harness.get_by_label("1 hour").click();
+    harness.run_steps(STEPS);
+    harness.get_by_label("4 hours").click();
+    harness.run_steps(STEPS);
+    harness.get_by_label("Save").click();
+    run_until(&mut harness, |window| window.dialog.is_none());
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("lock_after = \"4h\""), "{text}");
+    assert!(!text.contains("[terminal]"), "{text}");
+}
+
+#[test]
+fn a_settings_write_error_shows_in_the_dialog_and_keeps_it_open() {
+    let folder = KeyFolder::new("settings-error");
+    // A folder where the file should be: it cannot be read, so PenSSH refuses to write it.
+    let path = folder.0.join("settings.toml");
+    std::fs::create_dir(&path).unwrap();
+    let mut harness = main_window();
+    harness.state_mut().save_settings_at(path);
+    harness.state_mut().show_screen("1.7");
+    harness.run_steps(STEPS);
+    harness.get_by_label("Save").click();
+    run_until(&mut harness, |window| {
+        window.settings_values().error.is_some()
+    });
+    assert_eq!(harness.state().dialog, Some(MainDialog::Settings));
+    let error = harness.state().settings_values().error.clone().unwrap();
+    assert!(error.contains("settings.toml"), "{error}");
+    assert!(!harness.state().settings_values().saving);
+    // Cancel closes it.
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog, None);
+}
+
+#[test]
+fn the_status_bar_shows_the_unlocked_keys_the_agent_state_and_lock_all() {
+    let mut harness = main_window();
+    harness.run_steps(STEPS);
+    // Two fixture keys are unlocked; the first locks in 12 minutes.
+    assert_eq!(
+        harness.state().status_bar_state(),
+        StatusBar::Unlocked {
+            count: 2,
+            first_locks_in: Some(12)
+        }
+    );
+    harness.get_by_label("Lock all").click();
+    harness.run_steps(STEPS);
+    assert!(matches!(
+        harness.state().agent.sent(),
+        [AgentCommand::LockAll]
+    ));
+
+    // No key unlocked and the agent runs: no bar, and no button.
+    harness.state().agent.edit_fixed(|snapshot| {
+        for key in &mut snapshot.keys {
+            key.state = penssh_core::agent::KeyState::Locked;
+        }
+    });
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().status_bar_state(), StatusBar::Hidden);
+    assert!(harness.query_by_label("Lock all").is_none());
+
+    // One key that never locks (Until PenSSH closes): "1 key", no minutes.
+    harness.state().agent.edit_fixed(|snapshot| {
+        snapshot.keys[0].state = penssh_core::agent::KeyState::Unlocked { locks_at: None };
+    });
+    harness.run_steps(STEPS);
+    assert_eq!(
+        harness.state().status_bar_state(),
+        StatusBar::Unlocked {
+            count: 1,
+            first_locks_in: None
+        }
+    );
+    assert!(harness.query_by_label("Lock all").is_some());
+
+    // The agent does not run: the reason shows, there is no Lock all.
+    let mut down = main_window();
+    down.state_mut().show_screen("1.7b");
+    down.run_steps(STEPS);
+    assert_eq!(
+        down.state().status_bar_state(),
+        StatusBar::AgentDown {
+            reason: "Another PenSSH already uses the agent pipe.".to_owned()
+        }
+    );
+    assert!(down.query_by_label("Lock all").is_none());
+
+    // Starting, without keys: no bar either.
+    let mut starting = main_window();
+    starting.state().agent.edit_fixed(|snapshot| {
+        snapshot.status = penssh_core::agent::AgentStatus::Starting;
+        snapshot.keys.clear();
+    });
+    starting.run_steps(STEPS);
+    assert_eq!(starting.state().status_bar_state(), StatusBar::Hidden);
+}
+
+#[test]
+fn login_with_has_two_segments_and_keeps_the_key_when_switching_back() {
+    let mut harness = main_window();
+    harness.state_mut().show_screen("1.2");
+    harness.run_steps(STEPS);
+    assert!(harness.query_by_label("Key").is_some());
+    assert!(harness.query_by_label("Password").is_some());
+    assert!(harness.query_by_label("Agent").is_none());
+    harness.get_by_label("Password").click();
+    harness.run_steps(STEPS);
+    assert!(harness.query_by_label("Change…").is_none());
+    harness.get_by_label("Key").click();
+    harness.run_steps(STEPS);
+    assert!(harness.query_by_label("Change…").is_some());
+    assert_eq!(
+        harness.state().profile.fields.key_file,
+        "~/.ssh/servers_ed25519"
+    );
+}
+
+#[test]
+fn the_key_box_shows_import_key_without_a_key_and_change_with_one() {
+    let mut harness = main_window();
+    harness.state_mut().show_screen("1.2e");
+    harness.run_steps(STEPS);
+    assert!(harness.query_by_label("Change…").is_none());
+    harness.get_by_label("Import key…").click();
+    harness.run_steps(STEPS);
+    // The fixture window opens no picker; it only counts the click.
+    assert_eq!(harness.state().key_picks(), 1);
+
+    let mut harness = main_window();
+    harness.state_mut().show_screen("1.2");
+    harness.run_steps(STEPS);
+    assert!(harness.query_by_label("Import key…").is_none());
+    // Its type, state and warning were read for the fixture key.
+    let details = harness.state().key_details().unwrap().clone();
+    assert_eq!(details.name, "servers_ed25519");
+    assert_eq!(details.type_label.as_deref(), Some("ED25519"));
+    assert_eq!(
+        details.warnings,
+        ["Other Windows accounts can read this file"]
+    );
+    assert!(harness.state().dialog_key_unlocked());
+    harness.get_by_label("Change…").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().key_picks(), 1);
+}
+
+#[test]
+fn a_chosen_key_file_is_checked_off_the_ui_thread_and_shown() {
+    let folder = KeyFolder::new("import");
+    let key = folder.file("work_ed25519", PLAIN_KEY);
+    let mut harness = main_window();
+    harness.state_mut().show_screen("1.2e");
+    harness.run_steps(STEPS);
+    harness.state().choose_key_file(&key);
+    // A file under the user folder is kept in the ~/… form.
+    let home = penssh_core::paths::home_dir();
+    let stored = penssh_core::paths::contract_tilde(&key, home.as_deref());
+    run_until(&mut harness, |window| {
+        window.profile.fields.key_file == stored
+    });
+    assert_eq!(harness.state().profile.fields.key_file, stored);
+    let details = harness.state().key_details().unwrap().clone();
+    assert_eq!(details.name, "work_ed25519");
+    assert_eq!(details.type_label.as_deref(), Some("ED25519"));
+    assert!(!details.encrypted);
+    assert!(
+        details
+            .warnings
+            .contains(&"No passphrase: anyone who copies this file can log in".to_owned()),
+        "{:?}",
+        details.warnings
+    );
+    assert_eq!(harness.state().key_message(), None);
+    // The box shows the key now: Change…, no Import key….
+    assert!(harness.query_by_label("Change…").is_some());
+    assert!(harness.query_by_label("Import key…").is_none());
+    assert_eq!(harness.state().profile.errors.key_file, None);
+}
+
+#[test]
+fn a_refused_key_file_keeps_the_old_key_and_shows_its_message() {
+    let folder = KeyFolder::new("refused");
+    let public = folder.file("id_ed25519.pub", PUBLIC_KEY_LINE);
+    let text = folder.file("notes.txt", "not a key at all\n");
+    let missing = folder.0.join("gone_ed25519");
+    let mut harness = main_window();
+    harness.state_mut().show_screen("1.2");
+    harness.run_steps(STEPS);
+
+    harness.state().choose_key_file(&public);
+    run_until(&mut harness, |window| window.key_message().is_some());
+    assert_eq!(
+        harness.state().key_message(),
+        Some(
+            "id_ed25519.pub is a public key. Choose the private key file next to it (the one \
+             without .pub)."
+        )
+    );
+    // The old value stays.
+    assert_eq!(
+        harness.state().profile.fields.key_file,
+        "~/.ssh/servers_ed25519"
+    );
+    assert_eq!(
+        harness.state().key_details().map(|info| info.name.as_str()),
+        Some("servers_ed25519")
+    );
+
+    harness.state().choose_key_file(&text);
+    run_until(&mut harness, |window| {
+        window.key_message() == Some("notes.txt is not a private key file PenSSH can read.")
+    });
+    assert_eq!(
+        harness.state().key_message(),
+        Some("notes.txt is not a private key file PenSSH can read.")
+    );
+
+    harness.state().choose_key_file(&missing);
+    run_until(&mut harness, |window| {
+        window
+            .key_message()
+            .is_some_and(|message| message.starts_with("gone_ed25519 could not be read: "))
+    });
+    let message = harness.state().key_message().unwrap().to_owned();
+    assert!(message.ends_with('.'), "{message}");
+    assert_eq!(
+        harness.state().profile.fields.key_file,
+        "~/.ssh/servers_ed25519"
+    );
+}
+
+#[test]
+fn forget_deletes_the_saved_passphrase_of_the_key() {
+    let mut harness = main_window();
+    harness.state_mut().show_screen("1.2f");
+    harness.run_steps(STEPS);
+    assert!(harness.state().key_details().unwrap().passphrase_saved);
+    assert!(!harness.state().dialog_key_unlocked());
+    harness.get_by_label("Forget").click();
+    harness.run_steps(STEPS);
+    assert!(!harness.state().key_details().unwrap().passphrase_saved);
+    assert!(harness.query_by_label("Forget").is_none());
+    // The key itself stays chosen.
+    assert_eq!(
+        harness.state().profile.fields.key_file,
+        r"D:\keys\storage.ppk"
+    );
+}
+
+#[test]
+fn a_terminal_on_a_locked_key_asks_in_the_passphrase_dialog_and_launches_nothing() {
+    let mut harness = main_window();
+    harness.run_steps(STEPS);
+    // storage logs in with a locked .ppk key (the fourth profile).
+    harness.get_all_by_label("Terminal").nth(3).unwrap().click();
+    harness.run_steps(STEPS);
+    let requests: Vec<String> = harness
+        .state()
+        .agent
+        .sent()
+        .iter()
+        .filter_map(|command| match command {
+            AgentCommand::UnlockForTerminal(request) => Some(request.profile.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(requests, ["storage"]);
+    assert!(harness.state().launched.is_empty());
+    // The agent asks; the dialog of screen 1.6 shows and nothing starts.
+    harness.state().agent.edit_fixed(|snapshot| {
+        snapshot.prompt = Some(fixtures::terminal_unlock_prompt(false));
+    });
+    harness.run_steps(STEPS);
+    assert!(harness.query_by_label("Unlock and open terminal").is_some());
+    assert!(harness.state().launched.is_empty());
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(STEPS);
+    assert!(matches!(
+        harness.state().agent.sent().last(),
+        Some(AgentCommand::CancelPrompt)
+    ));
+    assert!(harness.state().launched.is_empty());
+}
+
+#[test]
+fn open_ssh_config_asks_core_from_the_card_and_from_the_file_menu() {
+    let mut harness = main_window();
+    harness.run_steps(STEPS);
+    harness.get_by_label("Open ~/.ssh/config").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().config_opens().len(), 1);
+    choose_in_file_menu(&mut harness, "Open SSH config…");
+    assert_eq!(harness.state().config_opens().len(), 2);
+    assert_eq!(
+        harness.state().config_opens()[0],
+        harness.state().config_opens()[1]
+    );
+    // The button stays while searching.
+    "zzz".clone_into(&mut harness.state_mut().search);
+    harness.run_steps(STEPS);
+    assert!(
+        !harness
+            .get_by_label("Open ~/.ssh/config")
+            .accesskit_node()
+            .is_disabled()
+    );
+    // Nothing was created or opened for real.
+    assert_eq!(harness.state().banner, None);
+}
+
+#[test]
+fn open_ssh_config_is_off_with_its_tooltip_when_the_file_is_missing() {
+    let mut harness = main_window();
+    harness.state_mut().config.exists = false;
+    harness.state_mut().config.hosts.clear();
+    harness.run_steps(STEPS);
+    let button = harness.get_by_label("Open ~/.ssh/config");
+    assert!(button.accesskit_node().is_disabled());
+    button.hover();
+    harness.run_steps(STEPS * 4);
+    assert!(
+        harness
+            .query_by_label("There is no ~/.ssh/config file. PenSSH never creates or writes it.")
+            .is_some()
+    );
+    harness.get_by_label("Open ~/.ssh/config").click();
+    harness.run_steps(STEPS);
+    assert!(harness.state().config_opens().is_empty());
+
+    // The menu line is off too and does nothing.
+    harness.get_by_label("File").click();
+    harness.run_steps(STEPS);
+    assert!(
+        harness
+            .get_by_label("Open SSH config…")
+            .accesskit_node()
+            .is_disabled()
+    );
+    harness.get_by_label("Open SSH config…").click();
+    harness.run_steps(STEPS);
+    assert!(harness.state().config_opens().is_empty());
+    assert_eq!(harness.state().dialog, None);
 }
