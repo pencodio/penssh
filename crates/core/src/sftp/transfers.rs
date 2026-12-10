@@ -1113,7 +1113,8 @@ async fn remove_archive(sftp: &SftpSession, archive: &str) {
 /// @param limit the most slot sessions.
 /// @param job the batch.
 /// @param stop the stop flag.
-/// @return how it ended, and the files that went into the archive.
+/// @return how it ended, and the files a clean-up may look at: those that went into the
+///   archive, or after a failed unpack those tar named.
 async fn run_batch(
     pool: &SharedPool,
     limit: usize,
@@ -1219,25 +1220,31 @@ async fn run_batch(
     // From here a stop waits: tar on the server is not cut half way.
     job.unpacking.store(true, Ordering::Relaxed);
     let command = tar_stream::unpack_command(&job.destination, &archive, job.overwrite);
-    let reason = match tar_stream::unpack(&connection, &command).await {
+    let reason = match tar_stream::unpack(&connection, &command, &job.report).await {
         Ok(()) => return (outcome(StreamEnd::Finished, unreadable, None), sent),
         Err(reason) => reason,
     };
+    let touched = written_files(job, &kept, &sent);
     let whole = match main_of(pool, generation) {
         Some(main) => {
-            let whole = delete_half_copies(&main, &sent).await.map(|whole_paths| {
-                kept.iter()
-                    .zip(&sent)
-                    .filter(|(_, file)| whole_paths.contains(&file.path))
-                    .map(|(index, _)| *index)
-                    .collect()
-            });
+            let whole = delete_half_copies(&main, &touched)
+                .await
+                .map(|whole_paths| {
+                    kept.iter()
+                        .zip(&sent)
+                        .filter(|(_, file)| whole_paths.contains(&file.path))
+                        .map(|(index, _)| *index)
+                        .collect()
+                });
             remove_archive(&main, &archive).await;
             whole
         }
         None => None,
     };
-    (outcome(StreamEnd::Failed(reason), unreadable, whole), sent)
+    (
+        outcome(StreamEnd::Failed(reason), unreadable, whole),
+        touched,
+    )
 }
 
 /// Lists the folders a batch must look at before it starts.
@@ -1298,6 +1305,27 @@ fn classify(
         }
     }
     (clashes, already)
+}
+
+/// The files of a failed unpack that may be half copies: only those tar named. A file it
+/// never named, or refused because it was already there (`-k`), is not touched and does not
+/// count as whole.
+///
+/// @param job the batch, with what tar printed.
+/// @param kept the indexes (in the job's files) of the files that went into the archive.
+/// @param sent the clean-up data of those files, in the same order.
+/// @return the files tar may have written.
+fn written_files(job: &TarJob, kept: &[usize], sent: &[SentFile]) -> Vec<SentFile> {
+    let written = tar_stream::written_names(&job.report);
+    kept.iter()
+        .zip(sent)
+        .filter(|(index, _)| {
+            job.files
+                .get(**index)
+                .is_some_and(|file| written.contains(&tar_stream::archive_path(&file.relative)))
+        })
+        .map(|(_, file)| file.clone())
+        .collect()
 }
 
 /// Deletes the half copies a failed tar batch left, within [`TAR_CLEANUP_WAIT`].
@@ -1560,13 +1588,13 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64};
 
-    use super::{TransferDone, Transfers, classify, lock, upload_rows};
+    use super::{TransferDone, Transfers, classify, lock, upload_rows, written_files};
     use crate::sftp::Folder;
     use crate::ssh::LogLevel;
     use crate::transfer::Direction;
     use crate::transfer::conflict::DestEntry;
     use crate::transfer::queue::{RowLabel, RowRequest, RowState, TarJob};
-    use crate::transfer::tar_stream::StreamFile;
+    use crate::transfer::tar_stream::{SentFile, StreamFile, TarReport};
 
     fn request() -> RowRequest {
         RowRequest {
@@ -1694,6 +1722,7 @@ mod tests {
             recheck,
             progress: Arc::new(AtomicU64::new(0)),
             unpacking: Arc::new(AtomicBool::new(false)),
+            report: Default::default(),
         }
     }
 
@@ -1732,6 +1761,41 @@ mod tests {
             clashes.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
             [2]
         );
+    }
+
+    #[test]
+    fn a_failed_unpack_cleans_up_only_the_files_tar_named() {
+        let job = batch(false, false);
+        let sent: Vec<SentFile> = ["a", "b", "c"]
+            .iter()
+            .map(|name| SentFile {
+                path: format!("/srv/{name}"),
+                size: 10,
+                modified: Some(1_000),
+                original: None,
+            })
+            .collect();
+        // "a" appeared in the destination after the batch listed /srv: tar -k refused it.
+        // "b" was written. tar never got to "c".
+        *job.report.lock().unwrap() = TarReport::new(
+            b"a\nb\n",
+            b"tar: a: Cannot open: File exists\ntar: Exiting with failure status due to previous errors\n",
+        );
+        let touched = written_files(&job, &[0, 1, 2], &sent);
+        assert_eq!(
+            touched
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>(),
+            ["/srv/b"]
+        );
+        // The indexes are those of the job's files: a file left out of the archive is skipped.
+        let touched = written_files(&job, &[1, 2], &sent[1..]);
+        assert_eq!(touched.len(), 1);
+        assert_eq!(touched[0].path, "/srv/b");
+        // tar printed nothing (it never ran): nothing is touched.
+        *job.report.lock().unwrap() = TarReport::default();
+        assert!(written_files(&job, &[0, 1, 2], &sent).is_empty());
     }
 
     #[test]

@@ -18,8 +18,8 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use russh::ChannelMsg;
@@ -54,6 +54,11 @@ const CHUNK: usize = 256 * 1024;
 const CHUNKS_AHEAD: usize = 8;
 /// At most this much of tar's error output is kept.
 const ERRORS_LIMIT: usize = 16 * 1024;
+/// At most this much of tar's name list and error output is kept for the clean-up (1000
+/// files with long names fit).
+const REPORT_LIMIT: usize = 16 * 1024 * 1024;
+/// The error tar prints for a file it never opened (with `-k`: "File exists").
+const NOT_OPENED: &[u8] = b": Cannot open: ";
 /// Closing the channel may take this long.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
 /// The mode of new files in a plain batch (the server's umask applies).
@@ -172,14 +177,165 @@ pub fn quote(text: &str) -> String {
 /// @param destination the remote destination folder.
 /// @param archive the archive's full path.
 /// @param overwrite an overwrite batch: `-p` instead of `-k`.
-/// @return `mkdir -p -- '<dest>' && tar -xokf '<temp>' -C '<dest>' && rm -f -- '<temp>'`.
+/// tar runs with `-v` and the C locale: it prints each name it starts to write on standard
+/// output (one line, escaped), and its messages are in English, for [`TarReport`].
+///
+/// @return `mkdir -p -- '<dest>' && env LC_ALL=C tar -xvokf '<temp>' -C '<dest>' &&
+///   rm -f -- '<temp>'`.
 pub fn unpack_command(destination: &str, archive: &str, overwrite: bool) -> String {
     let destination = quote(destination);
     let archive = quote(archive);
-    let flags = if overwrite { "-xopf" } else { "-xokf" };
+    let flags = if overwrite { "-xvopf" } else { "-xvokf" };
     format!(
-        "mkdir -p -- {destination} && tar {flags} {archive} -C {destination} && rm -f -- {archive}"
+        "mkdir -p -- {destination} && env LC_ALL=C tar {flags} {archive} -C {destination} && rm -f -- {archive}"
     )
+}
+
+/// What tar said while it unpacked a batch: the names it started to write (`-v`) and its error
+/// output. The job fills it as the channel speaks, so a lost connection keeps what came so far.
+#[derive(Debug, Default)]
+pub struct TarReport {
+    /// tar's standard output: one escaped name per line, printed before the entry is written.
+    names: Vec<u8>,
+    /// tar's error output.
+    errors: Vec<u8>,
+}
+
+/// A batch's report, shared by the job and the queue.
+pub type SharedReport = Arc<Mutex<TarReport>>;
+
+impl TarReport {
+    /// A report of what tar printed.
+    ///
+    /// @param names tar's standard output.
+    /// @param errors tar's error output.
+    /// @return the report.
+    pub fn new(names: &[u8], errors: &[u8]) -> TarReport {
+        let mut report = TarReport::default();
+        report.hear_names(names);
+        report.hear_errors(errors);
+        report
+    }
+
+    /// Adds a piece of tar's standard output.
+    ///
+    /// @param data the piece.
+    fn hear_names(&mut self, data: &[u8]) {
+        keep_some(&mut self.names, data);
+    }
+
+    /// Adds a piece of tar's error output.
+    ///
+    /// @param data the piece.
+    fn hear_errors(&mut self, data: &[u8]) {
+        keep_some(&mut self.errors, data);
+    }
+
+    /// The files tar may have written: each name it printed on a whole line, except names it
+    /// then refused with "Cannot open" (with `-k`, a file that was already there). Folders
+    /// (names ending in `/`) are left out.
+    ///
+    /// @return archive paths as [`archive_path`] makes them.
+    pub fn written(&self) -> HashSet<String> {
+        let not_opened: HashSet<String> = self
+            .errors
+            .split(|byte| *byte == b'\n')
+            .filter_map(not_opened_name)
+            .collect();
+        let mut lines: Vec<&[u8]> = self.names.split(|byte| *byte == b'\n').collect();
+        // The last piece has no line end: tar was cut while printing it.
+        lines.pop();
+        lines
+            .into_iter()
+            .filter_map(unescape)
+            .filter(|name| !name.is_empty() && !name.ends_with('/'))
+            .filter(|name| !not_opened.contains(name))
+            .collect()
+    }
+}
+
+/// Appends data to a buffer, up to [`REPORT_LIMIT`].
+///
+/// @param buffer the buffer.
+/// @param data the data.
+fn keep_some(buffer: &mut Vec<u8>, data: &[u8]) {
+    let room = REPORT_LIMIT.saturating_sub(buffer.len());
+    buffer.extend_from_slice(data.get(..data.len().min(room)).unwrap_or_default());
+}
+
+/// The name in an error line `tar: <name>: Cannot open: <reason>`.
+///
+/// @param line one line of tar's error output.
+/// @return the name, or None for any other line.
+fn not_opened_name(line: &[u8]) -> Option<String> {
+    let rest = line.strip_prefix(b"tar: ")?;
+    // A colon inside the name is printed as `\:`, so the first bare colon ends it.
+    let mut position = 0;
+    while let Some(byte) = rest.get(position) {
+        match byte {
+            b'\\' => position += 2,
+            b':' => break,
+            _ => position += 1,
+        }
+    }
+    let (name, after) = (rest.get(..position)?, rest.get(position..)?);
+    if after.starts_with(NOT_OPENED) {
+        unescape(name)
+    } else {
+        None
+    }
+}
+
+/// Undoes GNU tar's escape quoting of a name (`\\`, `\n`, `\t`, `\:`, `\303` and the like).
+///
+/// @param text the name as tar printed it.
+/// @return the name, or None when it is not valid UTF-8 or ends half way through an escape.
+fn unescape(text: &[u8]) -> Option<String> {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut position = 0;
+    while let Some(byte) = text.get(position) {
+        position += 1;
+        if *byte != b'\\' {
+            bytes.push(*byte);
+            continue;
+        }
+        let escaped = *text.get(position)?;
+        position += 1;
+        let plain = match escaped {
+            b'a' => 0x07,
+            b'b' => 0x08,
+            b'f' => 0x0c,
+            b'n' => b'\n',
+            b'r' => b'\r',
+            b't' => b'\t',
+            b'v' => 0x0b,
+            b'0'..=b'7' => {
+                let mut value = u32::from(escaped - b'0');
+                for _ in 0..2 {
+                    match text.get(position) {
+                        Some(digit @ b'0'..=b'7') => {
+                            value = value * 8 + u32::from(digit - b'0');
+                            position += 1;
+                        }
+                        _ => break,
+                    }
+                }
+                u8::try_from(value).ok()?
+            }
+            other => other,
+        };
+        bytes.push(plain);
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// The files tar may have written while unpacking a batch, for the clean-up after a failed or
+/// cut unpack: a file it never named, or refused, is never touched.
+///
+/// @param report what tar said.
+/// @return archive paths as [`archive_path`] makes them.
+pub fn written_names(report: &Mutex<TarReport>) -> HashSet<String> {
+    lock_report(report).written()
 }
 
 /// A new path for a batch's archive on the server: `<random>.tar` in the server temp folder,
@@ -466,16 +622,25 @@ struct Heard {
 /// Reads an exec channel until it closes: the exit status and the error output.
 ///
 /// @param reading the channel's read half.
+/// @param report where the output goes as it comes (for an unpack), or None.
 /// @return what was heard.
-async fn listen(reading: &mut russh::ChannelReadHalf) -> Heard {
+async fn listen(reading: &mut russh::ChannelReadHalf, report: Option<&Mutex<TarReport>>) -> Heard {
     let mut heard = Heard::default();
     while let Some(message) = reading.wait().await {
         match message {
+            ChannelMsg::Data { data } => {
+                if let Some(report) = report {
+                    lock_report(report).hear_names(&data);
+                }
+            }
             ChannelMsg::ExtendedData { data, ext: 1 } => {
                 let room = ERRORS_LIMIT.saturating_sub(heard.errors.len());
                 heard
                     .errors
                     .extend_from_slice(data.get(..data.len().min(room)).unwrap_or_default());
+                if let Some(report) = report {
+                    lock_report(report).hear_errors(&data);
+                }
             }
             ChannelMsg::ExitStatus { exit_status } => heard.status = Some(exit_status),
             ChannelMsg::Failure => {
@@ -489,16 +654,31 @@ async fn listen(reading: &mut russh::ChannelReadHalf) -> Heard {
     heard
 }
 
-/// The first line of tar's error output.
+/// Locks a report; a poisoned lock still holds what was heard.
+///
+/// @param report the report.
+/// @return the guard.
+fn lock_report(report: &Mutex<TarReport>) -> std::sync::MutexGuard<'_, TarReport> {
+    report
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The first line of tar's error output, with tar's escapes undone when the result prints
+/// cleanly (tar runs in the C locale, which escapes non-ASCII names).
 ///
 /// @param errors the error output.
 /// @return the first non-empty line, or None.
 fn first_line(errors: &[u8]) -> Option<String> {
-    String::from_utf8_lossy(errors)
+    let line = String::from_utf8_lossy(errors)
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())
-        .map(str::to_owned)
+        .map(str::to_owned)?;
+    match unescape(line.as_bytes()) {
+        Some(plain) if !plain.chars().any(char::is_control) => Some(plain),
+        _ => Some(line),
+    }
 }
 
 /// Tells once per connection whether the server has `tar` (`tar --version` exits with 0).
@@ -510,7 +690,7 @@ pub async fn probe(handle: &Handle<Client>) -> bool {
         let channel = handle.channel_open_session().await.ok()?;
         let (mut reading, writing) = channel.split();
         writing.exec(true, "tar --version").await.ok()?;
-        let heard = listen(&mut reading).await;
+        let heard = listen(&mut reading, None).await;
         drop(writing);
         Some(heard.status == Some(0) && !heard.refused)
     };
@@ -524,9 +704,14 @@ pub async fn probe(handle: &Handle<Client>) -> bool {
 ///
 /// @param handle the destination's SSH session.
 /// @param command the command from [`unpack_command`].
+/// @param report filled with what tar prints as it prints it.
 /// @return Ok when it exited with 0, otherwise the first line of the error output or "The tar
 ///   batch stopped: <reason>".
-pub async fn unpack(handle: &Handle<Client>, command: &str) -> Result<(), String> {
+pub async fn unpack(
+    handle: &Handle<Client>,
+    command: &str,
+    report: &Mutex<TarReport>,
+) -> Result<(), String> {
     let channel = handle
         .channel_open_session()
         .await
@@ -537,7 +722,7 @@ pub async fn unpack(handle: &Handle<Client>, command: &str) -> Result<(), String
         .await
         .map_err(|error| stopped_text(&errors::ssh_text(&error)))?;
     let _ = writing.eof().await;
-    let heard = listen(&mut reading).await;
+    let heard = listen(&mut reading, Some(report)).await;
     let _ = tokio::time::timeout(CLOSE_WAIT, writing.close()).await;
     unpack_end(&heard)
 }
@@ -700,13 +885,14 @@ fn verdict(file: &SentFile, size: u64, modified: Option<i64>) -> Verdict {
     }
 }
 
-/// After tar failed: lists each destination folder of the batch once and deletes the files
-/// whose size differs from the source (half written by tar). Whole files stay, and so does a
-/// file an overwrite batch had not replaced yet (its size and time are still those of
-/// Checking).
+/// After tar failed: lists each destination folder once and deletes the files whose size
+/// differs from the source (half written by tar). Whole files stay, and so does a file an
+/// overwrite batch had not replaced yet (its size and time are still those of Checking).
+/// Only the files tar may have written are given (see [`written_names`]): a file tar never
+/// named, or refused because it was already there, is never touched.
 ///
 /// @param sftp a session on the window's connection.
-/// @param files the batch's files.
+/// @param files the batch's files tar may have written.
 /// @return the paths of the whole files, or None when the server could not be reached.
 pub async fn clean_up(sftp: &SftpSession, files: &[SentFile]) -> Option<HashSet<String>> {
     let mut by_folder: HashMap<&str, Vec<(&SentFile, &str)>> = HashMap::new();
@@ -760,10 +946,12 @@ pub async fn clean_up(sftp: &SftpSession, files: &[SentFile]) -> Option<HashSet<
 mod tests {
     use std::cell::Cell;
 
+    use std::collections::HashSet;
+
     use super::{
-        BATCH_BYTES, BATCH_FILES, Heard, SentFile, StreamFile, StreamFolder, Verdict, archive_path,
-        build, count_batches, enough, fits, is_old, is_small, quote, unpack_command, unpack_end,
-        verdict,
+        BATCH_BYTES, BATCH_FILES, Heard, SentFile, StreamFile, StreamFolder, TarReport, Verdict,
+        archive_path, build, count_batches, enough, fits, is_old, is_small, not_opened_name, quote,
+        unescape, unpack_command, unpack_end, verdict,
     };
 
     #[test]
@@ -795,11 +983,11 @@ mod tests {
         assert_eq!(quote("/srv/it's here"), r"'/srv/it'\''s here'");
         assert_eq!(
             unpack_command("/srv/Bob's photos", "/home/a/.penssh-tmp/0f.tar", false),
-            r"mkdir -p -- '/srv/Bob'\''s photos' && tar -xokf '/home/a/.penssh-tmp/0f.tar' -C '/srv/Bob'\''s photos' && rm -f -- '/home/a/.penssh-tmp/0f.tar'"
+            r"mkdir -p -- '/srv/Bob'\''s photos' && env LC_ALL=C tar -xvokf '/home/a/.penssh-tmp/0f.tar' -C '/srv/Bob'\''s photos' && rm -f -- '/home/a/.penssh-tmp/0f.tar'"
         );
         assert_eq!(
             unpack_command("/srv", "/t/0f.tar", true),
-            "mkdir -p -- '/srv' && tar -xopf '/t/0f.tar' -C '/srv' && rm -f -- '/t/0f.tar'"
+            "mkdir -p -- '/srv' && env LC_ALL=C tar -xvopf '/t/0f.tar' -C '/srv' && rm -f -- '/t/0f.tar'"
         );
     }
 
@@ -926,6 +1114,53 @@ mod tests {
     }
 
     #[test]
+    fn the_report_reads_the_names_tar_printed_with_their_escapes() {
+        // What GNU tar 1.35 printed in the C locale for these names, with "a" and "b:c d"
+        // already in the destination; the last line was cut.
+        let names = b"a\n\\341\\272\\242nh 1\nback\\\\slash\nb:c d\n-dash\nnew\\nline\nq'uote\nsub/\nsub/x\nhal";
+        let errors = b"tar: a: Cannot open: File exists\ntar: b\\:c d: Cannot open: File exists\ntar: Exiting with failure status due to previous errors\n";
+        let written = TarReport::new(names, errors).written();
+        let expected: HashSet<String> = [
+            "Ảnh 1",
+            "back\\slash",
+            "-dash",
+            "new\nline",
+            "q'uote",
+            "sub/x",
+        ]
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+        assert_eq!(written, expected);
+        // A name refused for another reason was not opened either.
+        let written =
+            TarReport::new(b"x\ny\n", b"tar: x: Cannot open: Permission denied\n").written();
+        assert_eq!(written, HashSet::from(["y".to_owned()]));
+        // A write error names a file tar did open: it may be a half copy.
+        let written =
+            TarReport::new(b"x\n", b"tar: x: Cannot write: No space left on device\n").written();
+        assert_eq!(written, HashSet::from(["x".to_owned()]));
+    }
+
+    #[test]
+    fn escapes_are_undone_byte_by_byte() {
+        assert_eq!(unescape(b"plain name").as_deref(), Some("plain name"));
+        assert_eq!(unescape(b"a\\tb\\\\c\\:d").as_deref(), Some("a\tb\\c:d"));
+        assert_eq!(unescape(b"\\303\\251t\\303\\251").as_deref(), Some("été"));
+        assert_eq!(unescape(b"\\1x").as_deref(), Some("\u{1}x"));
+        // Half an escape, or bytes that are not UTF-8, match no file.
+        assert_eq!(unescape(b"end\\"), None);
+        assert_eq!(unescape(b"\\377"), None);
+        assert_eq!(unescape(b"\\777"), None);
+        assert_eq!(
+            not_opened_name(b"tar: -x\\: y: Cannot open: File exists").as_deref(),
+            Some("-x: y")
+        );
+        assert_eq!(not_opened_name(b"tar: Exiting with failure status"), None);
+        assert_eq!(not_opened_name(b"x: Cannot open: File exists"), None);
+    }
+
+    #[test]
     fn the_unpack_ends_with_the_exit_status_and_the_error_output() {
         let heard = |status: Option<u32>, errors: &str| Heard {
             status,
@@ -956,6 +1191,14 @@ mod tests {
         assert_eq!(
             unpack_end(&refused),
             Err("The tar batch stopped: the server did not run tar.".to_owned())
+        );
+        // tar runs in the C locale: a non-ASCII name comes back readable.
+        assert_eq!(
+            unpack_end(&heard(
+                Some(2),
+                "tar: \\341\\272\\242nh 1.jpg: Cannot open: File exists\n"
+            )),
+            Err("tar: Ảnh 1.jpg: Cannot open: File exists".to_owned())
         );
     }
 

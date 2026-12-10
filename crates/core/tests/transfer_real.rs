@@ -29,7 +29,7 @@ use penssh_core::ssh::{Answers, Prompt, PromptAnswer, Settings, SharedAnswers, T
 use penssh_core::transfer::conflict::ClashAnswer;
 use penssh_core::transfer::pipelined;
 use penssh_core::transfer::queue::RowState;
-use penssh_core::transfer::tar_stream::{self, StreamFile};
+use penssh_core::transfer::tar_stream::{self, SentFile, StreamFile, TarReport};
 
 /// The server the tests work on.
 const HOST: &str = "cayhost-buondua";
@@ -845,6 +845,9 @@ fn tar_keeps_a_file_that_is_already_there() {
     std::fs::create_dir_all(&newer).unwrap();
     std::fs::write(newer.join("keep.txt"), b"new content").unwrap();
     std::fs::write(newer.join("other.txt"), b"other").unwrap();
+    // A name tar prints with escapes in the C locale.
+    let odd = "-Ảnh 'one' #2.txt";
+    std::fs::write(newer.join(odd), b"four").unwrap();
     let files = vec![
         StreamFile {
             relative: vec!["keep.txt".to_owned()],
@@ -860,15 +863,35 @@ fn tar_keeps_a_file_that_is_already_there() {
             modified: Some(OLD_SIGNED),
             mode: None,
         },
+        StreamFile {
+            relative: vec![odd.to_owned()],
+            source: newer.join(odd).display().to_string(),
+            size: 4,
+            modified: Some(OLD_SIGNED),
+            mode: None,
+        },
     ];
+    let destination = remote.text();
+    let sent: Vec<SentFile> = files
+        .iter()
+        .map(|file| SentFile {
+            path: format!("{destination}/{}", tar_stream::archive_path(&file.relative)),
+            size: file.size,
+            modified: file.modified,
+            original: None,
+        })
+        .collect();
+    let relatives: Vec<String> = files
+        .iter()
+        .map(|file| tar_stream::archive_path(&file.relative))
+        .collect();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     let live = connect_live(&window, &runtime);
     let handle = live.handles.last().unwrap().clone();
-    let destination = remote.text();
-    let result = runtime.block_on(async {
+    let (result, written, whole) = runtime.block_on(async {
         let sftp = pipelined::open_session(&handle).await.unwrap();
         let temp = tar_stream::prepare_temp_folder(&sftp).await.unwrap();
         let archive = tar_stream::archive_path_on_server(Some(&temp), &destination);
@@ -882,9 +905,19 @@ fn tar_keeps_a_file_that_is_already_there() {
         .await
         .unwrap();
         let command = tar_stream::unpack_command(&destination, &archive, false);
-        let result = tar_stream::unpack(&handle, &command).await;
+        let report = Mutex::new(TarReport::default());
+        let result = tar_stream::unpack(&handle, &command, &report).await;
         let _ = sftp.remove_file(archive.as_str()).await;
-        result
+        // The clean-up after the failed batch looks only at the files tar wrote.
+        let written = tar_stream::written_names(&report);
+        let touched: Vec<SentFile> = sent
+            .iter()
+            .zip(&relatives)
+            .filter(|(_, relative)| written.contains(*relative))
+            .map(|(file, _)| file.clone())
+            .collect();
+        let whole = tar_stream::clean_up(&sftp, &touched).await.unwrap();
+        (result, written, whole)
     });
     drop(handle);
     drop(live);
@@ -894,10 +927,21 @@ fn tar_keeps_a_file_that_is_already_there() {
     };
     println!("tar said: {reason}");
     assert!(reason.contains("keep.txt"), "{reason}");
+    let mut names: Vec<&String> = written.iter().collect();
+    names.sort();
+    assert_eq!(names, [odd, "other.txt"], "tar refused keep.txt");
+    assert!(whole.contains(&format!("{destination}/other.txt")));
+    assert!(whole.contains(&format!("{destination}/{odd}")));
+    assert!(!whole.contains(&format!("{destination}/keep.txt")));
     let listed = list_remote(&mut window, &remote);
-    assert_eq!(entry(&listed, "keep.txt").size, 3, "the old file stays");
+    assert_eq!(
+        entry(&listed, "keep.txt").size,
+        3,
+        "the clean-up leaves the old file alone"
+    );
     assert_eq!(entry(&listed, "other.txt").size, 5);
     assert_eq!(entry(&listed, "other.txt").modified, Some(OLD_SIGNED));
+    assert_eq!(entry(&listed, odd).size, 4);
 }
 
 /// The names in the server temp folder `~/.penssh-tmp/` that a transfer leaves when it goes

@@ -16,7 +16,7 @@ use super::Direction;
 use super::conflict::{
     self, ClashAnswer, DestEntry, FileExistsQuestion, Planned, Resolution, same_size_and_time,
 };
-use super::tar_stream::{self, SentFile, StreamEnd, StreamFile, StreamFolder};
+use super::tar_stream::{self, SentFile, SharedReport, StreamEnd, StreamFile, StreamFolder};
 use crate::sftp::Folder;
 use crate::ssh::LogLevel;
 
@@ -237,6 +237,9 @@ pub struct TarJob {
     /// Set by the job when tar starts unpacking: from then on a lost connection may have left
     /// half copies.
     pub unpacking: Arc<AtomicBool>,
+    /// What tar prints while it unpacks; the clean-up of a failed or cut unpack looks only at
+    /// the files tar named.
+    pub report: SharedReport,
 }
 
 impl TarJob {
@@ -389,6 +392,8 @@ struct RunningBatch {
     progress: Arc<AtomicU64>,
     /// tar unpacks it now.
     unpacking: Arc<AtomicBool>,
+    /// What tar prints while it unpacks.
+    report: SharedReport,
 }
 
 /// Deleting the half copies of a batch whose unpack was cut by a lost connection.
@@ -542,6 +547,24 @@ impl Row {
             });
         }
         (done.min(total), total)
+    }
+
+    /// The items of a batch tar may have written (named on its output and not refused).
+    ///
+    /// @param indexes the batch's item indexes.
+    /// @param report what tar printed.
+    /// @return the item indexes tar may have written, in order.
+    fn written_items(&self, indexes: &[usize], report: &SharedReport) -> Vec<usize> {
+        let written = tar_stream::written_names(report);
+        indexes
+            .iter()
+            .copied()
+            .filter(|index| {
+                self.items
+                    .get(*index)
+                    .is_some_and(|item| written.contains(&tar_stream::archive_path(&item.relative)))
+            })
+            .collect()
     }
 
     /// The files of a batch on the server, for a clean-up.
@@ -861,14 +884,16 @@ impl Queue {
                 row.paused = true;
             }
             // A batch whose upload was cut changed nothing in the destination; one cut while
-            // tar unpacked may have left half copies, deleted after reconnecting. Its files go
+            // tar unpacked may have left half copies of the files tar named, deleted after
+            // reconnecting (a file tar never named is never touched). Its files go
             // again as a batch (the same-size-and-time rule finds the whole ones).
             for batch in std::mem::take(&mut row.batches) {
                 row.moved_finished = row
                     .moved_finished
                     .saturating_add(batch.progress.load(Ordering::Relaxed));
-                if batch.unpacking.load(Ordering::Relaxed) {
-                    let files = row.stream_files(&batch.items);
+                let written = row.written_items(&batch.items, &batch.report);
+                if batch.unpacking.load(Ordering::Relaxed) && !written.is_empty() {
+                    let files = row.stream_files(&written);
                     row.tar_cleanups.push(Cleanup::Todo(files));
                 }
             }
@@ -1300,6 +1325,7 @@ impl Queue {
         let job = self.new_id();
         let progress = Arc::new(AtomicU64::new(0));
         let unpacking = Arc::new(AtomicBool::new(false));
+        let report = SharedReport::default();
         let mut tar_job = TarJob {
             job,
             row: 0,
@@ -1312,6 +1338,7 @@ impl Queue {
             recheck: false,
             progress: progress.clone(),
             unpacking: unpacking.clone(),
+            report: report.clone(),
         };
         if let Some(row) = self.rows.get_mut(index) {
             tar_job.row = row.id;
@@ -1391,6 +1418,7 @@ impl Queue {
                 items: items.to_vec(),
                 progress,
                 unpacking,
+                report,
             });
             self.jobs.insert(job, row.id);
         }
@@ -2079,6 +2107,7 @@ impl Queue {
                 }
             };
         }
+        let not_cleaned = row.written_items(&not_cleaned, &batch.report);
         if !not_cleaned.is_empty() {
             let files = row.stream_files(&not_cleaned);
             row.tar_cleanups.push(Cleanup::Todo(files));
@@ -2643,7 +2672,7 @@ mod tests {
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
-    use crate::transfer::tar_stream::{StreamEnd, StreamFile};
+    use crate::transfer::tar_stream::{StreamEnd, StreamFile, TarReport};
 
     use super::{
         FileJob, FileOutcome, Queue, QueueRow, RowButton, RowLabel, RowRequest, RowState, TarJob,
@@ -3713,6 +3742,7 @@ mod tests {
         let (mut queue, now) = tar_queue(50, 1_000);
         let job = tar_job(&queue.next_work(now)).expect("a tar batch");
         job.unpacking.store(true, Ordering::Relaxed);
+        tar_said(&job, &holiday_names(0..50), "");
         let _ = queue.set_online(false);
         queue.set_online(true);
         let work = queue.next_work(now);
@@ -3761,6 +3791,121 @@ mod tests {
         assert_eq!(row_of(&queue, now, 0).state, RowState::Done);
     }
 
+    /// Fills a batch's report as if tar had printed these names and errors.
+    fn tar_said(job: &TarJob, names: &[String], errors: &str) {
+        let mut printed = String::new();
+        for name in names {
+            printed.push_str(name);
+            printed.push('\n');
+        }
+        *job.report.lock().unwrap() = TarReport::new(printed.as_bytes(), errors.as_bytes());
+    }
+
+    /// The archive names of files f<first>..f<end> of the Holiday folder, after the folder.
+    fn holiday_names(files: std::ops::Range<usize>) -> Vec<String> {
+        let mut names = vec!["Holiday/".to_owned()];
+        names.extend(files.map(|index| format!("Holiday/f{index}")));
+        names
+    }
+
+    #[test]
+    fn a_file_that_appeared_before_the_unpack_fails_and_is_not_cleaned_up() {
+        // f7 appeared in the destination after the batch listed it: tar -k refused it, so the
+        // clean-up never looked at it and it is not whole.
+        let (mut queue, now) = tar_queue(50, 1_000);
+        let job = tar_job(&queue.next_work(now)).expect("a tar batch");
+        let reason = "tar: Holiday/f7: Cannot open: File exists";
+        tar_said(
+            &job,
+            &holiday_names(0..50),
+            "tar: Holiday/f7: Cannot open: File exists\ntar: Exiting with failure status due to previous errors\n",
+        );
+        queue.tar_finished(
+            job.job,
+            outcome(
+                StreamEnd::Failed(reason.to_owned()),
+                Vec::new(),
+                Vec::new(),
+                Some((0..50).filter(|index| *index != 7).collect()),
+            ),
+            now,
+        );
+        let _ = start(&mut queue, now);
+        let row = row_of(&queue, now, 0);
+        assert_eq!(row.state, RowState::Failed);
+        assert_eq!(row.note, format!("1 of 50 files failed: {reason}"));
+        assert!(queue.next_work(now).is_empty(), "no clean-up is left");
+    }
+
+    #[test]
+    fn a_failed_unpack_that_could_not_clean_up_keeps_only_the_named_files_for_later() {
+        let (mut queue, now) = tar_queue(50, 1_000);
+        let job = tar_job(&queue.next_work(now)).expect("a tar batch");
+        // tar wrote f0 and f1, refused f2 and never got further; then the server went away.
+        tar_said(
+            &job,
+            &holiday_names(0..3),
+            "tar: Holiday/f2: Cannot open: File exists\n",
+        );
+        queue.tar_finished(
+            job.job,
+            outcome(
+                StreamEnd::Failed(
+                    "The tar batch stopped: the server closed the channel.".to_owned(),
+                ),
+                Vec::new(),
+                Vec::new(),
+                None,
+            ),
+            now,
+        );
+        let work = queue.next_work(now);
+        let Some(Work::TarCleanup { files, .. }) = work.first().cloned() else {
+            panic!("the clean-up goes first: {work:?}");
+        };
+        assert_eq!(
+            files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>(),
+            ["/srv/Holiday/f0", "/srv/Holiday/f1"]
+        );
+    }
+
+    #[test]
+    fn a_disconnect_during_the_unpack_cleans_up_only_the_files_tar_named() {
+        let (mut queue, now) = tar_queue(50, 1_000);
+        let job = tar_job(&queue.next_work(now)).expect("a tar batch");
+        job.unpacking.store(true, Ordering::Relaxed);
+        // The last line was cut by the lost connection: it names no file.
+        *job.report.lock().unwrap() = TarReport::new(
+            b"Holiday/\nHoliday/f0\nHoliday/f1\nHoliday/f2\nHoliday/f",
+            b"tar: Holiday/f1: Cannot open: File exists\n",
+        );
+        let _ = queue.set_online(false);
+        queue.set_online(true);
+        let work = queue.next_work(now);
+        let Some(Work::TarCleanup { files, .. }) = work.first().cloned() else {
+            panic!("the clean-up goes first: {work:?}");
+        };
+        assert_eq!(
+            files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>(),
+            ["/srv/Holiday/f0", "/srv/Holiday/f2"]
+        );
+
+        // tar named nothing yet: there is nothing to clean up, the batch goes again.
+        let (mut queue, now) = tar_queue(50, 1_000);
+        let job = tar_job(&queue.next_work(now)).expect("a tar batch");
+        job.unpacking.store(true, Ordering::Relaxed);
+        let _ = queue.set_online(false);
+        queue.set_online(true);
+        let again = tar_job(&queue.next_work(now)).expect("the batch goes again");
+        assert!(again.recheck);
+    }
+
     #[test]
     fn cancel_hands_a_pending_clean_up_to_the_window() {
         let (mut queue, now) = tar_queue(50, 1_000);
@@ -3774,6 +3919,7 @@ mod tests {
         let (mut queue, now) = tar_queue(50, 1_000);
         let job = tar_job(&queue.next_work(now)).expect("a tar batch");
         job.unpacking.store(true, Ordering::Relaxed);
+        tar_said(&job, &holiday_names(0..50), "");
         let row = row_of(&queue, now, 0).id;
         let _ = queue.set_online(false);
         let _ = queue.cancel(row).expect("the row");
