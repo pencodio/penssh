@@ -178,22 +178,9 @@ impl Button {
                 .layout_no_wrap(self.text.clone(), font, Color32::PLACEHOLDER)
         });
         let gap = 6.0;
-        let mut content = 0.0;
-        if self.icon.is_some() {
-            content += self.icon_size;
-        }
-        if let Some(text) = &galley {
-            if self.icon.is_some() {
-                content += gap;
-            }
-            content += text.size().x;
-        }
+        let content = self.content_width(galley.as_ref().map(|text| text.size().x));
+        let width = self.width(ui);
         let height = self.size.height();
-        let width = if galley.is_none() {
-            height
-        } else {
-            content + self.size.padding() * 2.0
-        };
         let sense = if self.enabled {
             Sense::click()
         } else {
@@ -234,6 +221,39 @@ impl Button {
         } else {
             response
         }
+    }
+
+    /// The width of the icon, the gap and the text.
+    ///
+    /// @param text_width the width of the label, or None without one.
+    /// @return the width in points.
+    fn content_width(&self, text_width: Option<f32>) -> f32 {
+        let mut content = 0.0;
+        if self.icon.is_some() {
+            content += self.icon_size;
+        }
+        if let Some(text_width) = text_width {
+            if self.icon.is_some() {
+                content += 6.0;
+            }
+            content += text_width;
+        }
+        content
+    }
+
+    /// How wide the button will be, to leave room for it before it is drawn.
+    ///
+    /// @param ui where it will be drawn.
+    /// @return the width in points.
+    pub fn width(&self, ui: &Ui) -> f32 {
+        if self.text.is_empty() {
+            return self.size.height();
+        }
+        let font = theme().body(self.size.font_size());
+        let text = ui
+            .painter()
+            .layout_no_wrap(self.text.clone(), font, Color32::PLACEHOLDER);
+        (self.content_width(Some(text.size().x)) + self.size.padding() * 2.0).round()
     }
 
     /// The fill, border and content colours.

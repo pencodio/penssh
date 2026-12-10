@@ -124,6 +124,7 @@ var BASE_CSS = [
   ".note-warn{background:#FBF1D9;color:#7A5200}",
   ".note-err{background:#FBEAE7;color:#A3301F;border:1px solid #E9C4BE}",
   ".note-info{background:#F5F4EF;color:#4E4E4A}",
+  ".note-ok{background:#E6F1EA;color:#267A4A}",
   ".menu{position:absolute;width:220px;background:#FFFFFF;border:1px solid #E7E6E0;border-radius:10px;padding:6px;box-shadow:0 10px 28px rgba(43,43,40,.16);font-size:13px;z-index:4;box-sizing:border-box}",
   ".mi{display:flex;align-items:center;gap:10px;height:30px;padding:0 10px;border-radius:7px;color:#2B2B28}",
   ".mi.hov{background:#EFEEE8}",
@@ -603,6 +604,53 @@ screens.push({
   number: '1.1c', file: '1.1c-main-error.html', title: 'Main window · Hosts, error', size: [900, 600],
   description: 'Hosts page with an error banner: a terminal that could not start. Errors reading or saving profiles.toml and reading ~/.ssh/config use the same banner. The x dismisses it.',
   css: MAIN_CSS, body: mainWindow({ page: 'hosts', search: '', banner: terminalErrorBanner })
+});
+
+var sshSteps = 'Terminals need the OpenSSH Client of Windows. Install it in Settings &gt; System &gt; Optional features &gt; Add a feature &gt; OpenSSH Client, or run in an admin PowerShell: Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0. SFTP windows work without it.';
+
+/**
+ * Builds the error banner of a missing ssh.exe, with its install button.
+ * @param {string} title - bold first sentence.
+ * @param {string} detail - the rest.
+ * @param {string} state - 'install' (button "Install OpenSSH Client"), 'installing' (spinner and
+ *   an off "Installing…" button) or 'again' (button "Try again").
+ * @returns {string} HTML of the banner.
+ */
+function sshBanner(title, detail, state) {
+  var lead = state === 'installing'
+    ? '<div class="spin" style="flex:none;border-color:#E9C4BE;border-top-color:#C2372B"></div>'
+    : icon('warn', 16, '#C2372B');
+  var button = state === 'installing'
+    ? '<span class="btn btn-s btn-off">Installing…</span>'
+    : '<span class="btn btn-s btn-p">' + icon(state === 'again' ? 'refresh' : 'download', 14) + (state === 'again' ? 'Try again' : 'Install OpenSSH Client') + '</span>';
+  return '<div class="banner note-err">' + lead +
+    '<span><b style="font-weight:600">' + title + '</b> ' + detail + '</span>' +
+    '<span style="flex:1"></span>' + button +
+    '<span class="btn btn-t btn-i" style="width:24px;background:transparent;border-color:transparent" aria-label="Dismiss">' + icon('x', 14, '#A3301F') + '</span></div>';
+}
+
+screens.push({
+  number: '1.1d', file: '1.1d-main-ssh-missing.html', title: 'Main window · Hosts, ssh missing', size: [900, 600],
+  description: 'Hosts page with the error banner for a missing ssh.exe (OpenSSH Client not installed), shown at start and when a terminal is opened. The button installs the feature through the Windows UAC prompt. SFTP windows still work.',
+  css: MAIN_CSS, body: mainWindow({ page: 'hosts', search: '', banner: sshBanner('ssh.exe was not found.', sshSteps, 'install') })
+});
+
+screens.push({
+  number: '1.1e', file: '1.1e-main-ssh-installing.html', title: 'Main window · Hosts, installing OpenSSH', size: [900, 600],
+  description: 'The ssh-missing banner while the install runs: a spinner and the button "Installing…" switched off. The install can take a minute or more; PenSSH stays usable.',
+  css: MAIN_CSS, body: mainWindow({ page: 'hosts', search: '', banner: sshBanner('ssh.exe was not found.', sshSteps, 'installing') })
+});
+
+screens.push({
+  number: '1.1f', file: '1.1f-main-ssh-failed.html', title: 'Main window · Hosts, OpenSSH install failed', size: [900, 600],
+  description: 'The banner after the install failed: the reason (UAC declined: "Windows did not give permission."; exit code not 0: "Windows could not add the feature ..."), the manual steps and the button "Try again".',
+  css: MAIN_CSS, body: mainWindow({ page: 'hosts', search: '', banner: sshBanner('OpenSSH Client could not be installed.', 'Windows did not give permission. ' + sshSteps, 'again') })
+});
+
+screens.push({
+  number: '1.1g', file: '1.1g-main-ssh-installed.html', title: 'Main window · Hosts, OpenSSH installed', size: [900, 600],
+  description: 'After a successful install the banner closes and this green note shows in its place for 5 seconds.',
+  css: MAIN_CSS, body: mainWindow({ page: 'hosts', search: '', banner: '<div class="banner note-ok">' + icon('check', 16, '#267A4A') + '<span>OpenSSH Client is installed.</span></div>' })
 });
 
 /**

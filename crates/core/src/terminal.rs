@@ -3,7 +3,7 @@
 //! PenSSH has no terminal of its own. The command lines built here never hold a secret; the
 //! profile checks keep spaces, quotes and `;` out of the values that go into them.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -199,11 +199,80 @@ pub fn command(kind: TerminalKind, title: &str, ssh_args: &[String]) -> Terminal
     }
 }
 
-/// Starts a terminal command in a window of its own.
+/// Looks for `ssh.exe` the way a terminal will: in the folders of `PATH`, then in
+/// `%SystemRoot%\System32\OpenSSH`, where the Windows OpenSSH Client installs it.
+///
+/// @param path_var the value of `PATH`, if set.
+/// @param system_root the value of `SystemRoot`, if set.
+/// @param is_file tells whether a path is a file; the real one asks the disk.
+/// @return the full path of `ssh.exe`, or None when it is missing.
+pub fn find_ssh_with(
+    path_var: Option<&OsStr>,
+    system_root: Option<&OsStr>,
+    is_file: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    if let Some(path_var) = path_var {
+        let found = std::env::split_paths(path_var)
+            .map(|folder| folder.join("ssh.exe"))
+            .find(|candidate| is_file(candidate));
+        if found.is_some() {
+            return found;
+        }
+    }
+    let installed = Path::new(system_root?)
+        .join("System32")
+        .join("OpenSSH")
+        .join("ssh.exe");
+    is_file(&installed).then_some(installed)
+}
+
+/// Looks for `ssh.exe` on this machine, each time it is called.
+///
+/// @return the full path of `ssh.exe`, or None when it is missing.
+pub fn find_ssh() -> Option<PathBuf> {
+    find_ssh_with(
+        std::env::var_os("PATH").as_deref(),
+        std::env::var_os("SystemRoot").as_deref(),
+        &|candidate| candidate.is_file(),
+    )
+}
+
+/// The bold first sentence of the banner when `ssh.exe` is missing.
+pub const SSH_MISSING_TITLE: &str = "ssh.exe was not found.";
+
+/// How to install the OpenSSH Client by hand; the end of every ssh-missing banner.
+pub const SSH_INSTALL_STEPS: &str = "Terminals need the OpenSSH Client of Windows. Install it in Settings > System > Optional features > Add a feature > OpenSSH Client, or run in an admin PowerShell: Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0. SFTP windows work without it.";
+
+/// Starts a terminal command in a window of its own, after checking that `ssh.exe` exists.
+///
+/// @param command the command from `command`.
+/// @return an error when `ssh.exe` is missing or the program cannot start.
+pub fn spawn(command: &TerminalCommand) -> Result<(), TerminalError> {
+    spawn_with(command, &find_ssh, &start_process)
+}
+
+/// `spawn` with the `ssh.exe` look-up and the process start passed in, so tests need neither.
+///
+/// @param command the command from `command`.
+/// @param find_ssh the look-up for `ssh.exe`.
+/// @param start starts the terminal program; not called when `ssh.exe` is missing.
+/// @return an error when `ssh.exe` is missing or the program cannot start.
+fn spawn_with(
+    command: &TerminalCommand,
+    find_ssh: &dyn Fn() -> Option<PathBuf>,
+    start: &dyn Fn(&TerminalCommand) -> Result<(), TerminalError>,
+) -> Result<(), TerminalError> {
+    if find_ssh().is_none() {
+        return Err(TerminalError::SshMissing);
+    }
+    start(command)
+}
+
+/// Starts the terminal program.
 ///
 /// @param command the command from `command`.
 /// @return an error when the program cannot start.
-pub fn spawn(command: &TerminalCommand) -> Result<(), TerminalError> {
+fn start_process(command: &TerminalCommand) -> Result<(), TerminalError> {
     use std::os::windows::process::CommandExt;
 
     // A new console window for PowerShell; wt.exe opens its own window and ignores it.
@@ -231,6 +300,9 @@ pub fn spawn(command: &TerminalCommand) -> Result<(), TerminalError> {
 /// Why a terminal did not open.
 #[derive(Debug, thiserror::Error)]
 pub enum TerminalError {
+    /// The OpenSSH Client of Windows is not installed. Shown after `SSH_MISSING_TITLE`.
+    #[error("{}", SSH_INSTALL_STEPS)]
+    SshMissing,
     /// The program is not installed or not on `PATH`.
     #[error("{terminal} ({program}) was not found. Pick another terminal in Edit profile.")]
     NotFound {
@@ -263,9 +335,84 @@ fn powershell_quote(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{TerminalKind, command, ssh_args_for_config_host, ssh_args_for_profile};
+    use super::{
+        SSH_INSTALL_STEPS, TerminalCommand, TerminalError, TerminalKind, command, find_ssh_with,
+        spawn_with, ssh_args_for_config_host, ssh_args_for_profile,
+    };
     use crate::profiles::{Login, Profile};
-    use std::path::Path;
+    use std::cell::Cell;
+    use std::ffi::OsStr;
+    use std::path::{Path, PathBuf};
+
+    /// A fake disk that holds only the given files.
+    fn disk(files: &[&'static str]) -> impl Fn(&Path) -> bool {
+        let files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
+        move |path| files.iter().any(|file| file == path)
+    }
+
+    #[test]
+    fn ssh_is_found_on_path_first() {
+        let is_file = disk(&[r"C:\Tools\ssh.exe", r"C:\Windows\System32\OpenSSH\ssh.exe"]);
+        let found = find_ssh_with(
+            Some(OsStr::new(r"C:\Other;C:\Tools")),
+            Some(OsStr::new(r"C:\Windows")),
+            &is_file,
+        );
+        assert_eq!(found, Some(PathBuf::from(r"C:\Tools\ssh.exe")));
+    }
+
+    #[test]
+    fn ssh_is_found_in_the_system_openssh_folder() {
+        let is_file = disk(&[r"C:\Windows\System32\OpenSSH\ssh.exe"]);
+        let found = find_ssh_with(
+            Some(OsStr::new(r"C:\Other")),
+            Some(OsStr::new(r"C:\Windows")),
+            &is_file,
+        );
+        assert_eq!(
+            found,
+            Some(PathBuf::from(r"C:\Windows\System32\OpenSSH\ssh.exe"))
+        );
+    }
+
+    #[test]
+    fn a_missing_ssh_gives_the_banner_text_and_no_terminal() {
+        let is_file = disk(&[]);
+        let missing = find_ssh_with(
+            Some(OsStr::new(r"C:\Other")),
+            Some(OsStr::new(r"C:\Windows")),
+            &is_file,
+        );
+        assert_eq!(missing, None);
+        assert_eq!(find_ssh_with(None, None, &is_file), None);
+
+        let started = Cell::new(false);
+        let built = command(TerminalKind::Powershell, "web-01", &["web-01".to_owned()]);
+        let result = spawn_with(&built, &|| None, &|_: &TerminalCommand| {
+            started.set(true);
+            Ok(())
+        });
+        let error = result.expect_err("a missing ssh.exe must fail");
+        assert!(matches!(error, TerminalError::SshMissing));
+        assert!(!started.get(), "no terminal may open without ssh.exe");
+        assert_eq!(error.to_string(), SSH_INSTALL_STEPS);
+    }
+
+    #[test]
+    fn a_found_ssh_starts_the_terminal() {
+        let started = Cell::new(false);
+        let built = command(TerminalKind::Powershell, "web-01", &["web-01".to_owned()]);
+        let result = spawn_with(
+            &built,
+            &|| Some(PathBuf::from(r"C:\Tools\ssh.exe")),
+            &|_: &TerminalCommand| {
+                started.set(true);
+                Ok(())
+            },
+        );
+        assert!(result.is_ok());
+        assert!(started.get());
+    }
 
     fn profile(login: Login) -> Profile {
         Profile {

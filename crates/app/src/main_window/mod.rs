@@ -1,4 +1,4 @@
-// Design screens: 1.1, 1.1b, 1.1c, 1.2, 1.2b, 1.2c, 1.3, 1.3b, 1.3c, 1.3d, 1.4, 1.5; its drop-down lists look like 2.6c.
+// Design screens: 1.1, 1.1b, 1.1c, 1.1d, 1.1e, 1.1f, 1.1g, 1.2, 1.2b, 1.2c, 1.3, 1.3b, 1.3c, 1.3d, 1.4, 1.5; its drop-down lists look like 2.6c.
 
 //! The main window: the menu bar, the sidebar with the agent card, the Hosts and Keys pages, and
 //! the profile, Unlock key and About dialogs. The Hosts page and the profile dialogs are in
@@ -10,6 +10,7 @@
 mod hosts;
 mod keys;
 pub mod quit;
+mod ssh_setup;
 
 use std::path::PathBuf;
 
@@ -17,6 +18,7 @@ use eframe::egui::{self, Color32, Key, Pos2, Rect, Sense, Ui, Vec2};
 use penssh_core::agent::{AgentCommand, AgentSnapshot, AgentStatus, KeyAgent, LockAfter};
 #[cfg(any(test, feature = "design-preview"))]
 use penssh_core::fixtures;
+use penssh_core::openssh::OpenSshTools;
 use penssh_core::profiles::ssh_config::SshConfig;
 use penssh_core::profiles::store::ProfileStore;
 use penssh_core::profiles::{FieldErrors, ProfileFields};
@@ -24,6 +26,7 @@ use penssh_core::ssh::plan::HostRef;
 use penssh_core::terminal::{TerminalCommand, TerminalKind};
 
 use crate::main_window::quit::{BusyWindow, QuitAnswer};
+use crate::main_window::ssh_setup::SshSetup;
 use crate::ui::dialog::{self, Badge, Head};
 use crate::ui::icons::Icon;
 use crate::ui::menu::{Menu, MenuItem, MenuOutcome};
@@ -92,6 +95,17 @@ enum Source {
     },
 }
 
+/// The `ssh.exe` tools of the fixture window: ssh is there, and the install never runs.
+///
+/// @return the tools.
+#[cfg(any(test, feature = "design-preview"))]
+fn fixture_ssh_tools() -> OpenSshTools {
+    OpenSshTools::new(
+        std::sync::Arc::new(|| Some(PathBuf::from("ssh.exe"))),
+        std::sync::Arc::new(|| penssh_core::openssh::LaunchResult::Exited(0)),
+    )
+}
+
 /// An error shown in the banner of the Hosts page (screen 1.1c).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Banner {
@@ -143,6 +157,8 @@ pub struct MainWindow {
     pub search: String,
     pub profile: ProfileDialog,
     pub banner: Option<Banner>,
+    /// `ssh.exe` missing: its banner, the install button and the note after the install.
+    ssh: SshSetup,
     /// The open list or menu, and where.
     menu: Option<(OpenList, Menu)>,
     /// Put the keyboard in the search box next frame.
@@ -173,7 +189,19 @@ impl MainWindow {
             KeyAgent::fixed(fixtures::agent_snapshot()),
             TerminalKind::WindowsTerminal,
             selected,
+            fixture_ssh_tools(),
         )
+    }
+
+    /// The fixture window with other `ssh.exe` tools, to test the missing-ssh flow.
+    ///
+    /// @param tools the look-up and the install launcher.
+    /// @return the window state.
+    #[cfg(test)]
+    pub fn with_fixtures_and_ssh(tools: OpenSshTools) -> MainWindow {
+        let mut window = MainWindow::with_fixtures();
+        window.ssh = SshSetup::new(tools);
+        window
     }
 
     /// The main window with the user's profiles and `~/.ssh/config`.
@@ -197,7 +225,16 @@ impl MainWindow {
             ssh_dir,
         };
         let terminal = penssh_core::terminal::default_terminal();
-        let mut window = MainWindow::new(source, store, config, agent, terminal, None);
+        let mut window = MainWindow::new(
+            source,
+            store,
+            config,
+            agent,
+            terminal,
+            None,
+            OpenSshTools::real(),
+        );
+        window.ssh.start_check();
         window.show_file_errors();
         window
     }
@@ -210,6 +247,7 @@ impl MainWindow {
     /// @param agent the built-in agent.
     /// @param default_terminal the terminal of config hosts and new profiles.
     /// @param selected the selected profile id.
+    /// @param ssh_tools the look-up for `ssh.exe` and the install launcher.
     /// @return the window state.
     fn new(
         source: Source,
@@ -218,6 +256,7 @@ impl MainWindow {
         agent: KeyAgent,
         default_terminal: TerminalKind,
         selected: Option<String>,
+        ssh_tools: OpenSshTools,
     ) -> MainWindow {
         let agent_view = agent.snapshot();
         MainWindow {
@@ -238,6 +277,7 @@ impl MainWindow {
             search: String::new(),
             profile: ProfileDialog::default(),
             banner: None,
+            ssh: SshSetup::new(ssh_tools),
             menu: None,
             focus_search: false,
             focus_dialog: false,
@@ -245,6 +285,28 @@ impl MainWindow {
             last_file_check: 0.0,
             launched: Vec::new(),
         }
+    }
+
+    /// Starts the `ssh.exe` check the way the start of the app does (tests).
+    #[cfg(test)]
+    pub fn start_ssh_check(&mut self) {
+        self.ssh.start_check();
+    }
+
+    /// The ssh-missing banner and its button as drawn now (tests).
+    ///
+    /// @return None when no such banner shows.
+    #[cfg(test)]
+    pub fn ssh_banner(&self) -> Option<(Banner, ssh_setup::BannerButton)> {
+        self.ssh.banner()
+    }
+
+    /// The green note after an install, as drawn now (tests).
+    ///
+    /// @return the text while it shows.
+    #[cfg(test)]
+    pub fn ssh_note(&self) -> Option<&'static str> {
+        self.ssh.installed_note()
     }
 
     /// Whether the Unlock key dialog's passphrase field is empty (tests).
@@ -282,6 +344,19 @@ impl MainWindow {
                     .to_string(),
                 });
             }
+            "1.1d" => self
+                .ssh
+                .show_state(Some(ssh_setup::SshPhase::Missing), false),
+            "1.1e" => self
+                .ssh
+                .show_state(Some(ssh_setup::SshPhase::Installing), false),
+            "1.1f" => self.ssh.show_state(
+                Some(ssh_setup::SshPhase::Failed(
+                    penssh_core::openssh::REASON_DECLINED,
+                )),
+                false,
+            ),
+            "1.1g" => self.ssh.show_state(None, true),
             "1.2" => {
                 self.open_edit_profile(1);
                 // The mockup keeps the first profile selected behind the dialog.
@@ -375,6 +450,7 @@ impl MainWindow {
         ui.painter().rect_filled(whole, 0.0, theme.paper);
         let mut action = None;
         self.check_files(ui.ctx());
+        self.poll_ssh(ui.ctx());
         self.agent_view = self.agent.snapshot();
         self.follow_prompt(ui.ctx());
 
@@ -436,6 +512,17 @@ impl MainWindow {
             action = Some(menu_action);
         }
         action
+    }
+
+    /// Takes the answers of the `ssh.exe` check and install, and keeps the page redrawing while
+    /// they are on the way or the green note shows.
+    ///
+    /// @param ctx the egui context.
+    fn poll_ssh(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|input| input.time);
+        if self.ssh.poll(now) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
     }
 
     /// Reads the profile store and `~/.ssh/config` again when they changed on disk. Runs every

@@ -10,6 +10,7 @@ pub mod entry;
 pub mod errors;
 pub mod fixtures;
 pub mod local;
+pub mod openssh;
 pub mod paths;
 pub mod profiles;
 pub mod secrets;

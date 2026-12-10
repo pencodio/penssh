@@ -1,4 +1,4 @@
-// Design screens: 1.1, 1.1b, 1.1c (Hosts page), 1.2, 1.2b, 1.2d (profile dialog), 1.2c (Delete
+// Design screens: 1.1, 1.1b, 1.1c, 1.1d, 1.1e, 1.1f, 1.1g (Hosts page), 1.2, 1.2b, 1.2d (profile dialog), 1.2c (Delete
 // profile); the Terminal list looks like 2.6c.
 
 //! The Hosts page of the main window: the profiles, the hosts of `~/.ssh/config`, the error
@@ -12,6 +12,7 @@ use penssh_core::secrets;
 use penssh_core::ssh::plan::{self, HostRef, Plan};
 use penssh_core::terminal::{self, TerminalCommand, TerminalKind};
 
+use super::ssh_setup::BannerButton;
 use super::{
     Banner, MainAction, MainDialog, MainWindow, OpenList, ProfileDialog, Source, field, field_width,
 };
@@ -40,6 +41,19 @@ enum RowAction {
     Terminal(usize),
     Sftp(usize),
     Import(usize),
+}
+
+/// The height of the green note after an install (screen 1.1g).
+const INSTALLED_NOTE_HEIGHT: f32 = 32.0;
+
+/// What the user did with a banner this frame.
+struct BannerEvents {
+    /// How tall the banner is.
+    height: f32,
+    /// The x was clicked.
+    closed: bool,
+    /// The button was clicked.
+    button_clicked: bool,
 }
 
 impl MainWindow {
@@ -264,11 +278,19 @@ impl MainWindow {
     /// @param name the profile or host name, for the error banner.
     /// @param command what to run.
     fn start_terminal(&mut self, name: &str, command: TerminalCommand) {
+        if !self.ssh.is_installed() {
+            self.ssh.show_missing();
+            return;
+        }
         if matches!(self.source, Source::Fixtures) {
             self.launched.push(command);
             return;
         }
         if let Err(error) = terminal::spawn(&command) {
+            if matches!(error, terminal::TerminalError::SshMissing) {
+                self.ssh.show_missing();
+                return;
+            }
             self.banner = Some(Banner {
                 title: format!("Could not open a terminal for {name}."),
                 detail: error.to_string(),
@@ -278,7 +300,7 @@ impl MainWindow {
 
     // ------------------------------------------------------------------ Hosts page
 
-    /// Draws the Hosts page (screens 1.1, 1.1b and 1.1c).
+    /// Draws the Hosts page (screens 1.1, 1.1b and 1.1c to 1.1g).
     ///
     /// @param ui the window.
     /// @param rect the page.
@@ -317,7 +339,23 @@ impl MainWindow {
             Pos2::new(rect.right() - 12.0, rect.bottom() - 12.0),
         );
         if let Some(banner) = self.banner.clone() {
-            let height = self.banner(ui, content, &banner);
+            let events = self.banner(ui, content, &banner, None, "banner");
+            if events.closed {
+                self.banner = None;
+            }
+            content.min.y += events.height + 12.0;
+        }
+        if let Some((banner, button)) = self.ssh.banner() {
+            let events = self.banner(ui, content, &banner, Some(button), "ssh-banner");
+            if events.closed {
+                self.ssh.dismiss();
+            }
+            if events.button_clicked {
+                self.ssh.start_install();
+            }
+            content.min.y += events.height + 12.0;
+        } else if let Some(text) = self.ssh.installed_note() {
+            let height = self.installed_note(ui, content, text);
             content.min.y += height + 12.0;
         }
 
@@ -429,16 +467,42 @@ impl MainWindow {
         None
     }
 
-    /// Draws the error banner (screen 1.1c).
+    /// Draws an error banner (screens 1.1c to 1.1f): the warning icon (a spinner while an install
+    /// runs), the text, an optional button and the x.
     ///
     /// @param ui the window.
     /// @param area the page content; the banner takes its top.
     /// @param banner the error.
-    /// @return the banner's height.
-    fn banner(&mut self, ui: &mut Ui, area: Rect, banner: &Banner) -> f32 {
+    /// @param button the button after the text, or None.
+    /// @param id_salt tells two banners apart.
+    /// @return the height, and what the user clicked.
+    fn banner(
+        &mut self,
+        ui: &mut Ui,
+        area: Rect,
+        banner: &Banner,
+        button: Option<BannerButton>,
+        id_salt: &str,
+    ) -> BannerEvents {
         let theme = theme();
         let text_left = area.left() + 12.0 + 16.0 + 10.0;
-        let text_width = area.right() - 6.0 - 24.0 - 10.0 - text_left;
+        let close_left = area.right() - 6.0 - 24.0;
+        let button_icon = if button.is_some_and(|button| button.label == "Try again") {
+            Icon::Refresh
+        } else {
+            Icon::Download
+        };
+        let button_widget = button.map(|button| {
+            Button::primary(button.label)
+                .icon(button_icon)
+                .icon_size(14.0)
+                .size(ButtonSize::Small)
+                .enabled(!button.busy)
+        });
+        let button_width = button_widget
+            .as_ref()
+            .map_or(0.0, |widget| widget.width(ui) + 10.0);
+        let text_width = close_left - 10.0 - button_width - text_left;
         let mut job = LayoutJob::default();
         job.append(
             &banner.title,
@@ -461,24 +525,43 @@ impl MainWindow {
             egui::Stroke::new(1.0, theme.error_border),
             egui::StrokeKind::Inside,
         );
-        Icon::Warn.paint(
-            ui,
-            Rect::from_center_size(
-                Pos2::new(area.left() + 12.0 + 8.0, rect.top() + 18.0),
-                Vec2::splat(16.0),
-            ),
-            theme.error_dot,
+        let icon_spot = Rect::from_center_size(
+            Pos2::new(area.left() + 12.0 + 8.0, rect.center().y),
+            Vec2::splat(16.0),
         );
+        if button.is_some_and(|button| button.busy) {
+            pen::spinner(ui, icon_spot.center(), theme.error_border, theme.error_dot);
+        } else {
+            Icon::Warn.paint(ui, icon_spot, theme.error_dot);
+        }
         let text_top = rect.center().y - galley.size().y / 2.0;
         ui.painter()
             .galley(Pos2::new(text_left, text_top), galley, theme.error_text);
 
+        let mut events = BannerEvents {
+            height,
+            closed: false,
+            button_clicked: false,
+        };
+        if let Some(widget) = button_widget {
+            let slot = Rect::from_min_max(
+                Pos2::new(close_left - 10.0 - button_width, rect.top()),
+                Pos2::new(close_left - 10.0, rect.bottom()),
+            );
+            pen::place(ui, slot, pen::row_from_right(), (id_salt, "button"), |ui| {
+                events.button_clicked = widget.show(ui).clicked();
+            });
+        }
         let close = Rect::from_center_size(
-            Pos2::new(rect.right() - 6.0 - 12.0, rect.top() + 18.0),
+            Pos2::new(rect.right() - 6.0 - 12.0, rect.center().y),
             Vec2::splat(24.0),
         );
         let response = ui
-            .interact(close, ui.scope_id().with("banner-close"), Sense::click())
+            .interact(
+                close,
+                ui.scope_id().with((id_salt, "close")),
+                Sense::click(),
+            )
             .on_hover_text("Dismiss");
         if response.hovered() {
             ui.painter().rect_filled(close, 6.0, theme.error_border);
@@ -488,9 +571,36 @@ impl MainWindow {
             Rect::from_center_size(close.center(), Vec2::splat(14.0)),
             theme.error_text,
         );
-        if response.clicked() {
-            self.banner = None;
-        }
+        events.closed = response.clicked();
+        events
+    }
+
+    /// Draws the green note after a successful install (screen 1.1g).
+    ///
+    /// @param ui the window.
+    /// @param area the page content; the note takes its top.
+    /// @param text the message.
+    /// @return the note's height.
+    fn installed_note(&self, ui: &mut Ui, area: Rect, text: &str) -> f32 {
+        let theme = theme();
+        let height = INSTALLED_NOTE_HEIGHT;
+        let rect = Rect::from_min_size(area.min, Vec2::new(area.width(), height));
+        ui.painter().rect_filled(rect, 8.0, theme.ok_tint);
+        Icon::Check.paint(
+            ui,
+            Rect::from_center_size(
+                Pos2::new(rect.left() + 12.0 + 8.0, rect.center().y),
+                Vec2::splat(16.0),
+            ),
+            theme.ok,
+        );
+        pen::paint_text(
+            ui,
+            Pos2::new(rect.left() + 12.0 + 16.0 + 10.0, rect.center().y),
+            text,
+            theme.body(13.0),
+            theme.ok,
+        );
         height
     }
 

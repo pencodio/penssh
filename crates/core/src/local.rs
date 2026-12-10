@@ -364,13 +364,13 @@ impl Drop for ComPointer {
 }
 
 /// Keeps COM started on this thread until dropped.
-struct ComApartment;
+pub(crate) struct ComApartment;
 
 impl ComApartment {
     /// Starts COM on the calling thread.
     ///
     /// @return the apartment, or the error code.
-    fn start() -> Result<ComApartment, HRESULT> {
+    pub(crate) fn start() -> Result<ComApartment, HRESULT> {
         // SAFETY: the reserved argument is null; the matching CoUninitialize runs on drop, on the
         // same thread (the value is not Send).
         let result = unsafe {
