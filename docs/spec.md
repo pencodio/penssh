@@ -677,6 +677,21 @@ Both approved by the owner on 2026-12-09.
   (found with `GetCursorPos`, brief "Known egui limits") shows the 2.9 drop target with the
   hovered count; dropping uploads them. The local pane shows no target and ignores drops.
   Dropped while not connected: the error banner "Could not upload <what>." "Not connected."
+- **Dragging to Explorer** (step 7, a trial; owner decision 2026-12-10, "way 3"): Windows only
+  learns where the user drops; PenSSH still does the download. Dragging selected remote rows
+  (files and folders) out of the window starts a Win32 OLE drag (`DoDragDrop`, run by the app
+  on the UI thread; the drag cursor shows Copy over Explorer folders and the desktop). On drop
+  PenSSH finds the target folder: an Explorer folder window or the desktop under the pointer
+  (for example through `IShellWindows` and the window under the drop point), or a marker the
+  drop leaves that PenSSH then finds and removes; the coder picks the mechanism and documents
+  it. A found folder gets the normal Download command (queue, parallel limit, file-exists
+  dialog, times kept, Retry) and the Log line "Download <what> to <folder>". A drop where no
+  folder can be found (another app, a zip, a virtual folder such as This PC) opens the
+  "Download to…" folder picker instead. Escape or a drop back on PenSSH does nothing. Nothing is
+  ever left behind: no stray files in the target folder or in temp. Not connected: no drag out.
+  Dropping onto a folder on a drive without a letter shows the existing banner "Could not
+  download to that folder." The brief's "Dragging files out to Explorer is not possible" limit
+  changes if the trial works.
 - Starting a transfer shows the Queue tab and logs "Upload <what> to <folder>" or "Download
   <what> to <folder>".
 
