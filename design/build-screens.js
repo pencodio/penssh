@@ -1266,7 +1266,7 @@ var driveMenu = menu([
   ['C:  Windows', '', '', 'server'],
   ['D:  Data', '', 'hov', 'server', true],
   ['E:  USB drive', '', '', 'server']
-], 88, 102, 180);
+], 122, 102, 180);
 
 screens.push({
   number: '2.6c', file: '2.6c-drive-list.html', title: 'SFTP · Drive list', size: [1100, 640],
