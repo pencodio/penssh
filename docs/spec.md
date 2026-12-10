@@ -680,11 +680,16 @@ Both approved by the owner on 2026-12-09.
 - **Dragging to Explorer** (step 7, a trial; owner decision 2026-12-10, "way 3"): Windows only
   learns where the user drops; PenSSH still does the download. Dragging selected remote rows
   (files and folders) out of the window starts a Win32 OLE drag (`DoDragDrop`, run by the app
-  on the UI thread; the drag cursor shows Copy over Explorer folders and the desktop). On drop
-  PenSSH finds the target folder: an Explorer folder window or the desktop under the pointer
-  (for example through `IShellWindows` and the window under the drop point), or a marker the
-  drop leaves that PenSSH then finds and removes; the coder picks the mechanism and documents
-  it. A found folder gets the normal Download command (queue, parallel limit, file-exists
+  on the UI thread; the drag cursor shows Copy over Explorer folders and the desktop). As built
+  (94f8a5c): the drop is always cancelled, so Explorer copies and starts nothing; the dragged
+  marker in PenSSH's own temp folder only gives Explorer its cursor and is deleted when the drag
+  ends. On button-up the app notes the window, the Explorer view folder (`IShellWindows`, the
+  tab whose view holds the pointer; the user's and public desktop) and the item under the
+  pointer (UI Automation, 1 s timeouts); core then decides off the UI thread: the view
+  background or a folder item gives that folder; a file, a shown name that a non-folder entry
+  also has (hidden extensions), the tree, This PC, a phone or another app give the picker. No
+  write pre-check: a folder the user cannot write to fails in the queue with the normal
+  permission error. A found folder gets the normal Download command (queue, parallel limit, file-exists
   dialog, times kept, Retry) and the Log line "Download <what> to <folder>". A drop where no
   folder can be found (another app, a zip, a virtual folder such as This PC) opens the
   "Download to…" folder picker instead. Escape or a drop back on PenSSH does nothing. Nothing is
