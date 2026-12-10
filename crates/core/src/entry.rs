@@ -78,7 +78,7 @@ impl Entry {
 /// The column a pane is sorted by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SortColumn {
-    /// By name, without regard to case.
+    /// By name in natural order: without regard to case, numbers by value.
     #[default]
     Name,
     /// By size in bytes.
@@ -88,7 +88,7 @@ pub enum SortColumn {
 }
 
 /// Sorts a listing the way both panes show it by default: folders first, then links, then
-/// files, each group by name without regard to case.
+/// files, each group by natural name order (see [`sort_entries`]).
 ///
 /// @param entries the listing to sort in place.
 pub fn sort_by_name(entries: &mut [Entry]) {
@@ -97,13 +97,14 @@ pub fn sort_by_name(entries: &mut [Entry]) {
 
 /// Sorts a listing by a column. Folders stay first, then links, then files, whatever the
 /// column and direction (as in Explorer); the column orders entries inside each group, and the
-/// name breaks ties.
+/// name breaks ties. Names are in natural order: case is ignored and runs of digits compare as
+/// numbers, so `IMG_2` comes before `IMG_10`. The sort keys are built once per entry.
 ///
 /// @param entries the listing to sort in place.
 /// @param column the column to sort by.
 /// @param descending true for largest, newest or Z first.
 pub fn sort_entries(entries: &mut [Entry], column: SortColumn, descending: bool) {
-    entries.sort_by(|left, right| compare(left, right, column, descending));
+    entries.sort_by_cached_key(|entry| SortKey::new(entry, column, descending));
 }
 
 /// Tells whether an entry name matches the filter box: the filter text appears anywhere in the
@@ -117,29 +118,127 @@ pub fn matches_filter(name: &str, filter: &str) -> bool {
     filter.is_empty() || name.to_lowercase().contains(&filter.to_lowercase())
 }
 
-/// Compares two entries for `sort_entries`.
-///
-/// @param left the first entry.
-/// @param right the second entry.
-/// @param column the column to sort by.
-/// @param descending true to reverse the order inside each group.
-/// @return the order of the two entries.
-fn compare(left: &Entry, right: &Entry, column: SortColumn, descending: bool) -> Ordering {
-    let left_group = group_rank(left.kind);
-    let right_group = group_rank(right.kind);
-    if left_group != right_group {
-        return left_group.cmp(&right_group);
+/// A piece of a name in natural order: a run of text or a run of digits.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum NamePart {
+    /// Lower-cased text.
+    Text(String),
+    /// A number: the length of its digits without leading zeros (shorter is smaller), then the
+    /// digits.
+    Number(usize, String),
+}
+
+/// The natural order key of one name.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct NameKey {
+    /// The pieces, compared first.
+    parts: Vec<NamePart>,
+    /// The leading zeros of each number: fewer first when the numbers are equal.
+    zeros: Vec<usize>,
+    /// The name as it is: the last tie-break, so the order is total.
+    plain: String,
+}
+
+impl NameKey {
+    /// Builds the key of a name.
+    ///
+    /// @param name the entry name.
+    /// @return the key.
+    fn new(name: &str) -> NameKey {
+        let mut parts = Vec::new();
+        let mut zeros = Vec::new();
+        let mut text = String::new();
+        let mut digits = String::new();
+        for character in name.chars() {
+            if character.is_ascii_digit() {
+                if !text.is_empty() {
+                    parts.push(NamePart::Text(std::mem::take(&mut text)));
+                }
+                digits.push(character);
+            } else {
+                if !digits.is_empty() {
+                    push_number(&mut parts, &mut zeros, &std::mem::take(&mut digits));
+                }
+                text.extend(character.to_lowercase());
+            }
+        }
+        if !text.is_empty() {
+            parts.push(NamePart::Text(text));
+        }
+        if !digits.is_empty() {
+            push_number(&mut parts, &mut zeros, &digits);
+        }
+        NameKey {
+            parts,
+            zeros,
+            plain: name.to_owned(),
+        }
     }
-    let by_name = left.name.to_lowercase().cmp(&right.name.to_lowercase());
-    let by_column = match column {
-        SortColumn::Name => by_name,
-        SortColumn::Size => left.size.cmp(&right.size).then(by_name),
-        SortColumn::Modified => left.modified.cmp(&right.modified).then(by_name),
-    };
-    if descending {
-        by_column.reverse()
-    } else {
-        by_column
+}
+
+/// Adds a run of digits to a key.
+///
+/// @param parts the pieces so far.
+/// @param zeros the leading zeros so far.
+/// @param digits the run of digits.
+fn push_number(parts: &mut Vec<NamePart>, zeros: &mut Vec<usize>, digits: &str) {
+    let trimmed = digits.trim_start_matches('0');
+    zeros.push(digits.len() - trimmed.len());
+    parts.push(NamePart::Number(trimmed.len(), trimmed.to_owned()));
+}
+
+/// What `sort_entries` compares: the group, then the column and the name, which a descending
+/// sort reverses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SortKey {
+    /// 0 for folders, 1 for links, 2 for files.
+    group: u8,
+    /// The size or the modified time (None for the name column and for unknown times).
+    column: Option<i128>,
+    name: NameKey,
+    descending: bool,
+}
+
+impl SortKey {
+    /// Builds the key of an entry.
+    ///
+    /// @param entry the entry.
+    /// @param column the column to sort by.
+    /// @param descending true to reverse the order inside each group.
+    /// @return the key.
+    fn new(entry: &Entry, column: SortColumn, descending: bool) -> SortKey {
+        let column_value = match column {
+            SortColumn::Name => None,
+            SortColumn::Size => Some(i128::from(entry.size)),
+            SortColumn::Modified => entry.modified.map(i128::from),
+        };
+        SortKey {
+            group: group_rank(entry.kind),
+            column: column_value,
+            name: NameKey::new(&entry.name),
+            descending,
+        }
+    }
+}
+
+impl Ord for SortKey {
+    fn cmp(&self, other: &SortKey) -> Ordering {
+        let inside = self
+            .column
+            .cmp(&other.column)
+            .then_with(|| self.name.cmp(&other.name));
+        let inside = if self.descending {
+            inside.reverse()
+        } else {
+            inside
+        };
+        self.group.cmp(&other.group).then(inside)
+    }
+}
+
+impl PartialOrd for SortKey {
+    fn partial_cmp(&self, other: &SortKey) -> Option<Ordering> {
+        Some(self.cmp(other))
     }
 }
 
@@ -167,6 +266,19 @@ mod tests {
         Entry::new(name, EntryKind::File, size, None)
     }
 
+    fn names_of(entries: &[Entry]) -> Vec<&str> {
+        entries.iter().map(|item| item.name.as_str()).collect()
+    }
+
+    fn sorted_files(names: &[&str]) -> Vec<String> {
+        let mut entries: Vec<Entry> = names
+            .iter()
+            .map(|name| entry(name, EntryKind::File))
+            .collect();
+        sort_by_name(&mut entries);
+        entries.into_iter().map(|item| item.name).collect()
+    }
+
     #[test]
     fn size_descending_keeps_folders_first() {
         let mut entries = vec![
@@ -176,8 +288,7 @@ mod tests {
             sized("mid", 5),
         ];
         sort_entries(&mut entries, SortColumn::Size, true);
-        let names: Vec<&str> = entries.iter().map(|item| item.name.as_str()).collect();
-        assert_eq!(names, ["logs", "big", "mid", "small"]);
+        assert_eq!(names_of(&entries), ["logs", "big", "mid", "small"]);
     }
 
     #[test]
@@ -197,7 +308,71 @@ mod tests {
             entry("html", EntryKind::Folder),
         ];
         sort_by_name(&mut entries);
-        let names: Vec<&str> = entries.iter().map(|item| item.name.as_str()).collect();
-        assert_eq!(names, ["html", "Logs", "current", "A.txt", "b.txt"]);
+        assert_eq!(
+            names_of(&entries),
+            ["html", "Logs", "current", "A.txt", "b.txt"]
+        );
+    }
+
+    #[test]
+    fn digits_compare_as_numbers() {
+        assert_eq!(
+            sorted_files(&["IMG_10.jpg", "IMG_2.jpg", "IMG_1.jpg", "IMG_100.jpg"]),
+            ["IMG_1.jpg", "IMG_2.jpg", "IMG_10.jpg", "IMG_100.jpg"]
+        );
+    }
+
+    #[test]
+    fn leading_zeros_do_not_change_the_number_but_break_ties() {
+        assert_eq!(
+            sorted_files(&["file010", "file9", "file10", "file09"]),
+            ["file9", "file09", "file10", "file010"]
+        );
+    }
+
+    #[test]
+    fn case_is_ignored_with_a_stable_tie_break() {
+        assert_eq!(sorted_files(&["b", "B", "a", "A"]), ["A", "a", "B", "b"]);
+    }
+
+    #[test]
+    fn folders_come_first_with_natural_order_inside() {
+        let mut entries = vec![
+            entry("p10.txt", EntryKind::File),
+            entry("dir10", EntryKind::Folder),
+            entry("p2.txt", EntryKind::File),
+            entry("dir9", EntryKind::Folder),
+        ];
+        sort_by_name(&mut entries);
+        assert_eq!(names_of(&entries), ["dir9", "dir10", "p2.txt", "p10.txt"]);
+    }
+
+    #[test]
+    fn descending_name_reverses_inside_groups() {
+        let mut entries = vec![
+            entry("p2", EntryKind::File),
+            entry("d1", EntryKind::Folder),
+            entry("p10", EntryKind::File),
+        ];
+        sort_entries(&mut entries, SortColumn::Name, true);
+        assert_eq!(names_of(&entries), ["d1", "p10", "p2"]);
+    }
+
+    #[test]
+    fn ten_thousand_entries_sort_well_within_a_frame() {
+        let mut entries: Vec<Entry> = (0..10_000_u32)
+            .map(|number| {
+                let name = format!("IMG_{:05}_{}.jpg", (number * 7919) % 10_000, number % 13);
+                entry(&name, EntryKind::File)
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        sort_by_name(&mut entries);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(500),
+            "sorting took {elapsed:?}"
+        );
+        assert_eq!(names_of(&entries).first(), Some(&"IMG_00000_0.jpg"));
     }
 }

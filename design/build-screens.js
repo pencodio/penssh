@@ -347,11 +347,11 @@ function queuePanel(q) {
   var jobs = o.jobs || [
     ['ok', 'IMG_20261124_181530.jpg', 1.0, '5.1 MB', '', 'Done', ''],
     ['run', 'IMG_20261124_181611.jpg', 0.64, '4.9 MB', '3.2 MB/s', '1 s', 'Cancel'],
-    ['run', 'Holiday/ (128 files, tar stream)', 0.31, '612 MB', '11.4 MB/s', '37 s', 'Cancel'],
+    ['run', 'Holiday/ (37 of 128 files, tar stream)', 0.31, '612 MB', '11.4 MB/s', '37 s', 'Cancel'],
     ['err', 'IMG_20261124_181744.jpg', 0.12, '5.3 MB', '', 'Failed', 'Retry', 'Permission denied (uploads/ is read-only)'],
     ['wait', 'VID_20261124_183001.mp4', 0, '212.4 MB', '', 'Waiting', 'Cancel']
   ];
-  var summary = o.summary || '1 of 5 done · 1 failed · <span style="display:inline-block;width:90px" class="bar"><i style="width:38%"></i></span> 38 % · 14.6 MB/s · about 1 min left';
+  var summary = o.summary || '1 of 5 done · 38 of 132 files · 1 failed · <span style="display:inline-block;width:90px" class="bar"><i style="width:38%"></i></span> 38 % · 14.6 MB/s · about 1 min left';
   var rows = '';
   for (var i = 0; i < jobs.length; i++) {
     var j = jobs[i];
@@ -846,11 +846,11 @@ var editQueue = {
   jobs: [
     ['edit', 'config.php', 1.0, '3.4 KB', '', 'Saved 12:47', 'Stop', 'open for editing, saves are uploaded', 'eye'],
     ['ok', 'invoice-2026-11.pdf', 1.0, '182 KB', '', 'Done', '', '', 'download'],
-    ['run', '412 files (tar stream)', 0.55, '96.3 MB', '8.2 MB/s', '5 s', 'Cancel'],
+    ['run', '412 files (226 of 412, tar stream)', 0.55, '96.3 MB', '8.2 MB/s', '5 s', 'Cancel'],
     ['wait', 'Holiday/ (128 files)', 0, '612 MB', '', 'Checking…', 'Cancel'],
     ['run', 'backup-2026-12-08.sql.gz', 0.22, '1.2 GB', '6.1 MB/s', '2 min', 'Cancel', '', 'download']
   ],
-  summary: '1 of 4 done · 1 open for editing · <span style="display:inline-block;width:90px" class="bar"><i style="width:21%"></i></span> 21 % · 14.3 MB/s · about 3 min left'
+  summary: '1 of 4 done · 227 of 414+ files · 1 open for editing · <span style="display:inline-block;width:90px" class="bar"><i style="width:21%"></i></span> 21 % · 14.3 MB/s · about 3 min left'
 };
 
 screens.push({

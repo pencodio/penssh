@@ -414,7 +414,7 @@ pub fn transfers() -> Vec<TransferFixture> {
             state: TransferState::Running,
         },
         TransferFixture {
-            name: "Holiday/ (128 files, tar stream)",
+            name: "Holiday/ (37 of 128 files, tar stream)",
             note: "",
             size: 641_728_512,
             done: 198_935_839,
@@ -485,6 +485,9 @@ fn queue_row(
         bytes_done: done,
         bytes_total: total,
         speed_bytes: speed,
+        files_done: usize::from(matches!(state, RowState::Done | RowState::Editing)),
+        files_total: 1,
+        files_known: true,
     }
 }
 
@@ -529,6 +532,10 @@ pub fn queue_2_1b(paused: bool) -> (Vec<QueueRow>, QueueSummary) {
             &status,
         );
         transfer.note.clone_into(&mut row.note);
+        if transfer.name.starts_with("Holiday/") {
+            row.files_done = 37;
+            row.files_total = 128;
+        }
         rows.push(row);
     }
     let rate = if paused {
@@ -537,7 +544,7 @@ pub fn queue_2_1b(paused: bool) -> (Vec<QueueRow>, QueueSummary) {
         "38 % · 14.6 MB/s · about 1 min left"
     };
     let summary = QueueSummary {
-        counts: "1 of 5 done · 1 failed".to_owned(),
+        counts: "1 of 5 done · 38 of 132 files · 1 failed".to_owned(),
         progress: 0.38,
         rate: rate.to_owned(),
     };
@@ -569,6 +576,20 @@ pub fn queue_2_1f() -> (Vec<QueueRow>, QueueSummary) {
         "Checking…",
     );
     checking.progress = 0.0;
+    checking.files_done = 0;
+    checking.files_total = 0;
+    checking.files_known = false;
+    let mut tar_row = queue_row(
+        3,
+        RowIcon::Upload,
+        "412 files (226 of 412, tar stream)",
+        RowState::Running,
+        (55_538_073, 100_978_688),
+        8_598_323,
+        "5 s",
+    );
+    tar_row.files_done = 226;
+    tar_row.files_total = 412;
     let rows = vec![
         edited,
         queue_row(
@@ -580,15 +601,7 @@ pub fn queue_2_1f() -> (Vec<QueueRow>, QueueSummary) {
             0,
             "Done",
         ),
-        queue_row(
-            3,
-            RowIcon::Upload,
-            "412 files (tar stream)",
-            RowState::Running,
-            (55_538_073, 100_978_688),
-            8_598_323,
-            "5 s",
-        ),
+        tar_row,
         checking,
         queue_row(
             5,
@@ -601,7 +614,7 @@ pub fn queue_2_1f() -> (Vec<QueueRow>, QueueSummary) {
         ),
     ];
     let summary = QueueSummary {
-        counts: "1 of 4 done · 1 open for editing".to_owned(),
+        counts: "1 of 4 done · 227 of 414+ files · 1 open for editing".to_owned(),
         progress: 0.21,
         rate: "21 % · 14.3 MB/s · about 3 min left".to_owned(),
     };

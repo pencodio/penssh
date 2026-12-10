@@ -780,15 +780,7 @@ pub fn format_size(bytes: u64) -> String {
 /// @param value the count.
 /// @return the formatted count.
 pub fn group_thousands(value: usize) -> String {
-    let digits = value.to_string();
-    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
-    for (position, digit) in digits.chars().enumerate() {
-        if position > 0 && (digits.len() - position).is_multiple_of(3) {
-            grouped.push(' ');
-        }
-        grouped.push(digit);
-    }
-    grouped
+    penssh_core::transfer::queue::group_thousands(value)
 }
 
 #[cfg(test)]

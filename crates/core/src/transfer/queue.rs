@@ -92,13 +92,20 @@ pub struct QueueRow {
     pub bytes_total: u64,
     /// Bytes per second over the last 3 s while Running, else 0.
     pub speed_bytes: u64,
+    /// The files of the row that are done (tar batch files count when their batch unpacks).
+    pub files_done: usize,
+    /// The files of the row in all; 0 while they are not known.
+    pub files_total: usize,
+    /// The number of files is known (Checking has ended, or the row is one file).
+    pub files_known: bool,
 }
 
 /// The summary next to the Queue tab: "1 of 5 done · 1 failed", a bar, "38 % · 14.6 MB/s · about
 /// 1 min left".
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueueSummary {
-    /// "1 of 5 done · 1 failed · 1 open for editing" (zero parts left out).
+    /// "1 of 5 done · 340 of 2 100 files · 1 failed · 1 open for editing" (zero parts left
+    /// out); the file total has a "+" while a row's files are not counted yet.
     pub counts: String,
     /// The bar, from 0 to 1, over the bytes of all transfers.
     pub progress: f32,
@@ -440,27 +447,59 @@ struct Row {
 }
 
 impl Row {
-    /// The name shown and logged: "IMG_1.jpg", "Holiday/ (128 files)", "412 files".
+    /// The name shown and logged: "IMG_1.jpg", "Holiday/ (128 files)", "412 files". With
+    /// `counting` it shows the files done so far while the row is in progress: "Holiday/ (37 of 128
+    /// files)", "412 files (37 of 412, tar stream)". A single file has no count.
     ///
+    /// @param counting true to show "<done> of" in the brackets.
     /// @return the name.
-    fn label(&self) -> String {
+    fn label(&self, counting: bool) -> String {
         let tar = if self.tar { ", tar stream" } else { "" };
+        let done = self.files_done();
         match &self.request.label {
             RowLabel::One {
                 name,
                 folder: false,
             } => name.clone(),
             RowLabel::One { name, folder: true } => match self.file_count {
+                Some(count) if counting => {
+                    format!("{name}/ ({done} of {}{tar})", files_text(count))
+                }
                 Some(count) => format!("{name}/ ({}{tar})", files_text(count)),
                 None => format!("{name}/"),
             },
             RowLabel::Files(count) => {
-                if self.tar {
+                if counting {
+                    format!("{} ({done} of {count}{tar})", files_text(*count))
+                } else if self.tar {
                     format!("{} (tar stream)", files_text(*count))
                 } else {
                     files_text(*count)
                 }
             }
+        }
+    }
+
+    /// The files of the row that are done (finished or skipped). A file of a tar batch counts
+    /// when its batch has unpacked. The count is taken from the files' states each time, so a
+    /// stop or a retry needs no separate recount.
+    ///
+    /// @return the number of files done.
+    fn files_done(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|item| matches!(item.state, ItemState::Done | ItemState::Skipped))
+            .count()
+    }
+
+    /// The number of files of the row and whether it is known: a folder or a group of files
+    /// is known after Checking, a single file always.
+    ///
+    /// @return (files, known).
+    fn files_total(&self) -> (usize, bool) {
+        match &self.request.label {
+            RowLabel::One { folder: false, .. } => (1, true),
+            _ => (self.items.len(), self.phase == Phase::Ready),
         }
     }
 
@@ -2329,13 +2368,19 @@ impl Queue {
             }
         };
         let known = row.phase == Phase::Ready;
+        let (files_total, files_known) = row.files_total();
+        let counting = files_known
+            && matches!(
+                state,
+                RowState::Running | RowState::Asking | RowState::Paused
+            );
         QueueRow {
             id: row.id,
             icon: match row.request.direction {
                 Direction::Upload => RowIcon::Upload,
                 Direction::Download => RowIcon::Download,
             },
-            name: row.label(),
+            name: row.label(counting),
             note,
             state,
             status,
@@ -2354,6 +2399,9 @@ impl Queue {
             bytes_done,
             bytes_total,
             speed_bytes,
+            files_done: row.files_done(),
+            files_total: if files_known { files_total } else { 0 },
+            files_known,
         }
     }
 }
@@ -2405,6 +2453,22 @@ fn failure_note(row: &Row) -> Option<String> {
 /// @return the text without its final full stop.
 fn without_full_stop(text: &str) -> String {
     text.strip_suffix('.').unwrap_or(text).to_owned()
+}
+
+/// Writes a count with a space between thousands: 2100 becomes "2 100".
+///
+/// @param value the count.
+/// @return the text.
+pub fn group_thousands(value: usize) -> String {
+    let digits = value.to_string();
+    let mut grouped = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push(' ');
+        }
+        grouped.push(digit);
+    }
+    grouped
 }
 
 /// "1 file", "128 files".
@@ -2597,6 +2661,22 @@ pub fn summarize(rows: &[QueueRow], paused: bool) -> Option<QueueSummary> {
         .count();
     let editing = rows.len() - transfers.len();
     let mut counts = format!("{done} of {} done", transfers.len());
+    let files_done: usize = transfers.iter().map(|row| row.files_done).sum();
+    let files_total: usize = transfers.iter().map(|row| row.files_total).sum();
+    let uncounted = transfers.iter().any(|row| !row.files_known);
+    if files_total > 0 || uncounted {
+        counts.push_str(&format!(
+            " · {} of {}{} {}",
+            group_thousands(files_done),
+            group_thousands(files_total),
+            if uncounted { "+" } else { "" },
+            if files_total == 1 && !uncounted {
+                "file"
+            } else {
+                "files"
+            }
+        ));
+    }
     if failed > 0 {
         counts.push_str(&format!(" · {failed} failed"));
     }
@@ -2887,7 +2967,7 @@ mod tests {
         assert_eq!(row.status, "5 s");
         assert_eq!(row.button, Some(RowButton::Cancel));
         let summary = summarize(&queue.rows(now), false).expect("a summary");
-        assert_eq!(summary.counts, "0 of 1 done");
+        assert_eq!(summary.counts, "0 of 1 done · 0 of 2 files");
         assert_eq!(summary.rate, "37 % · 244.1 KB/s · 5 s left");
         assert_eq!(
             summarize(&queue.rows(now), true).expect("a summary").rate,
@@ -2918,7 +2998,7 @@ mod tests {
         let summary = summarize(&queue.rows(now), false).expect("a summary");
         assert_eq!(
             (summary.counts.as_str(), summary.rate.as_str()),
-            ("1 of 1 done", "100 %")
+            ("1 of 1 done · 2 of 2 files", "100 %")
         );
         queue.clear_finished();
         assert!(queue.is_empty());
@@ -3226,7 +3306,7 @@ mod tests {
         assert_eq!(failed.state, RowState::Failed);
         assert_eq!(failed.note, "Permission denied");
         let summary = summarize(&queue.rows(now), false).expect("a summary");
-        assert_eq!(summary.counts, "0 of 1 done · 1 failed");
+        assert_eq!(summary.counts, "0 of 1 done · 0 of 1 file · 1 failed");
     }
 
     #[test]
@@ -3368,7 +3448,7 @@ mod tests {
         assert_eq!(work.len(), 1, "no folder job: the batch makes the folders");
         assert_eq!(queue.running_jobs(), 1, "the batch takes one slot");
         let row = row_of(&queue, now, 0);
-        assert_eq!(row.name, "Holiday/ (50 files, tar stream)");
+        assert_eq!(row.name, "Holiday/ (0 of 50 files, tar stream)");
         assert_eq!(row.state, RowState::Running);
         assert!(queue.take_logs().contains(&(
             LogLevel::Info,
@@ -3650,6 +3730,110 @@ mod tests {
     }
 
     #[test]
+    fn tar_batch_files_count_when_their_batch_unpacks_and_a_stop_counts_again() {
+        let (mut queue, now) = tar_queue(1200, 1_000);
+        let jobs = tar_jobs(&queue.next_work(now));
+        assert_eq!(jobs.len(), 2, "batches of 1000 and 200 files");
+        let row = row_of(&queue, now, 0);
+        assert_eq!(row.name, "Holiday/ (0 of 1200 files, tar stream)");
+        assert_eq!((row.files_done, row.files_total), (0, 1200));
+        // Uploaded bytes alone count no file.
+        jobs[0].progress.store(500_000, Ordering::Relaxed);
+        assert_eq!(row_of(&queue, now, 0).files_done, 0);
+
+        queue.tar_finished(
+            jobs[0].job,
+            outcome(StreamEnd::Finished, Vec::new(), Vec::new(), None),
+            now,
+        );
+        let row = row_of(&queue, now, 0);
+        assert_eq!(row.name, "Holiday/ (1000 of 1200 files, tar stream)");
+        assert_eq!(row.files_done, 1000);
+
+        // The second batch fails after tar unpacked 150 of its files: the count is taken again
+        // from the files that are whole, and a Failed row keeps its plain name.
+        queue.tar_finished(
+            jobs[1].job,
+            outcome(
+                StreamEnd::Failed("tar: No space left on device".to_owned()),
+                Vec::new(),
+                Vec::new(),
+                Some((0..150).collect()),
+            ),
+            now,
+        );
+        let _ = start(&mut queue, now);
+        let row = row_of(&queue, now, 0);
+        assert_eq!(row.state, RowState::Failed);
+        assert_eq!(row.name, "Holiday/ (1200 files, tar stream)");
+        assert_eq!(row.files_done, 1150);
+    }
+
+    #[test]
+    fn a_paused_row_keeps_its_count_and_a_done_row_shows_the_plain_name() {
+        let (mut queue, now) = tar_queue(50, 1_000);
+        let job = tar_job(&queue.next_work(now)).expect("a tar batch");
+        queue.set_online(false);
+        let row = row_of(&queue, now, 0);
+        assert_eq!(row.state, RowState::Paused);
+        assert_eq!(row.name, "Holiday/ (0 of 50 files, tar stream)");
+        queue.set_online(true);
+        let job = tar_job(&queue.next_work(now)).unwrap_or(job);
+        queue.tar_finished(
+            job.job,
+            outcome(StreamEnd::Finished, Vec::new(), Vec::new(), None),
+            now,
+        );
+        let _ = start(&mut queue, now);
+        let row = row_of(&queue, now, 0);
+        assert_eq!(row.state, RowState::Done);
+        assert_eq!(row.name, "Holiday/ (50 files, tar stream)");
+        assert_eq!(row.files_done, 50);
+    }
+
+    #[test]
+    fn the_summary_counts_files_with_a_plus_while_a_row_is_not_counted() {
+        let (mut queue, now) = tar_queue(2100, 1_000);
+        let jobs = tar_jobs(&queue.next_work(now));
+        queue.tar_finished(
+            jobs[0].job,
+            outcome(StreamEnd::Finished, Vec::new(), Vec::new(), None),
+            now,
+        );
+        let summary = summarize(&queue.rows(now), false).expect("a summary");
+        assert_eq!(summary.counts, "0 of 1 done · 1 000 of 2 100 files");
+
+        // A second row is not checked yet: its files are not in the total.
+        queue.add(request("Other", true));
+        let rows = queue.rows(now);
+        assert!(!rows[1].files_known);
+        let summary = summarize(&rows, false).expect("a summary");
+        assert_eq!(summary.counts, "0 of 2 done · 1 000 of 2 100+ files");
+
+        check_row(&mut queue, folder_plan("Other", 2, 10), now);
+        let summary = summarize(&queue.rows(now), false).expect("a summary");
+        assert_eq!(summary.counts, "0 of 2 done · 1 000 of 2 102 files");
+    }
+
+    #[test]
+    fn a_folder_row_while_running_shows_its_files_done_of_all() {
+        let start_time = Instant::now();
+        let mut queue = Queue::new(4);
+        queue.set_online(true);
+        queue.add(request("Holiday", true));
+        check_row(&mut queue, folder_plan("Holiday", 3, 1_000), start_time);
+        let jobs = start(&mut queue, start_time);
+        assert_eq!(
+            row_of(&queue, start_time, 0).name,
+            "Holiday/ (0 of 3 files)"
+        );
+        queue.file_finished(jobs[0].job, FileOutcome::Done, start_time);
+        let row = row_of(&queue, start_time, 0);
+        assert_eq!(row.name, "Holiday/ (1 of 3 files)");
+        assert_eq!((row.files_done, row.files_total), (1, 3));
+    }
+
+    #[test]
     fn a_failed_batch_keeps_the_whole_files_and_retry_sends_the_rest_as_a_batch() {
         let (mut queue, now) = tar_queue(50, 1_000);
         let job = tar_job(&queue.next_work(now)).expect("a tar batch");
@@ -3773,7 +3957,7 @@ mod tests {
         assert!(again.recheck);
         assert_eq!(
             row_of(&queue, now, 0).name,
-            "Holiday/ (50 files, tar stream)"
+            "Holiday/ (0 of 50 files, tar stream)"
         );
         // Files already there whole are done.
         queue.tar_finished(

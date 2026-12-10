@@ -325,6 +325,9 @@ impl Fake {
                 bytes_done: 0,
                 bytes_total: size,
                 speed_bytes: 0,
+                files_done: 0,
+                files_total: if folder { 0 } else { 1 },
+                files_known: !folder,
             });
         }
         let what = match names {
@@ -592,7 +595,7 @@ mod tests {
         );
         assert_eq!(
             snapshot.queue_summary.map(|summary| summary.counts),
-            Some("0 of 2 done".to_owned())
+            Some("0 of 2 done · 0 of 1+ files".to_owned())
         );
         assert_eq!(snapshot.busy.waiting, 2);
         assert_eq!(
