@@ -137,22 +137,24 @@ try {
         }
     }
 
+    # Match the markup (a crate is a ">name 1.2.3<" link, the heading is "<h1>PenSSH <version>:"),
+    # so "ring" inside "during" or the version inside a crate's version cannot pass.
     $notices = Read-TextOrEmpty (Join-Path $folder "THIRD-PARTY-NOTICES.html")
     foreach ($crate in @("eframe", "egui", "russh", "tokio", "ring")) {
-        if (-not $notices.Contains($crate)) {
-            Add-Failure "THIRD-PARTY-NOTICES.html does not name $crate"
+        if (-not ($notices -match ('>' + [regex]::Escape($crate) + ' [0-9][^<]*</a>'))) {
+            Add-Failure "THIRD-PARTY-NOTICES.html does not list the crate $crate"
         }
     }
     foreach ($crate in @("penssh-core", "egui_kittest")) {
-        if ($notices.Contains($crate)) {
-            Add-Failure "THIRD-PARTY-NOTICES.html names $crate"
+        if ($notices -match ('>' + [regex]::Escape($crate) + ' [0-9][^<]*</a>')) {
+            Add-Failure "THIRD-PARTY-NOTICES.html lists the crate $crate"
         }
     }
     if ($notices.Contains("{{") -or $notices.Contains("@VERSION@")) {
         Add-Failure "THIRD-PARTY-NOTICES.html has a template marker left in it"
     }
-    if (-not $notices.Contains($version)) {
-        Add-Failure "THIRD-PARTY-NOTICES.html does not contain the version $version"
+    if (-not $notices.Contains("<h1>PenSSH ${version}:")) {
+        Add-Failure "THIRD-PARTY-NOTICES.html heading does not say 'PenSSH $version'"
     }
 
     $eSh = Read-TextOrEmpty (Join-Path $folder "LICENSES\e-sh-MIT.txt")

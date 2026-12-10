@@ -30,16 +30,20 @@ try {
         $match = Select-String -Path "Cargo.toml" -Pattern '^version = "(.+)"' | Select-Object -First 1
         $Version = $match.Matches[0].Groups[1].Value
     }
-
     if ($Exe -eq "") {
+        # The newest of the two: a stale --target build must not win over a fresh plain build.
         $candidates = @(
             "target\x86_64-pc-windows-msvc\release\penssh.exe",
             "target\release\penssh.exe"
         )
+        $newestTime = [datetime]::MinValue
         foreach ($candidate in $candidates) {
             if (Test-Path $candidate) {
-                $Exe = $candidate
-                break
+                $candidateTime = (Get-Item $candidate).LastWriteTimeUtc
+                if ($candidateTime -gt $newestTime) {
+                    $newestTime = $candidateTime
+                    $Exe = $candidate
+                }
             }
         }
     }

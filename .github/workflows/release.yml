@@ -2,6 +2,8 @@
 # The owner reads the draft and publishes it by hand. Steps: docs/release.md.
 # Calls cargo directly, not scripts/build.ps1: a runner starts empty (see ci.yml).
 # Third-party actions are pinned by commit SHA, with the tag in a comment.
+# The build runs with a read-only token and no stored credentials, because it runs third-party
+# build scripts; only the small last job has write access, and it runs no repository code.
 name: Release
 
 on:
@@ -24,13 +26,17 @@ jobs:
   ci:
     uses: ./.github/workflows/ci.yml
 
-  release:
+  build:
     needs: ci
     runs-on: windows-latest
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
         shell: pwsh
@@ -42,9 +48,10 @@ jobs:
 
       - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
-          tool: cargo-about
+          tool: cargo-about@0.9.3
 
       - name: Check the tag matches the crate version
+        id: version
         shell: pwsh
         env:
           TAG: ${{ github.ref_name }}
@@ -54,6 +61,7 @@ jobs:
             throw "Tag $env:TAG does not match Cargo.toml version $crateVersion"
           }
           "VERSION=$crateVersion" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "version=$crateVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       # Fails before the long build when the changelog is not ready.
       - name: Release notes from CHANGELOG.md
@@ -71,11 +79,33 @@ jobs:
         shell: pwsh
         run: ./scripts/check-package.ps1
 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: |
+            dist/penssh-*-windows-x64.zip
+            dist/penssh-*-windows-x64.zip.sha256
+            dist/release-notes.md
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: release
+
       - name: Create the draft release
-        shell: pwsh
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.build.outputs.version }}
+          REPO: ${{ github.repository }}
         run: |
-          $zip = "dist/penssh-$env:VERSION-windows-x64.zip"
-          gh release create $env:TAG $zip "$zip.sha256" --draft --title "PenSSH $env:VERSION" --notes-file dist/release-notes.md
+          zip="release/penssh-${VERSION}-windows-x64.zip"
+          gh release create "$TAG" "$zip" "$zip.sha256" --repo "$REPO" --draft --title "PenSSH $VERSION" --notes-file release/release-notes.md
