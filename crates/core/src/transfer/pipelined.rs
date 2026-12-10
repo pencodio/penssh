@@ -119,6 +119,37 @@ pub fn temp_part_path(temp: &str) -> String {
     )
 }
 
+/// Tells whether a file name is one [`temp_part_path`] gives: 16 hex digits and the part
+/// ending.
+///
+/// @param name the file name.
+/// @return true when it is.
+pub fn is_temp_part_name(name: &str) -> bool {
+    name.strip_suffix(PART_ENDING).is_some_and(|stem| {
+        stem.len() == 16
+            && stem
+                .chars()
+                .all(|digit| digit.is_ascii_digit() || ('a'..='f').contains(&digit))
+    })
+}
+
+/// Tells whether a recorded upload part file may be used or deleted on this server: a hidden
+/// part name in a folder (`.<name>.penssh-part`, checked against its file when the journal was
+/// read), or a part name of [`temp_part_path`] directly in this server's temp folder.
+///
+/// @param path the part file.
+/// @param temp the server temp folder, when known.
+/// @return true when it may be touched.
+pub fn upload_part_allowed(path: &str, temp: Option<&str>) -> bool {
+    let Some((folder, name)) = path.rsplit_once('/') else {
+        return false;
+    };
+    if temp.is_some_and(|temp| temp.trim_end_matches('/') == folder) {
+        return is_temp_part_name(name);
+    }
+    name.len() > PART_ENDING.len() + 1 && name.starts_with('.') && name.ends_with(PART_ENDING)
+}
+
 /// Tells whether a file can be renamed from the server temp folder into a destination folder
 /// (not when the two are on different file systems): renames an empty file there and back
 /// out, leaving nothing behind.
@@ -907,7 +938,7 @@ mod tests {
 
     use super::{
         Protect, adopt_earlier_part, download_part_name, recheck_outcome, temp_part_path,
-        unprotected, upload_part_name,
+        unprotected, upload_part_allowed, upload_part_name,
     };
     use crate::transfer::Direction;
     use crate::transfer::conflict::DestEntry;
@@ -1041,5 +1072,25 @@ mod tests {
         adopt_earlier_part(&renamed, &renamed);
         assert!(renamed.exists());
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn only_part_files_penssh_makes_are_used_or_deleted_on_the_server() {
+        let temp = Some("/home/a/.penssh-tmp");
+        let made = temp_part_path("/home/a/.penssh-tmp");
+        assert!(upload_part_allowed(&made, temp));
+        assert!(upload_part_allowed("/srv/.big.mp4.penssh-part", temp));
+        assert!(upload_part_allowed("/srv/.big.mp4.penssh-part", None));
+        for (part, why) in [
+            (made.as_str(), None),
+            ("/home/b/.penssh-tmp/0123456789abcdef.penssh-part", temp),
+            ("/home/a/.penssh-tmp/0f.penssh-part", temp),
+            ("/home/a/.penssh-tmp/0123456789ABCDEF.penssh-part", temp),
+            ("/srv/big.mp4", temp),
+            ("/srv/big.mp4.penssh-part", temp),
+            ("/srv/..penssh-part", temp),
+        ] {
+            assert!(!upload_part_allowed(part, why), "{part} {why:?}");
+        }
     }
 }

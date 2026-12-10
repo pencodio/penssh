@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use super::edit;
-use super::pipelined::{PART_ENDING, download_part_name, upload_part_name};
+use super::pipelined::{self, PART_ENDING, download_part_name, upload_part_name};
 use crate::sftp::Folder;
 use crate::ssh::plan::HostRef;
 
@@ -151,22 +151,32 @@ fn plain_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
 }
 
-/// Tells whether a remote path is a part file directly in a server temp folder:
-/// `/…/.penssh-tmp/<letters and digits>.penssh-part`, without `.` or `..` parts.
+/// Tells whether a name is a plain name Windows takes as one file name: also without
+/// `< > : " | ? *` (a `:` would name an alternate data stream of another file) and without
+/// control characters.
+///
+/// @param name the name.
+/// @return true when plain on this PC.
+fn plain_local_name(name: &str) -> bool {
+    plain_name(name)
+        && !name.contains(['<', '>', ':', '"', '|', '?', '*'])
+        && !name.chars().any(char::is_control)
+}
+
+/// Tells whether a remote path has the shape of a part file in the server temp folder:
+/// `/…/.penssh-tmp/<16 hex digits>.penssh-part`, without `.` or `..` parts. The window uses
+/// such a part only when its folder is exactly the server's `~/.penssh-tmp`
+/// (`pipelined::upload_part_allowed`), which only the connection knows.
 ///
 /// @param path the path.
-/// @return true when it is.
+/// @return true when it has the shape.
 fn is_temp_part(path: &str) -> bool {
     let Some((folder, name)) = path.rsplit_once('/') else {
         return false;
     };
-    let Some(stem) = name.strip_suffix(PART_ENDING) else {
-        return false;
-    };
     let parts: Vec<&str> = folder.split('/').skip(1).collect();
     folder.starts_with('/')
-        && !stem.is_empty()
-        && stem.chars().all(|letter| letter.is_ascii_alphanumeric())
+        && pipelined::is_temp_part_name(name)
         && parts.last() == Some(&".penssh-tmp")
         && parts.iter().all(|part| plain_name(part))
 }
@@ -187,18 +197,24 @@ pub fn check_row(row: &JournalRow) -> Result<(), String> {
             && letters.first().is_some_and(char::is_ascii_alphabetic)
             && letters.get(1) == Some(&':')
     };
-    if !drive_ok || !row.folder.iter().all(|part| plain_name(part)) {
+    // Download names become names on this PC; upload names are the server's.
+    let name_ok: fn(&str) -> bool = if row.upload {
+        plain_name
+    } else {
+        plain_local_name
+    };
+    if !drive_ok || !row.folder.iter().all(|part| name_ok(part)) {
         return Err("its destination folder is not valid".to_owned());
     }
     if row.sources.is_empty() {
         return Err("it has no source".to_owned());
     }
     for file in &row.files {
-        if file.relative.is_empty() || !file.relative.iter().all(|part| plain_name(part)) {
+        if file.relative.is_empty() || !file.relative.iter().all(|part| name_ok(part)) {
             return Err("a file path is not valid".to_owned());
         }
         if let Some(answer) = &file.answer
-            && !plain_name(&answer.name)
+            && !name_ok(&answer.name)
         {
             return Err("a file name is not valid".to_owned());
         }
@@ -372,13 +388,26 @@ impl Throttle {
     /// @param journal the window's journal now.
     /// @return true when the disk is up to date.
     pub fn settled(&self, journal: &Journal) -> bool {
+        self.settled_as(journal, to_text(journal).ok().as_deref())
+    }
+
+    /// [Throttle::settled] with the journal's text already made.
+    ///
+    /// @param journal the window's journal now.
+    /// @param text the journal as text, or None when it cannot be written as text.
+    /// @return true when the disk is up to date.
+    fn settled_as(&self, journal: &Journal, text: Option<&str>) -> bool {
         if self.in_flight.is_some() {
             return false;
         }
         if journal.rows.is_empty() {
             return self.written.is_none();
         }
-        to_text(journal).ok().as_deref() == self.written.as_deref()
+        // Rows that cannot be written as text are never on disk: like a failed write.
+        let Some(text) = text else {
+            return false;
+        };
+        self.written.as_deref() == Some(text)
             || self.structure.as_ref() == Some(&without_bytes(journal))
     }
 }
@@ -438,7 +467,7 @@ fn with_live(action: impl FnOnce(&mut HashSet<String>)) {
 ///
 /// @param name the file name.
 /// @return true when in use.
-fn is_live(name: &str) -> bool {
+pub(crate) fn is_live(name: &str) -> bool {
     let mut live = false;
     with_live(|names| live = names.contains(name));
     live
@@ -623,10 +652,14 @@ pub fn take(folder: &Path, instances: &Instances, host: &str) -> Taken {
         with_live(|live| {
             live.insert(name.clone());
         });
+        #[cfg(test)]
+        tests::between_take_steps();
         if std::fs::rename(&path, &claimed).is_err() {
             release(&claimed);
             continue;
         }
+        #[cfg(test)]
+        tests::between_take_steps();
         taken.rows.extend(journal.rows);
         taken.files.push(claimed);
     }
@@ -684,15 +717,27 @@ pub fn forget_profile(id: &str) {
     else {
         return;
     };
-    // This process's own closed windows' journals count as left over too.
-    let instances = Instances {
-        root,
-        own: own_instance(),
-    };
+    let instances = profile_instances(root);
     let _ = std::thread::Builder::new()
         .name(format!("{}-forget-journals", crate::APP_NAME))
         .spawn(move || forget_host(&folder, &instances, &host));
 }
+
+/// The instances a profile delete looks at: this process's own closed windows' journals count
+/// as left over too (see [`note_own_instance`]).
+///
+/// @param root the temp root of the instance folders.
+/// @return the instances.
+fn profile_instances(root: PathBuf) -> Instances {
+    Instances {
+        root,
+        own: own_instance(),
+    }
+}
+
+/// Serialises the tests that set this process's instance name (it is one for the process).
+#[cfg(test)]
+pub(crate) static OWN_INSTANCE_TESTS: Mutex<()> = Mutex::new(());
 
 /// Writes or deletes a window's journal file. Blocks.
 ///
@@ -715,12 +760,85 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        Instances, Journal, JournalAnswer, JournalFile, JournalRow, Throttle, VERSION, Write,
-        apply, check_row, drop_taken, forget_host, from_text, host_key, instance_of, left_over,
-        new_window_path, note_own_instance, own_instance, release, take, to_text,
+        Instances, Journal, JournalAnswer, JournalFile, JournalRow, OWN_INSTANCE_TESTS, Throttle,
+        VERSION, Write, apply, check_row, drop_taken, forget_host, from_text, host_key,
+        instance_of, left_over, new_window_path, profile_instances, release, take, to_text,
     };
+    use crate::engine::Engine;
     use crate::ssh::plan::HostRef;
     use crate::transfer::edit::InstanceFolder;
+
+    /// What a test runs at one step of a take; None lets the step pass.
+    type TakeStep = Option<Box<dyn FnOnce()>>;
+
+    std::thread_local! {
+        /// What runs at the next steps of a take on this thread, one entry per step.
+        static TAKE_STEPS: std::cell::RefCell<std::collections::VecDeque<TakeStep>> =
+            std::cell::RefCell::new(std::collections::VecDeque::new());
+    }
+
+    /// Runs what a test put between the steps of a take: after the name is marked in use,
+    /// and after the rename.
+    pub(super) fn between_take_steps() {
+        let step = TAKE_STEPS.with(|steps| steps.borrow_mut().pop_front());
+        if let Some(Some(action)) = step {
+            action();
+        }
+    }
+
+    /// Takes the journals of a host while a second window takes them at one step of the
+    /// first take.
+    ///
+    /// @param step 0: after the first take marked its name; 1: after its rename.
+    /// @return the rows the first and the second window got.
+    fn take_twice_at(step: usize) -> (usize, usize) {
+        let folder = temp_folder(&format!("take-race-{step}"));
+        let root = temp_folder(&format!("take-race-{step}-root"));
+        let instances = Instances {
+            root: root.clone(),
+            own: "instance-own".to_owned(),
+        };
+        std::fs::write(
+            folder.join("instance-dead-w1.toml"),
+            to_text(&journal("profile/ab12", 5)).unwrap(),
+        )
+        .unwrap();
+        let second = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let kept = second.clone();
+        let (second_folder, second_instances) = (folder.clone(), instances.clone());
+        TAKE_STEPS.with(|steps| {
+            let mut steps = steps.borrow_mut();
+            for _ in 0..step {
+                steps.push_back(None);
+            }
+            steps.push_back(Some(Box::new(move || {
+                *kept.borrow_mut() = Some(take(&second_folder, &second_instances, "profile/ab12"));
+            }) as Box<dyn FnOnce()>));
+        });
+        let first = take(&folder, &instances, "profile/ab12");
+        TAKE_STEPS.with(|steps| steps.borrow_mut().clear());
+        let second = second.borrow_mut().take().unwrap();
+        let counts = (first.rows.len(), second.rows.len());
+        drop(first);
+        drop(second);
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        counts
+    }
+
+    #[test]
+    fn two_windows_taking_at_once_never_both_get_the_rows() {
+        assert_eq!(
+            take_twice_at(0),
+            (0, 1),
+            "the second window renamed it first; the first one's rename fails"
+        );
+        assert_eq!(
+            take_twice_at(1),
+            (1, 0),
+            "the taken name is in use, so the second window leaves it"
+        );
+    }
 
     /// A journal of one upload row with a part file and an answer.
     ///
@@ -747,7 +865,7 @@ mod tests {
                     destination: "/srv/big.mp4".to_owned(),
                     size: 64_000_000,
                     modified: Some(1_700_000_000),
-                    part: Some("/home/a/.penssh-tmp/0f.penssh-part".to_owned()),
+                    part: Some("/home/a/.penssh-tmp/0123456789abcdef.penssh-part".to_owned()),
                     written,
                     answer: Some(JournalAnswer {
                         existing_size: 10,
@@ -790,6 +908,22 @@ mod tests {
             host_key(&HostRef::ConfigHost("storage".to_owned())),
             "config/storage"
         );
+    }
+
+    #[test]
+    fn rows_that_cannot_be_written_as_text_are_never_settled() {
+        // A journal no write has reached yet, whose rows cannot become text.
+        let unwritable = journal("profile/ab12", 5);
+        let throttle = Throttle::default();
+        assert!(
+            !throttle.settled_as(&unwritable, None),
+            "taken journals stay while their rows are not on disk"
+        );
+        // The same rows once written are settled.
+        let mut throttle = Throttle::default();
+        let write = throttle.decide(&unwritable, Instant::now(), true).unwrap();
+        throttle.confirm(&write);
+        assert!(throttle.settled(&unwritable));
     }
 
     #[test]
@@ -989,9 +1123,33 @@ mod tests {
             "/home/a/.penssh-tmp/../x.penssh-part",
             "/home/a/.penssh-tmp/a/b.penssh-part",
             "/home/a/other/0f.penssh-part",
+            "/home/a/.penssh-tmp/0f.penssh-part",
+            "/home/a/.penssh-tmp/0123456789ABCDEF.penssh-part",
+            "/home/a/.penssh-tmp/0123456789abcdeg.penssh-part",
+            "/home/a/.penssh-tmp/.0123456789abcdef.penssh-part",
         ] {
             assert!(check_row(&with_part(part)).is_err(), "{part}");
         }
+        // A `:` on this PC names an alternate data stream of another file; on the server it is
+        // a plain name.
+        let mut stream = download.clone();
+        stream.files[0].relative = vec!["thesis.docx:s".to_owned()];
+        stream.files[0].answer.as_mut().unwrap().name = "thesis.docx:s".to_owned();
+        stream.files[0].part = Some(r"D:\Down\thesis.docx:s.penssh-part".to_owned());
+        assert!(check_row(&stream).is_err(), "a stream name on this PC");
+        for name in ["a<b", "a>b", "a\"b", "a|b", "a?b", "a*b", "a\u{1}b"] {
+            let mut odd = download.clone();
+            odd.files[0].relative = vec![name.to_owned()];
+            assert!(check_row(&odd).is_err(), "{name}");
+            let mut folder = download.clone();
+            folder.folder = vec![name.to_owned()];
+            assert!(check_row(&folder).is_err(), "{name}");
+        }
+        let mut colon = good.rows[0].clone();
+        colon.files[0].relative = vec!["12:30.log".to_owned()];
+        colon.files[0].answer.as_mut().unwrap().name = "12:30.log".to_owned();
+        colon.files[0].part = Some("/srv/.12:30.log.penssh-part".to_owned());
+        assert!(check_row(&colon).is_ok(), "an upload name with a colon");
         let mut escaping = good.rows[0].clone();
         escaping.files[0].answer.as_mut().unwrap().name = r"..\..\x".to_owned();
         assert!(check_row(&escaping).is_err());
@@ -1036,13 +1194,19 @@ mod tests {
     fn a_profile_delete_takes_this_process_closed_windows_journals_too() {
         let folder = temp_folder("own-closed");
         let root = temp_folder("own-closed-root");
-        // This process holds its own instance lock, as the engine does.
-        let running = InstanceFolder::claim(&root).unwrap();
-        note_own_instance(&running.name());
-        let instances = Instances {
-            root: root.clone(),
-            own: own_instance(),
-        };
+        let _serial = OWN_INSTANCE_TESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // The engine makes and locks this process's instance folder, as the app does.
+        let mut engine = Engine::start().unwrap();
+        engine.open_edit_temp(root.clone()).unwrap();
+        let instances = profile_instances(root.clone());
+        assert!(
+            engine
+                .edit_temp()
+                .is_some_and(|own| !instances.own.is_empty() && own.ends_with(&instances.own)),
+            "a profile delete knows this process's instance"
+        );
         let text = to_text(&journal("profile/ab12", 5)).unwrap();
         let open = new_window_path(&folder, &instances.own);
         std::fs::write(&open, &text).unwrap();
@@ -1053,7 +1217,7 @@ mod tests {
         assert!(!closed.exists(), "a closed window's journal is left over");
         assert!(open.exists(), "an open window keeps its journal");
         release(&open);
-        drop(running);
+        drop(engine);
         std::fs::remove_dir_all(&folder).unwrap();
         std::fs::remove_dir_all(&root).unwrap();
     }

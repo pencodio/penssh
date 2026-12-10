@@ -798,6 +798,8 @@ impl Transfers {
         self.queue.set_tar_found(Some(tar.unwrap_or(false)));
         self.queue.set_ready(true);
         self.server_ready = true;
+        // Part files in the temp folder waited for it to be known.
+        self.clean();
     }
 
     /// Removes the part files and tar half copies of cancelled rows with the first session,
@@ -806,11 +808,29 @@ impl Transfers {
         if self.cleaning || (self.orphans.is_empty() && self.tar_orphans.is_empty()) {
             return;
         }
-        let Some(main) = lock(&self.pool).main.clone() else {
+        let (main, temp) = {
+            let pool = lock(&self.pool);
+            (pool.main.clone(), pool.temp.clone())
+        };
+        let Some(main) = main else {
             return;
         };
+        // Only part files PenSSH puts in this server's temp folder or next to a file are
+        // deleted; temp ones wait until the temp folder is known.
+        let mut parts = Vec::new();
+        let mut waiting = Vec::new();
+        for part in std::mem::take(&mut self.orphans) {
+            if pipelined::upload_part_allowed(&part, temp.as_deref()) {
+                parts.push(part);
+            } else if temp.is_none() && part.contains("/.penssh-tmp/") {
+                waiting.push(part);
+            }
+        }
+        self.orphans = waiting;
+        if parts.is_empty() && self.tar_orphans.is_empty() {
+            return;
+        }
         self.cleaning = true;
-        let parts = std::mem::take(&mut self.orphans);
         let streams = std::mem::take(&mut self.tar_orphans);
         let done = self.done.clone();
         self.cleaner = Some(tokio::spawn(async move {
@@ -1100,10 +1120,14 @@ async fn run_file(
         Err(reason) => return FileOutcome::Failed(reason),
     };
     let part = match (job.direction, &job.resume) {
-        // The earlier try's part file, wherever it is (the server temp folder or the
-        // destination folder).
-        (Direction::Upload, Some(recorded)) => recorded.path.clone(),
-        (Direction::Upload, None) => upload_part(pool, &lease.session, job).await,
+        // The earlier try's part file, wherever it is (this server's temp folder or the
+        // destination folder); one anywhere else is never touched, the file starts again.
+        (Direction::Upload, Some(recorded))
+            if pipelined::upload_part_allowed(&recorded.path, lock(pool).temp.as_deref()) =>
+        {
+            recorded.path.clone()
+        }
+        (Direction::Upload, _) => upload_part(pool, &lease.session, job).await,
         (Direction::Download, _) => String::new(),
     };
     let (protect, mut protected) = pipelined::Protect::new();

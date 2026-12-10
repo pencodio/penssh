@@ -168,6 +168,9 @@ mod tests {
 
     #[test]
     fn the_engine_owns_its_copies_folder_and_cleans_old_ones_off_the_caller_thread() {
+        let _serial = crate::transfer::journal::OWN_INSTANCE_TESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = std::env::temp_dir().join(format!(
             "penssh-engine-test-{}",
             crate::profiles::new_id(&[])

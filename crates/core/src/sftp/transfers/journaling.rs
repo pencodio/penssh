@@ -26,6 +26,9 @@ enum Writing {
     Apply { write: Write, taken: Vec<PathBuf> },
     /// The file already holds the rows of these taken journals: they go.
     DropTaken(Vec<PathBuf>),
+    /// The window's last write, after every write before it: the taken journals go when it
+    /// works, else they are free again for the next window.
+    Last { write: Write, taken: Vec<PathBuf> },
 }
 
 /// How a write ended, reported to the window.
@@ -88,6 +91,15 @@ impl Keeping {
                         }
                     }
                     Writing::DropTaken(files) => journal::drop_taken(&files),
+                    Writing::Last { write, taken } => {
+                        if journal::apply(&path, &write).is_ok() {
+                            journal::drop_taken(&taken);
+                        } else {
+                            for file in &taken {
+                                journal::release(file);
+                            }
+                        }
+                    }
                 }
             }
             // The window closed: a later window of this host may take the file now.
@@ -219,14 +231,38 @@ impl Transfers {
     }
 
     /// The window closes: writes the journal a last time; its file is let go once written.
-    /// Taken journals whose rows never reached this window's file stay, free for the next one.
+    /// Taken journals still waiting go with a last write after every write in flight, so they
+    /// are never let go while a write of their rows may still land; when it fails they stay,
+    /// free for the next window.
     ///
     /// @return the writer, which ends after the last write.
     pub(in crate::sftp) fn finish_journal(&mut self) -> Option<JoinHandle<()>> {
         self.keep_journal(Instant::now(), true);
+        let rows = self.queue.journal_rows();
         let mut keeping = self.journal.take()?;
-        for file in &keeping.taken {
-            journal::release(file);
+        if !keeping.taken.is_empty() {
+            // Taken journals still waiting go with one last write of the rows as they are,
+            // after every write in flight: deleted only when it works, else free again.
+            let current = Journal {
+                version: journal::VERSION,
+                host: keeping.host.clone(),
+                title: keeping.title.clone(),
+                rows,
+            };
+            let taken = std::mem::take(&mut keeping.taken);
+            let write = if current.rows.is_empty() {
+                Some(Write::Delete)
+            } else {
+                journal::to_text(&current).ok().map(Write::Save)
+            };
+            match write {
+                Some(write) => keeping.send(Writing::Last { write, taken }),
+                None => {
+                    for file in &taken {
+                        journal::release(file);
+                    }
+                }
+            }
         }
         keeping.writes = None;
         keeping.writer.take()
@@ -237,8 +273,8 @@ impl Transfers {
 mod tests {
     use tokio::sync::mpsc;
 
-    use super::{Keeping, Transfers};
-    use crate::transfer::journal::{JournalFile, JournalRow, Taken, from_text};
+    use super::{Keeping, Transfers, Writing, Written};
+    use crate::transfer::journal::{self, JournalFile, JournalRow, Taken, Write, from_text};
 
     /// A journal row of one upload that left a part file on the server.
     ///
@@ -386,6 +422,90 @@ mod tests {
             assert!(own.is_file());
             assert!(!taken_file.exists());
             transfers.finish_journal().unwrap().await.unwrap();
+            std::fs::remove_dir_all(&folder).unwrap();
+        });
+    }
+
+    #[test]
+    fn a_taken_journal_stays_in_use_while_a_later_write_without_it_is_in_flight() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let folder = std::env::temp_dir().join(format!(
+                "penssh-journaling-race-{}",
+                crate::profiles::new_id(&[])
+            ));
+            std::fs::create_dir_all(&folder).unwrap();
+            // Held by this window, as a take holds it.
+            let taken_file = journal::new_window_path(&folder, "instance-race");
+            let taken_name = taken_file
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+
+            let (done, _reports) = mpsc::unbounded_channel();
+            let mut transfers = Transfers::new(4, false, done);
+            let mut keeping = Keeping::start(
+                folder.join("instance-race-own.toml"),
+                "profile/ab12".to_owned(),
+                "web-01".to_owned(),
+            );
+            // The test plays the writer thread, to order the writes and their reports.
+            let (writes, received) = std::sync::mpsc::channel::<Writing>();
+            let (report, results) = std::sync::mpsc::channel::<Written>();
+            keeping.writes = Some(writes);
+            keeping.results = results;
+            transfers.set_journal(keeping);
+            transfers.restore_journal(Taken {
+                rows: vec![kept_row()],
+                files: vec![taken_file.clone()],
+            });
+
+            // The first write carries the taken journal.
+            let now = std::time::Instant::now();
+            transfers.keep_journal(now, true);
+            let Ok(Writing::Apply {
+                write: first,
+                taken,
+            }) = received.try_recv()
+            else {
+                panic!("the first write is sent");
+            };
+            assert_eq!(taken, vec![taken_file.clone()]);
+            // A forced second write goes before the first one's report came in.
+            transfers.discard_restored();
+            transfers.keep_journal(now, true);
+            let Ok(Writing::Apply {
+                write: second,
+                taken: none,
+            }) = received.try_recv()
+            else {
+                panic!("the second write is sent");
+            };
+            assert_eq!(second, Write::Delete);
+            assert!(none.is_empty());
+            // The first write failed; the second may still land.
+            report
+                .send(Written {
+                    write: first,
+                    error: Some("disk full".to_owned()),
+                    taken,
+                })
+                .unwrap();
+
+            let _writer = transfers.finish_journal();
+            assert!(
+                journal::is_live(&taken_name),
+                "never let go while a write of its rows may still land"
+            );
+            let Ok(Writing::Last { taken, .. }) = received.try_recv() else {
+                panic!("the last write carries the taken journal");
+            };
+            assert_eq!(taken, vec![taken_file.clone()]);
+            journal::release(&taken_file);
             std::fs::remove_dir_all(&folder).unwrap();
         });
     }

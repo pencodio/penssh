@@ -5513,8 +5513,10 @@ mod tests {
             .iter()
             .find(|job| job.name == "a.jpg")
             .expect("a.jpg runs");
-        a.track
-            .set_part(part("/home/a/.penssh-tmp/a.penssh-part", 5_000));
+        a.track.set_part(part(
+            "/home/a/.penssh-tmp/0123456789abcdef.penssh-part",
+            5_000,
+        ));
         a.progress.store(3_000, Ordering::Relaxed);
 
         let rows = queue.journal_rows();
@@ -5541,7 +5543,7 @@ mod tests {
         let a_kept = &kept.files[0];
         assert_eq!(
             a_kept.part.as_deref(),
-            Some("/home/a/.penssh-tmp/a.penssh-part")
+            Some("/home/a/.penssh-tmp/0123456789abcdef.penssh-part")
         );
         assert_eq!(a_kept.written, 3_000);
         assert!(
@@ -5585,7 +5587,10 @@ mod tests {
         assert!(again[0].overwrite);
         assert_eq!(
             again[0].resume,
-            Some(part("/home/a/.penssh-tmp/a.penssh-part", 5_000))
+            Some(part(
+                "/home/a/.penssh-tmp/0123456789abcdef.penssh-part",
+                5_000
+            ))
         );
     }
 
