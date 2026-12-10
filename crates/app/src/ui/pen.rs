@@ -588,6 +588,78 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, label: &[(&str, FontId, Color32
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// The state of a [`tristate_box`]: ticked, empty, or a dash for "the items differ".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoxState {
+    On,
+    Off,
+    Mixed,
+}
+
+/// Paints one 16-point box (`.box`, `.box.on`, `.box.mixed`): blue with a tick, white with a
+/// grey border, or white with a blue border and a short blue dash.
+///
+/// @param ui where to draw.
+/// @param rect the box.
+/// @param state what it shows.
+fn paint_state_box(ui: &Ui, rect: Rect, state: BoxState) {
+    let theme = theme();
+    match state {
+        BoxState::On => {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(4), theme.primary);
+            Icon::Check.paint(
+                ui,
+                Rect::from_center_size(rect.center(), Vec2::splat(12.0)),
+                theme.on_primary,
+            );
+        }
+        BoxState::Off => {
+            ui.painter().rect(
+                rect,
+                CornerRadius::same(4),
+                theme.surface,
+                theme.control_stroke(),
+                StrokeKind::Inside,
+            );
+        }
+        BoxState::Mixed => {
+            ui.painter().rect(
+                rect,
+                CornerRadius::same(4),
+                theme.surface,
+                Stroke::new(theme.stroke_control, theme.primary),
+                StrokeKind::Inside,
+            );
+            ui.painter().rect_filled(
+                Rect::from_center_size(rect.center(), Vec2::new(8.0, 2.0)),
+                CornerRadius::same(1),
+                theme.primary,
+            );
+        }
+    }
+}
+
+/// Draws a box alone, in a rect the caller chose (a cell of a grid).
+///
+/// @param ui where to draw.
+/// @param rect the box.
+/// @param state what it shows.
+/// @param name what it is called for screen readers and tests ("Owner Read").
+/// @return the response; `clicked()` is the click.
+pub fn tristate_box(ui: &mut Ui, rect: Rect, state: BoxState, name: &str) -> Response {
+    paint_state_box(ui, rect, state);
+    let response = ui.interact(
+        rect.expand(4.0),
+        ui.scope_id().with(("state-box", name)),
+        Sense::click(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, true, state == BoxState::On, name)
+    });
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// Lays out a control and its label on one line that is as high as the text (the mockups'
 /// `.check` and `.radio` rows), not as high as the theme's 24-point control height.
 ///

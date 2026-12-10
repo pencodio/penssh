@@ -1,4 +1,5 @@
-// Design screens: 2.1, 2.1d (empty), 2.5 (dimmed), 2.3 (connecting cover), 2.6, 2.6b, 2.8, 2.9.
+// Design screens: 2.1, 2.1d (empty), 2.5 (dimmed), 2.3 (connecting cover), 2.6, 2.6b, 2.8, 2.9,
+// 2.11 (Permissions and Owner columns), 2.12c (footer while permissions change).
 
 //! Draws one file pane of the SFTP window (`.pane`, `.pane-head`, `.path`, `.cols`, `.row`,
 //! `.foot`) and turns clicks and drags into [`PaneEvent`]s. The state lives in [`Pane`]; the
@@ -30,7 +31,7 @@ pub enum PaneEvent {
     PathTyped(String),
     /// The filter text changed.
     Filter(String),
-    /// A column head was clicked: 0 name, 1 size, 2 modified.
+    /// A column head was clicked: 0 name, 1 size, 2 modified, 3 permissions, 4 owner.
     Sort(i32),
     /// The primary button went down on a row (-1 for the free space below the rows).
     Pressed {
@@ -64,8 +65,11 @@ pub struct PaneLook {
     pub cover: Option<&'static str>,
     /// No rows and no footer: the first connection failed (screen 2.1d).
     pub empty: bool,
-    /// A small spinner in the footer while a delete runs.
+    /// A small spinner in the footer while a delete or a permissions change runs.
     pub busy: bool,
+    /// Replaces the footer text while a permissions change of several items runs (screen
+    /// 2.12c): "Changing permissions… 340 of 1 204+ items", with the spinner before it.
+    pub progress: Option<String>,
     /// Hidden files are listed (the eye button is on).
     pub show_hidden: bool,
     /// Added to the footer: " · as of 12:41".
@@ -192,7 +196,27 @@ pub fn show(
         footer.top() - 1.0,
         theme.line,
     );
-    if look.cover.is_none() && !look.empty && pane.loaded {
+    if look.cover.is_none()
+        && !look.empty
+        && pane.loaded
+        && let Some(progress) = look.progress.as_deref()
+    {
+        // The spinner comes first, then the count (mockup 2.12c).
+        let text_left = footer.left() + 12.0 + 12.0 + 6.0;
+        pen::spinner(
+            ui,
+            Pos2::new(footer.left() + 12.0 + 6.0, footer.center().y),
+            theme.primary_tint,
+            theme.primary,
+        );
+        let galley = pen::elided(ui, progress, theme.body(12.0), footer.width() - 60.0);
+        let size = galley.size();
+        ui.painter().galley(
+            Pos2::new(text_left, footer.center().y - size.y / 2.0),
+            galley,
+            theme.muted,
+        );
+    } else if look.cover.is_none() && !look.empty && pane.loaded {
         let text = format!("{}{}", pane.footer(), look.footer_suffix);
         let galley = pen::elided(ui, &text, theme.body(12.0), footer.width() - 48.0);
         let size = galley.size();
@@ -487,23 +511,51 @@ pub fn select_text(ctx: &egui::Context, id: egui::Id, start: usize, end: usize) 
 fn draw_columns(ui: &mut Ui, rect: Rect, pane: &Pane, events: &mut Vec<PaneEvent>) {
     let theme = theme();
     ui.painter().rect_filled(rect, 0.0, theme.subtle);
-    let (size_x, modified_x) = column_edges(rect);
-    let heads = [
-        ("Name", SortColumn::Name, rect.left() + 12.0, size_x - 10.0),
-        ("Size", SortColumn::Size, size_x, modified_x - 10.0),
+    let edges = column_edges(rect, !pane.local);
+    let mut heads = vec![
         (
+            "Name",
+            SortColumn::Name,
+            rect.left() + 12.0,
+            edges.size - 10.0,
+        ),
+        ("Size", SortColumn::Size, edges.size, edges.modified - 10.0),
+    ];
+    match edges.rights {
+        Some((permissions_x, owner_x)) => {
+            heads.push((
+                "Modified",
+                SortColumn::Modified,
+                edges.modified,
+                permissions_x - 10.0,
+            ));
+            heads.push((
+                "Permissions",
+                SortColumn::Permissions,
+                permissions_x,
+                owner_x - 10.0,
+            ));
+            heads.push(("Owner", SortColumn::Owner, owner_x, rect.right() - 12.0));
+        }
+        None => heads.push((
             "Modified",
             SortColumn::Modified,
-            modified_x,
+            edges.modified,
             rect.right() - 12.0,
-        ),
-    ];
-    for (index, (label, column, left, right)) in heads.into_iter().enumerate() {
+        )),
+    }
+    for (label, column, left, right) in heads {
         let area = Rect::from_min_max(
             Pos2::new(left - 4.0, rect.top()),
             Pos2::new(right, rect.bottom()),
         );
-        let index = i32::try_from(index).unwrap_or(0);
+        let index = match column {
+            SortColumn::Name => 0,
+            SortColumn::Size => 1,
+            SortColumn::Modified => 2,
+            SortColumn::Permissions => 3,
+            SortColumn::Owner => 4,
+        };
         let response = ui.interact(
             area,
             ui.scope_id().with(("sort", pane.local, index)),
@@ -541,14 +593,41 @@ fn draw_columns(ui: &mut Ui, rect: Rect, pane: &Pane, events: &mut Vec<PaneEvent
     }
 }
 
-/// The left edges of the Size and Modified columns (`grid-template-columns: 1fr 84px 124px`).
+/// The left edges of the columns after Name.
+#[derive(Debug, Clone, Copy)]
+struct ColumnEdges {
+    size: f32,
+    modified: f32,
+    /// The left edges of Permissions and Owner (remote pane only).
+    rights: Option<(f32, f32)>,
+}
+
+/// The left edges of the columns: `1fr 84px 124px` in the local pane, `1fr 72px 116px 72px
+/// 64px` in the remote pane (mockup 2.11), 10 points apart and 12 points from the right edge.
 ///
 /// @param rect the pane's inner width.
-/// @return the two x positions.
-fn column_edges(rect: Rect) -> (f32, f32) {
-    let modified = rect.right() - 12.0 - 124.0;
-    let size = modified - 10.0 - 84.0;
-    (size, modified)
+/// @param remote true for the remote pane, which has the Permissions and Owner columns.
+/// @return the edges.
+fn column_edges(rect: Rect, remote: bool) -> ColumnEdges {
+    if remote {
+        let owner = rect.right() - 12.0 - 64.0;
+        let permissions = owner - 10.0 - 72.0;
+        let modified = permissions - 10.0 - 116.0;
+        let size = modified - 10.0 - 72.0;
+        ColumnEdges {
+            size,
+            modified,
+            rights: Some((permissions, owner)),
+        }
+    } else {
+        let modified = rect.right() - 12.0 - 124.0;
+        let size = modified - 10.0 - 84.0;
+        ColumnEdges {
+            size,
+            modified,
+            rights: None,
+        }
+    }
 }
 
 /// Draws the rows, or the empty state, and handles clicks on them.
@@ -626,7 +705,7 @@ fn draw_list(
         };
         scroll = scroll.vertical_scroll_offset(offset);
     }
-    let (size_x, modified_x) = column_edges(rect);
+    let edges = column_edges(rect, !pane.local);
     let rows = &pane.rows;
     let cursor = if view.show_cursor { pane.cursor } else { None };
     let output = pen::place(
@@ -643,7 +722,19 @@ fn draw_list(
                         Vec2::new(ui.available_width(), row_height),
                         Sense::click_and_drag(),
                     );
-                    draw_row(ui, line, row, size_x, modified_x, cursor == Some(index));
+                    draw_row(ui, line, row, edges, cursor == Some(index));
+                    if let Some((permissions_x, _)) = edges.rights
+                        && response
+                            .hover_pos()
+                            .is_some_and(|point| point.x >= permissions_x - 4.0)
+                        && (!row.permissions.is_empty() || !row.owner.is_empty())
+                        && let Some(entry) = pane.entry_at_row(index)
+                    {
+                        let tip = entry.rights_tooltip();
+                        if !tip.is_empty() {
+                            response.clone().on_hover_text(tip);
+                        }
+                    }
                     let row_index = i32::try_from(index).unwrap_or(i32::MAX);
                     if response.hovered() && pressed {
                         events.push(PaneEvent::Pressed {
@@ -695,10 +786,10 @@ fn draw_list(
 /// @param ui the list.
 /// @param line the row.
 /// @param row what it shows.
-/// @param size_x the left edge of the Size column.
-/// @param modified_x the left edge of the Modified column.
+/// @param edges the left edges of the columns.
 /// @param cursor true for the keyboard cursor row.
-fn draw_row(ui: &Ui, line: Rect, row: &FileRow, size_x: f32, modified_x: f32, cursor: bool) {
+fn draw_row(ui: &Ui, line: Rect, row: &FileRow, edges: ColumnEdges, cursor: bool) {
+    let (size_x, modified_x) = (edges.size, edges.modified);
     let theme = theme();
     if row.selected {
         ui.painter().rect_filled(line, 0.0, theme.primary_tint);
@@ -771,4 +862,20 @@ fn draw_row(ui: &Ui, line: Rect, row: &FileRow, size_x: f32, modified_x: f32, cu
         theme.body(12.0),
         theme.muted,
     );
+    if let Some((permissions_x, owner_x)) = edges.rights {
+        pen::paint_text(
+            ui,
+            Pos2::new(permissions_x, line.center().y),
+            &row.permissions,
+            theme.mono(12.0),
+            theme.muted,
+        );
+        let galley = pen::elided(ui, &row.owner, theme.body(12.0), 64.0);
+        let size = galley.size();
+        ui.painter().galley(
+            Pos2::new(owner_x, line.center().y - size.y / 2.0),
+            galley,
+            theme.muted,
+        );
+    }
 }

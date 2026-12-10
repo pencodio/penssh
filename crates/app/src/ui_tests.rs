@@ -18,6 +18,7 @@ use penssh_core::agent::{AgentCommand, TerminalOutcome, TerminalRequest};
 use penssh_core::fixtures;
 use penssh_core::openssh::{LaunchResult, OpenSshTools};
 use penssh_core::sftp::ConnectionState;
+use penssh_core::sftp::permissions::BitBox;
 use penssh_core::terminal::SshFound;
 use penssh_core::transfer::Direction;
 use penssh_core::transfer::conflict::{ClashAnswer, FileExistsQuestion};
@@ -27,6 +28,7 @@ use crate::main_window::about::{self, OpenTarget};
 use crate::main_window::quit::{self, BusyWindow, QuitAnswer};
 use crate::main_window::{MainAction, MainDialog, MainWindow, StatusBar};
 use crate::sftp::explorer_drag::{DragOutcome, Shell};
+use crate::sftp::permissions_dialog::PermissionsDialog;
 use crate::sftp::queue_view;
 use crate::sftp::transfer_dialogs::{
     self, CloseAnswer, CloseBusyInfo, EditChangedInfo, EditChoice, FileExistsAnswer, FileFacts,
@@ -1285,6 +1287,7 @@ fn every_design_screen_draws() {
     for screen in [
         "2.1", "2.1b", "2.1c", "2.1d", "2.1e", "2.1f", "2.1g", "2.1h", "2.2", "2.2b", "2.3",
         "2.3b", "2.4", "2.5", "2.5b", "2.6", "2.6b", "2.6c", "2.6d", "2.7", "2.8", "2.9", "2.10",
+        "2.11", "2.12", "2.12b", "2.12c",
     ] {
         let mut harness = sftp_window();
         let ctx = harness.ctx.clone();
@@ -3648,4 +3651,368 @@ fn while_a_save_runs_the_dialog_cannot_be_closed_deleted_or_raced_by_an_import()
     harness.run_steps(STEPS);
     assert!(!is_main_off(&harness, "Cancel"));
     assert!(!is_main_off(&harness, "Save"));
+}
+
+// ---------------------------------------------------------------- permissions (2.11, 2.12, 2.12b, 2.12c)
+
+/// The head of the Permissions column on screen 2.1 (remote pane).
+const PERMISSIONS_HEAD: Pos2 = Pos2::new(960.0, 158.0);
+/// The head of the Owner column on screen 2.1 (remote pane).
+const OWNER_HEAD: Pos2 = Pos2::new(1030.0, 158.0);
+/// The Octal field of screen 2.12.
+const OCTAL_FIELD: Pos2 = Pos2::new(410.0, 392.0);
+
+/// The centre of a remote row on screen 2.1; row 0 is "..", row 7 is index.php.
+///
+/// @param row the row index.
+/// @return the y position.
+fn remote_row_y(row: u16) -> f32 {
+    188.0 + 27.0 * f32::from(row)
+}
+
+/// The names of the remote rows in the order shown.
+///
+/// @param window the SFTP window.
+/// @return the names.
+fn remote_names(window: &SftpWindow) -> Vec<String> {
+    window
+        .pane_state(false)
+        .rows
+        .iter()
+        .map(|row| row.name.clone())
+        .collect()
+}
+
+/// The Permissions text of a remote row.
+///
+/// @param window the SFTP window.
+/// @param name the row's name.
+/// @return the text, or None when there is no such row.
+fn remote_mode(window: &SftpWindow, name: &str) -> Option<String> {
+    window
+        .pane_state(false)
+        .rows
+        .iter()
+        .find(|row| row.name == name)
+        .map(|row| row.permissions.clone())
+}
+
+/// Replaces the text of the Octal field of the open Permissions dialog.
+///
+/// @param harness the window.
+/// @param field where the field is on screen.
+/// @param text what to type.
+fn type_octal(harness: &mut Harness<'_, SftpWindow>, field: Pos2, text: &str) {
+    click_at(harness, field, PointerButton::Primary);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run_steps(STEPS);
+    harness.event(Event::Text(text.to_owned()));
+    harness.run_steps(STEPS);
+}
+
+/// The tooltip of the index.php row's Permissions and Owner cells.
+const RIGHTS_TOOLTIP: &str = "Owner deploy (1000) · group www-data (33) · 0644";
+
+/// Tells whether a tooltip with this text is showing (a tooltip is a node and its label).
+///
+/// @param harness the window.
+/// @param text the tooltip text.
+/// @return true when it is.
+fn has_tooltip(harness: &Harness<'_, SftpWindow>, text: &str) -> bool {
+    harness.query_all_by_label(text).count() > 0
+}
+
+#[test]
+fn only_the_remote_pane_has_permissions_and_owner_texts_and_both_columns_sort() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    let remote = harness.state().pane_state(false);
+    let index = remote.rows.iter().find(|row| row.name == "index.php");
+    assert_eq!(index.map(|row| row.permissions.as_str()), Some("rw-r--r--"));
+    assert_eq!(index.map(|row| row.owner.as_str()), Some("deploy"));
+    // The ".." row and every local row have neither.
+    assert!(remote.rows[0].permissions.is_empty() && remote.rows[0].owner.is_empty());
+    assert!(
+        harness
+            .state()
+            .pane_state(true)
+            .rows
+            .iter()
+            .all(|row| row.permissions.is_empty() && row.owner.is_empty())
+    );
+
+    // A click on the Permissions head sorts by the mode number: folders first, 750 before 755.
+    click_at(&mut harness, PERMISSIONS_HEAD, PointerButton::Primary);
+    assert_eq!(
+        harness.state().pane_state(false).sort,
+        penssh_core::entry::SortColumn::Permissions
+    );
+    assert_eq!(
+        remote_names(harness.state())[..5],
+        ["..", "logs", "html", "uploads", "current"]
+    );
+    // The same head again flips the direction; the Owner head sorts by owner.
+    click_at(&mut harness, OWNER_HEAD, PointerButton::Primary);
+    click_at(&mut harness, OWNER_HEAD, PointerButton::Primary);
+    let pane = harness.state().pane_state(false);
+    assert_eq!(pane.sort, penssh_core::entry::SortColumn::Owner);
+    assert!(pane.descending);
+    // www-data is the greatest owner of the folders, root of the files.
+    assert_eq!(pane.rows[1].name, "uploads");
+    assert_eq!(pane.rows[5].name, "robots.txt");
+}
+
+#[test]
+fn hovering_the_permissions_or_owner_cell_shows_owner_group_and_octal() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    // The Name cell has no such tooltip.
+    harness.hover_at(Pos2::new(650.0, remote_row_y(7)));
+    harness.run_steps(STEPS * 4);
+    assert!(!has_tooltip(&harness, RIGHTS_TOOLTIP));
+    harness.hover_at(Pos2::new(1030.0, remote_row_y(7)));
+    harness.run_steps(STEPS * 4);
+    assert!(has_tooltip(&harness, RIGHTS_TOOLTIP));
+    // The Permissions cell shows the same text.
+    harness.hover_at(Pos2::new(600.0, remote_row_y(7)));
+    harness.run_steps(STEPS);
+    harness.hover_at(Pos2::new(950.0, remote_row_y(7)));
+    harness.run_steps(STEPS * 4);
+    assert!(has_tooltip(&harness, RIGHTS_TOOLTIP));
+}
+
+#[test]
+fn permissions_is_a_line_of_the_remote_row_menu_only() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    click_at(&mut harness, LOCAL_SELECTED_ROW, PointerButton::Secondary);
+    assert!(harness.state().menu_open());
+    assert!(harness.query_by_label("Permissions…").is_none());
+    harness.key_press(Key::Escape);
+    harness.run_steps(STEPS);
+
+    click_at(&mut harness, REMOTE_FILE_ROW, PointerButton::Secondary);
+    assert!(!is_off(&harness, "Permissions…"));
+    harness.get_by_label("Permissions…").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), Some(SftpDialog::Permissions));
+    let title = harness
+        .state()
+        .permissions_state()
+        .map(|dialog| dialog.title().to_owned());
+    assert_eq!(title.as_deref(), Some("Permissions of composer.json"));
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), None);
+}
+
+#[test]
+fn permissions_is_off_while_disconnected_and_while_a_change_runs() {
+    let mut harness = sftp_screen("2.5");
+    click_at(&mut harness, REMOTE_FILE_ROW, PointerButton::Secondary);
+    assert!(is_off(&harness, "Permissions…"));
+    harness.get_by_label("Permissions…").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), None);
+
+    let mut harness = sftp_screen("2.12c");
+    click_at(&mut harness, REMOTE_FILE_ROW, PointerButton::Secondary);
+    assert!(is_off(&harness, "Permissions…"));
+    harness.get_by_label("Permissions…").hover();
+    harness.run_steps(STEPS * 4);
+    assert!(
+        harness
+            .query_by_label("A permissions change is running.")
+            .is_some()
+    );
+    harness.get_by_label("Permissions…").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), None);
+}
+
+#[test]
+fn the_dialog_for_one_item_starts_on_its_bits_and_enter_with_nothing_to_change_sends_nothing() {
+    let mut harness = sftp_screen("2.12");
+    assert_eq!(harness.state().dialog(), Some(SftpDialog::Permissions));
+    let Some(dialog) = harness.state().permissions_state() else {
+        panic!("the dialog is open");
+    };
+    assert_eq!(dialog.title(), "Permissions of index.php");
+    assert_eq!(dialog.octal(), "0644");
+    assert_eq!(
+        (dialog.owner(), dialog.group()),
+        (Some("deploy"), Some("www-data"))
+    );
+    // No folder: no part below the line.
+    assert!(harness.query_by_label_contains("Also change").is_none());
+    assert!(!is_off(&harness, "Change"));
+
+    let log_before = harness.state().snapshot().log.len();
+    harness.key_press(Key::Enter);
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), None);
+    assert_eq!(harness.state().snapshot().log.len(), log_before);
+    assert_eq!(
+        remote_mode(harness.state(), "index.php").as_deref(),
+        Some("rw-r--r--")
+    );
+}
+
+#[test]
+fn escape_and_cancel_close_the_permissions_dialog_without_changing_anything() {
+    let mut harness = sftp_screen("2.12");
+    harness.get_by_label("Owner Execute").click();
+    harness.run_steps(STEPS);
+    harness.key_press(Key::Escape);
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), None);
+    assert_eq!(
+        remote_mode(harness.state(), "index.php").as_deref(),
+        Some("rw-r--r--")
+    );
+
+    let mut harness = sftp_screen("2.12");
+    harness.get_by_label("Owner Execute").click();
+    harness.run_steps(STEPS);
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), None);
+    assert_eq!(
+        remote_mode(harness.state(), "index.php").as_deref(),
+        Some("rw-r--r--")
+    );
+}
+
+#[test]
+fn the_boxes_and_the_octal_field_follow_each_other_and_change_sets_the_bits() {
+    let mut harness = sftp_screen("2.12");
+    harness.get_by_label("Owner Execute").click();
+    harness.run_steps(STEPS);
+    harness.get_by_label("Set user ID").click();
+    harness.run_steps(STEPS);
+    let octal = harness
+        .state()
+        .permissions_state()
+        .map(|dialog| dialog.octal().to_owned());
+    assert_eq!(octal.as_deref(), Some("4744"));
+
+    // Text that is not 3 or 4 digits from 0 to 7 turns Change off, and Enter does nothing.
+    type_octal(&mut harness, OCTAL_FIELD, "9");
+    assert!(is_off(&harness, "Change"));
+    harness.key_press(Key::Enter);
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), Some(SftpDialog::Permissions));
+    harness.get_by_label("Change").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), Some(SftpDialog::Permissions));
+    assert_eq!(
+        remote_mode(harness.state(), "index.php").as_deref(),
+        Some("rw-r--r--")
+    );
+
+    // 3 digits set every box.
+    type_octal(&mut harness, OCTAL_FIELD, "640");
+    assert!(!is_off(&harness, "Change"));
+    let boxes = harness
+        .state()
+        .permissions_state()
+        .map(PermissionsDialog::boxes);
+    assert_eq!(
+        boxes,
+        Some(penssh_core::sftp::permissions::boxes_of_mode(0o640))
+    );
+    harness.get_by_label("Change").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), None);
+    assert_eq!(
+        remote_mode(harness.state(), "index.php").as_deref(),
+        Some("rw-r-----")
+    );
+    assert_eq!(
+        last_log(harness.state()).as_deref(),
+        Some("Changed the permissions of index.php to rw-r-----.")
+    );
+}
+
+#[test]
+fn the_dialog_for_several_items_shows_dashes_and_the_folder_part() {
+    let mut harness = sftp_screen("2.12b");
+    let Some(dialog) = harness.state().permissions_state() else {
+        panic!("the dialog is open");
+    };
+    assert_eq!(dialog.title(), "Permissions of 3 items");
+    assert_eq!(dialog.octal(), "");
+    assert_eq!((dialog.owner(), dialog.group()), (None, None));
+    // Group Write (the fifth box) differs between the items.
+    assert_eq!(dialog.boxes()[4], BitBox::Dash);
+    assert!(dialog.has_folders());
+    assert!(
+        harness
+            .query_by_label("Also change everything inside the 2 folders")
+            .is_some()
+    );
+    assert!(harness.query_by_label("Only files").is_some());
+
+    // The dash goes ticked, empty, dash again.
+    for expected in [BitBox::Ticked, BitBox::Empty, BitBox::Dash] {
+        harness.get_by_label("Group Write").click();
+        harness.run_steps(STEPS);
+        let state = harness
+            .state()
+            .permissions_state()
+            .map(|dialog| dialog.boxes()[4]);
+        assert_eq!(state, Some(expected));
+    }
+    // A full octal removes every dash for good.
+    type_octal(&mut harness, Pos2::new(400.0, 342.0), "600");
+    let state = harness.state().permissions_state();
+    assert!(state.is_some_and(|dialog| !dialog.boxes().contains(&BitBox::Dash)));
+}
+
+#[test]
+fn only_files_changes_the_selected_files_and_leaves_the_selected_folders() {
+    let mut harness = sftp_screen("2.12b");
+    // Owner Execute is a dash (the folders have it, index.php has not): tick it.
+    harness.get_by_label("Owner Execute").click();
+    harness.run_steps(STEPS);
+    harness.get_by_label("Only files").click();
+    harness.run_steps(STEPS);
+    let scope = harness
+        .state()
+        .permissions_state()
+        .map(PermissionsDialog::scope);
+    assert_eq!(scope, Some(penssh_core::sftp::Scope::OnlyFiles));
+    harness.get_by_label("Change").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), None);
+    assert_eq!(
+        remote_mode(harness.state(), "index.php").as_deref(),
+        Some("rwxr--r--")
+    );
+    assert_eq!(
+        remote_mode(harness.state(), "html").as_deref(),
+        Some("rwxr-xr-x")
+    );
+    assert_eq!(
+        remote_mode(harness.state(), "uploads").as_deref(),
+        Some("rwxrwxr-x")
+    );
+}
+
+#[test]
+fn files_and_folders_changes_the_selected_folders_too() {
+    let mut harness = sftp_screen("2.12b");
+    // Others Write is empty on all three items; tick it, with the default scope.
+    harness.get_by_label("Others Write").click();
+    harness.run_steps(STEPS);
+    harness.get_by_label("Change").click();
+    harness.run_steps(STEPS);
+    assert_eq!(
+        remote_mode(harness.state(), "html").as_deref(),
+        Some("rwxr-xrwx")
+    );
+    assert_eq!(
+        remote_mode(harness.state(), "index.php").as_deref(),
+        Some("rw-r--rw-")
+    );
 }

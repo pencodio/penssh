@@ -33,6 +33,11 @@ pub struct FileRow {
     pub modified: String,
     /// Where a symlink points, or "".
     pub link_target: String,
+    /// The Permissions column text ("rwxr-xr-x"), or "" (local rows, "..", unknown bits). Made
+    /// once per listing, not per frame.
+    pub permissions: String,
+    /// The Owner column text (the owner's name, else the uid number), or "".
+    pub owner: String,
     /// Hidden files (Hidden attribute or a name starting with a dot): drawn grey.
     pub hidden: bool,
     pub selected: bool,
@@ -293,11 +298,13 @@ impl Pane {
 
     /// Sorts by a column; the same column again flips the direction.
     ///
-    /// @param column 0 name, 1 size, 2 modified.
+    /// @param column 0 name, 1 size, 2 modified, 3 permissions, 4 owner.
     pub fn sort_by(&mut self, column: i32) {
         let column = match column {
             1 => SortColumn::Size,
             2 => SortColumn::Modified,
+            3 => SortColumn::Permissions,
+            4 => SortColumn::Owner,
             _ => SortColumn::Name,
         };
         if column == self.sort {
@@ -716,6 +723,8 @@ fn parent_row() -> FileRow {
         size: String::new(),
         modified: String::new(),
         link_target: String::new(),
+        permissions: String::new(),
+        owner: String::new(),
         hidden: false,
         selected: false,
     }
@@ -749,6 +758,8 @@ fn file_row(entry: &Entry, local_times: bool) -> FileRow {
         size,
         modified,
         link_target: entry.link_target.clone().unwrap_or_default(),
+        permissions: entry.permissions_text(),
+        owner: entry.owner_text(),
         hidden: entry.is_hidden(),
         selected: false,
     }

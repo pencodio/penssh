@@ -1,5 +1,5 @@
 // Design screens: 2.1, 2.1b, 2.1c, 2.1d, 2.1e, 2.1f, 2.2, 2.2b, 2.3, 2.3b, 2.4, 2.5, 2.5b, 2.6,
-// 2.6b, 2.6c, 2.6d, 2.7, 2.8, 2.9, 2.10.
+// 2.6b, 2.6c, 2.6d, 2.7, 2.8, 2.9, 2.10, 2.11, 2.12, 2.12b, 2.12c.
 
 //! The SFTP window: the toolbar and connection status, the banners (connect failed, lost
 //! connection, a failed operation), the local and remote panes, the Queue and Log tabs, the
@@ -23,7 +23,8 @@ use penssh_core::entry::{Entry, EntryKind};
 use penssh_core::fixtures;
 use penssh_core::secrets::Secret;
 use penssh_core::sftp::{
-    ConnectionState, Folder, ListKind, OpenPrompt, SftpCommand, SftpHandle, SftpSnapshot,
+    ChmodProgress, ConnectionState, Folder, ListKind, OpenPrompt, SftpCommand, SftpHandle,
+    SftpSnapshot,
 };
 use penssh_core::ssh::plan::{HostRef, Plan};
 use penssh_core::ssh::{LogLevel, Prompt, PromptAnswer, Settings};
@@ -38,6 +39,7 @@ use crate::sftp::explorer_drag::{DragOutcome, Shell};
 use crate::sftp::explorer_drop;
 use crate::sftp::pane::{KeyOutcome, Opened, Pane, group_thousands};
 use crate::sftp::pane_view::{self, PaneEvent, PaneLook, PaneView};
+use crate::sftp::permissions_dialog::{self, PermissionsDialog};
 use crate::sftp::queue_view;
 use crate::sftp::restored::{self, BannerButton, DiscardAnswer};
 use crate::sftp::transfer_dialogs::{
@@ -71,6 +73,8 @@ pub enum SftpDialog {
     Password,
     Delete,
     Name,
+    /// Screens 2.12 and 2.12b: the Permissions dialog.
+    Permissions,
 }
 
 /// What the window asks the app to do.
@@ -127,6 +131,8 @@ enum MenuAction {
     /// Download to… a folder picked in the Windows folder picker.
     DownloadTo,
     Rename,
+    /// Permissions… on remote rows.
+    Permissions,
     CopyPath,
     Delete,
     NewFolder,
@@ -198,6 +204,8 @@ pub struct SftpWindow {
     dialog: Option<SftpDialog>,
     delete: DeleteInfo,
     name: Option<NameDialog>,
+    /// The open Permissions dialog.
+    permissions: Option<PermissionsDialog>,
     /// 0 Queue, 1 Log.
     pub bottom_tab: usize,
     drag: Option<Drag>,
@@ -285,6 +293,7 @@ impl SftpWindow {
             dialog: None,
             delete: DeleteInfo::default(),
             name: None,
+            permissions: None,
             bottom_tab: 0,
             drag: None,
             explorer: None,
@@ -639,6 +648,11 @@ impl SftpWindow {
             cover: cover_text,
             empty,
             busy: self.snapshot.remote.busy,
+            progress: self
+                .snapshot
+                .permissions
+                .as_ref()
+                .and_then(ChmodProgress::footer_text),
             show_hidden: self.show_hidden,
             footer_suffix: suffix,
         }
@@ -1495,6 +1509,23 @@ impl SftpWindow {
             items.extend([
                 MenuItem::separator(),
                 MenuItem::new("Rename", "F2", None).off_when(off, ""),
+            ]);
+            actions.extend([MenuAction::None, MenuAction::Rename]);
+            if !local {
+                // One permissions change runs at a time (screen 2.11).
+                let running = self.snapshot.permissions.is_some();
+                let tooltip = if running {
+                    "A permissions change is running."
+                } else {
+                    ""
+                };
+                items.push(
+                    MenuItem::new("Permissions…", "", Some(Icon::Lock))
+                        .off_when(off || running, tooltip),
+                );
+                actions.push(MenuAction::Permissions);
+            }
+            items.extend([
                 MenuItem::new("Copy path", "", Some(Icon::Copy)),
                 MenuItem::separator(),
                 MenuItem {
@@ -1503,13 +1534,7 @@ impl SftpWindow {
                 }
                 .off_when(off, ""),
             ]);
-            actions.extend([
-                MenuAction::None,
-                MenuAction::Rename,
-                MenuAction::CopyPath,
-                MenuAction::None,
-                MenuAction::Delete,
-            ]);
+            actions.extend([MenuAction::CopyPath, MenuAction::None, MenuAction::Delete]);
             (items, actions, 236.0)
         } else {
             (
@@ -1609,6 +1634,7 @@ impl SftpWindow {
             MenuAction::Transfer => self.start_transfer(local, None),
             MenuAction::DownloadTo => self.pick_download_folder(),
             MenuAction::Rename => self.show_rename(local),
+            MenuAction::Permissions => self.show_permissions(),
             MenuAction::CopyPath => self.copy_paths(ctx, local),
             MenuAction::Delete => self.show_delete(local),
             MenuAction::NewFolder => self.show_new_folder(local),
@@ -2138,6 +2164,23 @@ impl SftpWindow {
         self.dialog = Some(SftpDialog::Name);
     }
 
+    /// Shows the Permissions dialog for the selection of the remote pane (screens 2.12 and
+    /// 2.12b). Nothing happens while the connection is down or another permissions change of
+    /// this window runs.
+    fn show_permissions(&mut self) {
+        if !self.pane_ready(false) || self.snapshot.permissions.is_some() {
+            return;
+        }
+        let pane = &self.remote;
+        let entries = pane.selected_entries();
+        let path = pane.path_text();
+        let Some(dialog) = PermissionsDialog::new(pane.folder(), &path, &entries) else {
+            return;
+        };
+        self.permissions = Some(dialog);
+        self.dialog = Some(SftpDialog::Permissions);
+    }
+
     /// Shows the New folder dialog.
     ///
     /// @param local the pane.
@@ -2182,6 +2225,7 @@ impl SftpWindow {
         let close = match open {
             SftpDialog::Delete => self.delete_dialog(ctx, id),
             SftpDialog::Name => self.name_dialog(ctx, id),
+            SftpDialog::Permissions => self.permissions_dialog(ctx, id),
             SftpDialog::FileExists => self.file_exists_dialog(ctx, id),
             SftpDialog::EditChanged => self.edit_changed_dialog(ctx, id),
             SftpDialog::CloseBusy => self.close_busy_dialog(ctx, id),
@@ -2193,6 +2237,7 @@ impl SftpWindow {
         if close {
             self.dialog = None;
             self.name = None;
+            self.permissions = None;
             self.wipe_password();
             if open == SftpDialog::CloseBusy {
                 // Cancel: a prompt the close dialog covered comes back.
@@ -2254,6 +2299,27 @@ impl SftpWindow {
             return true;
         }
         cancelled || escape
+    }
+
+    /// Draws the Permissions dialog (screens 2.12 and 2.12b) and sends the change.
+    ///
+    /// @param ctx the egui context.
+    /// @param id the dialog id.
+    /// @return true when it closes.
+    fn permissions_dialog(&mut self, ctx: &egui::Context, id: egui::Id) -> bool {
+        let Some(dialog) = self.permissions.as_mut() else {
+            return true;
+        };
+        match permissions_dialog::show(ctx, id, dialog) {
+            permissions_dialog::Outcome::Open => false,
+            permissions_dialog::Outcome::Cancelled => true,
+            permissions_dialog::Outcome::Changed => {
+                if let Some(command) = dialog.command() {
+                    self.handle.send(command);
+                }
+                true
+            }
+        }
     }
 
     /// Draws the Rename / New folder dialog (screen 2.8).
@@ -2871,6 +2937,18 @@ impl SftpWindow {
         });
     }
 
+    /// Selects rows of the remote pane (design preview and tests).
+    ///
+    /// @param rows the row indexes; the first replaces the selection, the others are added.
+    #[cfg(any(test, feature = "design-preview"))]
+    fn select_remote_rows(&mut self, rows: &[usize]) {
+        for (position, row) in rows.iter().enumerate() {
+            let row = i32::try_from(*row).unwrap_or(0);
+            self.remote.press(row, position > 0, false);
+            self.remote.release(row, false);
+        }
+    }
+
     /// Changes the fixture snapshot and takes it over at once (design preview and tests).
     ///
     /// @param change what to change.
@@ -3000,6 +3078,30 @@ impl SftpWindow {
             "2.6c" => self.open_drive_menu(ctx, Pos2::new(88.0, 102.0)),
             "2.6d" => self.open_context_menu(ctx, false, 6, Pos2::new(760.0, 386.0)),
             "2.7" => self.show_delete(true),
+            "2.11" => {
+                self.select_remote_rows(&[7]);
+                self.open_context_menu(ctx, false, 7, Pos2::new(760.0, 366.0));
+            }
+            "2.12" => {
+                self.select_remote_rows(&[7]);
+                self.show_permissions();
+            }
+            "2.12b" => {
+                self.select_remote_rows(&[1, 3, 7]);
+                self.show_permissions();
+                // The mockup shows the folder part after the box was ticked.
+                if let Some(dialog) = self.permissions.as_mut() {
+                    dialog.set_inside(true);
+                }
+            }
+            "2.12c" => self.edit_snapshot(|snapshot| {
+                snapshot.remote.busy = true;
+                snapshot.permissions = Some(ChmodProgress {
+                    done: 340,
+                    total: 1204,
+                    more: true,
+                });
+            }),
             "2.8" => {
                 self.local.press(3, false, false);
                 self.local.release(3, false);
@@ -3015,6 +3117,14 @@ impl SftpWindow {
             _ => return false,
         }
         true
+    }
+
+    /// Gives the state of the open Permissions dialog (tests).
+    ///
+    /// @return the dialog, or None.
+    #[cfg(test)]
+    pub fn permissions_state(&self) -> Option<&PermissionsDialog> {
+        self.permissions.as_ref()
     }
 
     /// Gives the open dialog (tests).
@@ -3358,7 +3468,41 @@ fn items_word(count: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::describe_counts;
+    use super::{ChmodProgress, SftpWindow, describe_counts};
+    use eframe::egui;
+
+    #[test]
+    fn the_remote_footer_counts_items_while_several_are_changed() {
+        let ctx = egui::Context::default();
+        let mut window = SftpWindow::with_fixtures("web-01");
+        assert_eq!(window.remote_look(0.0).progress, None);
+        assert!(window.show_screen(&ctx, "2.12c"));
+        let look = window.remote_look(0.0);
+        assert!(look.busy, "the footer spinner runs");
+        assert_eq!(
+            look.progress.as_deref(),
+            Some("Changing permissions… 340 of 1 204+ items")
+        );
+        // One item: no count, only the spinner after the normal footer.
+        window.edit_snapshot(|snapshot| {
+            snapshot.permissions = Some(ChmodProgress {
+                done: 0,
+                total: 1,
+                more: false,
+            });
+        });
+        let look = window.remote_look(0.0);
+        assert!(look.busy);
+        assert_eq!(look.progress, None);
+        // Finished: the normal footer again.
+        window.edit_snapshot(|snapshot| {
+            snapshot.permissions = None;
+            snapshot.remote.busy = false;
+        });
+        let look = window.remote_look(0.0);
+        assert!(!look.busy);
+        assert_eq!(look.progress, None);
+    }
 
     #[test]
     fn describes_selections() {
