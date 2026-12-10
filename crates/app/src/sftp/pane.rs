@@ -60,7 +60,7 @@ pub enum KeyOutcome {
 pub enum Opened {
     /// List this folder.
     Folder(Folder),
-    /// The row is a file (opening files comes with transfers).
+    /// The row is a file: it opens in its app (local) or for editing (remote).
     File(String),
     /// Nothing (no such row, or ".." at the root).
     Nothing,

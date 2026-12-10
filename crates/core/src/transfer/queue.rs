@@ -840,6 +840,14 @@ impl Queue {
         self.next_id
     }
 
+    /// Takes a new id for a row the queue does not hold (a file opened for editing), so all
+    /// rows of the Queue tab keep the order they were picked in.
+    ///
+    /// @return the id.
+    pub fn new_row_id(&mut self) -> RowId {
+        self.new_id()
+    }
+
     /// The number of rows.
     ///
     /// @return the count.

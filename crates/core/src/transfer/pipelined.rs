@@ -197,7 +197,7 @@ pub async fn unprotected(receiver: &mut watch::Receiver<bool>) {
 ///
 /// @param error the error.
 /// @return true for "no such file".
-fn is_missing(error: &SftpError) -> bool {
+pub(crate) fn is_missing(error: &SftpError) -> bool {
     matches!(error, SftpError::Status(status) if status.status_code == StatusCode::NoSuchFile)
 }
 

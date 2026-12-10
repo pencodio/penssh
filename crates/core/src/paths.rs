@@ -35,6 +35,16 @@ pub fn app_data_dir() -> Option<PathBuf> {
         .map(|value| PathBuf::from(value).join(crate::APP_NAME))
 }
 
+/// The folder of opened remote files' copies: `%LOCALAPPDATA%\penssh\temp`. Emptied when
+/// PenSSH starts.
+///
+/// @return the folder, or None when `LOCALAPPDATA` is not set.
+pub fn edit_temp_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .filter(|value| !value.is_empty())
+        .map(|value| PathBuf::from(value).join(crate::APP_NAME).join("temp"))
+}
+
 /// The profile store: `%APPDATA%\penssh\profiles.toml`.
 ///
 /// @return the file path, or None when `APPDATA` is not set.

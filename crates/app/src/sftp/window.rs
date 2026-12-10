@@ -54,14 +54,7 @@ const COVER_AFTER: f64 = 0.2;
 pub enum SftpDialog {
     /// Screen 2.2: the file-exists question of the snapshot.
     FileExists,
-    /// Screen 2.2b; only the design preview shows it until opened files come.
-    #[cfg_attr(
-        not(any(test, feature = "design-preview")),
-        expect(
-            dead_code,
-            reason = "the changed-on-the-server dialog comes with opened files"
-        )
-    )]
+    /// Screen 2.2b: the "changed on the server" question of the snapshot.
     EditChanged,
     /// Screen 2.10: closing the window with work left.
     CloseBusy,
@@ -186,6 +179,9 @@ pub struct SftpWindow {
     asked_serial: Option<u64>,
     conflict_choice: ClashAnswer,
     conflict_same: bool,
+    /// The serial of the "changed on the server" question the dialog was opened (or answered)
+    /// for, like `asked_serial`.
+    asked_edit_serial: Option<u64>,
     edit_changed: EditChangedInfo,
     edit_choice: EditChoice,
     close_busy: CloseBusyInfo,
@@ -242,6 +238,7 @@ impl SftpWindow {
             asked_serial: None,
             conflict_choice: ClashAnswer::OverwriteIfNewer,
             conflict_same: true,
+            asked_edit_serial: None,
             edit_changed: EditChangedInfo::default(),
             edit_choice: EditChoice::default(),
             close_busy: CloseBusyInfo::default(),
@@ -378,10 +375,7 @@ impl SftpWindow {
             self.dialog = None;
             self.wipe_password();
         }
-        if self.dialog == Some(SftpDialog::FileExists) {
-            // The question comes back after the prompt.
-            self.asked_serial = None;
-        }
+        self.forget_covered_question();
         self.prompt = prompt;
         self.show_prompt_dialog();
     }
@@ -1244,14 +1238,27 @@ impl SftpWindow {
 
     // ------------------------------------------------------------------ actions
 
-    /// Opens a row: lists a folder; a file does nothing until transfers come.
+    /// Opens a row: lists a folder; a local file opens in its Windows app, a remote file opens
+    /// for editing (its row shows in the Queue tab).
     ///
     /// @param local the pane.
     /// @param row the row.
     fn open_row(&mut self, local: bool, row: usize) {
         self.active_local = local;
-        if let Opened::Folder(folder) = self.pane(local).open_row(row) {
-            self.list(local, folder, ListKind::Open);
+        match self.pane(local).open_row(row) {
+            Opened::Folder(folder) => self.list(local, folder, ListKind::Open),
+            Opened::File(name) => {
+                let folder = self.pane(local).folder();
+                if local {
+                    self.handle.send(SftpCommand::OpenLocal {
+                        path: folder.local_path().join(name),
+                    });
+                } else {
+                    self.handle.send(SftpCommand::OpenRemote { folder, name });
+                    self.bottom_tab = 0;
+                }
+            }
+            Opened::Nothing => {}
         }
     }
 
@@ -1785,11 +1792,22 @@ impl SftpWindow {
         self.dialog = Some(SftpDialog::Name);
     }
 
+    /// A dialog covers the open file-exists or changed-on-the-server question: it opens again
+    /// after that dialog closes.
+    fn forget_covered_question(&mut self) {
+        match self.dialog {
+            Some(SftpDialog::FileExists) => self.asked_serial = None,
+            Some(SftpDialog::EditChanged) => self.asked_edit_serial = None,
+            _ => {}
+        }
+    }
+
     /// Draws the open dialog.
     ///
     /// @param ctx the egui context.
     fn show_dialog(&mut self, ctx: &egui::Context) {
         self.follow_file_exists();
+        self.follow_edit_changed();
         let Some(open) = self.dialog else { return };
         let id = pen::id(("sftp-dialog", self.title.as_str()));
         let close = match open {
@@ -2038,15 +2056,58 @@ impl SftpWindow {
         }
     }
 
-    /// Draws the changed-on-the-server dialog (screen 2.2b). The answer is not passed on until
-    /// opened files come.
+    /// Opens the changed-on-the-server dialog for the question core shows, and closes it when
+    /// the question went away (the row was stopped). An answered question that core still
+    /// shows does not open it again.
+    fn follow_edit_changed(&mut self) {
+        let serial = self
+            .snapshot
+            .edit_changed
+            .as_ref()
+            .map(|question| question.serial);
+        if self.dialog == Some(SftpDialog::EditChanged)
+            && (serial.is_none() || serial != self.asked_edit_serial)
+        {
+            self.dialog = None;
+        }
+        if self.dialog.is_some() {
+            return;
+        }
+        let Some(question) = self.snapshot.edit_changed.as_ref() else {
+            return;
+        };
+        if Some(question.serial) == self.asked_edit_serial {
+            return;
+        }
+        self.asked_edit_serial = Some(question.serial);
+        self.edit_changed = EditChangedInfo::from_question(question, self.local.local_times);
+        self.edit_choice = EditChoice::default();
+        self.menu = None;
+        self.dialog = Some(SftpDialog::EditChanged);
+    }
+
+    /// Draws the changed-on-the-server dialog (screen 2.2b) and sends its answer to core.
     ///
     /// @param ctx the egui context.
     /// @param id the dialog id.
     /// @return true when it closes.
     fn edit_changed_dialog(&mut self, ctx: &egui::Context, id: egui::Id) -> bool {
-        transfer_dialogs::edit_changed_dialog(ctx, id, &self.edit_changed, &mut self.edit_choice)
-            .is_some()
+        let answer = transfer_dialogs::edit_changed_dialog(
+            ctx,
+            id,
+            &self.edit_changed,
+            &mut self.edit_choice,
+        );
+        let Some(choice) = answer else {
+            return false;
+        };
+        if let Some(serial) = self.asked_edit_serial {
+            self.handle.send(SftpCommand::AnswerEditChanged {
+                serial,
+                answer: choice.answer(),
+            });
+        }
+        true
     }
 
     /// Draws the dialog for closing with work left (screen 2.10). Close window lets the next
@@ -2078,10 +2139,8 @@ impl SftpWindow {
             return true;
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        if self.dialog == Some(SftpDialog::FileExists) {
-            // The question comes back after the close dialog.
-            self.asked_serial = None;
-        }
+        // A question comes back after the close dialog.
+        self.forget_covered_question();
         let busy = &self.snapshot.busy;
         self.close_busy = CloseBusyInfo {
             title: self.snapshot.title.clone(),
@@ -2502,21 +2561,10 @@ impl SftpWindow {
             "2.2b" => {
                 let (rows, summary) = fixtures::queue_2_1f();
                 self.show_fixture_queue(rows, summary);
-                self.edit_changed = EditChangedInfo {
-                    name: "config.php".to_owned(),
-                    folder: "/var/www/shop".to_owned(),
-                    server: Some(transfer_dialogs::FileFacts {
-                        size: "3.6 KB".to_owned(),
-                        modified: "2026-12-09 12:46".to_owned(),
-                    }),
-                    copy: transfer_dialogs::FileFacts {
-                        size: "3.4 KB".to_owned(),
-                        modified: "2026-12-09 12:47".to_owned(),
-                    },
-                    renamed: "config (1).php".to_owned(),
-                };
-                self.edit_choice = EditChoice::default();
-                self.dialog = Some(SftpDialog::EditChanged);
+                self.edit_snapshot(|snapshot| {
+                    snapshot.edit_changed = Some(fixtures::edit_changed_question());
+                });
+                self.follow_edit_changed();
             }
             "2.3" => self.edit_snapshot(prompt(Prompt::HostKeyNew {
                 hop: "web-01".to_owned(),

@@ -13,6 +13,7 @@ use crate::terminal::TerminalKind;
 use crate::time::{format_minutes, unix_time};
 use crate::transfer::Direction;
 use crate::transfer::conflict::{ClashAnswer, FileExistsQuestion};
+use crate::transfer::edit::{EditChangedQuestion, RemoteFacts};
 use crate::transfer::queue::{self, QueueRow, QueueSummary, RowIcon, RowState};
 
 /// Number of entries in the local fixture folder.
@@ -565,7 +566,7 @@ pub fn queue_2_1f() -> (Vec<QueueRow>, QueueSummary) {
         0,
         "Saved 12:47",
     );
-    "open for editing, saves are uploaded".clone_into(&mut edited.note);
+    crate::transfer::edit::NOTE.clone_into(&mut edited.note);
     let mut checking = queue_row(
         4,
         RowIcon::Upload,
@@ -644,6 +645,26 @@ pub fn file_exists_question(direction: Direction) -> FileExistsQuestion {
         free_name: "IMG_20261124_181744 (1).jpg".to_owned(),
         others: 6,
         suggested: ClashAnswer::OverwriteIfNewer,
+    }
+}
+
+/// The "changed on the server" question of screen 2.2b: a save of the opened `config.php`
+/// (row 1 of screen 2.1f) after someone changed the file on the server.
+///
+/// @return the question.
+pub fn edit_changed_question() -> EditChangedQuestion {
+    EditChangedQuestion {
+        serial: 1,
+        row: 1,
+        name: "config.php".to_owned(),
+        folder: "/var/www/shop".to_owned(),
+        server: Some(RemoteFacts {
+            size: 3_686,
+            modified: Some(unix_time(2026, 12, 9, 12, 46, 0)),
+        }),
+        copy_size: 3_482,
+        copy_modified: Some(unix_time(2026, 12, 9, 12, 47, 0)),
+        free_name: "config (1).php".to_owned(),
     }
 }
 

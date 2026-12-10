@@ -41,6 +41,10 @@ use crate::transfer::queue::{
 use crate::transfer::tar_stream::{self, SentFile, StreamEnd, StreamFile};
 use crate::transfer::walk::{self, WalkEntry, WalkKind, Walked};
 
+mod editing;
+
+pub(super) use editing::EditDone;
+
 /// A slot session without work for this long is closed.
 const IDLE_SESSION: Duration = Duration::from_secs(30);
 /// The rows are published at most this often while transfers run.
@@ -108,6 +112,8 @@ pub(super) enum TransferDone {
         job: JobId,
         done: bool,
     },
+    /// Work of a file opened for editing ended.
+    Edit(EditDone),
 }
 
 /// The result of a row's Checking.
@@ -298,6 +304,21 @@ pub(super) struct Transfers {
     /// The rows changed since the last publish.
     dirty: bool,
     last_publish: Instant,
+    /// The files opened for editing.
+    edits: crate::transfer::edit::Edits,
+    /// The stop flags and tasks of the opened files' work, at most one per row.
+    edit_jobs: std::collections::HashMap<RowId, (watch::Sender<bool>, JoinHandle<()>)>,
+    /// The folder of the opened copies; None when it is not known.
+    edit_temp: Option<PathBuf>,
+    /// Open the copies with their Windows app (off in tests).
+    open_copies: bool,
+    /// A look at the copies runs.
+    looking: bool,
+    last_look: Instant,
+    /// The server of this connection is ready (its temp folder was looked at).
+    server_ready: bool,
+    /// Error banners to show: (title, reason).
+    banners: Vec<(String, String)>,
 }
 
 impl Transfers {
@@ -329,7 +350,24 @@ impl Transfers {
             logs: Vec::new(),
             dirty: false,
             last_publish: Instant::now(),
+            edits: crate::transfer::edit::Edits::new(),
+            edit_jobs: std::collections::HashMap::new(),
+            edit_temp: None,
+            open_copies: false,
+            looking: false,
+            last_look: Instant::now(),
+            server_ready: false,
+            banners: Vec::new(),
         }
+    }
+
+    /// Sets where opened remote files' copies go and whether they open in their app.
+    ///
+    /// @param edit_temp the folder of the copies, or None when it is not known.
+    /// @param open_copies open the copies with their Windows app.
+    pub(super) fn set_editing(&mut self, edit_temp: Option<PathBuf>, open_copies: bool) {
+        self.edit_temp = edit_temp;
+        self.open_copies = open_copies;
     }
 
     /// The window connected (or reconnected): slot sessions open again and paused rows go on.
@@ -351,6 +389,7 @@ impl Transfers {
         };
         // Transfers wait until the server is ready: tar probed, temp folder made and cleaned.
         self.queue.set_ready(false);
+        self.server_ready = false;
         self.queue
             .set_tar_found(if self.tar_stream { None } else { Some(false) });
         let probe_tar = self.tar_stream;
@@ -393,6 +432,8 @@ impl Transfers {
         }
         let (jobs, stop_check) = self.queue.set_online(false);
         self.stop_jobs(&jobs, stop_check);
+        self.server_ready = false;
+        self.edits_disconnected();
         self.dirty = true;
     }
 
@@ -413,6 +454,10 @@ impl Transfers {
             })
             .collect();
         tasks.extend(self.cleaner.take());
+        tasks.extend(self.edit_jobs.drain().map(|(_, (stop, task))| {
+            let _ = stop.send(true);
+            task
+        }));
         tasks
     }
 
@@ -628,6 +673,7 @@ impl Transfers {
                 self.orphans.extend(left);
                 self.tar_orphans.extend(tar_left);
             }
+            TransferDone::Edit(done) => self.edit_finished(done, now),
         }
         self.dirty = true;
         self.pump();
@@ -679,6 +725,7 @@ impl Transfers {
         }
         self.queue.set_tar_found(Some(tar.unwrap_or(false)));
         self.queue.set_ready(true);
+        self.server_ready = true;
         if !in_temp.is_empty() {
             self.orphans
                 .extend(in_temp.into_iter().map(|(_, part)| part));
@@ -741,6 +788,7 @@ impl Transfers {
                 Work::TarCleanup { job, files, .. } => self.start_tar_cleanup(job, files),
             }
         }
+        self.edits_pump();
     }
 
     /// Starts a tar batch.
@@ -922,7 +970,8 @@ impl Transfers {
                 }
             });
         }
-        let moving = self.queue.running_jobs() > 0;
+        self.edits_tick(now);
+        let moving = self.queue.running_jobs() > 0 || !self.edit_jobs.is_empty();
         (self.dirty || moving) && now.saturating_duration_since(self.last_publish) >= PUBLISH_EVERY
     }
 
@@ -946,11 +995,20 @@ impl Transfers {
         for (level, line) in self.queue.take_logs() {
             snapshot.add_log(level, &line);
         }
-        let rows = self.queue.rows(now);
+        for (title, reason) in self.banners.drain(..) {
+            snapshot.show_error(&title, &reason);
+        }
+        let mut rows = self.queue.rows(now);
+        if !self.edits.rows().is_empty() {
+            rows.extend(self.edits.views(connected));
+            // Queue rows and opened files take their ids from one counter: the order picked.
+            rows.sort_by_key(|row| row.id);
+        }
         snapshot.queue_summary = queue::summarize(&rows, !connected && self.queue.active());
         snapshot.busy = queue::busy_counts(&rows);
         snapshot.queue = Arc::new(rows);
         snapshot.file_exists = self.queue.question();
+        snapshot.edit_changed = self.edits.question();
         self.dirty = false;
         self.last_publish = now;
     }

@@ -1570,3 +1570,112 @@ fn quit_in_the_dialog_quits_for_good_and_file_quit_only_asks() {
     harness.run_steps(STEPS);
     assert_eq!(harness.state().action, Some(MainAction::Quit));
 }
+
+// ---------------------------------------------------------------- opened files (2.1f, 2.2b)
+
+#[test]
+fn enter_on_a_remote_file_opens_it_for_editing_and_stop_ends_it() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    click_at(&mut harness, REMOTE_FILE_ROW, PointerButton::Primary);
+    assert_eq!(
+        selected(harness.state(), false),
+        vec!["composer.json".to_owned()]
+    );
+    harness.key_press(Key::Enter);
+    harness.run_steps(STEPS);
+    let snapshot = harness.state().snapshot().clone();
+    let row = snapshot.queue.last().unwrap();
+    assert_eq!(row.name, "composer.json");
+    assert_eq!(row.state, RowState::Editing);
+    assert_eq!(row.button, Some(RowButton::Stop));
+    assert_eq!(
+        harness.state().bottom_tab(),
+        0,
+        "the Queue tab shows the row"
+    );
+    assert!(
+        snapshot
+            .log
+            .iter()
+            .any(|line| line.text == "Opened /var/www/shop/composer.json for editing")
+    );
+    harness.get_by_label("Stop").click();
+    harness.run_steps(STEPS);
+    let snapshot = harness.state().snapshot();
+    assert!(
+        snapshot
+            .queue
+            .iter()
+            .all(|row| row.state != RowState::Editing)
+    );
+    assert!(snapshot.busy.editing.is_empty());
+}
+
+#[test]
+fn the_changed_on_the_server_question_of_core_opens_its_dialog_once() {
+    let mut harness = sftp_screen("2.2b");
+    assert_eq!(harness.state().dialog(), Some(SftpDialog::EditChanged));
+    // The Keep both line names core's free name.
+    assert!(
+        harness
+            .query_by_label("Keep both (upload as config (1).php)")
+            .is_some()
+    );
+    // Enter answers (Keep both); the fixture core then drops the question.
+    harness.key_press(Key::Enter);
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), None);
+    assert!(harness.state().snapshot().edit_changed.is_none());
+
+    // A new question for the next save opens the dialog again; Stop on its row closes it.
+    let mut next = fixtures::edit_changed_question();
+    next.serial = 2;
+    next.server = None;
+    harness
+        .state_mut()
+        .change_snapshot(move |snapshot| snapshot.edit_changed = Some(next));
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), Some(SftpDialog::EditChanged));
+    harness
+        .state_mut()
+        .change_snapshot(|snapshot| snapshot.edit_changed = None);
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), None);
+}
+
+#[test]
+fn the_changed_on_the_server_cards_show_core_facts() {
+    let question = fixtures::edit_changed_question();
+    let info = EditChangedInfo::from_question(&question, false);
+    assert_eq!(info.name, "config.php");
+    assert_eq!(info.folder, "/var/www/shop");
+    let server = info.server.unwrap();
+    assert_eq!(
+        (server.size.as_str(), server.modified.as_str()),
+        ("3.6 KB", "2026-12-09 12:46")
+    );
+    assert_eq!(
+        (info.copy.size.as_str(), info.copy.modified.as_str()),
+        ("3.4 KB", "2026-12-09 12:47")
+    );
+    assert_eq!(info.renamed, "config (1).php");
+    let gone = penssh_core::transfer::edit::EditChangedQuestion {
+        server: None,
+        ..question
+    };
+    assert!(
+        EditChangedInfo::from_question(&gone, false)
+            .server
+            .is_none()
+    );
+}
+
+#[test]
+fn the_changed_on_the_server_choices_map_to_core_answers() {
+    use penssh_core::transfer::edit::EditAnswer;
+    assert_eq!(EditChoice::Overwrite.answer(), EditAnswer::Overwrite);
+    assert_eq!(EditChoice::KeepBoth.answer(), EditAnswer::KeepBoth);
+    assert_eq!(EditChoice::DontUpload.answer(), EditAnswer::DontUpload);
+    assert_eq!(EditChoice::default(), EditChoice::KeepBoth);
+}

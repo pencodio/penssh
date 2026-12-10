@@ -7,6 +7,7 @@
 use eframe::egui::{self, Color32, FontId, Key, Vec2};
 use penssh_core::time::{format_local_minutes, format_minutes};
 use penssh_core::transfer::conflict::{ClashAnswer, FileExistsQuestion};
+use penssh_core::transfer::edit::{EditAnswer, EditChangedQuestion};
 
 use crate::sftp::pane::{format_size, group_thousands};
 use crate::ui::dialog::{self, Badge, Head};
@@ -209,6 +210,29 @@ pub struct EditChangedInfo {
     pub renamed: String,
 }
 
+impl EditChangedInfo {
+    /// The dialog's texts for a question from core.
+    ///
+    /// @param question the open question.
+    /// @param local_times true to show times in the local time zone.
+    /// @return the texts.
+    pub fn from_question(question: &EditChangedQuestion, local_times: bool) -> EditChangedInfo {
+        EditChangedInfo {
+            name: question.name.clone(),
+            folder: question.folder.clone(),
+            server: question.server.map(|server| FileFacts {
+                size: format_size(server.size),
+                modified: time_text(server.modified, local_times),
+            }),
+            copy: FileFacts {
+                size: format_size(question.copy_size),
+                modified: time_text(question.copy_modified, local_times),
+            },
+            renamed: question.free_name.clone(),
+        }
+    }
+}
+
 /// What the user chose for a save of an opened file that changed on the server.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum EditChoice {
@@ -219,6 +243,19 @@ pub enum EditChoice {
     KeepBoth,
     /// Leave this save out.
     DontUpload,
+}
+
+impl EditChoice {
+    /// The answer core takes.
+    ///
+    /// @return the answer.
+    pub fn answer(self) -> EditAnswer {
+        match self {
+            EditChoice::Overwrite => EditAnswer::Overwrite,
+            EditChoice::KeepBoth => EditAnswer::KeepBoth,
+            EditChoice::DontUpload => EditAnswer::DontUpload,
+        }
+    }
 }
 
 /// Draws the "changed on the server" dialog (screen 2.2b). Keep both is the default (Enter);

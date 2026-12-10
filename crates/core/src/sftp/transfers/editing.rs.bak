@@ -1,0 +1,681 @@
+//! Remote files opened for editing in a window's task (docs/spec.md, Milestone 7, "Opening
+//! files"): the copy is downloaded to `%LOCALAPPDATA%\penssh\temp\<16 random hex>\<name>` with
+//! the remote time and opened with its Windows app; once a second the copies are looked at
+//! (`transfer::edit::Watch`), and each save is uploaded to the original path (part file and
+//! rename, the copy's time kept) after the server's file was compared with the one this row
+//! last downloaded or uploaded. When they differ, the 2.2b question asks first.
+//!
+//! Opening starts at once, outside the parallel limit. A lost connection stops the work; the
+//! download and the waiting saves go on after reconnecting. Stop and closing the window end the
+//! watch and delete the copy's folder (a copy its app still holds stays until PenSSH starts
+//! again). The Log has the paths, never the content.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::time::{Duration, Instant};
+
+use russh_sftp::client::SftpSession;
+use tokio::sync::watch;
+
+use super::{SharedPool, TransferDone, Transfers, lock, run_file};
+use crate::local;
+use crate::sftp::Folder;
+use crate::ssh::LogLevel;
+use crate::transfer::Direction;
+use crate::transfer::conflict;
+use crate::transfer::edit::{
+    self, CopyFacts, EditAnswer, RemoteFacts, SaveUpload, WATCH_EVERY,
+};
+use crate::transfer::pipelined;
+use crate::transfer::queue::{FileJob, FileOutcome, RowId};
+
+/// Deleting a stopped file's copy waits this long for its work to end.
+const STOP_WAIT: Duration = Duration::from_secs(5);
+
+/// How the download of a copy ended.
+pub(in crate::sftp) enum Downloaded {
+    /// The copy is there: the server's file as downloaded, and the copy as it is now.
+    Done(RemoteFacts, CopyFacts),
+    Failed(String),
+    /// Stopped by a lost connection (or Stop): it starts again after reconnecting.
+    Stopped,
+}
+
+/// How the look at the server's file before a save ended.
+pub(in crate::sftp) enum Checked {
+    /// The server's file is the one this row last downloaded or uploaded.
+    Same,
+    /// It changed (None: deleted); Keep both would upload as `free_name`.
+    Changed {
+        server: Option<RemoteFacts>,
+        free_name: String,
+    },
+    Failed(String),
+    Stopped,
+}
+
+/// How the upload of a save ended.
+pub(in crate::sftp) enum Saved {
+    /// Uploaded; for the original path, the server's file after it.
+    Done(Option<RemoteFacts>),
+    Failed(String),
+    Stopped,
+}
+
+/// What the work of an opened file reports back.
+pub(in crate::sftp) enum EditDone {
+    /// The remote size, known when the download starts (for the progress bar).
+    Size { row: RowId, size: u64 },
+    Downloaded { row: RowId, result: Downloaded },
+    /// The copies were looked at: (row, facts and whether the copy opens for reading).
+    Looked {
+        looks: Vec<(RowId, Option<(CopyFacts, bool)>)>,
+    },
+    Checked { row: RowId, result: Checked },
+    Saved {
+        row: RowId,
+        upload: SaveUpload,
+        result: Saved,
+    },
+    /// The copy's app could not be started.
+    LaunchFailed { name: String, reason: String },
+}
+
+impl Transfers {
+    /// Tells whether the window is connected.
+    ///
+    /// @return true with a live first session.
+    fn has_connection(&self) -> bool {
+        lock(&self.pool).main.is_some()
+    }
+
+    /// Open on a remote file: downloads it to a new temp copy and opens that, or opens the
+    /// copy again when the path is open already.
+    ///
+    /// @param folder the remote folder.
+    /// @param name the file name.
+    pub(in crate::sftp) fn open_remote(&mut self, folder: &Folder, name: &str) {
+        let title = format!("Could not open {name}.");
+        let path = folder.path_of(name);
+        if let Some(row) = self.edits.find_path(&path) {
+            if row.is_open() {
+                let copy = row.copy();
+                self.logs
+                    .push((LogLevel::Info, format!("Opened {path} for editing")));
+                self.launch(name, copy);
+            }
+            return;
+        }
+        if let Some(reason) = conflict::windows_name_problem(name) {
+            self.banners.push((title, reason));
+            return;
+        }
+        let Some(root) = self.edit_temp.clone() else {
+            self.banners.push((
+                title,
+                "The temp folder for opened files is not known (LOCALAPPDATA is not set)."
+                    .to_owned(),
+            ));
+            return;
+        };
+        if !self.has_connection() {
+            self.banners.push((
+                title,
+                "Not connected. Wait for the connection, then try again.".to_owned(),
+            ));
+            return;
+        }
+        let id = self.queue.new_row_id();
+        self.edits.add(id, folder, name, edit::new_copy_folder(&root));
+        self.dirty = true;
+        self.edits_pump();
+    }
+
+    /// Stop on an Editing row: ends the watch and the row's work, removes the row and deletes
+    /// the copy's folder once the work ended.
+    ///
+    /// @param row the row.
+    pub(in crate::sftp) fn stop_editing(&mut self, row: RowId) {
+        let Some(removed) = self.edits.remove(row) else {
+            return;
+        };
+        let job = self.edit_jobs.remove(&row).map(|(stop, task)| {
+            let _ = stop.send(true);
+            task
+        });
+        let folder = removed.copy_folder;
+        tokio::spawn(async move {
+            if let Some(task) = job {
+                let _ = tokio::time::timeout(STOP_WAIT, task).await;
+            }
+            // A copy its app still holds stays until PenSSH starts again.
+            let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(folder)).await;
+        });
+        self.logs.push((
+            LogLevel::Info,
+            format!("Stopped editing {}", removed.remote_path),
+        ));
+        self.dirty = true;
+    }
+
+    /// An answer of the 2.2b dialog.
+    ///
+    /// @param serial the question's serial.
+    /// @param answer the chosen option.
+    pub(in crate::sftp) fn answer_edit(&mut self, serial: u64, answer: EditAnswer) {
+        let row = self.edits.question().filter(|question| question.serial == serial);
+        match self.edits.answer(serial, answer) {
+            Some(upload) => self.start_save(upload),
+            None => {
+                if let Some(question) = row
+                    && answer == EditAnswer::DontUpload
+                {
+                    self.logs.push((
+                        LogLevel::Info,
+                        format!(
+                            "Did not upload a save of {}",
+                            crate::sftp::remote::join(&question.folder, &question.name)
+                        ),
+                    ));
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// The folders of the opened copies, deleted when the window closes.
+    ///
+    /// @return the folders.
+    pub(in crate::sftp) fn edit_folders(&self) -> Vec<PathBuf> {
+        self.edits
+            .rows()
+            .iter()
+            .map(|row| row.copy_folder.clone())
+            .collect()
+    }
+
+    /// The connection dropped: the opened files' work stops (its results come back as
+    /// stopped) and open questions go.
+    pub(super) fn edits_disconnected(&mut self) {
+        for (stop, _) in self.edit_jobs.values() {
+            let _ = stop.send(true);
+        }
+        self.edits.disconnected();
+    }
+
+    /// Starts the downloads and save checks that can start now.
+    pub(super) fn edits_pump(&mut self) {
+        if !self.server_ready || !self.has_connection() {
+            return;
+        }
+        for row in self.edits.start_downloads() {
+            self.start_download(row);
+        }
+        for (row, path) in self.edits.start_checks() {
+            self.start_check_save(row, path);
+        }
+    }
+
+    /// Looks at the watched copies once a second.
+    ///
+    /// @param now the time.
+    pub(super) fn edits_tick(&mut self, now: Instant) {
+        if self.looking || now.saturating_duration_since(self.last_look) < WATCH_EVERY {
+            return;
+        }
+        let watched = self.edits.watched();
+        if watched.is_empty() {
+            return;
+        }
+        self.looking = true;
+        self.last_look = now;
+        let done = self.done.clone();
+        tokio::spawn(async move {
+            let looks = tokio::task::spawn_blocking(move || {
+                watched
+                    .into_iter()
+                    .map(|(row, copy)| (row, edit::read_copy(&copy)))
+                    .collect()
+            })
+            .await
+            .unwrap_or_default();
+            let _ = done.send(TransferDone::Edit(EditDone::Looked { looks }));
+        });
+    }
+
+    /// Handles a report of an opened file's work.
+    ///
+    /// @param done the report.
+    /// @param now the time.
+    pub(super) fn edit_finished(&mut self, done: EditDone, now: Instant) {
+        match done {
+            EditDone::Size { row, size } => self.edits.set_size(row, size),
+            EditDone::Downloaded { row, result } => {
+                self.edit_jobs.remove(&row);
+                self.downloaded(row, result);
+            }
+            EditDone::Looked { looks } => {
+                self.looking = false;
+                for (row, look) in looks {
+                    let (facts, readable) = match look {
+                        Some((facts, readable)) => (Some(facts), readable),
+                        None => (None, false),
+                    };
+                    self.edits.looked(row, facts, readable, now);
+                }
+            }
+            EditDone::Checked { row, result } => {
+                self.edit_jobs.remove(&row);
+                self.checked_save(row, result);
+            }
+            EditDone::Saved {
+                row,
+                upload,
+                result,
+            } => {
+                self.edit_jobs.remove(&row);
+                self.saved(row, &upload, result);
+            }
+            EditDone::LaunchFailed { name, reason } => {
+                self.banners.push((format!("Could not open {name}."), reason));
+            }
+        }
+    }
+
+    /// A download ended: the copy opens, or the row goes with a banner, or it waits for the
+    /// next connection.
+    ///
+    /// @param row the row.
+    /// @param result how it ended.
+    fn downloaded(&mut self, row: RowId, result: Downloaded) {
+        match result {
+            Downloaded::Done(remote, copy) => {
+                if !self.edits.opened(row, remote, copy) {
+                    return;
+                }
+                if let Some(opened) = self.edits.row(row) {
+                    let (name, path, copy) =
+                        (opened.name.clone(), opened.remote_path.clone(), opened.copy());
+                    self.logs
+                        .push((LogLevel::Info, format!("Opened {path} for editing")));
+                    self.launch(&name, copy);
+                }
+            }
+            Downloaded::Failed(reason) => {
+                if let Some(removed) = self.edits.remove(row) {
+                    self.logs.push((
+                        LogLevel::Error,
+                        format!("{}: {reason}", removed.remote_path),
+                    ));
+                    self.banners
+                        .push((format!("Could not open {}.", removed.name), reason));
+                    let folder = removed.copy_folder;
+                    tokio::spawn(async move {
+                        let _ =
+                            tokio::task::spawn_blocking(move || std::fs::remove_dir_all(folder))
+                                .await;
+                    });
+                }
+            }
+            Downloaded::Stopped => self.edits.download_stopped(row),
+        }
+    }
+
+    /// The server's file was looked at before a save: the save goes, or the 2.2b question
+    /// asks.
+    ///
+    /// @param row the row.
+    /// @param result what the look found.
+    fn checked_save(&mut self, row: RowId, result: Checked) {
+        match result {
+            Checked::Same => {
+                if let Some(upload) = self.edits.upload_original(row) {
+                    self.start_save(upload);
+                }
+            }
+            Checked::Changed { server, free_name } => self.edits.ask(row, server, free_name),
+            Checked::Failed(reason) => self.save_failed(row, &reason),
+            Checked::Stopped => self.edits.save_stopped(row),
+        }
+    }
+
+    /// An upload of a save ended.
+    ///
+    /// @param row the row.
+    /// @param upload what was uploaded.
+    /// @param result how it ended.
+    fn saved(&mut self, row: RowId, upload: &SaveUpload, result: Saved) {
+        match result {
+            Saved::Done(remote) => {
+                let path = crate::sftp::remote::join(&upload.folder, &upload.name);
+                self.logs
+                    .push((LogLevel::Info, format!("Uploaded {path} after a save")));
+                self.edits
+                    .save_ended(row, Ok(remote), &crate::time::local_hours_minutes());
+            }
+            Saved::Failed(reason) => self.save_failed(row, &reason),
+            Saved::Stopped => self.edits.save_stopped(row),
+        }
+    }
+
+    /// A save could not be uploaded: the row says "Not saved", with a banner and a Log line.
+    ///
+    /// @param row the row.
+    /// @param reason why.
+    fn save_failed(&mut self, row: RowId, reason: &str) {
+        if let Some(found) = self.edits.row(row) {
+            let (name, path) = (found.name.clone(), found.remote_path.clone());
+            self.logs
+                .push((LogLevel::Error, format!("{path}: {reason}")));
+            self.banners
+                .push((format!("Could not upload {name}."), reason.to_owned()));
+        }
+        self.edits.save_ended(row, Err(reason.to_owned()), "");
+    }
+
+    /// Opens a copy with its Windows app, off the async loop.
+    ///
+    /// @param name the file name, for the banner.
+    /// @param copy the copy.
+    fn launch(&mut self, name: &str, copy: PathBuf) {
+        if !self.open_copies {
+            return;
+        }
+        let done = self.done.clone();
+        let name = name.to_owned();
+        tokio::spawn(async move {
+            let opened = tokio::task::spawn_blocking(move || local::open_with_app(&copy))
+                .await
+                .unwrap_or_else(|_| Err("The app could not be started.".to_owned()));
+            if let Err(reason) = opened {
+                let _ = done.send(TransferDone::Edit(EditDone::LaunchFailed { name, reason }));
+            }
+        });
+    }
+
+    /// Starts the download of a row's copy.
+    ///
+    /// @param row the row.
+    fn start_download(&mut self, row: RowId) {
+        let Some(found) = self.edits.row(row) else {
+            return;
+        };
+        let target = DownloadTarget {
+            row,
+            remote_path: found.remote_path.clone(),
+            name: found.name.clone(),
+            copy_folder: found.copy_folder.clone(),
+            progress: found.progress.clone(),
+        };
+        let (stop, mut stop_receiver) = watch::channel(false);
+        let pool = self.pool.clone();
+        let limit = self.parallel;
+        let done = self.done.clone();
+        let task = tokio::spawn(async move {
+            let result = download_copy(&pool, limit, &target, &done, &mut stop_receiver).await;
+            let _ = done.send(TransferDone::Edit(EditDone::Downloaded { row, result }));
+        });
+        self.edit_jobs.insert(row, (stop, task));
+    }
+
+    /// Starts the look at the server's file before a save.
+    ///
+    /// @param row the row.
+    /// @param path the remote file's full path.
+    fn start_check_save(&mut self, row: RowId, path: String) {
+        let Some(found) = self.edits.row(row) else {
+            return;
+        };
+        let (folder, name) = (found.folder.clone(), found.name.clone());
+        let remembered = found.remembered();
+        let (stop, mut stop_receiver) = watch::channel(false);
+        let pool = self.pool.clone();
+        let done = self.done.clone();
+        let task = tokio::spawn(async move {
+            let result = tokio::select! {
+                result = check_server(&pool, &path, &folder, &name, remembered) => result,
+                () = super::stopped(&mut stop_receiver) => Checked::Stopped,
+            };
+            let _ = done.send(TransferDone::Edit(EditDone::Checked { row, result }));
+        });
+        self.edit_jobs.insert(row, (stop, task));
+    }
+
+    /// Starts the upload of a save.
+    ///
+    /// @param upload what to upload where.
+    fn start_save(&mut self, upload: SaveUpload) {
+        let row = upload.row;
+        let (stop, mut stop_receiver) = watch::channel(false);
+        let pool = self.pool.clone();
+        let limit = self.parallel;
+        let done = self.done.clone();
+        let task = tokio::spawn(async move {
+            let result = upload_save(&pool, limit, &upload, &mut stop_receiver).await;
+            let _ = done.send(TransferDone::Edit(EditDone::Saved {
+                row,
+                upload,
+                result,
+            }));
+        });
+        self.edit_jobs.insert(row, (stop, task));
+    }
+}
+
+/// What a download job needs of its row.
+struct DownloadTarget {
+    row: RowId,
+    remote_path: String,
+    name: String,
+    copy_folder: PathBuf,
+    progress: Arc<AtomicU64>,
+}
+
+/// The server's facts of a file.
+///
+/// @param sftp the session.
+/// @param path the remote path.
+/// @return the facts, None when the file is gone, or the reason it could not be read.
+async fn remote_facts(sftp: &SftpSession, path: &str) -> Result<Option<RemoteFacts>, String> {
+    match sftp.metadata(path).await {
+        Ok(attributes) => {
+            if attributes.is_dir() {
+                return Err(conflict::FOLDER_EXISTS.to_owned());
+            }
+            Ok(Some(RemoteFacts {
+                size: attributes.size.unwrap_or(0),
+                modified: attributes.mtime.map(i64::from),
+            }))
+        }
+        Err(error) if pipelined::is_missing(&error) => Ok(None),
+        Err(error) => Err(crate::errors::sftp_text(&error)),
+    }
+}
+
+/// The connection a job started on, to tell a failure from a lost connection.
+///
+/// @param pool the sessions.
+/// @return the first session and the connection's generation, or None when not connected.
+fn session_of(pool: &SharedPool) -> Option<(Arc<SftpSession>, u64)> {
+    let pool = lock(pool);
+    pool.main.clone().map(|main| (main, pool.generation))
+}
+
+/// Tells whether the connection a job started on is gone.
+///
+/// @param pool the sessions.
+/// @param generation the job's connection.
+/// @return true after a lost connection.
+fn connection_gone(pool: &SharedPool, generation: u64) -> bool {
+    let pool = lock(pool);
+    pool.generation != generation || pool.main.is_none()
+}
+
+/// Downloads a row's copy: reads the server's file, makes the copy's folder and brings the
+/// file with its remote time (part file, then its name).
+///
+/// @param pool the sessions.
+/// @param limit the most slot sessions.
+/// @param target the row's file.
+/// @param done where the size is reported.
+/// @param stop the stop flag.
+/// @return how it ended.
+async fn download_copy(
+    pool: &SharedPool,
+    limit: usize,
+    target: &DownloadTarget,
+    done: &tokio::sync::mpsc::UnboundedSender<TransferDone>,
+    stop: &mut watch::Receiver<bool>,
+) -> Downloaded {
+    let Some((main, generation)) = session_of(pool) else {
+        return Downloaded::Stopped;
+    };
+    let facts = tokio::select! {
+        facts = remote_facts(&main, &target.remote_path) => facts,
+        () = super::stopped(stop) => return Downloaded::Stopped,
+    };
+    let remote = match facts {
+        Ok(Some(remote)) => remote,
+        Ok(None) => return Downloaded::Failed(crate::errors::NOT_FOUND.to_owned()),
+        Err(_) if connection_gone(pool, generation) => return Downloaded::Stopped,
+        Err(reason) => return Downloaded::Failed(reason),
+    };
+    let _ = done.send(TransferDone::Edit(EditDone::Size {
+        row: target.row,
+        size: remote.size,
+    }));
+    let folder = target.copy_folder.clone();
+    let made = tokio::task::spawn_blocking(move || std::fs::create_dir_all(folder))
+        .await
+        .map_or_else(
+            |_| Err("The temp folder could not be made.".to_owned()),
+            |made| made.map_err(|error| crate::errors::io_text(&error)),
+        );
+    if let Err(reason) = made {
+        return Downloaded::Failed(reason);
+    }
+    let job = FileJob {
+        job: target.row,
+        row: target.row,
+        direction: Direction::Download,
+        source: target.remote_path.clone(),
+        folder: target.copy_folder.to_string_lossy().into_owned(),
+        name: target.name.clone(),
+        size: remote.size,
+        modified: remote.modified,
+        overwrite: false,
+        recheck: false,
+        progress: target.progress.clone(),
+    };
+    match run_file(pool, limit, &job, stop).await {
+        FileOutcome::Done => {}
+        FileOutcome::Cancelled => return Downloaded::Stopped,
+        FileOutcome::Failed(_) if connection_gone(pool, generation) => return Downloaded::Stopped,
+        FileOutcome::Failed(reason) => return Downloaded::Failed(reason),
+        FileOutcome::AlreadyThere | FileOutcome::Exists(_) => {
+            return Downloaded::Failed(conflict::FILE_EXISTS.to_owned());
+        }
+    }
+    let copy = target.copy_folder.join(&target.name);
+    match tokio::task::spawn_blocking(move || edit::read_copy(&copy)).await {
+        Ok(Some((facts, _))) => Downloaded::Done(remote, facts),
+        _ => Downloaded::Failed(crate::errors::NOT_FOUND.to_owned()),
+    }
+}
+
+/// Looks at the server's file before a save is uploaded, and finds the Keep both name when it
+/// changed.
+///
+/// @param pool the sessions.
+/// @param path the remote file's full path.
+/// @param folder the remote folder's full path.
+/// @param name the file name.
+/// @param remembered the server's file as this row last downloaded or uploaded it.
+/// @return what it found.
+async fn check_server(
+    pool: &SharedPool,
+    path: &str,
+    folder: &str,
+    name: &str,
+    remembered: Option<RemoteFacts>,
+) -> Checked {
+    let Some((main, generation)) = session_of(pool) else {
+        return Checked::Stopped;
+    };
+    let server = match remote_facts(&main, path).await {
+        Ok(server) => server,
+        Err(_) if connection_gone(pool, generation) => return Checked::Stopped,
+        Err(reason) => return Checked::Failed(reason),
+    };
+    if remembered.is_some() && server == remembered {
+        return Checked::Same;
+    }
+    let names: Vec<String> = match crate::sftp::remote::list(&main, folder).await {
+        Ok(entries) => entries.into_iter().map(|entry| entry.name).collect(),
+        Err(_) if connection_gone(pool, generation) => return Checked::Stopped,
+        Err(_) => vec![name.to_owned()],
+    };
+    let taken = |candidate: &str| names.iter().any(|existing| existing == candidate);
+    Checked::Changed {
+        server,
+        free_name: conflict::free_name(name, &taken),
+    }
+}
+
+/// Uploads a save: the copy goes to a part file, gets the copy's time and replaces the
+/// original (or takes the Keep both name). After an upload to the original path the server's
+/// file is read again, so the next save compares with it.
+///
+/// @param pool the sessions.
+/// @param limit the most slot sessions.
+/// @param upload what to upload where.
+/// @param stop the stop flag.
+/// @return how it ended.
+async fn upload_save(
+    pool: &SharedPool,
+    limit: usize,
+    upload: &SaveUpload,
+    stop: &mut watch::Receiver<bool>,
+) -> Saved {
+    let Some((_, generation)) = session_of(pool) else {
+        return Saved::Stopped;
+    };
+    let job = FileJob {
+        job: upload.row,
+        row: upload.row,
+        direction: Direction::Upload,
+        source: upload.copy.to_string_lossy().into_owned(),
+        folder: upload.folder.clone(),
+        name: upload.name.clone(),
+        size: upload.facts.size,
+        modified: upload.facts.modified_seconds(),
+        overwrite: upload.original,
+        recheck: false,
+        progress: Arc::new(AtomicU64::new(0)),
+    };
+    match run_file(pool, limit, &job, stop).await {
+        FileOutcome::Done => {}
+        FileOutcome::Cancelled => return Saved::Stopped,
+        FileOutcome::Failed(_) if connection_gone(pool, generation) => return Saved::Stopped,
+        FileOutcome::Failed(reason) => return Saved::Failed(reason),
+        FileOutcome::AlreadyThere | FileOutcome::Exists(_) => {
+            return Saved::Failed(conflict::FILE_EXISTS.to_owned());
+        }
+    }
+    if !upload.original {
+        return Saved::Done(None);
+    }
+    let written = RemoteFacts {
+        size: upload.facts.size,
+        modified: upload.facts.modified_seconds(),
+    };
+    let read_again = match session_of(pool) {
+        Some((main, _)) => remote_facts(&main, &crate::sftp::remote::join(&upload.folder, &upload.name))
+            .await
+            .ok()
+            .flatten(),
+        None => None,
+    };
+    Saved::Done(Some(read_again.unwrap_or(written)))
+}

@@ -45,13 +45,13 @@ impl QueueTool {
 }
 
 impl RowAction {
-    /// The command for the row button. Stop ends an opened file's row like Cancel does (core
-    /// has no separate command until opened files come).
+    /// The command for the row button.
     ///
     /// @return the command to send to core.
     pub fn command(self) -> SftpCommand {
         match self {
-            RowAction::Cancel(row) | RowAction::Stop(row) => SftpCommand::CancelRow { row },
+            RowAction::Cancel(row) => SftpCommand::CancelRow { row },
+            RowAction::Stop(row) => SftpCommand::StopEditing { row },
             RowAction::Retry(row) => SftpCommand::RetryRow { row },
         }
     }
@@ -356,7 +356,7 @@ mod tests {
         ));
         assert!(matches!(
             RowAction::Stop(8).command(),
-            SftpCommand::CancelRow { row: 8 }
+            SftpCommand::StopEditing { row: 8 }
         ));
         assert!(matches!(
             RowAction::Retry(9).command(),

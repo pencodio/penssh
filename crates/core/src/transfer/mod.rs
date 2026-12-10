@@ -1,13 +1,14 @@
 //! Transfers of an SFTP window (docs/spec.md, Milestone 7): the queue and its rows
 //! (`queue.rs`), one file up or down with pipelined SFTP requests (`pipelined.rs`), clashes and
 //! the file-exists question (`conflict.rs`), walking the source trees (`walk.rs`) and many small
-//! files in tar batches (`tar_stream.rs`).
+//! files in tar batches (`tar_stream.rs`), and remote files opened for editing (`edit.rs`).
 //!
 //! The queue is plain state without I/O: the window's task (`sftp/transfers.rs`) asks it what to
 //! start, runs that on the engine thread, and tells it what finished. So the rules (parallel
 //! limit, pause and restart, retries, the dialog's answers) are tested without a server.
 
 pub mod conflict;
+pub mod edit;
 pub mod pipelined;
 pub mod queue;
 pub mod tar_stream;

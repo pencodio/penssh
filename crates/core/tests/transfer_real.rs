@@ -151,14 +151,22 @@ fn wait_for(
 /// @param known_hosts the temporary `known_hosts` file.
 /// @param settings_file a `settings.toml` for the window, or None for the defaults.
 /// @param tar_stream use the tar stream when the server has tar.
-/// @return the settings.
-fn test_settings(known_hosts: &Path, settings_file: Option<PathBuf>, tar_stream: bool) -> Settings {
+/// @param edit_temp the folder of opened files' copies.
+/// @return the settings; opened copies are never started in an app.
+fn test_settings(
+    known_hosts: &Path,
+    settings_file: Option<PathBuf>,
+    tar_stream: bool,
+    edit_temp: PathBuf,
+) -> Settings {
     Settings {
         known_hosts: known_hosts.to_path_buf(),
         credentials: false,
         home: penssh_core::paths::home_dir(),
         settings_file,
         tar_stream,
+        edit_temp: Some(edit_temp),
+        open_copies: false,
     }
 }
 
@@ -210,7 +218,13 @@ fn open_window(settings_file: Option<PathBuf>, tar_stream: bool) -> Window {
         std::thread::sleep(Duration::from_millis(100));
     }
     let known_hosts = std::env::temp_dir().join(format!("penssh-test-known-hosts-{id}"));
-    let settings = test_settings(&known_hosts, settings_file, tar_stream);
+    let local = std::env::temp_dir().join(format!("penssh-test-transfer-{id}"));
+    let settings = test_settings(
+        &known_hosts,
+        settings_file,
+        tar_stream,
+        local.join("opened"),
+    );
     let (mut handle, home) = start_handle(&engine, &agent, settings);
     let mut tmp = home;
     tmp.parts.push("tmp".to_owned());
@@ -222,7 +236,6 @@ fn open_window(settings_file: Option<PathBuf>, tar_stream: bool) -> Window {
     });
     let mut remote = tmp;
     remote.parts.push(name);
-    let local = std::env::temp_dir().join(format!("penssh-test-transfer-{id}"));
     std::fs::create_dir_all(&local).unwrap();
     let mut window = Window {
         handle,
@@ -805,7 +818,7 @@ fn a_folder_of_500_small_files_goes_as_a_tar_stream_faster_than_one_by_one() {
 /// @param runtime the runtime to run on.
 /// @return the connection.
 fn connect_live(window: &Window, runtime: &tokio::runtime::Runtime) -> Live {
-    let settings = test_settings(&window.known_hosts, None, true);
+    let settings = test_settings(&window.known_hosts, None, true, window.local.join("opened"));
     let answers: SharedAnswers = Arc::new(Mutex::new(Answers::default()));
     let (sender, _events) = tokio::sync::mpsc::unbounded_channel();
     let talk = Talk::new(sender, 1);
@@ -1237,7 +1250,7 @@ fn quitting_during_transfers_leaves_no_part_file() {
     let (mut handle, _) = start_handle(
         &engine,
         &window.agent,
-        test_settings(&window.known_hosts, None, true),
+        test_settings(&window.known_hosts, None, true, window.local.join("opened")),
     );
     let second = window.local.join("second.bin");
     write_file(&second, BIG, OLD_TIME);
@@ -1282,4 +1295,136 @@ fn quitting_during_transfers_leaves_no_part_file() {
     let names: Vec<&str> = listed.iter().map(|entry| entry.name.as_str()).collect();
     assert_eq!(names, ["big.bin"]);
     assert_eq!(temp_leftovers(), before, "no part file in ~/.penssh-tmp/");
+}
+
+/// Finds the copy of an opened file under the window's temp folder for opened files.
+///
+/// @param window the window.
+/// @param name the file name.
+/// @return the copy's path, once there is one.
+fn opened_copy(window: &Window, name: &str) -> Option<PathBuf> {
+    let folders = std::fs::read_dir(window.local.join("opened")).ok()?;
+    folders
+        .filter_map(Result::ok)
+        .map(|folder| folder.path().join(name))
+        .find(|path| path.is_file())
+}
+
+/// Saves the copy the way an editor does: new text and a new modified time.
+///
+/// @param copy the copy.
+/// @param text the new text.
+/// @param modified its new modified time (seconds since 1970).
+fn save_copy(copy: &Path, text: &str, modified: u64) {
+    std::fs::write(copy, text).unwrap();
+    set_time(copy, modified);
+}
+
+/// Tells whether the Log has a line.
+///
+/// @param snapshot the snapshot.
+/// @param text the line.
+/// @return true when it is there.
+fn logged(snapshot: &SftpSnapshot, text: &str) -> bool {
+    snapshot.log.iter().any(|line| line.text == text)
+}
+
+#[test]
+#[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
+fn an_opened_file_uploads_its_saves_and_asks_when_the_server_changed_it() {
+    let mut window = open_window(None, true);
+    let remote = window.remote.clone();
+    let folder = remote.text();
+    let path = format!("{folder}/config.php");
+    remote_shell(&format!(
+        "printf one > '{path}' && touch -d @{OLD_TIME} '{path}'"
+    ));
+    list_remote(&mut window, &remote);
+
+    // Open: the copy comes down with the server's time and the row watches it.
+    send(
+        &mut window,
+        SftpCommand::OpenRemote {
+            folder: remote.clone(),
+            name: "config.php".to_owned(),
+        },
+    );
+    let opened = wait_for(&window.handle, 30, "the opened row", |snapshot| {
+        snapshot
+            .queue
+            .iter()
+            .any(|row| row.state == RowState::Editing && row.status == "Watching")
+    });
+    assert!(logged(&opened, &format!("Opened {path} for editing")));
+    let row = opened.queue[0].id;
+    let copy = opened_copy(&window, "config.php").expect("the copy is there");
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "one");
+    assert_eq!(local_facts(&copy), (3, OLD_TIME));
+
+    // A save of the fake app goes up once the copy is stable.
+    save_copy(&copy, "two two", OLD_TIME + 60);
+    let uploaded = wait_for(&window.handle, 30, "the save to go up", |snapshot| {
+        logged(snapshot, &format!("Uploaded {path} after a save"))
+    });
+    assert!(uploaded.edit_changed.is_none());
+    wait_for(&window.handle, 10, "the Saved status", |snapshot| {
+        snapshot
+            .queue
+            .iter()
+            .any(|row| row.status.starts_with("Saved "))
+    });
+    assert_eq!(remote_shell(&format!("cat '{path}'")), "two two");
+    assert_eq!(
+        remote_shell(&format!("stat -c %Y '{path}'")),
+        (OLD_TIME + 60).to_string(),
+        "the upload keeps the copy's time"
+    );
+
+    // The server's file changes, then the next save asks.
+    remote_shell(&format!(
+        "printf server > '{path}' && touch -d @{} '{path}'",
+        OLD_TIME + 120
+    ));
+    save_copy(&copy, "three", OLD_TIME + 180);
+    let asked = wait_for(&window.handle, 30, "the changed question", |snapshot| {
+        snapshot.edit_changed.is_some()
+    });
+    let question = asked.edit_changed.unwrap();
+    assert_eq!(question.name, "config.php");
+    assert_eq!(question.free_name, "config (1).php");
+    let server = question.server.expect("the file is still on the server");
+    assert_eq!(server.size, 6);
+    assert_eq!(question.copy_size, 5);
+    send(
+        &mut window,
+        SftpCommand::AnswerEditChanged {
+            serial: question.serial,
+            answer: penssh_core::transfer::edit::EditAnswer::KeepBoth,
+        },
+    );
+    wait_for(&window.handle, 30, "the kept copy to go up", |snapshot| {
+        logged(
+            snapshot,
+            &format!("Uploaded {folder}/config (1).php after a save"),
+        )
+    });
+    assert_eq!(remote_shell(&format!("cat '{path}'")), "server");
+    assert_eq!(
+        remote_shell(&format!("cat '{folder}/config (1).php'")),
+        "three"
+    );
+
+    // Stop ends the watch, removes the row and deletes the copy.
+    send(&mut window, SftpCommand::StopEditing { row });
+    wait_for(&window.handle, 10, "the row to go", |snapshot| {
+        snapshot
+            .queue
+            .iter()
+            .all(|row| row.state != RowState::Editing)
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while copy.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!copy.exists(), "the copy is deleted");
 }

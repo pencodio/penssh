@@ -61,6 +61,11 @@ impl PensshApp {
     /// @param ctx the egui context, redrawn when the agent changes.
     /// @return the app.
     pub fn load(ctx: &egui::Context) -> PensshApp {
+        // Copies of opened remote files that a closed window could not delete (their app still
+        // held them) go now.
+        if let Some(temp) = penssh_core::paths::edit_temp_dir() {
+            penssh_core::transfer::edit::empty_temp_root(&temp);
+        }
         let (engine, agent) = match Engine::start() {
             Ok(engine) => {
                 let repaint = ctx.clone();

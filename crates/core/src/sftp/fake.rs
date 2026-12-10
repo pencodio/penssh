@@ -48,6 +48,7 @@ pub(super) fn empty_snapshot(title: &str, address: &str) -> SftpSnapshot {
         queue: Arc::new(Vec::new()),
         queue_summary: None,
         file_exists: None,
+        edit_changed: None,
         busy: crate::transfer::queue::BusyCounts::default(),
     }
 }
@@ -267,7 +268,93 @@ impl Fake {
                     snapshot.file_exists = None;
                 }
             }
+            SftpCommand::OpenLocal { path } => {
+                // Fixture paths are not on this PC: nothing is started for them.
+                if self.source == Source::RealDisk
+                    && let Err(reason) = local::open_with_app(&path)
+                {
+                    let name = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    snapshot.show_error(&format!("Could not open {name}."), &reason);
+                }
+            }
+            SftpCommand::OpenRemote { folder, name } => self.open_remote(snapshot, &folder, &name),
+            SftpCommand::StopEditing { row } => {
+                let mut rows = (*snapshot.queue).clone();
+                if let Some(index) = rows.iter().position(|candidate| {
+                    candidate.id == row && candidate.state == RowState::Editing
+                }) {
+                    let removed = rows.remove(index);
+                    snapshot.add_log(LogLevel::Info, &format!("Stopped editing {}", removed.name));
+                }
+                if snapshot
+                    .edit_changed
+                    .as_ref()
+                    .is_some_and(|question| question.row == row)
+                {
+                    snapshot.edit_changed = None;
+                }
+                set_rows(snapshot, rows);
+            }
+            SftpCommand::AnswerEditChanged { serial, .. } => {
+                if snapshot
+                    .edit_changed
+                    .as_ref()
+                    .is_some_and(|question| question.serial == serial)
+                {
+                    snapshot.edit_changed = None;
+                }
+            }
         }
+    }
+
+    /// Opens a fixture remote file for editing: an Editing row that watches at once (nothing
+    /// is downloaded or started). A file open already keeps its row.
+    ///
+    /// @param snapshot the window's snapshot.
+    /// @param folder the remote folder.
+    /// @param name the file name.
+    fn open_remote(&mut self, snapshot: &mut SftpSnapshot, folder: &Folder, name: &str) {
+        let path = folder.path_of(name);
+        snapshot.add_log(LogLevel::Info, &format!("Opened {path} for editing"));
+        let mut rows = (*snapshot.queue).clone();
+        if rows
+            .iter()
+            .any(|row| row.state == RowState::Editing && row.name == name)
+        {
+            return;
+        }
+        let size = self
+            .read(false, folder)
+            .and_then(|(_, entries)| {
+                entries
+                    .iter()
+                    .find(|entry| entry.name == name)
+                    .map(|entry| entry.size)
+            })
+            .unwrap_or(0);
+        let id = rows.iter().map(|row| row.id).max().unwrap_or(0) + 1;
+        rows.push(QueueRow {
+            id,
+            icon: RowIcon::Edit,
+            name: name.to_owned(),
+            note: crate::transfer::edit::NOTE.to_owned(),
+            state: RowState::Editing,
+            status: "Watching".to_owned(),
+            progress: 1.0,
+            size: queue::format_size(size),
+            speed: String::new(),
+            button: queue::button_for(RowState::Editing),
+            bytes_done: size,
+            bytes_total: size,
+            speed_bytes: 0,
+            files_done: 0,
+            files_total: 0,
+            files_known: true,
+        });
+        set_rows(snapshot, rows);
     }
 
     /// Adds Waiting rows for an upload or a download, one per name, with the sizes of the
@@ -650,5 +737,61 @@ mod tests {
             .last()
             .map(|row| (row.icon, row.name.clone()));
         assert_eq!(last, Some((RowIcon::Download, "config.php".to_owned())));
+    }
+
+    #[test]
+    fn the_fixture_window_opens_and_stops_remote_files_in_memory() {
+        let mut handle = SftpHandle::fixtures("web-01");
+        let shop = Folder::from_remote_path("/var/www/shop");
+        handle.send(SftpCommand::OpenRemote {
+            folder: shop.clone(),
+            name: "config.php".to_owned(),
+        });
+        let snapshot = handle.snapshot();
+        let row = snapshot.queue.last().unwrap().clone();
+        assert_eq!(row.icon, RowIcon::Edit);
+        assert_eq!(row.state, RowState::Editing);
+        assert_eq!(row.status, "Watching");
+        assert_eq!(row.note, "open for editing, saves are uploaded");
+        assert_eq!(snapshot.busy.editing, vec!["config.php".to_owned()]);
+        assert_eq!(
+            snapshot.log.last().map(|line| line.text.as_str()),
+            Some("Opened /var/www/shop/config.php for editing")
+        );
+        // The same path again keeps its one row.
+        handle.send(SftpCommand::OpenRemote {
+            folder: shop,
+            name: "config.php".to_owned(),
+        });
+        assert_eq!(handle.snapshot().queue.len(), snapshot.queue.len());
+        handle
+            .edit_fixed(|snapshot| snapshot.edit_changed = Some(fixtures::edit_changed_question()));
+        handle.send(SftpCommand::AnswerEditChanged {
+            serial: 99,
+            answer: crate::transfer::edit::EditAnswer::KeepBoth,
+        });
+        assert!(handle.snapshot().edit_changed.is_some(), "a stale answer");
+        handle.send(SftpCommand::StopEditing { row: row.id });
+        let snapshot = handle.snapshot();
+        assert!(
+            snapshot
+                .queue
+                .iter()
+                .all(|candidate| candidate.id != row.id)
+        );
+        assert!(snapshot.busy.editing.is_empty());
+        assert!(
+            snapshot.edit_changed.is_none(),
+            "its question goes with the row"
+        );
+        assert_eq!(
+            snapshot.log.last().map(|line| line.text.as_str()),
+            Some("Stopped editing config.php")
+        );
+        // A local fixture file is not on this PC: nothing starts and nothing fails.
+        handle.send(SftpCommand::OpenLocal {
+            path: PathBuf::from(r"D:\Photos\2026\IMG_1.jpg"),
+        });
+        assert!(handle.snapshot().error.is_none());
     }
 }

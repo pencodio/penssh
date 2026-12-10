@@ -186,6 +186,12 @@ pub struct Settings {
     /// Send many small files of an upload in tar batches when the server has tar (off only in
     /// tests that time the one-by-one way).
     pub tar_stream: bool,
+    /// The folder of opened remote files' copies (`%LOCALAPPDATA%\penssh\temp`; a temporary
+    /// folder in tests); None when it is not known (opening a remote file then fails).
+    pub edit_temp: Option<PathBuf>,
+    /// Open the copies of opened remote files with their Windows app (off in tests, which
+    /// change the copy themselves).
+    pub open_copies: bool,
 }
 
 impl Settings {
@@ -203,6 +209,8 @@ impl Settings {
             home,
             settings_file: crate::paths::settings_file(),
             tar_stream: true,
+            edit_temp: crate::paths::edit_temp_dir(),
+            open_copies: true,
         }
     }
 }

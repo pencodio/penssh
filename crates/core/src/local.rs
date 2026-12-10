@@ -449,6 +449,61 @@ pub fn recycle(paths: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
+/// `ShowWindow`: show the app's window normally (`SW_SHOWNORMAL`).
+const SHOW_NORMAL: i32 = 1;
+/// The Win32 error of a file type without an app.
+const ERROR_NO_ASSOCIATION: i32 = 1155;
+/// The Win32 error of a dialog the user cancelled.
+const ERROR_CANCELLED: u32 = 1223;
+
+/// Opens a file with its Windows app (`ShellExecuteExW`, verb "open"). When no app is set for
+/// the file's type, the Windows "Open with" dialog asks for one. Blocks until the app was
+/// started (or the dialog closed): run it in `spawn_blocking`.
+///
+/// @param path the file.
+/// @return the reason as a sentence when it could not be opened; a cancelled "Open with"
+///   dialog is no error.
+pub fn open_with_app(path: &Path) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::{
+        OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OAIF_REGISTER_EXT, OPENASINFO, SEE_MASK_FLAG_NO_UI,
+        SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHOpenWithDialog, ShellExecuteExW,
+    };
+
+    let _apartment = ComApartment::start().map_err(hresult_text)?;
+    let file = wide_path(path);
+    let verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: u32::try_from(std::mem::size_of::<SHELLEXECUTEINFOW>()).unwrap_or(0),
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: verb.as_ptr(),
+        lpFile: file.as_ptr(),
+        nShow: SHOW_NORMAL,
+        ..SHELLEXECUTEINFOW::default()
+    };
+    // SAFETY: `info` is a SHELLEXECUTEINFOW with its size set; the verb and the file are
+    // NUL-terminated wide strings that live for the whole call.
+    let opened = unsafe { ShellExecuteExW(&raw mut info) };
+    if opened != 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() != Some(ERROR_NO_ASSOCIATION) {
+        return Err(errors::io_text(&error));
+    }
+    let ask = OPENASINFO {
+        pcszFile: file.as_ptr(),
+        pcszClass: std::ptr::null(),
+        oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_REGISTER_EXT | OAIF_EXEC,
+    };
+    // SAFETY: no owner window; `ask` and the file name it points to live for the whole call.
+    let result = unsafe { SHOpenWithDialog(std::ptr::null_mut(), &raw const ask) };
+    let code = u32::from_ne_bytes(result.to_ne_bytes());
+    if result >= 0 || code == 0x8007_0000 | ERROR_CANCELLED {
+        return Ok(());
+    }
+    Err(hresult_text(result))
+}
+
 /// Turns a failed COM result into an error.
 ///
 /// @param result the HRESULT.
@@ -476,7 +531,7 @@ fn hresult_text(result: HRESULT) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{create_folder, drives, list, recycle, rename};
+    use super::{create_folder, drives, list, open_with_app, recycle, rename};
     use crate::entry::EntryKind;
     use std::os::windows::fs::OpenOptionsExt;
     use std::path::PathBuf;
@@ -574,6 +629,15 @@ mod tests {
             .map(|entry| entry.name)
             .collect();
         assert!(names.contains(&"Three.txt".to_owned()));
+    }
+
+    #[test]
+    fn opening_a_missing_file_says_why_without_a_window() {
+        let folder = Folder::new();
+        let missing = folder.0.join("missing.txt");
+        let reason = open_with_app(&missing).unwrap_err();
+        assert!(!reason.is_empty());
+        assert!(reason.ends_with('.'), "a sentence: {reason}");
     }
 
     #[test]

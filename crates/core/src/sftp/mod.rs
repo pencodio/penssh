@@ -24,6 +24,7 @@ use crate::local::Drive;
 use crate::ssh::plan::Plan;
 use crate::ssh::{LogLevel, Prompt, PromptAnswer, Settings};
 use crate::transfer::conflict::{ClashAnswer, FileExistsQuestion};
+use crate::transfer::edit::{EditAnswer, EditChangedQuestion};
 use crate::transfer::queue::{BusyCounts, QueueRow, QueueSummary, RowId};
 
 pub use link::ConnectionState;
@@ -221,6 +222,8 @@ pub struct SftpSnapshot {
     pub queue_summary: Option<QueueSummary>,
     /// The open file-exists question (screen 2.2).
     pub file_exists: Option<FileExistsQuestion>,
+    /// The open "changed on the server" question of an opened file (screen 2.2b).
+    pub edit_changed: Option<EditChangedQuestion>,
     /// What closing the window would stop (screens 2.10 and 1.5).
     pub busy: BusyCounts,
 }
@@ -248,6 +251,7 @@ impl SftpSnapshot {
             queue: Arc::new(Vec::new()),
             queue_summary: None,
             file_exists: None,
+            edit_changed: None,
             busy: BusyCounts::default(),
         }
     }
@@ -367,6 +371,15 @@ pub enum SftpCommand {
         /// "Do the same for the other files that already exist".
         same_for_others: bool,
     },
+    /// Open a local file with its Windows app (Open, Enter, double-click in the local pane).
+    OpenLocal { path: PathBuf },
+    /// Open a remote file for editing: download it to a temp copy, open the copy with its
+    /// Windows app and upload its saves. A path opened already opens its copy again.
+    OpenRemote { folder: Folder, name: String },
+    /// Stop on an Editing row: ends the watch, removes the row and deletes the copy.
+    StopEditing { row: RowId },
+    /// Answer the open "changed on the server" question.
+    AnswerEditChanged { serial: u64, answer: EditAnswer },
 }
 
 /// The snapshot and a counter of its changes.

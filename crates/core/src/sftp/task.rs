@@ -54,6 +54,8 @@ enum Done {
     },
     /// The drive list was read.
     Drives(Vec<local::Drive>),
+    /// Something failed that shows the error banner (a local file that did not open).
+    Banner(ErrorBanner),
 }
 
 /// The window's task state.
@@ -112,6 +114,8 @@ pub(crate) async fn run(
         snapshot.add_log(LogLevel::Warning, warning);
     }
     let tar_stream = setup.settings.tar_stream;
+    let mut transfers = Transfers::new(settings.transfers.parallel, tar_stream, transfer_done);
+    transfers.set_editing(setup.settings.edit_temp.clone(), setup.settings.open_copies);
     let mut core = Core {
         setup,
         shared,
@@ -129,7 +133,7 @@ pub(crate) async fn run(
         latest_remote: 0,
         serial: 0,
         remote_folder: None,
-        transfers: Transfers::new(settings.transfers.parallel, tar_stream, transfer_done),
+        transfers,
         last_tick_publish: Instant::now(),
     };
     core.begin();
@@ -205,7 +209,8 @@ impl Core {
     /// Ends the connection and forgets this window's answers (the window closed, or the app
     /// quits). Running transfers stop and delete their part files before the connection says
     /// goodbye; this waits for them at most [`CLOSE_JOBS_WAIT`], and the local part files of
-    /// downloads are removed in any case. The engine waits for this before it stops.
+    /// downloads are removed in any case, like the copies of opened files (a copy its app still
+    /// holds stays until PenSSH starts again). The engine waits for this before it stops.
     async fn close(&mut self) {
         if let Some(attempt) = self.attempt.take() {
             attempt.abort();
@@ -214,6 +219,7 @@ impl Core {
             *answers = Answers::default();
         }
         let local_parts = self.transfers.local_parts();
+        let edit_folders = self.transfers.edit_folders();
         let mut jobs = self.transfers.stop_all();
         let _ = tokio::time::timeout(CLOSE_JOBS_WAIT, async {
             for job in &mut jobs {
@@ -228,6 +234,9 @@ impl Core {
             for part in local_parts {
                 // Usually gone already: its job removed it, or it got its real name.
                 let _ = std::fs::remove_file(part);
+            }
+            for folder in edit_folders {
+                let _ = std::fs::remove_dir_all(folder);
             }
         })
         .await;
@@ -432,6 +441,14 @@ impl Core {
                 answer,
                 same_for_others,
             } => self.transfers.answer(serial, answer, same_for_others),
+            SftpCommand::OpenLocal { path } => self.open_local(path),
+            SftpCommand::OpenRemote { folder, name } => {
+                self.transfers.open_remote(&folder, &name);
+            }
+            SftpCommand::StopEditing { row } => self.transfers.stop_editing(row),
+            SftpCommand::AnswerEditChanged { serial, answer } => {
+                self.transfers.answer_edit(serial, answer);
+            }
         }
     }
 
@@ -632,7 +649,31 @@ impl Core {
                 }
             }
             Done::Drives(drives) => self.snapshot.drives = drives,
+            Done::Banner(banner) => self.snapshot.show_error(&banner.title, &banner.reason),
         }
+    }
+
+    /// Opens a local file with its Windows app, off the async loop; a failure shows the error
+    /// banner. Nothing goes to the queue.
+    ///
+    /// @param path the file.
+    fn open_local(&mut self, path: std::path::PathBuf) {
+        let done = self.done.clone();
+        tokio::spawn(async move {
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string());
+            let opened = tokio::task::spawn_blocking(move || local::open_with_app(&path))
+                .await
+                .unwrap_or_else(|_| Err("The app could not be started.".to_owned()));
+            if let Err(reason) = opened {
+                let _ = done.send(Done::Banner(ErrorBanner {
+                    title: format!("Could not open {name}."),
+                    reason,
+                }));
+            }
+        });
     }
 
     /// Hands a listing to the window.
