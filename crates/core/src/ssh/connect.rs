@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use russh::client::{self, DisconnectReason, Handle};
 use russh::keys::PublicKeyOrCertificate;
 use russh::keys::ssh_key::PublicKey;
-use russh_sftp::client::SftpSession;
+use russh_sftp::client::{RawSftpSession, SftpSession};
 
 use super::host_keys::{self, HostKeyStatus};
 use super::plan::{Hop, Plan};
@@ -149,6 +149,10 @@ pub struct Live {
     /// The hops' sessions, the destination last. Dropping them disconnects.
     pub handles: Vec<Arc<Handle<Client>>>,
     pub sftp: Arc<SftpSession>,
+    /// The listing session: an SFTP channel of its own that the remote pane lists with, so the
+    /// long names (owner and group) are kept. None when the server refused the channel; the
+    /// first session lists then.
+    pub listing: Option<Arc<RawSftpSession>>,
     /// The login folder (`realpath .`).
     pub home: String,
 }
@@ -208,6 +212,7 @@ pub async fn connect(attempt: &Attempt<'_>) -> Result<Live, Failure> {
         return Err(Failure::needs_user("There is no host to connect to."));
     };
     let sftp = open_sftp(destination).await?;
+    let listing = open_listing(destination).await.map(Arc::new);
     let home = sftp
         .canonicalize(".")
         .await
@@ -216,6 +221,7 @@ pub async fn connect(attempt: &Attempt<'_>) -> Result<Live, Failure> {
     let live = Live {
         handles,
         sftp: Arc::new(sftp),
+        listing,
         home,
     };
     if live.is_closed() {
@@ -432,4 +438,20 @@ async fn open_sftp(handle: &Handle<Client>) -> Result<SftpSession, Failure> {
             errors::sftp_text(&error)
         ))
     })
+}
+
+/// Opens the listing session: one more `sftp` subsystem on the destination, used through
+/// `RawSftpSession` so the entries' long names are kept (docs/spec.md, Milestone 9).
+///
+/// @param handle the destination's session.
+/// @return the started session, or None when the server refused the channel or SFTP on it.
+async fn open_listing(handle: &Handle<Client>) -> Option<RawSftpSession> {
+    let channel = handle.channel_open_session().await.ok()?;
+    channel.request_subsystem(true, "sftp").await.ok()?;
+    let session = RawSftpSession::new_with_config(
+        channel.into_stream(),
+        crate::transfer::pipelined::session_config(),
+    );
+    session.init().await.ok()?;
+    Some(session)
 }

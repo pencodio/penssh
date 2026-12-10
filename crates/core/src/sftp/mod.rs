@@ -8,6 +8,7 @@
 
 mod fake;
 pub mod link;
+pub mod permissions;
 pub mod remote;
 mod task;
 mod transfers;
@@ -28,6 +29,7 @@ use crate::transfer::edit::{EditAnswer, EditChangedQuestion};
 use crate::transfer::queue::{BusyCounts, QueueRow, QueueSummary, RowId};
 
 pub use link::ConnectionState;
+pub use permissions::{ChmodProgress, ModeChange, Scope};
 
 /// The most Log lines a window keeps.
 pub const MAX_LOG_LINES: usize = 1000;
@@ -170,7 +172,7 @@ pub struct PaneSnapshot {
     pub listing: Option<Listing>,
     /// A listing was asked for and has not arrived.
     pub loading: bool,
-    /// A delete runs (the footer spinner).
+    /// A delete or a permissions change runs (the footer spinner).
     pub busy: bool,
 }
 
@@ -228,6 +230,9 @@ pub struct SftpSnapshot {
     pub busy: BusyCounts,
     /// Rows taken back from an earlier journal and not resumed yet (the banner of 2.1h).
     pub restored: usize,
+    /// The permissions change that runs (screen 2.12c); None when none does. While one runs,
+    /// "Permissions…" is off.
+    pub permissions: Option<ChmodProgress>,
 }
 
 impl SftpSnapshot {
@@ -256,6 +261,7 @@ impl SftpSnapshot {
             edit_changed: None,
             busy: BusyCounts::default(),
             restored: 0,
+            permissions: None,
         }
     }
 
@@ -335,6 +341,15 @@ pub enum SftpCommand {
         local: bool,
         folder: Folder,
         names: Vec<String>,
+    },
+    /// Change the permissions of remote entries (screens 2.12, 2.12b), then list the remote
+    /// folder again. Ignored while another change of the window runs.
+    ChangePermissions {
+        folder: Folder,
+        names: Vec<String>,
+        change: ModeChange,
+        /// None: only the selected entries; Some: also everything inside the selected folders.
+        recursive: Option<Scope>,
     },
     /// Answer the open prompt.
     Answer { serial: u64, answer: PromptAnswer },

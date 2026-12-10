@@ -71,7 +71,55 @@ pub fn local_listing() -> Vec<Entry> {
     entries
 }
 
-/// Builds the remote fixture listing (`/var/www/shop`), sorted by name.
+/// An account of the fixture server: name and ID (users and groups alike).
+type Account = (&'static str, u32);
+
+/// The owners of the fixture server (also used as groups).
+const DEPLOY: Account = ("deploy", 1000);
+const WWW_DATA: Account = ("www-data", 33);
+const ROOT: Account = ("root", 0);
+
+/// The rights of one fixture entry: name, mode, owner, group.
+type Rights = (&'static str, u32, Account, Account);
+
+/// The permissions, owner and group of the remote fixture entries (mockups 2.11 to 2.12b).
+/// Entries not named here are `deploy:www-data` with 0644 for files and 0755 for folders.
+const REMOTE_RIGHTS: [Rights; 8] = [
+    ("html", 0o755, DEPLOY, DEPLOY),
+    ("logs", 0o750, DEPLOY, WWW_DATA),
+    ("uploads", 0o775, WWW_DATA, WWW_DATA),
+    ("current", 0o777, DEPLOY, DEPLOY),
+    (".env", 0o600, DEPLOY, WWW_DATA),
+    ("composer.json", 0o644, DEPLOY, WWW_DATA),
+    ("index.php", 0o644, DEPLOY, WWW_DATA),
+    ("robots.txt", 0o644, ROOT, ROOT),
+];
+
+/// Gives fixture remote entries their permissions, owner and group, as a listing session
+/// would: the named ones from [`REMOTE_RIGHTS`], the others the defaults (folders at the top
+/// of the server belong to root).
+///
+/// @param entries the entries of one remote folder.
+/// @param top true for the server's `/`.
+fn add_rights(entries: &mut [Entry], top: bool) {
+    for entry in entries {
+        let named = REMOTE_RIGHTS.iter().find(|(name, ..)| *name == entry.name);
+        let (mode, owner, group) = match named {
+            Some((_, mode, owner, group)) => (*mode, *owner, *group),
+            None if top => (0o755, ROOT, ROOT),
+            None if entry.kind == EntryKind::File => (0o644, DEPLOY, WWW_DATA),
+            None => (0o755, DEPLOY, WWW_DATA),
+        };
+        entry.permissions = Some(mode);
+        entry.owner = Some(owner.0.to_owned());
+        entry.uid = Some(owner.1);
+        entry.group = Some(group.0.to_owned());
+        entry.gid = Some(group.1);
+    }
+}
+
+/// Builds the remote fixture listing (`/var/www/shop`), sorted by name, with the permissions
+/// and owners of mockup 2.11.
 ///
 /// @return 12 entries: folders, a symlink, a hidden file and plain files.
 pub fn remote_listing() -> Vec<Entry> {
@@ -98,6 +146,7 @@ pub fn remote_listing() -> Vec<Entry> {
         file("web.config", 1_311, unix_time(2026, 6, 14, 16, 40, 0)),
         file("yarn.lock", 412_877, unix_time(2026, 11, 18, 15, 44, 0)),
     ];
+    add_rights(&mut entries, false);
     sort_by_name(&mut entries);
     entries
 }
@@ -177,6 +226,7 @@ pub fn remote_folder(path: &[&str]) -> Option<Vec<Entry>> {
         | ["var", "www", "shop", "html" | "logs" | "current"] => Vec::new(),
         _ => return None,
     };
+    add_rights(&mut entries, path.is_empty());
     sort_by_name(&mut entries);
     Some(entries)
 }
@@ -1029,5 +1079,49 @@ mod tests {
     #[test]
     fn remote_listing_has_twelve_entries() {
         assert_eq!(remote_listing().len(), 12);
+    }
+
+    #[test]
+    fn remote_entries_have_the_rights_of_mockup_2_11() {
+        let entries = remote_listing();
+        let shown: Vec<(&str, String, String)> = entries
+            .iter()
+            .take(8)
+            .map(|entry| {
+                (
+                    entry.name.as_str(),
+                    entry.permissions_text(),
+                    entry.owner_text(),
+                )
+            })
+            .collect();
+        let expected = [
+            ("html", "rwxr-xr-x", "deploy"),
+            ("logs", "rwxr-x---", "deploy"),
+            ("uploads", "rwxrwxr-x", "www-data"),
+            ("current", "rwxrwxrwx", "deploy"),
+            (".env", "rw-------", "deploy"),
+            ("composer.json", "rw-r--r--", "deploy"),
+            ("index.php", "rw-r--r--", "deploy"),
+            ("robots.txt", "rw-r--r--", "root"),
+        ];
+        let expected: Vec<(&str, String, String)> = expected
+            .iter()
+            .map(|(name, mode, owner)| (*name, (*mode).to_owned(), (*owner).to_owned()))
+            .collect();
+        assert_eq!(shown, expected);
+        let index = entries.iter().find(|entry| entry.name == "index.php");
+        assert_eq!(
+            index.map(crate::entry::Entry::rights_tooltip).as_deref(),
+            Some("Owner deploy (1000) · group www-data (33) · 0644")
+        );
+        // Every fixture remote entry has its columns filled, in other folders too.
+        let uploads = super::remote_folder(&["var", "www", "shop", "uploads"]).unwrap_or_default();
+        assert!(!uploads.is_empty());
+        assert!(
+            uploads
+                .iter()
+                .all(|entry| entry.permissions.is_some() && entry.owner.is_some())
+        );
     }
 }

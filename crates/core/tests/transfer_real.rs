@@ -23,7 +23,10 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use penssh_core::agent::{AgentCommand, KeyAgent, LockAfter};
 use penssh_core::engine::{Engine, QUIT_WAIT};
 use penssh_core::entry::Entry;
-use penssh_core::sftp::{Folder, ListKind, SftpCommand, SftpHandle, SftpSnapshot};
+use penssh_core::sftp::permissions::boxes_of_mode;
+use penssh_core::sftp::{
+    Folder, ListKind, ModeChange, Scope, SftpCommand, SftpHandle, SftpSnapshot,
+};
 use penssh_core::ssh::connect::{self, Attempt, Live};
 use penssh_core::ssh::plan::{self, LoginPlan, Plan};
 use penssh_core::ssh::{Answers, LogLevel, Prompt, PromptAnswer, Settings, SharedAnswers, Talk};
@@ -2040,4 +2043,95 @@ fn a_window_idle_longer_than_the_keepalive_still_transfers() {
     assert!(std::fs::read(back.join("second.bin")).unwrap() == std::fs::read(&second).unwrap());
     let lost = log_lines_with(&window, "onnection");
     println!("connection lines after the idle minute: {lost:#?}");
+}
+
+/// Waits until the window's permissions change has ended and its folder was listed again.
+///
+/// @param window the window.
+/// @param line the Log line the change ends with.
+/// @return the snapshot.
+fn wait_permissions_changed(window: &Window, line: &str) -> SftpSnapshot {
+    wait_for(&window.handle, 180, line, |snapshot| {
+        assert!(
+            snapshot.error.is_none(),
+            "the change failed: {:?}",
+            snapshot.error
+        );
+        snapshot.permissions.is_none() && !snapshot.remote.loading && logged(snapshot, line)
+    })
+}
+
+#[test]
+#[ignore = "needs ~/.ssh/servers_rsa, ssh.exe and the cayhost-buondua server"]
+fn the_remote_pane_shows_owners_and_changes_permissions() {
+    let mut window = open_window(None, true);
+    let remote = window.remote.clone();
+    let root = remote.text();
+    // One file, a tree of 300 files in three folders with a link to a folder outside it.
+    remote_shell(&format!(
+        "cd '{root}' && touch one.txt && chmod 600 one.txt && mkdir -p tree/a/b outside && \
+         chmod 755 tree tree/a tree/a/b && chmod 700 outside && touch outside/keep.txt && \
+         chmod 600 outside/keep.txt && for i in $(seq 1 100); do \
+         touch tree/f-$i tree/a/f-$i tree/a/b/f-$i; done && \
+         chmod 600 tree/f-* tree/a/f-* tree/a/b/f-* && ln -s ../outside tree/to-outside"
+    ));
+
+    // The listing session gives the login user's name as the owner, and the modes.
+    let user = test_plan().destination().unwrap().user.clone();
+    let entries = list_remote(&mut window, &remote);
+    let one = entry(&entries, "one.txt");
+    assert_eq!(one.owner.as_deref(), Some(user.as_str()));
+    assert!(one.group.is_some() && one.uid.is_some() && one.gid.is_some());
+    assert_eq!(one.permissions, Some(0o600));
+    assert_eq!(one.permissions_text(), "rw-------");
+    let tree = entry(&entries, "tree");
+    assert_eq!(tree.owner.as_deref(), Some(user.as_str()));
+    assert_eq!(tree.permissions, Some(0o755));
+
+    // One file to 0640, read back with stat.
+    send(
+        &mut window,
+        SftpCommand::ChangePermissions {
+            folder: remote.clone(),
+            names: vec!["one.txt".to_owned()],
+            change: ModeChange::from_boxes(&boxes_of_mode(0o640)),
+            recursive: None,
+        },
+    );
+    let snapshot =
+        wait_permissions_changed(&window, "Changed the permissions of one.txt to rw-r-----.");
+    assert_eq!(remote_shell(&format!("stat -c %a '{root}/one.txt'")), "640");
+    let listed = snapshot.remote.listing.unwrap();
+    assert_eq!(
+        entry(&listed.entries, "one.txt").permissions,
+        Some(0o640),
+        "the folder is listed again"
+    );
+
+    // Only files, inside the tree: every file changes; the folders, the link's target folder
+    // and the file in it stay as they were.
+    let started = Instant::now();
+    send(
+        &mut window,
+        SftpCommand::ChangePermissions {
+            folder: remote.clone(),
+            names: vec!["tree".to_owned()],
+            change: ModeChange::from_boxes(&boxes_of_mode(0o640)),
+            recursive: Some(Scope::OnlyFiles),
+        },
+    );
+    let line = format!("Changed the permissions of 300 items in {root}.");
+    wait_permissions_changed(&window, &line);
+    println!("changed 300 files in {:?}", started.elapsed());
+    let changed = remote_shell(&format!(
+        "find '{root}/tree' -type f -perm 640 | wc -l; find '{root}/tree' -type f ! -perm 640 | wc -l"
+    ));
+    assert_eq!(changed.split_whitespace().collect::<Vec<_>>(), ["300", "0"]);
+    let unchanged = remote_shell(&format!(
+        "cd '{root}' && stat -c %a tree tree/a tree/a/b outside outside/keep.txt"
+    ));
+    assert_eq!(
+        unchanged.split_whitespace().collect::<Vec<_>>(),
+        ["755", "755", "755", "700", "600"]
+    );
 }

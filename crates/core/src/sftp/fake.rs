@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::permissions::{ChmodOutcome, ModeChange, Scope};
 use super::{
     ConnectionState, Folder, ListKind, Listing, LogEntry, PaneSnapshot, SftpCommand, SftpSnapshot,
 };
@@ -53,6 +54,7 @@ pub(super) fn empty_snapshot(title: &str, address: &str) -> SftpSnapshot {
         edit_changed: None,
         busy: crate::transfer::queue::BusyCounts::default(),
         restored: 0,
+        permissions: None,
     }
 }
 
@@ -175,6 +177,12 @@ impl Fake {
                 let result = self.delete(local, &folder, &names);
                 self.after(snapshot, local, &folder, result, &title, None);
             }
+            SftpCommand::ChangePermissions {
+                folder,
+                names,
+                change,
+                recursive,
+            } => self.change_permissions(snapshot, &folder, &names, change, recursive),
             SftpCommand::Answer { answer, .. } => {
                 snapshot.prompt = None;
                 if matches!(answer, PromptAnswer::Cancel) {
@@ -416,6 +424,71 @@ impl Fake {
             waiting_for_connection: false,
         });
         set_rows(snapshot, rows);
+    }
+
+    /// Changes the permissions of fixture remote entries at once, inside the selected folders
+    /// too when asked (links are skipped), logs as a real window does and lists the folder
+    /// again.
+    ///
+    /// @param snapshot the window's snapshot.
+    /// @param folder the folder of the entries.
+    /// @param names the selected entries.
+    /// @param change the masks.
+    /// @param recursive the scope inside the selected folders, or None.
+    fn change_permissions(
+        &mut self,
+        snapshot: &mut SftpSnapshot,
+        folder: &Folder,
+        names: &[String],
+        change: ModeChange,
+        recursive: Option<Scope>,
+    ) {
+        if self.source != Source::Fixtures {
+            return;
+        }
+        let mut outcome = ChmodOutcome::default();
+        let mut inside: Vec<Folder> = Vec::new();
+        let _ = self.change(false, folder, |entries| {
+            for entry in entries
+                .iter_mut()
+                .filter(|entry| names.contains(&entry.name))
+            {
+                if entry.kind == EntryKind::Symlink {
+                    outcome.skipped_links.push(entry.name.clone());
+                    continue;
+                }
+                if recursive.is_some() && entry.kind == EntryKind::Folder {
+                    let mut child = folder.clone();
+                    child.parts.push(entry.name.clone());
+                    inside.push(child);
+                }
+                if recursive.is_none_or(|scope| scope.includes(entry.kind)) {
+                    change_entry(entry, change, &mut outcome);
+                }
+            }
+            Ok(())
+        });
+        let scope = recursive.unwrap_or_default();
+        while let Some(next) = inside.pop() {
+            let _ = self.change(false, &next, |entries| {
+                for entry in entries.iter_mut() {
+                    if entry.kind == EntryKind::Folder {
+                        let mut child = next.clone();
+                        child.parts.push(entry.name.clone());
+                        inside.push(child);
+                    }
+                    if scope.includes(entry.kind) {
+                        change_entry(entry, change, &mut outcome);
+                    }
+                }
+                Ok(())
+            });
+        }
+        let messages = outcome.messages(&folder.text());
+        for line in &messages.info {
+            snapshot.add_log(LogLevel::Info, line);
+        }
+        self.list(snapshot, false, folder, ListKind::Refresh, None);
     }
 
     /// Adds Waiting rows for an upload or a download, one per name, with the sizes of the
@@ -677,6 +750,20 @@ impl Fake {
     }
 }
 
+/// Applies a permissions change to one fixture entry and counts it.
+///
+/// @param entry the entry.
+/// @param change the masks.
+/// @param outcome the counts so far.
+fn change_entry(entry: &mut Entry, change: ModeChange, outcome: &mut ChmodOutcome) {
+    let mode = change.apply(entry.permissions.unwrap_or(0));
+    entry.permissions = Some(mode);
+    outcome.total += 1;
+    if outcome.first.is_none() {
+        outcome.first = Some((entry.name.clone(), mode));
+    }
+}
+
 /// Copies fixed path parts.
 ///
 /// @param parts the parts.
@@ -836,6 +923,72 @@ mod tests {
             .last()
             .map(|row| (row.icon, row.name.clone()));
         assert_eq!(last, Some((RowIcon::Download, "config.php".to_owned())));
+    }
+
+    #[test]
+    fn the_fixture_window_changes_permissions_in_memory() {
+        use crate::sftp::permissions::{ModeChange, Scope, boxes_of_mode};
+        let mut handle = SftpHandle::fixtures("web-01");
+        let shop = Folder::from_remote_path("/var/www/shop");
+        let mode_of = |handle: &SftpHandle, name: &str| {
+            handle.snapshot().remote.listing.and_then(|listing| {
+                listing
+                    .entries
+                    .iter()
+                    .find(|entry| entry.name == name)
+                    .and_then(|entry| entry.permissions)
+            })
+        };
+        handle.send(SftpCommand::ChangePermissions {
+            folder: shop.clone(),
+            names: vec!["index.php".to_owned()],
+            change: ModeChange::from_boxes(&boxes_of_mode(0o640)),
+            recursive: None,
+        });
+        assert_eq!(mode_of(&handle, "index.php"), Some(0o640));
+        assert_eq!(
+            handle.snapshot().log.last().map(|line| line.text.clone()),
+            Some("Changed the permissions of index.php to rw-r-----.".to_owned())
+        );
+        // A link is skipped; only the files inside the folder change.
+        handle.send(SftpCommand::ChangePermissions {
+            folder: shop,
+            names: vec!["uploads".to_owned(), "current".to_owned()],
+            change: ModeChange {
+                set: 0,
+                clear: 0o004,
+            },
+            recursive: Some(Scope::OnlyFiles),
+        });
+        assert_eq!(mode_of(&handle, "uploads"), Some(0o775));
+        assert_eq!(mode_of(&handle, "current"), Some(0o777));
+        let log: Vec<String> = handle
+            .snapshot()
+            .log
+            .iter()
+            .rev()
+            .take(2)
+            .map(|line| line.text.clone())
+            .collect();
+        assert_eq!(
+            log,
+            [
+                "Changed the permissions of 2 items in /var/www/shop.",
+                "Skipped the link current: the permissions of links are not changed."
+            ]
+        );
+        handle.send(SftpCommand::List {
+            local: false,
+            folder: Folder::from_remote_path("/var/www/shop/uploads"),
+            kind: crate::sftp::ListKind::Open,
+        });
+        let uploads = handle.snapshot().remote.listing.unwrap();
+        assert!(
+            uploads
+                .entries
+                .iter()
+                .all(|entry| entry.permissions == Some(0o640))
+        );
     }
 
     #[test]

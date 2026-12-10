@@ -11,9 +11,13 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use super::link::Link;
+use super::permissions::{
+    self, ChmodItem, ChmodOutcome, ChmodProgress, ChmodRequest, ModeChange, Scope,
+};
+use super::remote::{self, Lister};
 use super::transfers::{self, Transfers};
 use super::{
-    ErrorBanner, Folder, ListKind, Listing, OpenPrompt, SftpCommand, SftpSnapshot, Shared, remote,
+    ErrorBanner, Folder, ListKind, Listing, OpenPrompt, SftpCommand, SftpSnapshot, Shared,
 };
 use crate::agent::{AgentKeys, Notify};
 use crate::entry::Entry;
@@ -52,6 +56,8 @@ enum Done {
         select: Option<String>,
         /// A delete ended.
         ends_busy: bool,
+        /// A remote New folder, Rename or Delete ended.
+        ends_operation: bool,
     },
     /// The drive list was read.
     Drives(Vec<local::Drive>),
@@ -59,6 +65,24 @@ enum Done {
     Banner(ErrorBanner),
     /// The rows of earlier journals of this host were taken (the window opened).
     Journal(Taken),
+    /// How far the running permissions change is.
+    PermissionsProgress {
+        serial: u64,
+        progress: ChmodProgress,
+    },
+    /// The permissions change ended.
+    PermissionsEnded { serial: u64, outcome: ChmodOutcome },
+}
+
+/// The permissions change that runs.
+struct RunningChmod {
+    /// Tells its messages from those of an earlier change.
+    serial: u64,
+    job: JoinHandle<()>,
+    /// The folder of the selected items.
+    folder: String,
+    /// The selected item's name when one item was selected without recursion.
+    one_name: Option<String>,
 }
 
 /// The window's task state.
@@ -88,6 +112,14 @@ struct Core {
     transfers: Transfers,
     /// When the snapshot was last published by the timer.
     last_tick_publish: Instant,
+    /// The permissions change that runs.
+    chmod: Option<RunningChmod>,
+    /// Counts the permissions changes.
+    chmod_serial: u64,
+    /// Remote New folder, Rename and Delete operations that have not ended.
+    remote_operations: usize,
+    /// A remote listing asked for while an operation ran; it starts when they have ended.
+    waiting_list: Option<(Folder, ListKind)>,
 }
 
 /// Without transfers moving, the timer publishes (the reconnect countdown) this often.
@@ -154,6 +186,10 @@ pub(crate) async fn run(
         remote_folder: None,
         transfers,
         last_tick_publish: Instant::now(),
+        chmod: None,
+        chmod_serial: 0,
+        remote_operations: 0,
+        waiting_list: None,
     };
     core.begin();
     if let Some((folder, instances)) = journal_place {
@@ -248,6 +284,9 @@ impl Core {
         if let Some(attempt) = self.attempt.take() {
             attempt.abort();
         }
+        if let Some(chmod) = self.chmod.take() {
+            chmod.job.abort();
+        }
         if let Ok(mut answers) = self.answers.lock() {
             *answers = Answers::default();
         }
@@ -336,25 +375,16 @@ impl Core {
             } => {
                 if local {
                     self.list_local(folder, kind);
-                } else if let Some(sftp) = self.sftp() {
-                    let request = self.request(false);
-                    let done = self.done.clone();
-                    tokio::spawn(async move {
-                        let listing = remote_list(&sftp, folder.clone())
-                            .await
-                            .map_err(|reason| open_error(&folder, reason));
-                        let _ = done.send(Done::Pane {
-                            local: false,
-                            request,
-                            failed: None,
-                            listing,
-                            kind,
-                            select: None,
-                            ends_busy: false,
-                        });
-                    });
+                } else if self.sftp().is_some() {
+                    self.list_remote(folder, kind);
                 }
             }
+            SftpCommand::ChangePermissions {
+                folder,
+                names,
+                change,
+                recursive,
+            } => self.change_permissions(folder, names, change, recursive),
             SftpCommand::NewFolder {
                 local,
                 folder,
@@ -514,6 +544,137 @@ impl Core {
         }
     }
 
+    /// The session the remote pane lists with: the listing session, or the first session when
+    /// the server refused it. None while not connected.
+    ///
+    /// @return the session.
+    fn lister(&self) -> Option<Lister> {
+        let live = self.live.as_ref()?;
+        Some(match live.listing.as_ref() {
+            Some(raw) => Lister::Listing(raw.clone()),
+            None => Lister::First(live.sftp.clone()),
+        })
+    }
+
+    /// Lists a remote folder; the window must be connected.
+    ///
+    /// @param folder the folder.
+    /// @param kind why.
+    fn list_remote(&mut self, folder: Folder, kind: ListKind) {
+        // The listing session is another channel: a listing sent now could pass a running New
+        // folder, Rename or Delete, so it waits for them.
+        if self.remote_operations > 0 {
+            self.waiting_list = Some((folder, kind));
+            self.snapshot.remote.loading = true;
+            return;
+        }
+        let Some(lister) = self.lister() else {
+            return;
+        };
+        let request = self.request(false);
+        let done = self.done.clone();
+        tokio::spawn(async move {
+            let listing = remote_list(&lister, folder.clone())
+                .await
+                .map_err(|reason| open_error(&folder, reason));
+            let _ = done.send(Done::Pane {
+                local: false,
+                request,
+                failed: None,
+                listing,
+                kind,
+                select: None,
+                ends_busy: false,
+                ends_operation: false,
+            });
+        });
+    }
+
+    /// Starts a permissions change of remote entries (screens 2.12, 2.12b). The kinds and bits
+    /// of the entries come from the listing the pane shows; the change itself runs on the
+    /// first session. Nothing starts while another change runs.
+    ///
+    /// @param folder the folder of the entries.
+    /// @param names the selected entries.
+    /// @param change the masks.
+    /// @param recursive the scope inside the selected folders, or None.
+    fn change_permissions(
+        &mut self,
+        folder: Folder,
+        names: Vec<String>,
+        change: ModeChange,
+        recursive: Option<Scope>,
+    ) {
+        if self.chmod.is_some() || names.is_empty() {
+            return;
+        }
+        let Some(sftp) = self.sftp() else {
+            return;
+        };
+        let listing = self
+            .snapshot
+            .remote
+            .listing
+            .as_ref()
+            .filter(|listing| listing.folder == folder);
+        let items: Vec<ChmodItem> = names
+            .iter()
+            .map(|name| {
+                let entry = listing
+                    .and_then(|listing| listing.entries.iter().find(|entry| entry.name == *name));
+                ChmodItem {
+                    name: name.clone(),
+                    kind: entry.map(|entry| entry.kind),
+                    mode: entry.and_then(|entry| entry.permissions),
+                }
+            })
+            .collect();
+        let one_name = match (names.as_slice(), recursive) {
+            ([one], None) => Some(one.clone()),
+            _ => None,
+        };
+        self.chmod_serial += 1;
+        let serial = self.chmod_serial;
+        let request = ChmodRequest {
+            folder: folder.text(),
+            items,
+            change,
+            recursive,
+        };
+        let done = self.done.clone();
+        let job = tokio::spawn(async move {
+            let progress_done = done.clone();
+            let outcome = permissions::change(sftp, request, move |progress| {
+                let _ = progress_done.send(Done::PermissionsProgress { serial, progress });
+            })
+            .await;
+            let _ = done.send(Done::PermissionsEnded { serial, outcome });
+        });
+        self.chmod = Some(RunningChmod {
+            serial,
+            job,
+            folder: folder.text(),
+            one_name,
+        });
+        self.snapshot.permissions = Some(ChmodProgress {
+            done: 0,
+            total: names.len(),
+            more: recursive.is_some(),
+        });
+        self.snapshot.remote.busy = true;
+    }
+
+    /// Ends the running permissions change: the spinner and footer go, and the remote folder
+    /// shown is listed again (keeping the selection by name).
+    ///
+    /// @return the change that ran, or None.
+    fn end_chmod(&mut self) -> Option<RunningChmod> {
+        let running = self.chmod.take()?;
+        self.snapshot.permissions = None;
+        self.snapshot.remote.busy = false;
+        Some(running)
+    }
+
     /// Takes a new request number for a pane; older requests of that pane are then dropped.
     ///
     /// @param local the pane.
@@ -548,6 +709,7 @@ impl Core {
                 kind,
                 select: None,
                 ends_busy: false,
+                ends_operation: false,
             });
         });
     }
@@ -580,6 +742,14 @@ impl Core {
                 }
             }
         };
+        let lister = if local {
+            None
+        } else {
+            self.lister().or_else(|| sftp.clone().map(Lister::First))
+        };
+        if !local {
+            self.remote_operations += 1;
+        }
         let request = self.request(local);
         let done = self.done.clone();
         tokio::spawn(async move {
@@ -587,8 +757,8 @@ impl Core {
                 Some(sftp) => operation.run_remote(sftp).await,
                 None => operation.run_local().await,
             };
-            let listing = match sftp.as_ref() {
-                Some(sftp) => remote_list(sftp, folder.clone()).await,
+            let listing = match lister.as_ref() {
+                Some(lister) => remote_list(lister, folder.clone()).await,
                 None => local_list(folder.clone()).await,
             }
             .map_err(|reason| open_error(&folder, reason));
@@ -604,6 +774,7 @@ impl Core {
                 kind: ListKind::Refresh,
                 select,
                 ends_busy: busy,
+                ends_operation: !local,
             });
         });
     }
@@ -638,10 +809,59 @@ impl Core {
             return;
         }
         self.transfers.disconnected();
+        self.chmod_lost();
         self.drop_live();
         self.link
             .lost(Instant::now(), &crate::time::local_hours_minutes(), reason);
         self.log(LogLevel::Warning, &format!("Connection lost: {reason}"));
+    }
+
+    /// Stops the running permissions change because the connection dropped; it does not start
+    /// again after reconnecting.
+    fn chmod_lost(&mut self) {
+        let progress = self.snapshot.permissions.unwrap_or_default();
+        let Some(running) = self.end_chmod() else {
+            return;
+        };
+        running.job.abort();
+        let unfinished = progress.total.saturating_sub(progress.done).max(1);
+        let title =
+            permissions::failure_title(running.one_name.as_deref(), unfinished, progress.total);
+        self.snapshot
+            .show_error(&title, permissions::CONNECTION_LOST);
+    }
+
+    /// The permissions change ended: its Log lines, the banner when something failed, and the
+    /// remote folder listed again.
+    ///
+    /// @param serial the change's number.
+    /// @param outcome what it did.
+    fn chmod_done(&mut self, serial: u64, outcome: &ChmodOutcome) {
+        if self
+            .chmod
+            .as_ref()
+            .is_none_or(|running| running.serial != serial)
+        {
+            return;
+        }
+        let Some(running) = self.end_chmod() else {
+            return;
+        };
+        let messages = outcome.messages(&running.folder);
+        for line in &messages.info {
+            self.log(LogLevel::Info, line);
+        }
+        for line in &messages.errors {
+            self.log(LogLevel::Error, line);
+        }
+        if let Some((title, reason)) = messages.banner {
+            self.snapshot.show_error(&title, &reason);
+        }
+        if self.link.is_connected()
+            && let Some(folder) = self.remote_folder.clone()
+        {
+            self.list_remote(folder, ListKind::Refresh);
+        }
     }
 
     /// Handles finished work.
@@ -649,6 +869,16 @@ impl Core {
     /// @param result what finished.
     fn finished(&mut self, result: Done) {
         match result {
+            Done::PermissionsProgress { serial, progress } => {
+                if self
+                    .chmod
+                    .as_ref()
+                    .is_some_and(|running| running.serial == serial)
+                {
+                    self.snapshot.permissions = Some(progress);
+                }
+            }
+            Done::PermissionsEnded { serial, outcome } => self.chmod_done(serial, &outcome),
             Done::Journal(taken) => self.transfers.restore_journal(taken),
             Done::Connected { generation, result } => {
                 if generation != self.link.generation() || !self.link.is_trying() {
@@ -674,27 +904,38 @@ impl Core {
                 kind,
                 select,
                 ends_busy,
+                ends_operation,
             } => {
                 if let Some(banner) = failed {
                     self.snapshot.show_error(&banner.title, &banner.reason);
                 }
                 if ends_busy {
-                    self.snapshot.pane_mut(local).busy = false;
+                    // A permissions change keeps the remote spinner going.
+                    self.snapshot.pane_mut(local).busy = !local && self.chmod.is_some();
+                }
+                let mut waiting = None;
+                if ends_operation {
+                    self.remote_operations = self.remote_operations.saturating_sub(1);
+                    if self.remote_operations == 0 {
+                        waiting = self.waiting_list.take();
+                    }
                 }
                 let latest = if local {
                     self.latest_local
                 } else {
                     self.latest_remote
                 };
-                if request != latest {
-                    return;
-                }
-                self.snapshot.pane_mut(local).loading = false;
-                match listing {
-                    Ok((folder, entries)) => {
-                        self.show_listing(local, folder, entries, kind, select)
+                if request == latest {
+                    self.snapshot.pane_mut(local).loading = false;
+                    match listing {
+                        Ok((folder, entries)) => {
+                            self.show_listing(local, folder, entries, kind, select)
+                        }
+                        Err(banner) => self.snapshot.show_error(&banner.title, &banner.reason),
                     }
-                    Err(banner) => self.snapshot.show_error(&banner.title, &banner.reason),
+                }
+                if let Some((folder, kind)) = waiting {
+                    self.list_remote(folder, kind);
                 }
             }
             Done::Drives(drives) => self.snapshot.drives = drives,
@@ -760,7 +1001,10 @@ impl Core {
         let reconnected = self.remote_folder.is_some();
         self.link.connected();
         let home = Folder::from_remote_path(&live.home);
-        let sftp = live.sftp.clone();
+        let lister = match live.listing.as_ref() {
+            Some(raw) => Lister::Listing(raw.clone()),
+            None => Lister::First(live.sftp.clone()),
+        };
         if let Some(destination) = live.handles.last() {
             self.transfers
                 .connected(destination.clone(), live.sftp.clone());
@@ -791,7 +1035,7 @@ impl Core {
             });
             let mut kind = ListKind::Open;
             for (folder, try_kind) in tries {
-                match remote_list(&sftp, folder.clone()).await {
+                match remote_list(&lister, folder.clone()).await {
                     Ok(found) => {
                         listing = Ok(found);
                         kind = try_kind;
@@ -814,6 +1058,7 @@ impl Core {
                 kind,
                 select: None,
                 ends_busy: false,
+                ends_operation: false,
             });
         });
     }
@@ -920,11 +1165,11 @@ fn open_error(folder: &Folder, reason: String) -> ErrorBanner {
 
 /// Lists a remote folder.
 ///
-/// @param sftp the session.
+/// @param lister the session the pane lists with.
 /// @param folder the folder.
 /// @return the folder and its entries, or why not.
-async fn remote_list(sftp: &SftpSession, folder: Folder) -> ListResult {
-    let entries = remote::list(sftp, &folder.text()).await?;
+async fn remote_list(lister: &Lister, folder: Folder) -> ListResult {
+    let entries = lister.list(&folder.text()).await?;
     Ok((folder, entries))
 }
 

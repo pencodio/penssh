@@ -30,8 +30,16 @@ pub struct Entry {
     pub link_to_folder: bool,
     /// The Windows Hidden attribute is set (local files only).
     pub hidden_attribute: bool,
-    /// The permission bits (remote entries only), or None when unknown.
+    /// The permission bits `& 0o7777` (remote entries only), or None when unknown.
     pub permissions: Option<u32>,
+    /// The owner's name from the listing's long name (remote entries only), or None.
+    pub owner: Option<String>,
+    /// The group's name from the listing's long name (remote entries only), or None.
+    pub group: Option<String>,
+    /// The owner's user ID (remote entries only), or None when the server sent none.
+    pub uid: Option<u32>,
+    /// The group ID (remote entries only), or None when the server sent none.
+    pub gid: Option<u32>,
 }
 
 impl Entry {
@@ -52,6 +60,10 @@ impl Entry {
             link_to_folder: false,
             hidden_attribute: false,
             permissions: None,
+            owner: None,
+            group: None,
+            uid: None,
+            gid: None,
         }
     }
 
@@ -73,6 +85,33 @@ impl Entry {
             EntryKind::File => false,
         }
     }
+
+    /// The Permissions column's text: nine characters as `ls -l` shows them after the type
+    /// letter (`rwxr-xr-x`), or "" when the permissions are unknown.
+    ///
+    /// @return the text.
+    pub fn permissions_text(&self) -> String {
+        crate::sftp::permissions::mode_text(self.permissions)
+    }
+
+    /// The Owner column's text: the owner's name, else the uid number, else "".
+    ///
+    /// @return the text.
+    pub fn owner_text(&self) -> String {
+        match (&self.owner, self.uid) {
+            (Some(name), _) => name.clone(),
+            (None, Some(uid)) => uid.to_string(),
+            (None, None) => String::new(),
+        }
+    }
+
+    /// The tooltip over the Permissions and Owner cells: "Owner deploy (1000) · group www-data
+    /// (33) · 0644", leaving out what is unknown ("Owner 1000 · group 33 · 0644").
+    ///
+    /// @return the text, or "" when nothing is known.
+    pub fn rights_tooltip(&self) -> String {
+        crate::sftp::permissions::tooltip_text(self)
+    }
 }
 
 /// The column a pane is sorted by.
@@ -85,6 +124,10 @@ pub enum SortColumn {
     Size,
     /// By modification time; unknown times come first.
     Modified,
+    /// By the permission bits as a number; unknown permissions come first (remote pane).
+    Permissions,
+    /// By the Owner column's text in natural order; empty text comes first (remote pane).
+    Owner,
 }
 
 /// Sorts a listing the way both panes show it by default: folders first, then links, then
@@ -210,14 +253,18 @@ fn push_number(parts: &mut Vec<NamePart>, zeros: &mut Vec<usize>, digits: &str) 
     zeros.push(digits.len() - trimmed.len());
     parts.push(NamePart::Number(trimmed.len(), trimmed.to_owned()));
 }
+
 /// What `sort_entries` compares: the group, then the column and the name, which a descending
 /// sort reverses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SortKey {
     /// 0 for folders, 1 for links, 2 for files.
     group: u8,
-    /// The size or the modified time (None for the name column and for unknown times).
+    /// The size, the modified time or the permission bits (None for the text columns and for
+    /// unknown values).
     column: Option<i128>,
+    /// The owner text in natural order (None for the other columns).
+    text: Option<NameKey>,
     name: NameKey,
     descending: bool,
 }
@@ -234,10 +281,17 @@ impl SortKey {
             SortColumn::Name => None,
             SortColumn::Size => Some(i128::from(entry.size)),
             SortColumn::Modified => entry.modified.map(i128::from),
+            SortColumn::Permissions => entry.permissions.map(i128::from),
+            SortColumn::Owner => None,
+        };
+        let text = match column {
+            SortColumn::Owner => Some(NameKey::new(&entry.owner_text())),
+            _ => None,
         };
         SortKey {
             group: group_rank(entry.kind),
             column: column_value,
+            text,
             name: NameKey::new(&entry.name),
             descending,
         }
@@ -249,6 +303,7 @@ impl Ord for SortKey {
         let inside = self
             .column
             .cmp(&other.column)
+            .then_with(|| self.text.cmp(&other.text))
             .then_with(|| self.name.cmp(&other.name));
         let inside = if self.descending {
             inside.reverse()
@@ -312,6 +367,72 @@ mod tests {
         ];
         sort_entries(&mut entries, SortColumn::Size, true);
         assert_eq!(names_of(&entries), ["logs", "big", "mid", "small"]);
+    }
+
+    fn with_rights(name: &str, kind: EntryKind, mode: Option<u32>, owner: Option<&str>) -> Entry {
+        let mut made = entry(name, kind);
+        made.permissions = mode;
+        made.owner = owner.map(str::to_owned);
+        made
+    }
+
+    #[test]
+    fn permissions_sort_by_the_mode_number_with_folders_first() {
+        let mut entries = vec![
+            with_rights("b.php", EntryKind::File, Some(0o644), None),
+            with_rights("html", EntryKind::Folder, Some(0o755), None),
+            with_rights(".env", EntryKind::File, Some(0o600), None),
+            with_rights("a.sh", EntryKind::File, Some(0o755), None),
+            with_rights("unknown", EntryKind::File, None, None),
+            with_rights("a.php", EntryKind::File, Some(0o644), None),
+        ];
+        sort_entries(&mut entries, SortColumn::Permissions, false);
+        assert_eq!(
+            names_of(&entries),
+            ["html", "unknown", ".env", "a.php", "b.php", "a.sh"]
+        );
+        sort_entries(&mut entries, SortColumn::Permissions, true);
+        assert_eq!(
+            names_of(&entries),
+            ["html", "a.sh", "b.php", "a.php", ".env", "unknown"]
+        );
+    }
+
+    #[test]
+    fn owners_sort_by_the_shown_text_in_natural_order() {
+        let mut by_uid = with_rights("by-uid", EntryKind::File, None, None);
+        by_uid.uid = Some(1001);
+        let mut entries = vec![
+            with_rights("x", EntryKind::File, None, Some("www-data")),
+            with_rights("y", EntryKind::File, None, Some("user10")),
+            with_rights("z", EntryKind::File, None, Some("user9")),
+            with_rights("logs", EntryKind::Folder, None, Some("zed")),
+            with_rights("nobody-known", EntryKind::File, None, None),
+            by_uid,
+            with_rights("w", EntryKind::File, None, Some("Deploy")),
+        ];
+        sort_entries(&mut entries, SortColumn::Owner, false);
+        assert_eq!(
+            names_of(&entries),
+            ["logs", "nobody-known", "by-uid", "w", "z", "y", "x"]
+        );
+        sort_entries(&mut entries, SortColumn::Owner, true);
+        assert_eq!(
+            names_of(&entries),
+            ["logs", "x", "y", "z", "w", "by-uid", "nobody-known"]
+        );
+    }
+
+    #[test]
+    fn the_owner_text_falls_back_to_the_uid() {
+        let mut item = entry("a", EntryKind::File);
+        assert_eq!(item.owner_text(), "");
+        item.uid = Some(33);
+        assert_eq!(item.owner_text(), "33");
+        item.owner = Some("www-data".to_owned());
+        assert_eq!(item.owner_text(), "www-data");
+        item.permissions = Some(0o4755);
+        assert_eq!(item.permissions_text(), "rwsr-xr-x");
     }
 
     #[test]
