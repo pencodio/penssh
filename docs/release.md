@@ -9,10 +9,17 @@ Everything below runs on the owner's PC except the GitHub steps. The GitHub repo
   `release.yml` calls it, on GitHub's runners: `cargo fmt --check`, clippy with `-D warnings` and
   tests (never the `#[ignore]` real-server tests) on `windows-latest`; `cargo deny check` on
   `ubuntu-latest` (the deny action is a Docker action, which Windows runners cannot run).
-- `.github/workflows/release.yml`: on a `v*` tag: runs CI, checks the tag against the
-  `Cargo.toml` version, takes the release notes from `CHANGELOG.md`, builds `--release`, runs
-  `scripts/package.ps1` and `scripts/check-package.ps1`, and creates a **draft** GitHub Release
-  with the zip and its `.sha256` file. Only `GITHUB_TOKEN` is used.
+- `.github/workflows/release.yml`: on a `v*` tag, three jobs:
+  1. `ci`: the CI workflow above.
+  2. `build` (`windows-latest`, `contents: read`, no stored credentials, because it runs
+     third-party build scripts): checks the tag against the `Cargo.toml` version, takes the release
+     notes from `CHANGELOG.md`, builds `--release`, runs `scripts/package.ps1` and
+     `scripts/check-package.ps1`, and uploads the artifact `release` (the zip, its `.sha256` file
+     and `release-notes.md`).
+  3. `publish` (`ubuntu-latest`, `contents: write`): downloads the artifact `release` and runs
+     only `gh release create --draft` with the zip, the `.sha256` file and the notes. It does not
+     check out the repository, so it runs no repository code.
+  Only `GITHUB_TOKEN` is used.
 - Workflows call cargo directly, not `scripts/build.ps1`: a runner starts empty, so
   `scripts/clean-target.ps1` has nothing to clean. This is the one exception to the `CLAUDE.md`
   rule. Third-party actions are pinned by commit SHA with the tag in a comment; to update one,

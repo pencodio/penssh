@@ -1302,7 +1302,9 @@ penssh-0.1.0-windows-x64\
 
 - Trigger: a pushed tag `v*`. `concurrency: release`, never cancelled.
 - Job `ci`: `uses: ./.github/workflows/ci.yml`.
-- Job `release`, `windows-latest`, `needs: ci`, `permissions: contents: write`:
+- Job `build`, `windows-latest`, `needs: ci`, `permissions: contents: read`; checkout with
+  `persist-credentials: false`, because the job runs third-party build scripts. It outputs the
+  version.
   1. Checkout, toolchain and cache as in CI; cargo-about through `taiki-e/install-action`.
   2. The tag must be `v` + the Cargo version, else "Tag <tag> does not match Cargo.toml version
      <version>" (as at `release.yml:35`).
@@ -1311,9 +1313,12 @@ penssh-0.1.0-windows-x64\
   4. `cargo build --release --locked -p penssh --target x86_64-pc-windows-msvc` (as at
      `release.yml:42`).
   5. `./scripts/package.ps1`, then `./scripts/check-package.ps1`.
-  6. `gh release create <tag> <zip> <zip>.sha256 --draft --title "PenSSH <version>"
-     --notes-file dist/release-notes.md` (replaces `--generate-notes`, `release.yml:55`). Only
-     `GITHUB_TOKEN`.
+  6. `actions/upload-artifact` uploads the artifact `release`: the zip, the `.sha256` file and
+     `dist/release-notes.md` (fails when a file is missing).
+- Job `publish`, `ubuntu-latest`, `needs: build`, `permissions: contents: write`: downloads the
+  artifact `release`, then runs only `gh release create <tag> <zip> <zip>.sha256 --draft --title
+  "PenSSH <version>" --notes-file release/release-notes.md`. No checkout, no repository code.
+  Only `GITHUB_TOKEN`; the write permission exists only in this job.
 - The owner reads the draft, downloads and runs the zip, and publishes by hand.
 - Pushing the same tag again fails at `gh release create` (the draft exists); the owner deletes
   the draft and the tag first. Not worked around.

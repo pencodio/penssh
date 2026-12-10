@@ -10,7 +10,33 @@ An SSH profile manager and two-pane SFTP client for Windows, written in Rust wit
   them from Explorer. A queue shows the progress; many small files go in tar batches; a remote
   file opens in its Windows app and its saves go back to the server.
 
-**Status:** under development. Profiles, terminals, keys, SFTP browsing and transfers are built.
+## Download
+
+Releases are on the GitHub Releases page of this project. Each one has a portable zip,
+`penssh-<version>-windows-x64.zip`, and a file with the same name plus `.sha256`.
+
+Requirements: Windows 10 or 11, 64-bit. Terminals need the OpenSSH Client; see
+[Installing OpenSSH Client](docs/guide/openssh-client.md). SFTP windows do not need it.
+
+1. Optional: check the zip. In PowerShell, in the folder of the download, run
+   `Get-FileHash .\penssh-<version>-windows-x64.zip -Algorithm SHA256` and compare the hash with
+   the one in the `.sha256` file.
+2. Unpack the zip anywhere.
+3. Run `penssh.exe`. There is no installer and no admin rights are needed.
+
+PenSSH is not code signed, so Windows SmartScreen may show "Windows protected your PC". Choose
+**More info**, then **Run anyway**.
+
+PenSSH keeps its data here:
+
+- `%APPDATA%\penssh`: profiles, key list and settings.
+- `%LOCALAPPDATA%\penssh`: window positions and temporary copies of opened remote files.
+- Windows Credential Manager: saved passwords (`penssh/<profile id>`) and key passphrases
+  (`penssh/key/<fingerprint>`). Keys stay in memory only.
+
+To remove PenSSH, delete the unpacked folder and the two `penssh` folders above. To remove saved
+passwords, open Credential Manager, then Windows Credentials, and delete the entries that start
+with `penssh/`.
 
 ## Guide
 
@@ -23,8 +49,10 @@ An SSH profile manager and two-pane SFTP client for Windows, written in Rust wit
 Windows x64 with the Rust toolchain from `rust-toolchain.toml`:
 
 ```powershell
-cargo run -p penssh
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
+
+This builds the release exe.
 
 ## Licence and credits
 
