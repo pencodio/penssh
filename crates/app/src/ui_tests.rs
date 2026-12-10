@@ -1265,6 +1265,8 @@ fn a_missing_notices_file_shows_the_note_until_the_dialog_closes() {
         harness.state().about.note.as_deref(),
         Some(about::MISSING_NOTE)
     );
+    // The note is drawn, not only stored.
+    harness.get_by_label(about::MISSING_NOTE);
     assert!(harness.state().about.recorded.is_empty());
 
     harness.get_by_label("Close").click();
@@ -1276,6 +1278,7 @@ fn a_missing_notices_file_shows_the_note_until_the_dialog_closes() {
     assert_eq!(harness.state().about.note, None);
     std::fs::remove_dir_all(&empty).unwrap();
 }
+
 #[test]
 fn the_sidebar_switches_pages() {
     let mut harness = main_window();

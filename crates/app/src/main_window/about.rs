@@ -38,10 +38,18 @@ impl OpenTarget {
     }
 }
 
+/// Why an open call did not open anything.
+enum Failure {
+    /// The notices file is not there (screen 1.4b).
+    Missing,
+    /// Windows said no, with a sentence.
+    Reason(String),
+}
+
 /// An open call running on its own thread.
 struct Running {
     target: OpenTarget,
-    answer: Receiver<Result<(), String>>,
+    answer: Receiver<Result<(), Failure>>,
 }
 
 /// The state of the About dialog's links.
@@ -82,18 +90,12 @@ impl AboutLinks {
         if self.running.is_some() {
             return;
         }
-        let file = self
-            .exe_dir
-            .as_ref()
-            .map(|dir| dir.join(NOTICES_FILE))
-            .filter(|path| path.is_file());
-        match file {
-            Some(path) => {
-                self.note = None;
-                self.start(OpenTarget::File(path));
-            }
-            None => self.note = Some(MISSING_NOTE.to_owned()),
-        }
+        let Some(dir) = &self.exe_dir else {
+            self.note = Some(MISSING_NOTE.to_owned());
+            return;
+        };
+        self.note = None;
+        self.start(OpenTarget::File(dir.join(NOTICES_FILE)));
     }
 
     /// The click on the project link: opens the project page in the browser.
@@ -110,15 +112,24 @@ impl AboutLinks {
     /// @param target what to open.
     fn start(&mut self, target: OpenTarget) {
         if self.record_only {
-            self.recorded.push(target);
+            match &target {
+                OpenTarget::File(path) if !path.is_file() => {
+                    self.note = Some(MISSING_NOTE.to_owned());
+                }
+                _ => self.recorded.push(target),
+            }
             return;
         }
         let (sender, answer) = mpsc::channel();
         let job = target.clone();
         std::thread::spawn(move || {
             let result = match job {
-                OpenTarget::File(path) => penssh_core::local::open_with_app(&path),
-                OpenTarget::Url(url) => penssh_core::local::open_url(&url),
+                // The file check is a disk access, so it runs here and not on the UI thread.
+                OpenTarget::File(path) if !path.is_file() => Err(Failure::Missing),
+                OpenTarget::File(path) => {
+                    penssh_core::local::open_with_app(&path).map_err(Failure::Reason)
+                }
+                OpenTarget::Url(url) => penssh_core::local::open_url(&url).map_err(Failure::Reason),
             };
             // The dialog may have closed and dropped the receiver: nobody needs the answer.
             let _ = sender.send(result);
@@ -136,13 +147,19 @@ impl AboutLinks {
         let result = match running.answer.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return true,
-            Err(TryRecvError::Disconnected) => Err("The open call stopped.".to_owned()),
+            Err(TryRecvError::Disconnected) => {
+                Err(Failure::Reason("The open call stopped.".to_owned()))
+            }
         };
-        if let Err(reason) = result {
-            self.note = Some(format!(
-                "Could not open {}: {reason}",
-                running.target.label()
-            ));
+        match result {
+            Ok(()) => {}
+            Err(Failure::Missing) => self.note = Some(MISSING_NOTE.to_owned()),
+            Err(Failure::Reason(reason)) => {
+                self.note = Some(format!(
+                    "Could not open {}: {reason}",
+                    running.target.label()
+                ));
+            }
         }
         self.running = None;
         false

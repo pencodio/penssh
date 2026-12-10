@@ -515,14 +515,17 @@ pub fn open_with_app(path: &Path) -> Result<(), String> {
 }
 
 /// Opens a web address in the default browser (`ShellExecuteExW`, verb "open", no Windows error
-/// dialogs). Only `https://` addresses are accepted, so nothing else a link could name (a file, a
+/// dialogs, SEE_MASK_NOASYNC so a browser registered through DelegateExecute is started before
+/// the call returns). Only `https://` addresses are accepted, so nothing else a link could name (a file, a
 /// program, a `javascript:` or `ms-` address) is started. Blocks until the browser was started:
 /// run it off the UI thread.
 ///
 /// @param url the address, starting with `https://`.
 /// @return the reason as a sentence when it could not be opened.
 pub fn open_url(url: &str) -> Result<(), String> {
-    use windows_sys::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows_sys::Win32::UI::Shell::{
+        SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+    };
 
     check_https_url(url)?;
     let _apartment = ComApartment::start().map_err(hresult_text)?;
@@ -530,7 +533,7 @@ pub fn open_url(url: &str) -> Result<(), String> {
     let verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
     let mut info = SHELLEXECUTEINFOW {
         cbSize: u32::try_from(std::mem::size_of::<SHELLEXECUTEINFOW>()).unwrap_or(0),
-        fMask: SEE_MASK_FLAG_NO_UI,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
         lpVerb: verb.as_ptr(),
         lpFile: address.as_ptr(),
         nShow: SHOW_NORMAL,

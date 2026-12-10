@@ -882,7 +882,10 @@ impl MainWindow {
                         theme.warn_box,
                         None,
                         |ui| {
-                            pen::wrapped(ui, note, theme.body(12.0), theme.warn_text);
+                            let line = pen::wrapped(ui, note, theme.body(12.0), theme.warn_text);
+                            line.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::Role::Label, true, note)
+                            });
                         },
                     );
                 }
