@@ -1,4 +1,4 @@
-// Design screens: 1.1, 1.1b, 1.1c, 1.1d, 1.1e, 1.1f, 1.1g, 1.2, 1.2b, 1.2c, 1.3, 1.3b, 1.3c, 1.3d, 1.4, 1.5; its drop-down lists look like 2.6c.
+// Design screens: 1.1, 1.1b, 1.1c, 1.1d, 1.1e, 1.1f, 1.1g, 1.2, 1.2b, 1.2c, 1.3, 1.3b, 1.3c, 1.3d, 1.4, 1.4b, 1.5; its drop-down lists look like 2.6c.
 
 //! The main window: the menu bar, the sidebar with the agent card, the Hosts and Keys pages, and
 //! the profile, Unlock key and About dialogs. The Hosts page and the profile dialogs are in
@@ -7,6 +7,7 @@
 //! The Hosts page shows the profile store and `~/.ssh/config` from `penssh_core`; the Keys page
 //! and the agent card show the built-in agent's snapshot.
 
+pub mod about;
 mod hosts;
 mod keys;
 pub mod quit;
@@ -176,6 +177,8 @@ pub struct MainWindow {
     last_file_check: f64,
     /// Terminals asked for while showing fixtures, which start nothing (for tests).
     pub launched: Vec<TerminalCommand>,
+    /// The About dialog's links: the note under them and, for fixtures, what they opened.
+    pub about: about::AboutLinks,
 }
 
 impl MainWindow {
@@ -264,6 +267,7 @@ impl MainWindow {
         ssh_tools: OpenSshTools,
     ) -> MainWindow {
         let agent_view = agent.snapshot();
+        let record_links = matches!(source, Source::Fixtures);
         MainWindow {
             page: Page::Hosts,
             dialog: None,
@@ -289,6 +293,7 @@ impl MainWindow {
             busy_windows: Vec::new(),
             last_file_check: 0.0,
             launched: Vec::new(),
+            about: about::AboutLinks::new(record_links),
         }
     }
 
@@ -418,6 +423,10 @@ impl MainWindow {
                 });
             }
             "1.4" => self.open_dialog(MainDialog::About),
+            "1.4b" => {
+                self.open_dialog(MainDialog::About);
+                self.about.note = Some(about::MISSING_NOTE.to_owned());
+            }
             "1.5" => {
                 self.ask_quit(vec![
                     BusyWindow {
@@ -811,6 +820,9 @@ impl MainWindow {
     /// @param ctx the egui context.
     fn about_dialog(&mut self, ctx: &egui::Context) {
         let theme = theme();
+        if self.about.poll() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         let mut close = false;
         let head = Head {
             badge: Badge::Logo,
@@ -848,14 +860,32 @@ impl MainWindow {
                 });
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 14.0;
-                    pen::text(ui, "Third-party licences", theme.body(12.0), theme.primary);
-                    pen::text(
+                    let licences =
+                        pen::link(ui, "Third-party licences", theme.body(12.0), theme.primary);
+                    if licences.clicked() {
+                        self.about.open_notices();
+                    }
+                    let project = pen::link(
                         ui,
                         "github.com/trananhmanh89/penssh",
                         theme.body(12.0),
                         theme.primary,
                     );
+                    if project.clicked() {
+                        self.about.open_project();
+                    }
                 });
+                if let Some(note) = &self.about.note {
+                    pen::note(
+                        ui,
+                        Some((Icon::Warn, theme.warn_text)),
+                        theme.warn_box,
+                        None,
+                        |ui| {
+                            pen::wrapped(ui, note, theme.body(12.0), theme.warn_text);
+                        },
+                    );
+                }
             },
             |ui| {
                 dialog::right_side(ui, |ui| {
@@ -867,6 +897,7 @@ impl MainWindow {
         );
         if close || escape {
             self.dialog = None;
+            self.about.close();
         }
     }
 

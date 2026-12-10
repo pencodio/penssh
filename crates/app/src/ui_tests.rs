@@ -23,6 +23,7 @@ use penssh_core::transfer::Direction;
 use penssh_core::transfer::conflict::{ClashAnswer, FileExistsQuestion};
 use penssh_core::transfer::queue::{RowButton, RowState};
 
+use crate::main_window::about::{self, OpenTarget};
 use crate::main_window::quit::{self, BusyWindow, QuitAnswer};
 use crate::main_window::{MainAction, MainDialog, MainWindow, Page};
 use crate::sftp::explorer_drag::{DragOutcome, Shell};
@@ -1217,6 +1218,65 @@ fn the_help_menu_opens_about() {
 }
 
 #[test]
+fn the_about_links_open_the_notices_file_or_the_project_page() {
+    let mut harness = main_window();
+    harness.state_mut().show_screen("1.4");
+    harness.run_steps(STEPS);
+    // The fixture window only records what the links open.
+    let folder = std::env::temp_dir().join(format!("penssh-test-about-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("THIRD-PARTY-NOTICES.html"), b"<html></html>").unwrap();
+    harness.state_mut().about.exe_dir = Some(folder.clone());
+
+    harness.get_by_label("Third-party licences").click();
+    harness.run_steps(STEPS);
+    assert_eq!(
+        harness.state().about.recorded,
+        [OpenTarget::File(folder.join("THIRD-PARTY-NOTICES.html"))]
+    );
+    assert_eq!(harness.state().about.note, None);
+
+    harness
+        .get_by_label("github.com/trananhmanh89/penssh")
+        .click();
+    harness.run_steps(STEPS);
+    assert_eq!(
+        harness.state().about.recorded[1],
+        OpenTarget::Url("https://github.com/trananhmanh89/penssh".to_owned())
+    );
+    assert_eq!(harness.state().about.recorded.len(), 2);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn a_missing_notices_file_shows_the_note_until_the_dialog_closes() {
+    let mut harness = main_window();
+    harness.state_mut().show_screen("1.4");
+    let empty =
+        std::env::temp_dir().join(format!("penssh-test-about-empty-{}", std::process::id()));
+    std::fs::create_dir_all(&empty).unwrap();
+    harness.state_mut().about.exe_dir = Some(empty.clone());
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().about.note, None);
+
+    harness.get_by_label("Third-party licences").click();
+    harness.run_steps(STEPS);
+    assert_eq!(
+        harness.state().about.note.as_deref(),
+        Some(about::MISSING_NOTE)
+    );
+    assert!(harness.state().about.recorded.is_empty());
+
+    harness.get_by_label("Close").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog, None);
+    assert_eq!(harness.state().about.note, None);
+    harness.state_mut().open_dialog(MainDialog::About);
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().about.note, None);
+    std::fs::remove_dir_all(&empty).unwrap();
+}
+#[test]
 fn the_sidebar_switches_pages() {
     let mut harness = main_window();
     harness.run_steps(STEPS);
@@ -1244,7 +1304,7 @@ fn every_design_screen_draws() {
 fn every_main_screen_draws() {
     for screen in [
         "1.1", "1.1b", "1.1c", "1.1d", "1.1e", "1.1f", "1.1g", "1.2", "1.2b", "1.2c", "1.2d",
-        "1.3", "1.3b", "1.3c", "1.3d", "1.4", "1.5",
+        "1.3", "1.3b", "1.3c", "1.3d", "1.4", "1.4b", "1.5",
     ] {
         let mut harness = main_window();
         assert!(harness.state_mut().show_screen(screen), "screen {screen}");

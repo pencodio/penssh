@@ -400,6 +400,29 @@ pub fn wrapped(ui: &mut Ui, text: &str, font: FontId, color: Color32) -> Respons
     response
 }
 
+/// Draws a text link (`<a>`): one line of coloured text that gets an underline and the
+/// pointing-hand cursor when the pointer is over it.
+///
+/// @param ui where to draw.
+/// @param text the link text, also its accessible label.
+/// @param font the font.
+/// @param color the colour.
+/// @return the response; `clicked()` is true once per click.
+pub fn link(ui: &mut Ui, text: &str, font: FontId, color: Color32) -> Response {
+    let galley = elided(ui, text, font, ui.available_width());
+    let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::click());
+    ui.painter().galley(rect.min, galley, color);
+    if response.hovered() {
+        let y = rect.bottom() - 1.5;
+        ui.painter().line_segment(
+            [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
+            Stroke::new(1.0, color),
+        );
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, text));
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// Draws text made of parts in different fonts and colours, wrapped to the width.
 ///
 /// @param ui where to draw.

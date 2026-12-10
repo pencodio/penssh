@@ -514,6 +514,51 @@ pub fn open_with_app(path: &Path) -> Result<(), String> {
     Err(hresult_text(result))
 }
 
+/// Opens a web address in the default browser (`ShellExecuteExW`, verb "open", no Windows error
+/// dialogs). Only `https://` addresses are accepted, so nothing else a link could name (a file, a
+/// program, a `javascript:` or `ms-` address) is started. Blocks until the browser was started:
+/// run it off the UI thread.
+///
+/// @param url the address, starting with `https://`.
+/// @return the reason as a sentence when it could not be opened.
+pub fn open_url(url: &str) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW};
+
+    check_https_url(url)?;
+    let _apartment = ComApartment::start().map_err(hresult_text)?;
+    let address: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+    let verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: u32::try_from(std::mem::size_of::<SHELLEXECUTEINFOW>()).unwrap_or(0),
+        fMask: SEE_MASK_FLAG_NO_UI,
+        lpVerb: verb.as_ptr(),
+        lpFile: address.as_ptr(),
+        nShow: SHOW_NORMAL,
+        ..SHELLEXECUTEINFOW::default()
+    };
+    // SAFETY: `info` is a SHELLEXECUTEINFOW with its size set; the verb and the address are
+    // NUL-terminated wide strings that live for the whole call.
+    let opened = unsafe { ShellExecuteExW(&raw mut info) };
+    if opened != 0 {
+        return Ok(());
+    }
+    Err(errors::io_text(&io::Error::last_os_error()))
+}
+
+/// Checks that an address is a plain `https://` URL that is safe to hand to Windows.
+///
+/// @param url the address.
+/// @return an error sentence when it is not.
+fn check_https_url(url: &str) -> Result<(), String> {
+    let has_host = url
+        .strip_prefix("https://")
+        .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'));
+    if !has_host || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Only https:// addresses can be opened.".to_owned());
+    }
+    Ok(())
+}
+
 /// Turns a failed COM result into an error.
 ///
 /// @param result the HRESULT.
@@ -541,7 +586,10 @@ fn hresult_text(result: HRESULT) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{count_folders, create_folder, drives, list, open_with_app, recycle, rename};
+    use super::{
+        check_https_url, count_folders, create_folder, drives, list, open_url, open_with_app,
+        recycle, rename,
+    };
     use crate::entry::EntryKind;
     use std::os::windows::fs::OpenOptionsExt;
     use std::path::PathBuf;
@@ -639,6 +687,26 @@ mod tests {
             .map(|entry| entry.name)
             .collect();
         assert!(names.contains(&"Three.txt".to_owned()));
+    }
+
+    #[test]
+    fn only_plain_https_addresses_can_be_opened() {
+        for bad in [
+            "http://example.com",
+            "file:///C:/Windows/notepad.exe",
+            "C:\\Windows\\notepad.exe",
+            "javascript:alert(1)",
+            "ms-settings:",
+            "https://",
+            "https:///x",
+            "https://example.com/a b",
+            "https://example.com/\n",
+            "",
+        ] {
+            let reason = open_url(bad).unwrap_err();
+            assert_eq!(reason, "Only https:// addresses can be opened.", "{bad}");
+        }
+        assert!(check_https_url("https://github.com/trananhmanh89/penssh").is_ok());
     }
 
     #[test]
