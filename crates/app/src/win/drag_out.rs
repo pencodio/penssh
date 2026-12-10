@@ -83,6 +83,10 @@ const CONTROL_TREE_ITEM: i32 = 50_024;
 /// How many parents are looked at above the element under the pointer (a details view cell
 /// sits a level or two below its item).
 const PARENTS_LOOKED_AT: usize = 6;
+/// The most shell windows looked at for the one under the pointer.
+const SHELL_WINDOWS_LOOKED_AT: i32 = 64;
+/// How long UI Automation waits for a window that does not answer, in milliseconds.
+const AUTOMATION_TIMEOUT_MS: u32 = 1_000;
 
 /// `IID_IUnknown`: {00000000-0000-0000-C000-000000000046}.
 const IID_UNKNOWN: GUID = GUID::from_u128(0x00000000_0000_0000_c000_000000000046);
@@ -102,6 +106,8 @@ const IID_FOLDER_VIEW: GUID = GUID::from_u128(0xcde725b0_ccc9_4519_917e_325d72fa
 const IID_PERSIST_FOLDER2: GUID = GUID::from_u128(0x1ac3d9f0_175c_11d1_95be_00609797ea4f);
 /// `IID_IUIAutomation`.
 const IID_AUTOMATION: GUID = GUID::from_u128(0x30cbe57d_d9d0_452a_ab13_7ac5ac4825ee);
+/// `IID_IUIAutomation2`.
+const IID_AUTOMATION2: GUID = GUID::from_u128(0x34723aff_0c9d_49d0_9896_7ab52df8cd8a);
 /// `CLSID_CUIAutomation`.
 const CLASS_AUTOMATION: GUID = GUID::from_u128(0xff48dba4_60ef_4201_aa87_54103eef594e);
 
@@ -210,20 +216,12 @@ fn drop_files(file: &Path) -> Vec<u8> {
     bytes
 }
 
-/// Finds the folder the user dropped on, or why there is none.
+/// Notes what the user dropped on, without touching the disk: core looks the folder up later,
+/// off the UI thread.
 ///
 /// @return what the window does.
 fn decide_under_pointer() -> DragOutcome {
-    decide(&shell_hit_under_pointer(), &find_drop_folder)
-}
-
-/// Looks the drop folder up on the disk (`penssh_core::drag_out::drop_folder`).
-///
-/// @param view_folders the folders the view shows.
-/// @param item the item's shown name, or None for the background.
-/// @return the folder, or None.
-fn find_drop_folder(view_folders: &[PathBuf], item: Option<&str>) -> Option<PathBuf> {
-    penssh_core::drag_out::drop_folder(view_folders, item, penssh_core::drag_out::can_write_in)
+    decide(&shell_hit_under_pointer())
 }
 
 /// The window under the pointer.
@@ -478,6 +476,19 @@ struct AutomationTable {
     control_view_walker: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
 }
 
+/// `IUIAutomation2`, up to `put_TransactionTimeout`.
+#[repr(C)]
+struct Automation2Table {
+    unknown: UnknownTable,
+    /// The `IUIAutomation` methods, then get_AutoSetFocus, put_AutoSetFocus and
+    /// get_ConnectionTimeout.
+    before_timeouts: [usize; 58],
+    set_connection_timeout: unsafe extern "system" fn(*mut c_void, u32) -> HRESULT,
+    /// get_TransactionTimeout.
+    before_transaction: usize,
+    set_transaction_timeout: unsafe extern "system" fn(*mut c_void, u32) -> HRESULT,
+}
+
 /// `IUIAutomationTreeWalker`, up to `GetParentElement`.
 #[repr(C)]
 struct TreeWalkerTable {
@@ -607,7 +618,7 @@ fn explorer_view_folder(root: HWND, hit: HWND) -> Option<PathBuf> {
     if unsafe { (table.count)(windows.0, &raw mut count) } < 0 {
         return None;
     }
-    for index in 0..count {
+    for index in 0..count.min(SHELL_WINDOWS_LOOKED_AT) {
         let mut item: *mut c_void = std::ptr::null_mut();
         // SAFETY: the object is alive and `item` receives an IDispatch.
         let result = unsafe { (table.item)(windows.0, Variant::number(index), &raw mut item) };
@@ -700,6 +711,21 @@ fn view_folder(view: &ComPointer) -> Option<PathBuf> {
     path
 }
 
+/// Makes UI Automation give up on a window that does not answer (a hung Explorer) after a
+/// short time, where Windows offers it (`IUIAutomation2`, Windows 8 and later).
+///
+/// @param automation the UI Automation object.
+fn limit_waiting(automation: &ComPointer) {
+    let Some(automation2) = automation.query(&IID_AUTOMATION2) else {
+        return;
+    };
+    let table = automation2.table::<Automation2Table>();
+    // SAFETY: the object is a live IUIAutomation2; the call takes a number.
+    let _ = unsafe { (table.set_connection_timeout)(automation2.0, AUTOMATION_TIMEOUT_MS) };
+    // SAFETY: as above.
+    let _ = unsafe { (table.set_transaction_timeout)(automation2.0, AUTOMATION_TIMEOUT_MS) };
+}
+
 /// Finds with UI Automation what is under the pointer in a folder view: its background, an
 /// item (by its shown name), or anything else.
 ///
@@ -709,6 +735,7 @@ fn item_at(point: POINT) -> HitItem {
     let Some(automation) = create(&CLASS_AUTOMATION, &IID_AUTOMATION, CLSCTX_INPROC_SERVER) else {
         return HitItem::Other;
     };
+    limit_waiting(&automation);
     let table = automation.table::<AutomationTable>();
     let mut out: *mut c_void = std::ptr::null_mut();
     // SAFETY: the object is a live IUIAutomation and `out` receives an element.
@@ -1246,7 +1273,10 @@ mod tests {
 
     #[test]
     fn the_decision_made_at_the_button_up_is_the_outcome() {
-        let folder = DragOutcome::Download(PathBuf::from(r"D:\Photos"));
+        let folder = DragOutcome::Find {
+            view_folders: vec![PathBuf::from(r"D:\Photos")],
+            item: None,
+        };
         assert_eq!(outcome(DRAGDROP_S_CANCEL, Some(folder.clone())), folder);
         assert_eq!(
             outcome(DRAGDROP_S_CANCEL, Some(DragOutcome::Picker)),
@@ -1258,7 +1288,10 @@ mod tests {
 
     #[test]
     fn a_drop_that_went_through_or_an_error_is_a_failure() {
-        let folder = DragOutcome::Download(PathBuf::from(r"D:\Photos"));
+        let folder = DragOutcome::Find {
+            view_folders: vec![PathBuf::from(r"D:\Photos")],
+            item: None,
+        };
         assert_eq!(outcome(DRAGDROP_S_DROP, Some(folder)), DragOutcome::Failed);
         assert_eq!(outcome(E_UNEXPECTED, None), DragOutcome::Failed);
     }

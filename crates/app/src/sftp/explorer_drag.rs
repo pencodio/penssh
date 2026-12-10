@@ -10,10 +10,11 @@
 //! Explorer and the desktop show their drag cursor. When the mouse button comes up, PenSSH
 //! looks itself at what is under the pointer: the window (Explorer, the desktop, PenSSH or
 //! another app), the folder an Explorer window or the desktop shows (through `IShellWindows`),
-//! and the item under the pointer (through UI Automation). It then cancels the OLE drop, so
-//! Explorer never copies anything, and downloads into the folder it found with the normal
-//! Download command. Anything that is not a folder on a disk opens the "Download to…" picker;
-//! Escape or a drop back on PenSSH does nothing.
+//! and the item under the pointer (through UI Automation), without touching the disk. It then
+//! cancels the OLE drop, so Explorer never copies anything. Core finds the folder on a thread of
+//! its own (`penssh_core::drag_out::find_in_background`), and the window downloads into it with
+//! the normal Download command. Anything that is not a folder on a disk opens the "Download to…"
+//! picker; Escape or a drop back on PenSSH does nothing.
 //!
 //! The Win32 side is in `crate::win::drag_out`; this file holds the decision, which tests feed
 //! with made-up results.
@@ -73,8 +74,13 @@ pub struct ShellHit {
 /// How an OLE drag out of the window ended, and what the window does next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DragOutcome {
-    /// Dropped on a local folder: download the rows there.
-    Download(PathBuf),
+    /// Dropped on a folder view: core finds the folder (`drag_out::find_in_background`), then
+    /// the rows are downloaded there, or the picker asks when there is none.
+    Find {
+        view_folders: Vec<PathBuf>,
+        /// The shown name of the item under the pointer, or None for the background.
+        item: Option<String>,
+    },
     /// Dropped where no folder can be found: ask with the folder picker.
     Picker,
     /// Escape, or a drop back on PenSSH: nothing.
@@ -83,34 +89,33 @@ pub enum DragOutcome {
     Failed,
 }
 
-/// Looks a drop folder up from the folders a view shows and the shown name of the item under
-/// the pointer (None for the background).
-pub type FindFolder<'a> = dyn Fn(&[PathBuf], Option<&str>) -> Option<PathBuf> + 'a;
-
-/// Decides what a drop at a place leads to.
+/// Decides what a drop at a place leads to. Touches nothing: the disk is looked at later, off
+/// the UI thread.
 ///
 /// @param hit what is under the pointer.
-/// @param find_folder finds the folder from the view's folders and the item's shown name (None
-///   for the background), checking it can be written to; `penssh_core::drag_out::drop_folder`
-///   in the app.
 /// @return what the window does.
-pub fn decide(hit: &ShellHit, find_folder: &FindFolder<'_>) -> DragOutcome {
-    let found = match (&hit.place, &hit.item) {
+pub fn decide(hit: &ShellHit) -> DragOutcome {
+    let item = match (&hit.place, &hit.item) {
         (DropPlace::Penssh, _) => return DragOutcome::Nothing,
-        (DropPlace::Elsewhere, _) | (DropPlace::Shell, HitItem::Other) => None,
-        (DropPlace::Shell, HitItem::Background) => find_folder(&hit.view_folders, None),
-        (DropPlace::Shell, HitItem::Item(name)) => find_folder(&hit.view_folders, Some(name)),
+        (DropPlace::Elsewhere, _) | (DropPlace::Shell, HitItem::Other) => {
+            return DragOutcome::Picker;
+        }
+        (DropPlace::Shell, HitItem::Background) => None,
+        (DropPlace::Shell, HitItem::Item(name)) => Some(name.clone()),
     };
-    match found {
-        Some(folder) => DragOutcome::Download(folder),
-        None => DragOutcome::Picker,
+    if hit.view_folders.is_empty() {
+        return DragOutcome::Picker;
+    }
+    DragOutcome::Find {
+        view_folders: hit.view_folders.clone(),
+        item,
     }
 }
 
 /// The Win32 side of a drag out of the window, so tests can stand in for Explorer.
 pub trait Shell {
-    /// Runs the OLE drag of a file until the user drops or cancels it, and finds where it was
-    /// dropped. Blocks the UI thread, like a modal dialog; the window's pointer is released
+    /// Runs the OLE drag of a file until the user drops or cancels it, and notes what is under
+    /// the pointer. Blocks the UI thread, like a modal dialog; the window's pointer is released
     /// afterwards. The drop itself is always cancelled: nothing is copied anywhere.
     ///
     /// @param file the marker file to drag.
@@ -121,7 +126,6 @@ pub trait Shell {
 #[cfg(test)]
 mod tests {
     use super::{DragOutcome, DropPlace, HitItem, ShellHit, decide, place_of};
-    use std::cell::RefCell;
     use std::path::PathBuf;
 
     #[test]
@@ -147,65 +151,46 @@ mod tests {
     }
 
     #[test]
-    fn the_background_and_folder_items_are_looked_up_in_the_views_folders() {
-        let asked = RefCell::new(Vec::new());
-        let find = |folders: &[PathBuf], item: Option<&str>| {
-            asked
-                .borrow_mut()
-                .push((folders.to_vec(), item.map(str::to_owned)));
-            Some(PathBuf::from(r"D:\Photos"))
-        };
+    fn the_background_and_items_of_a_folder_view_are_looked_up_later() {
         let background = hit(DropPlace::Shell, &[r"D:\Photos"], HitItem::Background);
         assert_eq!(
-            decide(&background, &find),
-            DragOutcome::Download(PathBuf::from(r"D:\Photos"))
+            decide(&background),
+            DragOutcome::Find {
+                view_folders: vec![PathBuf::from(r"D:\Photos")],
+                item: None
+            }
         );
+        let desktop = [r"C:\Users\me\Desktop", r"C:\Users\Public\Desktop"];
         let item = hit(
             DropPlace::Shell,
-            &[r"C:\Users\me\Desktop", r"C:\Users\Public\Desktop"],
+            &desktop,
             HitItem::Item("Holiday".to_owned()),
         );
-        decide(&item, &find);
         assert_eq!(
-            asked.into_inner(),
-            vec![
-                (vec![PathBuf::from(r"D:\Photos")], None),
-                (
-                    vec![
-                        PathBuf::from(r"C:\Users\me\Desktop"),
-                        PathBuf::from(r"C:\Users\Public\Desktop")
-                    ],
-                    Some("Holiday".to_owned())
-                ),
-            ]
+            decide(&item),
+            DragOutcome::Find {
+                view_folders: desktop.iter().map(PathBuf::from).collect(),
+                item: Some("Holiday".to_owned())
+            }
         );
     }
 
     #[test]
-    fn no_folder_found_opens_the_picker() {
-        let none = |_: &[PathBuf], _: Option<&str>| None;
-        // A file, zip, program or shortcut item, a virtual view (This PC, a phone), a
-        // folder that cannot be written to: the look-up finds nothing.
-        let item = hit(
-            DropPlace::Shell,
-            &[r"D:\Photos"],
-            HitItem::Item("setup.exe".to_owned()),
-        );
-        assert_eq!(decide(&item, &none), DragOutcome::Picker);
+    fn a_view_without_a_folder_on_a_disk_opens_the_picker() {
+        // This PC, a phone, a library, inside a zip.
         let virtual_view = hit(DropPlace::Shell, &[], HitItem::Background);
-        assert_eq!(decide(&virtual_view, &none), DragOutcome::Picker);
+        assert_eq!(decide(&virtual_view), DragOutcome::Picker);
+        let virtual_item = hit(DropPlace::Shell, &[], HitItem::Item("C:".to_owned()));
+        assert_eq!(decide(&virtual_item), DragOutcome::Picker);
     }
 
     #[test]
     fn the_folder_tree_other_apps_and_penssh_never_look_for_a_folder() {
-        let never = |_: &[PathBuf], _: Option<&str>| -> Option<PathBuf> {
-            panic!("no folder is looked up here")
-        };
         let tree = hit(DropPlace::Shell, &[r"D:\Photos"], HitItem::Other);
-        assert_eq!(decide(&tree, &never), DragOutcome::Picker);
-        let other_app = hit(DropPlace::Elsewhere, &[], HitItem::Background);
-        assert_eq!(decide(&other_app, &never), DragOutcome::Picker);
-        let penssh = hit(DropPlace::Penssh, &[], HitItem::Background);
-        assert_eq!(decide(&penssh, &never), DragOutcome::Nothing);
+        assert_eq!(decide(&tree), DragOutcome::Picker);
+        let other_app = hit(DropPlace::Elsewhere, &[r"D:\Photos"], HitItem::Background);
+        assert_eq!(decide(&other_app), DragOutcome::Picker);
+        let penssh = hit(DropPlace::Penssh, &[r"D:\Photos"], HitItem::Background);
+        assert_eq!(decide(&penssh), DragOutcome::Nothing);
     }
 }

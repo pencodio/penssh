@@ -11,11 +11,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Instant;
 
 use eframe::egui::{self, Color32, Event, FontId, Key, Pos2, Rect, ScrollArea, Sense, Ui, Vec2};
 use penssh_core::agent::{AgentKeys, Notify};
-use penssh_core::drag_out::Marker;
+use penssh_core::drag_out::{self, Marker};
 use penssh_core::engine::Engine;
 use penssh_core::entry::{Entry, EntryKind};
 #[cfg(any(test, feature = "design-preview"))]
@@ -157,6 +158,17 @@ struct ExplorerHover {
     what: String,
 }
 
+/// Remote rows dropped on an Explorer folder view, waiting for core to find the folder.
+struct DropLookup {
+    /// Where core sends the folder, or None when there is no folder there.
+    answer: Receiver<Option<PathBuf>>,
+    /// The remote folder of the rows.
+    from: Folder,
+    names: Vec<String>,
+    /// "3 files".
+    what: String,
+}
+
 /// Everything one SFTP window shows.
 pub struct SftpWindow {
     pub title: String,
@@ -195,6 +207,8 @@ pub struct SftpWindow {
     /// The folder the drag's marker file is made in (this PenSSH's temp folder); None means
     /// no drag out of the window.
     drag_temp: Option<PathBuf>,
+    /// The drop folder core is still looking for after a drag out, and the rows to download.
+    drop_lookup: Option<DropLookup>,
     /// How often the folder picker of "Download to…" opened (tests, which cannot show it).
     #[cfg(test)]
     pickers_opened: usize,
@@ -269,6 +283,7 @@ impl SftpWindow {
             fixed_screen_pointer: None,
             shell: Box::new(WindowsShell),
             drag_temp: None,
+            drop_lookup: None,
             #[cfg(test)]
             pickers_opened: 0,
             #[cfg(test)]
@@ -558,6 +573,7 @@ impl SftpWindow {
         // A dialog that opens now (a file-exists question) ends a drag before it can drop.
         self.follow_file_exists();
         self.drag_and_drop(ui);
+        self.follow_drop_lookup(ui.ctx());
         self.explorer_drop(ui);
         self.show_dialog(ui.ctx());
         self.show_menu(ui.ctx());
@@ -1740,10 +1756,11 @@ impl SftpWindow {
 
     /// Drags the remote selection out to Explorer (docs/spec.md, Milestone 7, "Dragging to
     /// Explorer"; `explorer_drag.rs`): drags a marker file with OLE and, when the user drops,
-    /// downloads into the folder under the pointer, opens the folder picker where there is no
-    /// folder, or does nothing after Escape or a drop back on PenSSH. The drop itself is always
-    /// cancelled, so Explorer copies nothing; the marker goes when the drag ends. Blocks until
-    /// the user drops, like a dialog.
+    /// has core find the folder under the pointer off the UI thread ([`Self::follow_drop_lookup`]
+    /// downloads into it), opens the folder picker where there is no folder, or does nothing
+    /// after Escape or a drop back on PenSSH. The drop itself is always cancelled, so Explorer
+    /// copies nothing; the marker goes when the drag ends. Blocks until the user drops, like a
+    /// dialog.
     ///
     /// @param ctx the egui context.
     fn drag_out(&mut self, ctx: &egui::Context) {
@@ -1761,9 +1778,42 @@ impl SftpWindow {
         drop(marker);
         ctx.request_repaint();
         match outcome {
-            DragOutcome::Download(folder) => self.download_to(from, names, &what, &folder),
+            DragOutcome::Find { view_folders, item } => {
+                // A newer drop wins: the answer for an older one is no longer wanted.
+                self.drop_lookup = Some(DropLookup {
+                    answer: drag_out::find_in_background(view_folders, item),
+                    from,
+                    names,
+                    what,
+                });
+            }
             DragOutcome::Picker => self.pick_folder_for(from, names, &what),
             DragOutcome::Nothing | DragOutcome::Failed => {}
+        }
+    }
+
+    /// Takes core's answer for the drop folder once it is there: downloads into the folder, or
+    /// asks with the folder picker when there is none. Until then the window keeps working.
+    ///
+    /// @param ctx the egui context, to look again soon while the answer is not there yet.
+    fn follow_drop_lookup(&mut self, ctx: &egui::Context) {
+        let Some(lookup) = &self.drop_lookup else {
+            return;
+        };
+        let found = match lookup.answer.try_recv() {
+            Ok(found) => found,
+            Err(TryRecvError::Disconnected) => None,
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                return;
+            }
+        };
+        let Some(lookup) = self.drop_lookup.take() else {
+            return;
+        };
+        match found {
+            Some(folder) => self.download_to(lookup.from, lookup.names, &lookup.what, &folder),
+            None => self.pick_folder_for(lookup.from, lookup.names, &lookup.what),
         }
     }
 
@@ -2951,6 +3001,13 @@ impl SftpWindow {
     #[cfg(test)]
     pub fn pickers_opened(&self) -> usize {
         self.pickers_opened
+    }
+    /// Tells whether core is still looking for the folder of a drop on Explorer (tests).
+    ///
+    /// @return true while the answer has not been taken.
+    #[cfg(test)]
+    pub fn drop_lookup_pending(&self) -> bool {
+        self.drop_lookup.is_some()
     }
 
     /// Tells whether the user answered Close window in the 2.10 dialog (tests).

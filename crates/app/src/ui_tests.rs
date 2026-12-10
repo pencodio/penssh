@@ -547,6 +547,30 @@ fn names_in(folder: &Path) -> Vec<String> {
         .collect()
 }
 
+/// A drop on the background of an Explorer window that shows a folder.
+///
+/// @param folder the folder.
+/// @return the drag's outcome.
+fn dropped_in(folder: &Path) -> DragOutcome {
+    DragOutcome::Find {
+        view_folders: vec![folder.to_path_buf()],
+        item: None,
+    }
+}
+
+/// Runs the window until core has answered where a drop on Explorer goes.
+///
+/// @param harness the SFTP window.
+fn wait_for_drop_folder(harness: &mut Harness<'_, SftpWindow>) {
+    let started = Instant::now();
+    while harness.state().drop_lookup_pending() {
+        assert!(started.elapsed() < Duration::from_secs(10), "no answer");
+        std::thread::sleep(Duration::from_millis(5));
+        harness.run_steps(1);
+    }
+    harness.run_steps(STEPS);
+}
+
 /// The last line of the Log tab.
 ///
 /// @param window the SFTP window.
@@ -559,10 +583,11 @@ fn last_log(window: &SftpWindow) -> Option<String> {
 fn rows_dropped_on_an_explorer_folder_are_downloaded_there() {
     let temp = EmptyFolder::new();
     let target = EmptyFolder::new();
-    let explorer = explorer_that(DragOutcome::Download(target.0.clone()));
+    let explorer = explorer_that(dropped_in(&target.0));
     let mut harness = drag_out_window(&explorer, &temp.0);
     harness.state_mut().bottom_tab = 1;
     drag_rows(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW, false);
+    wait_for_drop_folder(&mut harness);
 
     assert_eq!(explorer.borrow().drags, 1);
     let (dragged, existed) = explorer.borrow().dragged.clone().unwrap();
@@ -578,6 +603,46 @@ fn rows_dropped_on_an_explorer_folder_are_downloaded_there() {
     assert!(names_in(&temp.0).is_empty(), "{:?}", names_in(&temp.0));
     assert!(names_in(&target.0).is_empty());
     assert!(!harness.state().drag_active());
+}
+
+#[test]
+fn a_drop_on_a_folder_item_downloads_into_that_folder() {
+    let temp = EmptyFolder::new();
+    let view = EmptyFolder::new();
+    std::fs::create_dir(view.0.join("Holiday")).unwrap();
+    let explorer = explorer_that(DragOutcome::Find {
+        view_folders: vec![view.0.clone()],
+        item: Some("Holiday".to_owned()),
+    });
+    let mut harness = drag_out_window(&explorer, &temp.0);
+    drag_rows(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW, false);
+    wait_for_drop_folder(&mut harness);
+    assert_eq!(harness.state().pickers_opened(), 0);
+    assert_eq!(
+        last_log(harness.state()),
+        Some(format!(
+            "Download composer.json to {}",
+            view.0.join("Holiday").display()
+        ))
+    );
+}
+
+#[test]
+fn a_drop_on_a_file_shown_like_a_folder_asks_with_the_folder_picker() {
+    let temp = EmptyFolder::new();
+    let view = EmptyFolder::new();
+    // With extensions hidden, Explorer shows both as "photos".
+    std::fs::write(view.0.join("photos.zip"), b"PK").unwrap();
+    std::fs::create_dir(view.0.join("photos")).unwrap();
+    let explorer = explorer_that(DragOutcome::Find {
+        view_folders: vec![view.0.clone()],
+        item: Some("photos".to_owned()),
+    });
+    let mut harness = drag_out_window(&explorer, &temp.0);
+    drag_rows(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW, false);
+    wait_for_drop_folder(&mut harness);
+    assert_eq!(harness.state().pickers_opened(), 1);
+    assert!(harness.state().snapshot().queue.is_empty());
 }
 
 #[test]
@@ -635,12 +700,14 @@ fn a_new_drag_out_works_right_after_the_last_one() {
     let explorer = explorer_that(DragOutcome::Picker);
     let mut harness = drag_out_window(&explorer, &temp.0);
     drag_rows(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW, false);
-    explorer.borrow_mut().outcome = Some(DragOutcome::Download(first.0.clone()));
+    explorer.borrow_mut().outcome = Some(dropped_in(&first.0));
     click_at(&mut harness, REMOTE_FILE_ROW, PointerButton::Primary);
     drag_rows(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW, false);
-    explorer.borrow_mut().outcome = Some(DragOutcome::Download(second.0.clone()));
+    wait_for_drop_folder(&mut harness);
+    explorer.borrow_mut().outcome = Some(dropped_in(&second.0));
     click_at(&mut harness, REMOTE_FILE_ROW, PointerButton::Primary);
     drag_rows(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW, false);
+    wait_for_drop_folder(&mut harness);
     assert_eq!(explorer.borrow().drags, 3);
     assert_eq!(queue_names(harness.state()).len(), 2);
     assert_eq!(
@@ -653,7 +720,7 @@ fn a_new_drag_out_works_right_after_the_last_one() {
 fn no_drag_out_while_not_connected() {
     let temp = EmptyFolder::new();
     let target = EmptyFolder::new();
-    let explorer = explorer_that(DragOutcome::Download(target.0.clone()));
+    let explorer = explorer_that(dropped_in(&target.0));
     let mut harness = drag_out_window(&explorer, &temp.0);
     harness.state_mut().change_snapshot(|snapshot| {
         snapshot.connection = ConnectionState::Failed {
@@ -671,7 +738,7 @@ fn no_drag_out_while_not_connected() {
 fn local_rows_dragged_out_of_the_window_start_no_drag_to_explorer() {
     let temp = EmptyFolder::new();
     let target = EmptyFolder::new();
-    let explorer = explorer_that(DragOutcome::Download(target.0.clone()));
+    let explorer = explorer_that(dropped_in(&target.0));
     let mut harness = drag_out_window(&explorer, &temp.0);
     drag_rows(
         &mut harness,
@@ -686,10 +753,12 @@ fn local_rows_dragged_out_of_the_window_start_no_drag_to_explorer() {
 #[test]
 fn a_drop_on_a_folder_without_a_drive_letter_shows_the_error_banner() {
     let temp = EmptyFolder::new();
-    let explorer = explorer_that(DragOutcome::Download(PathBuf::from(
-        r"\\server\share\photos",
-    )));
+    // Explorer can show a network share; the window downloads only to drive letters.
+    let explorer = explorer_that(DragOutcome::Picker);
     let mut harness = drag_out_window(&explorer, &temp.0);
+    harness
+        .state_mut()
+        .set_picked_folder(Some(PathBuf::from(r"\\server\share\photos")));
     drag_rows(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW, false);
     assert!(harness.state().snapshot().queue.is_empty());
     let error = harness.state().snapshot().error.clone();
