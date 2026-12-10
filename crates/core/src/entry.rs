@@ -118,14 +118,37 @@ pub fn matches_filter(name: &str, filter: &str) -> bool {
     filter.is_empty() || name.to_lowercase().contains(&filter.to_lowercase())
 }
 
-/// A piece of a name in natural order: a run of text or a run of digits.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+/// A piece of a name in natural order: one character, or a whole run of digits.
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum NamePart {
-    /// Lower-cased text.
-    Text(String),
-    /// A number: the length of its digits without leading zeros (shorter is smaller), then the
-    /// digits.
+    /// A lower-cased character that is not an ASCII digit.
+    Char(char),
+    /// A number: the length of its digits without leading zeros (shorter is smaller), then
+    /// the digits.
     Number(usize, String),
+}
+
+impl Ord for NamePart {
+    /// Orders characters in plain text order and numbers by value. A number against a
+    /// character compares as its first digit would in text order, so punctuation comes before
+    /// digits and digits before letters.
+    fn cmp(&self, other: &NamePart) -> Ordering {
+        match (self, other) {
+            (NamePart::Char(left), NamePart::Char(right)) => left.cmp(right),
+            (NamePart::Number(left_len, left), NamePart::Number(right_len, right)) => {
+                left_len.cmp(right_len).then_with(|| left.cmp(right))
+            }
+            // Every non-digit character is below '0' or above '9', so '0' stands for any digit.
+            (NamePart::Number(..), NamePart::Char(right)) => '0'.cmp(right),
+            (NamePart::Char(left), NamePart::Number(..)) => left.cmp(&'0'),
+        }
+    }
+}
+
+impl PartialOrd for NamePart {
+    fn partial_cmp(&self, other: &NamePart) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// The natural order key of one name.
@@ -145,25 +168,20 @@ impl NameKey {
     /// @param name the entry name.
     /// @return the key.
     fn new(name: &str) -> NameKey {
+        #[cfg(test)]
+        KEYS_BUILT.with(|built| built.set(built.get() + 1));
         let mut parts = Vec::new();
         let mut zeros = Vec::new();
-        let mut text = String::new();
         let mut digits = String::new();
         for character in name.chars() {
             if character.is_ascii_digit() {
-                if !text.is_empty() {
-                    parts.push(NamePart::Text(std::mem::take(&mut text)));
-                }
                 digits.push(character);
             } else {
                 if !digits.is_empty() {
                     push_number(&mut parts, &mut zeros, &std::mem::take(&mut digits));
                 }
-                text.extend(character.to_lowercase());
+                parts.extend(character.to_lowercase().map(NamePart::Char));
             }
-        }
-        if !text.is_empty() {
-            parts.push(NamePart::Text(text));
         }
         if !digits.is_empty() {
             push_number(&mut parts, &mut zeros, &digits);
@@ -176,6 +194,12 @@ impl NameKey {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many name keys this thread built (the timing test checks one per entry).
+    static KEYS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Adds a run of digits to a key.
 ///
 /// @param parts the pieces so far.
@@ -186,7 +210,6 @@ fn push_number(parts: &mut Vec<NamePart>, zeros: &mut Vec<usize>, digits: &str) 
     zeros.push(digits.len() - trimmed.len());
     parts.push(NamePart::Number(trimmed.len(), trimmed.to_owned()));
 }
-
 /// What `sort_entries` compares: the group, then the column and the name, which a descending
 /// sort reverses.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -331,6 +354,23 @@ mod tests {
     }
 
     #[test]
+    fn digits_come_before_letters_and_after_punctuation() {
+        assert_eq!(
+            sorted_files(&["archive", "2024", "-x", "x1", "xa", "file9", "file-1", "_a"]),
+            ["-x", "2024", "_a", "archive", "file-1", "file9", "x1", "xa"]
+        );
+    }
+
+    #[test]
+    fn a_number_inside_a_name_beats_a_letter_in_the_same_place() {
+        assert_eq!(
+            sorted_files(&["xa", "x10", "x2", "x-1"]),
+            ["x-1", "x2", "x10", "xa"]
+        );
+        assert_eq!(sorted_files(&["10 b", "9 z", "a"]), ["9 z", "10 b", "a"]);
+    }
+
+    #[test]
     fn case_is_ignored_with_a_stable_tie_break() {
         assert_eq!(sorted_files(&["b", "B", "a", "A"]), ["A", "a", "B", "b"]);
     }
@@ -367,7 +407,10 @@ mod tests {
             })
             .collect();
         let started = std::time::Instant::now();
+        super::KEYS_BUILT.with(|built| built.set(0));
         sort_by_name(&mut entries);
+        // One key per entry, not one per comparison.
+        assert_eq!(super::KEYS_BUILT.with(std::cell::Cell::get), 10_000);
         let elapsed = started.elapsed();
         assert!(
             elapsed < std::time::Duration::from_millis(500),

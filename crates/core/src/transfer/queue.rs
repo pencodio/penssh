@@ -463,18 +463,27 @@ impl Row {
             } => name.clone(),
             RowLabel::One { name, folder: true } => match self.file_count {
                 Some(count) if counting => {
-                    format!("{name}/ ({done} of {}{tar})", files_text(count))
+                    format!(
+                        "{name}/ ({} of {}{tar})",
+                        group_thousands(done),
+                        files_text_grouped(count)
+                    )
                 }
-                Some(count) => format!("{name}/ ({}{tar})", files_text(count)),
+                Some(count) => format!("{name}/ ({}{tar})", files_text_grouped(count)),
                 None => format!("{name}/"),
             },
             RowLabel::Files(count) => {
                 if counting {
-                    format!("{} ({done} of {count}{tar})", files_text(*count))
+                    format!(
+                        "{} ({} of {}{tar})",
+                        files_text_grouped(*count),
+                        group_thousands(done),
+                        group_thousands(*count)
+                    )
                 } else if self.tar {
-                    format!("{} (tar stream)", files_text(*count))
+                    format!("{} (tar stream)", files_text_grouped(*count))
                 } else {
-                    files_text(*count)
+                    files_text_grouped(*count)
                 }
             }
         }
@@ -2399,7 +2408,7 @@ impl Queue {
             bytes_done,
             bytes_total,
             speed_bytes,
-            files_done: row.files_done(),
+            files_done: if files_known { row.files_done() } else { 0 },
             files_total: if files_known { files_total } else { 0 },
             files_known,
         }
@@ -2469,6 +2478,18 @@ pub fn group_thousands(value: usize) -> String {
         grouped.push(digit);
     }
     grouped
+}
+
+/// "1 file", "1 280 files": like `files_text` with a space between thousands, for row texts.
+///
+/// @param count the count.
+/// @return the text.
+fn files_text_grouped(count: usize) -> String {
+    if count == 1 {
+        "1 file".to_owned()
+    } else {
+        format!("{} files", group_thousands(count))
+    }
 }
 
 /// "1 file", "128 files".
@@ -3222,6 +3243,88 @@ mod tests {
     }
 
     #[test]
+    fn asking_and_waiting_rows_show_their_texts() {
+        let now = Instant::now();
+        let mut queue = Queue::new(4);
+        queue.set_online(true);
+        queue.add(request("Holiday", true));
+        let waiting = row_of(&queue, now, 0);
+        assert_eq!(waiting.state, RowState::Waiting);
+        assert_eq!(waiting.name, "Holiday/");
+        assert!(!waiting.files_known);
+        let mut plan = folder_plan("Holiday", 1, 10);
+        plan.files[0].existing = Some(existing("f0", 3, None));
+        check_row(&mut queue, plan, now);
+        assert!(start(&mut queue, now).is_empty());
+        let asking = row_of(&queue, now, 0);
+        assert_eq!(asking.state, RowState::Asking);
+        assert_eq!(asking.name, "Holiday/ (0 of 1 file)");
+        // Waiting for a free slot keeps the plain name.
+        let mut queue = Queue::new(1);
+        queue.set_online(true);
+        queue.add(request("Big", true));
+        check_row(&mut queue, folder_plan("Big", 3, 10), now);
+        let _ = start(&mut queue, now);
+        queue.add(request("Next", true));
+        check_row(&mut queue, folder_plan("Next", 2, 10), now);
+        let _ = start(&mut queue, now);
+        let next = row_of(&queue, now, 1);
+        assert_eq!(next.state, RowState::Waiting);
+        assert_eq!(next.name, "Next/ (2 files)");
+    }
+
+    #[test]
+    fn row_texts_group_thousands_and_a_retry_hides_the_old_count() {
+        let (mut queue, now) = tar_queue(2100, 1_000);
+        let jobs = tar_jobs(&queue.next_work(now));
+        assert_eq!(
+            row_of(&queue, now, 0).name,
+            "Holiday/ (0 of 2 100 files, tar stream)"
+        );
+        queue.tar_finished(
+            jobs[0].job,
+            outcome(StreamEnd::Finished, Vec::new(), Vec::new(), None),
+            now,
+        );
+        assert_eq!(
+            row_of(&queue, now, 0).name,
+            "Holiday/ (1 000 of 2 100 files, tar stream)"
+        );
+        queue.tar_finished(
+            jobs[1].job,
+            outcome(
+                StreamEnd::Failed("tar: broken".to_owned()),
+                Vec::new(),
+                Vec::new(),
+                Some(HashSet::new()),
+            ),
+            now,
+        );
+        queue.tar_finished(
+            jobs[2].job,
+            outcome(
+                StreamEnd::Failed("tar: broken".to_owned()),
+                Vec::new(),
+                Vec::new(),
+                Some(HashSet::new()),
+            ),
+            now,
+        );
+        let _ = start(&mut queue, now);
+        let failed = row_of(&queue, now, 0);
+        assert_eq!(failed.state, RowState::Failed);
+        assert_eq!(failed.files_done, 1000);
+
+        // Retry checks the row again: no file count is reported until it is known.
+        queue.retry(failed.id);
+        let rechecking = row_of(&queue, now, 0);
+        assert!(!rechecking.files_known);
+        assert_eq!((rechecking.files_done, rechecking.files_total), (0, 0));
+        let summary = summarize(&queue.rows(now), false).expect("a summary");
+        assert_eq!(summary.counts, "0 of 1 done · 0 of 0+ files");
+    }
+
+    #[test]
     fn a_row_waiting_for_the_dialog_is_asking() {
         let now = Instant::now();
         let mut queue = Queue::new(4);
@@ -3735,7 +3838,7 @@ mod tests {
         let jobs = tar_jobs(&queue.next_work(now));
         assert_eq!(jobs.len(), 2, "batches of 1000 and 200 files");
         let row = row_of(&queue, now, 0);
-        assert_eq!(row.name, "Holiday/ (0 of 1200 files, tar stream)");
+        assert_eq!(row.name, "Holiday/ (0 of 1 200 files, tar stream)");
         assert_eq!((row.files_done, row.files_total), (0, 1200));
         // Uploaded bytes alone count no file.
         jobs[0].progress.store(500_000, Ordering::Relaxed);
@@ -3747,7 +3850,7 @@ mod tests {
             now,
         );
         let row = row_of(&queue, now, 0);
-        assert_eq!(row.name, "Holiday/ (1000 of 1200 files, tar stream)");
+        assert_eq!(row.name, "Holiday/ (1 000 of 1 200 files, tar stream)");
         assert_eq!(row.files_done, 1000);
 
         // The second batch fails after tar unpacked 150 of its files: the count is taken again
@@ -3765,7 +3868,7 @@ mod tests {
         let _ = start(&mut queue, now);
         let row = row_of(&queue, now, 0);
         assert_eq!(row.state, RowState::Failed);
-        assert_eq!(row.name, "Holiday/ (1200 files, tar stream)");
+        assert_eq!(row.name, "Holiday/ (1 200 files, tar stream)");
         assert_eq!(row.files_done, 1150);
     }
 
