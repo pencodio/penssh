@@ -428,15 +428,18 @@ page and one connection shared by windows of the same host stay for later (brief
 - **Tar batches** (changed by the owner after step 4; replaces the single stream of the brief):
   small files go in tar batches that are uploaded whole to a temporary file on the server and
   only then unpacked, so a stop during the upload never leaves a cut file under its real name.
-  Unpacking: `mkdir -p -- '<dest>' && tar -xokf '<temp>' -C '<dest>' && rm -f -- '<temp>'`
-  (paths in single quotes, `'` written as `'\''`; `-k` so tar never replaces a file). The tar is
+  Unpacking: `mkdir -p -- '<dest>' && env LC_ALL=C tar -xvokf '<temp>' -C '<dest>' && rm -f --
+  '<temp>'` (paths in single quotes, `'` written as `'\''`; `-k` so tar never replaces a file;
+  `-v` so tar names each file before it writes it, see Stops in step 4b). The tar is
   built in Rust with the `tar` crate in `spawn_blocking`. The probe (`tar --version`, exit 0)
   runs once per connection, after the SFTP session opens.
 - **The server temp folder** is `~/.penssh-tmp/` in the user's home (created with mode 0700,
   outside any web root). It holds the tar batches and, where possible, upload part files. On
   each connection, before any transfer, PenSSH deletes entries there that were not modified for
   1 hour (left by a crash or a killed PenSSH). If the folder cannot be created, batches and part
-  files go to the destination folder as before, with a Log warning.
+  files go to the destination folder as before, with a Log warning. Known limit: a part file
+  made in the temp folder does not take the setgid group or default ACL of the destination
+  folder.
 - **Parallel transfers**: default 4, read from `%APPDATA%\penssh\settings.toml` when a window
   opens (no Settings page yet). A missing file or key, or a value outside 1 to 8, means 4; a
   wrong value adds a Log warning.
@@ -559,23 +562,33 @@ page and one connection shared by windows of the same host stay for later (brief
   batch's files count as done only when tar exits with 0.
 - **Overwrite through tar**: when the file-exists answer for the row is Overwrite, or Overwrite
   if newer, with "Do the same…" ticked, the small clashing files that the answer overwrites go
-  in their own batches, unpacked with `tar -xopf` (no `-k`; `-p` keeps the header mode, and each
-  header carries the existing file's permission bits from the Checking listing). Skip and Keep
-  both answers, and files asked one at a time, stay one by one.
+  in their own batches, unpacked with `tar -xvopf` (no `-k`; `-p` keeps the header mode, and each
+  header carries the existing file's permission bits from the Checking listing). These batches
+  follow the same 50-file minimum as plain batches. Skip and Keep both answers, files asked one
+  at a time, and the file the dialog asked about, stay one by one.
 - **Stops**: a batch stopped while its archive uploads (error, Cancel, disconnect) deletes the
   temp archive (or leaves it to the 1-hour clean-up when the server cannot be reached); nothing
   in the destination changed, and Retry or the restart after reconnecting sends the batch again
-  as a batch. When tar itself fails (exit status not 0, or the channel closes while it runs), the
-  destination folders of the batch are listed once, its files whose size differs from the source
-  are deleted, the temp archive is deleted, and the row fails with the first line of tar's error
-  output, or "The tar batch stopped: <reason>". Retry sends the rest as batches again (the
-  same-size-and-time rule makes the whole files count as done).
+  as a batch. A Cancel that comes while tar is unpacking waits for tar to finish (closing the
+  channel would not stop it on the server). When tar itself fails (exit status not 0, or the
+  channel closes while it runs), the destination folders of the batch are listed once, the temp
+  archive is deleted, and the row fails with the first line of tar's error output, or "The tar
+  batch stopped: <reason>". The clean-up looks only at the files tar named on its `-v` output
+  (read in the C locale) and did not refuse ("Cannot open"): of those, a file that is not whole
+  is deleted. A file tar never named, or refused because it was already there, is never touched
+  and counts as failed. In an overwrite batch a named file counts as whole only when its size and
+  time match the source; one that still has the original's size and time is kept and not counted
+  as done. Retry sends the rest as batches again (the same-size-and-time rule makes the whole
+  files count as done).
 - **Folder times**: after all files and batches of a row are done, each folder of the row gets
   its source modified time (`setstat`), deepest first, because later batches change the times
   that earlier ones set.
 - Log: after the probe "tar found on the server" or "tar not found on the server: files go one
-  by one"; per row "Upload <name> in <b> tar batches (<n> files, <size>)"; per failed batch its
-  reason. Row names keep "(…, tar stream)" as in the mockups.
+  by one"; per row "Upload <name> in <b> tar batches (<n> files, <size>)" and "Overwrite <n>
+  files of <name> in <b> tar batches (<size>)" ("1 tar batch" for one); per failed batch "Failed
+  a tar batch of <name>: <reason>"; when the temp folder cannot be used "Could not use the
+  server temp folder ~/.penssh-tmp/: <reason> Tar batches and part files go to the destination
+  folders." Row names keep "(…, tar stream)" as in the mockups.
 - Step 4's direct stream into tar (archive written into the exec channel) is replaced by the
   steps above; its builder, probe, quoting, exit status handling and clean-up are reused.
 
