@@ -853,3 +853,304 @@ the step 2 commit.
     for the owner to judge (no assert);
   - open for editing with a fake app (the test writes the temp copy): the save is uploaded, and
     a change made on the server meanwhile brings the 2.2b question.
+
+## Window positions
+
+Not a roadmap milestone: a small feature asked for by the owner on 2026-12-10. PenSSH remembers
+where its own windows were (the main window and the SFTP windows) and opens them there again:
+position, size and maximized state, also after a crash. A window whose monitor is gone (second
+screen unplugged, resolution or scale changed) comes back on a visible part of the screen.
+Terminal windows are not placed by PenSSH (see Decisions). No new screen or dialog; the only new
+texts are two banners in the shape of screen 1.1c.
+
+Today nothing is saved: `main_viewport` (`crates/app/src/main.rs:60`) gives every window a fixed
+inner size, `MAIN_WINDOW_SIZE` 900×600 (`main.rs:21`) for the main window (`main.rs:39`) and
+`SFTP_WINDOW_SIZE` 1100×640 (`main.rs:24`) for each SFTP window (`crates/app/src/app.rs:177`),
+and Windows picks the position.
+
+### Decisions
+
+- **Our own file, not eframe's persistence.** eframe 0.37 can save the window
+  (`NativeOptions::persist_window`, `eframe-0.37.0/src/epi.rs:382`), but only with its
+  `persistence` feature (`eframe-0.37.0/Cargo.toml:86`, which adds `ron` and serde to egui;
+  PenSSH builds eframe without it, `Cargo.toml:18`), only for the root window (immediate
+  viewports like the SFTP windows are never saved), into its own file
+  `%APPDATA%\<app id>\data\app.ron` (`eframe-0.37.0/src/native/file_storage.rs:17`), and it
+  clamps to the whole monitor, not the work area without the taskbar
+  (`egui-winit-0.37.0/src/window_settings.rs:284`). PenSSH keeps the feature off and sets
+  `persist_window: false` in `main.rs` too (as the preview does,
+  `crates/app/src/dev/preview.rs:65`), so the two can never fight.
+- **File in `%LOCALAPPDATA%\penssh\windows.toml`**, not `%APPDATA%`: positions belong to this
+  PC's monitors, and a roaming profile would carry them to a PC with other screens. Same folder
+  as the edit copies (`paths::edit_temp_dir`, `crates/core/src/paths.rs:42`). No secrets in it,
+  only numbers.
+- **Core owns the file and the rules; the app measures.** Core
+  (`crates/core/src/window_layout.rs`) reads and writes the file and holds the pure functions on
+  rectangles: where a window opens, whether it is visible, the cascade, and when a change is
+  worth saving. The app reads egui's `ViewportInfo` and asks Windows for the monitors
+  (`crates/app/src/win/monitors.rs`, next to the other Win32 calls of
+  `crates/app/src/win/mod.rs:13`), turns both into core's plain types and sends egui
+  `ViewportCommand`s.
+- **One shared SFTP position**, not one per host or profile: simpler, nothing to clean up when a
+  profile goes, and what most file managers do. The `[sftp]` entry holds where the user last
+  moved, resized, maximized or closed an SFTP window.
+- **Cascade**: an SFTP window opened while another is open is offset 24 px right and down from
+  the newest open one, wrapping to the work area's top-left corner when it would stick out.
+- **Terminals: PenSSH does not place them.** Reasons:
+  - Windows Terminal is not PenSSH's process. `wt.exe` has `--pos x,y` (pixels), `--size c,r`
+    (character columns and rows, which depend on the user's font and profile) and `--maximized`,
+    but they only apply when Windows Terminal creates a new window. PenSSH cannot learn where the
+    user left a terminal window: the window belongs to `WindowsTerminal.exe`, holds tabs of other
+    programs, and its title follows the active tab. A fixed `--pos` would override the user's
+    own Windows Terminal settings, and with `"firstWindowPreference": "persistedWindowLayout"`
+    Windows Terminal already restores its own windows.
+  - `wt -w <name>` (a named window: all of PenSSH's tabs go into one window, made when missing)
+    would change the brief's "one window per server" (`docs/brief.md:61`); not done (a question
+    for the owner). The same effect is one Windows Terminal setting away (below).
+  - PowerShell consoles: a position could be passed in `STARTUPINFO` (`dwX`, `dwY`, `dwXSize`,
+    `dwYSize` with `STARTF_USEPOSITION | STARTF_USESIZE`, through `CreateProcessW`; the
+    `std::process::Command` of `terminal::spawn`, `crates/core/src/terminal.rs:339`, does not
+    offer it), but only the classic console host (conhost) obeys it. When the Windows 11
+    "Default terminal application" is Windows Terminal, the console opens there and the values
+    are ignored, and PenSSH again cannot see where the user moved the window.
+  - So the terminal code (`terminal::command`, `terminal.rs:182`) does not change. The user
+    guide gets a short "Terminal window position" section with what the user can set instead:
+    - Windows Terminal, Settings > Startup: "Launch position" (`initialPosition`, pixels from the
+      primary monitor's top-left), "Center on launch", "Launch mode" (default, maximized, full
+      screen), "Launch size" (`initialCols`, `initialRows`), "When Terminal starts" > open
+      windows from a previous session (`firstWindowPreference: persistedWindowLayout`), and "New
+      instance behavior" > attach to the most recently used window
+      (`windowingBehavior: useExisting`), which puts each new PenSSH terminal as a tab in the
+      last Windows Terminal window.
+    - Classic console (when the default terminal application is "Windows Console Host"): the
+      window's title bar menu > Defaults > Layout: untick "Let system position window" and set
+      the position and size.
+
+### The file (`%LOCALAPPDATA%\penssh\windows.toml`)
+
+- New `paths::local_data_dir()` (`%LOCALAPPDATA%\penssh`, None when `LOCALAPPDATA` is not set)
+  and `paths::window_layout_file()`, beside `paths::app_data_dir` (`paths.rs:32`). Without
+  `LOCALAPPDATA` nothing is read or written and windows open as with no file.
+- Written by PenSSH only, with a header comment, one table per kind of window:
+
+  ```toml
+  # Window positions of PenSSH. Written by PenSSH; delete the file to reset them.
+
+  [main]
+  x = 312            # outer left edge, physical pixels on the virtual screen
+  y = 140            # outer top edge, physical pixels
+  outer_width = 1414 # outer size in physical pixels (with the title bar and borders)
+  outer_height = 925
+  width = 1100.0     # inner (client) size in points, what egui's inner size takes
+  height = 700.0
+  scale = 1.25       # the monitor's scale when saved (native pixels per point)
+  maximized = false
+
+  [sftp]
+  # the same keys
+  ```
+
+- `x`, `y`, the outer size and the inner size are always the **normal** rectangle: while a
+  window is maximized or minimized, the rectangle it had before is kept, so un-maximizing after
+  a restart goes back there (as eframe does with `normal_geometry`,
+  `egui-winit-0.37.0/src/window_settings.rs:52`).
+- Written atomically like `profiles.toml`: a `.tmp` file renamed over the old one
+  (`write_replacing`, now `pub` in `crates/core/src/file_write.rs`; it was `pub(crate)` in the
+  profiles module). Written off the UI thread: core's
+  `LayoutSaver` owns a thread that keeps only the newest layout to write; dropping it writes
+  what is still pending and ends the thread (the app drops it after the last frame, so a quit
+  never loses the last change).
+- **Reading** (once, at start):
+  - No file: defaults, no warning.
+  - A table or key missing, a value that is not a number (or `maximized` not a boolean), or a
+    size or scale that is not positive and finite: that window kind uses defaults, the other
+    kind is kept. Sizes below the window's minimum (`MAIN_WINDOW_SIZE`, `SFTP_WINDOW_SIZE`) are
+    raised to it.
+  - A file that is not TOML or cannot be read: defaults for both, and the Hosts page shows the
+    error banner (screen 1.1c, `Banner`, `crates/app/src/main_window/mod.rs:116`): bold "Window
+    positions could not be read." then "<path>: <reason> PenSSH uses the default positions and
+    writes a new file when a window moves." Never a crash.
+  - Unknown tables and keys are ignored (a newer PenSSH may add some).
+- **Writing fails** (disk full, folder not writable): the same banner once per run: bold "Window
+  positions could not be saved." then "<path>: <reason>". Later failures in the same run stay
+  quiet; each change tries again.
+
+### Where a window opens
+
+Core's `place(saved, monitors, min_size, default_size) -> Placement` is a pure function. Inputs,
+in physical pixels: each monitor's work area (the monitor without the taskbar), its scale, and
+which one is the primary. Output: the outer top-left in pixels, the inner size in points, and
+maximized.
+
+- **No saved entry**: the default size, centred in the primary monitor's work area, not
+  maximized. (Today Windows chooses; centring is the new default.)
+- **Saved entry**: the saved outer rectangle, its pixel size scaled by `target monitor's scale /
+  saved scale` (the inner size in points stays). The target monitor is the one whose work area
+  overlaps the saved rectangle most. It is **kept as saved** when both hold:
+  - at least half of its area lies in the monitors' work areas (summed over the monitors, which
+    never overlap), and
+  - the middle of its title bar (the point `x + outer_width / 2`, `y + 16 × scale`) lies in a
+    work area, so it can be grabbed and moved.
+
+  A window across two monitors passes this. Otherwise it is **moved**: to the monitor whose work
+  area overlaps it most, or the primary monitor when none does; then, if wider or taller than
+  that work area, shrunk to it (never below the minimum size; a minimum larger than the work
+  area leaves the window at the work area's top-left corner); then moved the least distance that
+  puts it fully inside the work area.
+- Windows 10 and 11 draw invisible 7 to 8 px resize borders around a window, so a window snapped
+  against a screen edge has an outer rectangle a little outside the work area. The rules above
+  tolerate that; only a window that fails them is moved fully inside.
+- **Maximized** stays maximized, on the monitor the placed normal rectangle is on.
+- The monitors are read each time a window opens (a screen may be unplugged while PenSSH runs):
+  `EnumDisplayMonitors`, `GetMonitorInfoW` (`rcWork`, `MONITORINFOF_PRIMARY`) and
+  `GetDpiForMonitor` (`MDT_EFFECTIVE_DPI` / 96), in `win/monitors.rs`; the app's `windows-sys`
+  features gain `Win32_UI_HiDpi` (`Win32_Graphics_Gdi` is there already,
+  `crates/app/Cargo.toml:20`). No monitor list (the calls failed): the saved position is used as
+  it is.
+
+### Main window
+
+- Screens: all of 1.x, unchanged.
+- `main()` (`crates/app/src/main.rs:29`) reads the file and the monitors **before** the window
+  exists, so the main window opens in the right place without a jump. Before reading the
+  monitors it makes the process per-monitor DPI aware (`SetProcessDpiAwarenessContext` with
+  `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`, the same call winit makes later in
+  `become_dpi_aware`, `winit-0.30.13/src/platform_impl/windows/dpi.rs:20`, whose second call then
+  fails harmlessly); without it Windows reports scaled, wrong monitor coordinates. The design
+  preview (`dev/preview.rs`) and UI tests never read or write the file.
+- The builder gets `with_position(x / scale, y / scale)` and `with_inner_size(width, height)`
+  (`with_min_inner_size` stays the default size). Never `with_maximized` together with a
+  position: winit's `set_outer_position` clears a maximized state
+  (`winit-0.30.13/src/platform_impl/windows/window.rs:187`).
+- winit turns the builder's position (logical, `egui-winit-0.37.0/src/lib.rs:2354`) into pixels
+  with the scale of the monitor it creates the window on, which can differ from the saved
+  monitor's. So on the first frame the app compares the window's outer top-left
+  (`ViewportInfo::outer_rect.min × native_pixels_per_point`) with the placement; when they
+  differ by more than 2 px it sends `ViewportCommand::OuterPosition(placement /
+  native_pixels_per_point)` (egui-winit turns it back into the same pixels, `lib.rs:2014`). Then,
+  when the placement is maximized, `ViewportCommand::Maximized(true)`. A move between monitors of
+  different scale makes Windows rescale the window; the size in points stays.
+- Saved: see "When a layout is saved". The main window's entry is saved when it changes and on
+  close, also when the close goes through the 1.5 dialog (`PensshApp::quit_now`, `app.rs:165`).
+
+### SFTP windows
+
+- Screens: all of 2.x, unchanged.
+- `PensshApp::open_sftp` (`app.rs:97`) works out the placement when the window opens and keeps
+  the builder in `OpenSftp` (`app.rs:16`); `show_sftp_windows` (`app.rs:174`) passes that same
+  builder every frame instead of building a new one (`app.rs:177`). egui only turns builder
+  fields that changed between frames into commands (`ViewportBuilder::patch`, position at
+  `egui-0.37.0/src/viewport.rs:764`), so a fixed builder never pulls a moved window back.
+- Placement: the `[sftp]` entry through `place`, then the cascade:
+  - When another SFTP window is open and neither maximized nor minimized, the new one opens at
+    the newest such window's outer top-left plus 24 px × that window's scale, right and down,
+    with the saved size. If its outer rectangle would then pass the right or bottom edge of that
+    monitor's work area, it goes to the work area's top-left corner instead.
+  - When the saved entry is maximized, the new window opens maximized; no cascade.
+- First frame: the same position check and maximize as the main window, inside the viewport's
+  callback.
+- Saved: when the user moved, resized, maximized or restored that window (after it settles),
+  and on close **only if** the user changed it since it opened. A cascaded window that was never
+  touched does not overwrite the entry, so cascades do not drift from one run to the next. The
+  close is the one that goes through (`allow_close`, `app.rs:186`); quitting the app (which
+  clears all SFTP windows, `app.rs:167`) counts as closing each one.
+
+### When a layout is saved
+
+Core's `WindowTracker`, one per open window, is fed each frame by the app with a plain sample:
+outer rectangle in pixels (None while minimized), inner size in points, scale, maximized, and
+the time. Moves and resizes make egui draw a frame (egui-winit repaints on `Moved` and
+`Resized`, `egui-winit-0.37.0/src/lib.rs:581`), so the samples are current.
+
+- It keeps the last normal rectangle: updated from samples that are neither maximized nor
+  minimized; a maximized sample keeps the earlier one and sets maximized.
+- A change is a different normal rectangle (more than 1 px), a different inner size (more than
+  0.5 points) or a different maximized state than the last saved or opened layout. Minimizing is
+  not a change.
+- Saved when the layout has not changed for 1 s after a change (the app asks for a repaint after
+  1 s while a change is pending, so the save happens without user input), and at once on close.
+  Dragging a window writes once when it stops, not every frame.
+- The first frame's own corrections (position check, maximize) count as the opened layout, not
+  as a change.
+
+### Core API (as built in step 1, `penssh_core::window_layout`)
+
+Plain types: `Rect { x, y, width, height }` (i32 pixels), `Size { width, height }` (f32 points),
+`Monitor { work_area: Rect, scale: f32, primary: bool }`, `WindowKind { Main, Sftp }`,
+`SavedWindow { x, y, outer_width, outer_height, width, height, scale, maximized }` (one entry),
+`WindowMinimums { main: Size, sftp: Size }`, `WindowLayout { main, sftp: Option<SavedWindow> }`
+(`get(kind)`, `set(kind, window)`, `to_toml()`, `from_toml(text, &minimums)`).
+
+- `read_layout(path: Option<&Path>, &WindowMinimums) -> LayoutRead { layout, error }`. `error` is
+  `"<path>: <reason>."` (the reason always ends with a full stop); the app shows it in the banner
+  "Window positions could not be read." and adds "PenSSH uses the default positions and writes a
+  new file when a window moves." Minimums are raised on reading; the outer size grows by the same
+  amount (times the saved scale).
+- `place(saved: Option<&SavedWindow>, &[Monitor], minimum: Size, default_size: Size) -> Placement`
+  with `Placement { position: Option<(i32, i32)>, outer_size: (i32, i32), inner_size: Size,
+  scale, maximized }` (`to_saved()` gives the entry for a tracker). `scale` is the scale of the
+  monitor the window is placed on, so the builder's position is `position / scale`. `position` is
+  None only with no saved entry and no monitor list (Windows chooses). With no saved entry the
+  outer size is `default_size * scale` (the frame is not known yet).
+- `cascade(&Placement, newest_outer: &Rect, newest_scale, &[Monitor]) -> Placement`; a maximized
+  placement is returned unchanged.
+- `WindowTracker::new(opened: SavedWindow)` (from `Placement::to_saved`, or from the first sample
+  when the position was unknown) settles by itself: `observe(&WindowSample)` ignores samples
+  until one has its outer top-left within 2 px of `opened` (for a maximized `opened`: a maximized
+  sample), or until the 10th frame; that sample counts as the opened layout, so the first
+  frame's own corrections (OuterPosition after a monitor of another scale, Maximized) are not a
+  change. The app calls `observe` every frame from the first; there is no `set_opened`.
+  `WindowTracker::settled(opened)` skips the settling (for a layout already measured).
+  `take_due(now) -> Option<SavedWindow>`,
+  `time_until_due(now) -> Option<Duration>` (for `request_repaint_after`),
+  `take_on_close() -> Option<SavedWindow>` (None for a window the user did not change).
+  `WindowSample { outer: Option<Rect> (None = minimized), inner: Size, scale, maximized,
+  at: Instant }`. The tracker returns the entry of its window; the app puts it into its
+  `WindowLayout` with `set(kind, ..)` and hands the whole layout to the saver.
+- `LayoutSaver::new(path)`, `save(WindowLayout)`, `take_error() -> Option<String>`
+  (`"<path>: <reason>"`, given once per run), dropped after the last frame.
+- `paths::local_data_dir()`, `paths::window_layout_file()`; `write_replacing` now lives in
+  `penssh_core::file_write`.
+- `scale_pixels(value, factor) -> i32` (rounded, held in the `i32` range) is public since step 2:
+  the app uses it to turn egui's points into pixels.
+
+### The app (as built in step 2)
+
+- `crates/app/src/window_layout.rs`: `LayoutStart::read()` (DPI awareness, file, monitors, main
+  placement, called in `main()`), `placed_builder`, `sample_from_info`, `PlacedWindow` (one per
+  open window: placement, first-frame commands, tracker) and `WindowPlaces` (the layout and the
+  saver; `WindowPlaces::fixed()` for the fixture app reads no monitors and writes nothing).
+- egui's zoom factor (Ctrl+plus) is undone when measuring and placing: samples and placements
+  stay in unzoomed points and real pixels.
+- A window position banner never replaces another error in the Hosts page's single banner: it
+  waits until that banner is closed.
+- The saver is also dropped in `eframe::App::on_exit`, so the last change is written even if
+  eframe keeps the app alive longer.
+
+### Tests
+
+- Unit tests in core (`window_layout.rs`), no real monitors or windows:
+  - the file: written and read back; missing file; a broken file; a wrong key in `[sftp]` keeps
+    `[main]`; sizes below the minimum are raised; unknown keys are ignored; the header line.
+  - `place` with fixed monitor lists: no entry (centred on the primary); a window on a second
+    monitor that is now gone (moved to the primary); half off the right edge (kept) and three
+    quarters off (moved); title bar above the top edge (moved); spanning two monitors (kept); a
+    window bigger than the work area (shrunk); a minimum bigger than the work area (top-left);
+    scale 1.0 saved and 1.5 now (pixel size scaled); a taskbar on the left (work area x > 0);
+    monitors left of and above the primary (negative coordinates); the 7 px invisible border at
+    an edge (kept); maximized kept with a moved normal rectangle; an empty monitor list.
+  - the cascade: +24 px at scale 1 and +36 px at 1.5; wrapping at the right and at the bottom
+    edge.
+  - `WindowTracker` with a fake clock: a drag of many samples saves once, 1 s after the last;
+    maximize keeps the normal rectangle; minimize is not a change; close saves at once; an
+    untouched cascaded window saves nothing on close.
+  - `LayoutSaver` in a temporary folder: the newest of several quick layouts is written; drop
+    writes a pending one; a failed write is reported once.
+- App: unit tests for turning a `ViewportInfo` into a sample (scale; minimized gives no
+  rectangle). UI tests and the preview are unchanged; the fixture app has no layout file (a test
+  checks that `PensshApp::with_fixtures` saves nothing).
+- No real-server tests: nothing here talks to a server.
+- Manual check by the owner (listed in step 2's report): move and resize the main window and two
+  SFTP windows, maximize one, quit, start again; kill PenSSH in Task Manager after a move and
+  start again; with a second monitor of another scale, leave a window there, unplug the
+  monitor, start again.

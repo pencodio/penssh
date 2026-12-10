@@ -35,6 +35,22 @@ pub fn app_data_dir() -> Option<PathBuf> {
         .map(|value| PathBuf::from(value).join(crate::APP_NAME))
 }
 
+/// PenSSH's per-PC folder: `%LOCALAPPDATA%\penssh`.
+///
+/// @return the folder, or None when `LOCALAPPDATA` is not set.
+pub fn local_data_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .filter(|value| !value.is_empty())
+        .map(|value| PathBuf::from(value).join(crate::APP_NAME))
+}
+
+/// The window positions: `%LOCALAPPDATA%\penssh\windows.toml`.
+///
+/// @return the file path, or None when `LOCALAPPDATA` is not set.
+pub fn window_layout_file() -> Option<PathBuf> {
+    local_data_dir().map(|dir| dir.join("windows.toml"))
+}
+
 /// The root of opened remote files' copies: `%LOCALAPPDATA%\penssh\temp`. Each running PenSSH
 /// has its own folder in it; the folders of PenSSH processes that no longer run go at start.
 ///

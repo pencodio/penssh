@@ -15,6 +15,7 @@ An SSH profile manager and two-pane SFTP client for Windows, written in Rust wit
 ## Guide
 
 - [Uploads, downloads and opening files](docs/guide/transfers.md)
+- [Terminal window position](docs/guide/terminals.md)
 - [Installing OpenSSH Client](docs/guide/openssh-client.md) (terminals need `ssh.exe`; SFTP does not)
 
 ## Build

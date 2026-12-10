@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::profiles::store::write_replacing;
+use crate::file_write::write_replacing;
 
 /// The first lines of the file.
 const HEADER: &str =

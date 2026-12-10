@@ -9,6 +9,7 @@ pub mod drag_out;
 pub mod engine;
 pub mod entry;
 pub mod errors;
+pub mod file_write;
 pub mod fixtures;
 pub mod local;
 pub mod openssh;
@@ -21,6 +22,7 @@ pub mod ssh;
 pub mod terminal;
 pub mod time;
 pub mod transfer;
+pub mod window_layout;
 
 /// The app's name for per-user folders, pipes and the exe (`%APPDATA%\penssh`).
 pub const APP_NAME: &str = "penssh";

@@ -1,27 +1,42 @@
 //! The app: the main window and the SFTP windows opened from it. Each SFTP window is a native
-//! window of its own (an egui viewport).
+//! window of its own (an egui viewport). The app also remembers where its windows were
+//! (`window_layout`).
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use eframe::egui;
 use penssh_core::agent::{AgentSnapshot, AgentStatus, KeyAgent, Notify};
 use penssh_core::engine::Engine;
 use penssh_core::ssh::plan::HostRef;
+use penssh_core::window_layout::{SavedWindow, WindowKind};
 
 use crate::main_window::quit::BusyWindow;
-use crate::main_window::{MainAction, MainWindow};
+use crate::main_window::{Banner, MainAction, MainWindow};
 use crate::sftp::window::{SftpAction, SftpWindow};
+use crate::window_layout::{LayoutStart, PlacedWindow, WindowPlaces};
 
 /// One open SFTP window.
 struct OpenSftp {
     id: egui::ViewportId,
     window: SftpWindow,
+    /// The builder made when the window opened, passed unchanged every frame (only the title
+    /// follows the window), so egui never pulls a moved window back.
+    builder: egui::ViewportBuilder,
+    /// Where the window opened, and its tracker.
+    place: PlacedWindow,
 }
 
 /// Everything the app shows.
 pub struct PensshApp {
     pub main: MainWindow,
     sftp_windows: Vec<OpenSftp>,
+    /// The window position file and its writer.
+    places: WindowPlaces,
+    /// The main window's placement and tracker; None for the fixtures (preview and tests).
+    main_place: Option<PlacedWindow>,
+    /// Window position errors waiting for the Hosts page's banner to be free.
+    layout_banners: Vec<Banner>,
     /// Counts the SFTP windows opened, for their ids.
     opened: u64,
     /// The user answered Quit in the 1.5 dialog (or nothing was left to stop): the next close
@@ -41,12 +56,15 @@ pub struct PensshApp {
 impl PensshApp {
     /// The app with the fixture data of the design screens.
     ///
-    /// @return the app.
-    #[cfg(feature = "design-preview")]
+    /// @return the app. It reads and writes no window positions.
+    #[cfg(any(test, feature = "design-preview"))]
     pub fn with_fixtures() -> PensshApp {
         PensshApp {
             main: MainWindow::with_fixtures(),
             sftp_windows: Vec::new(),
+            places: WindowPlaces::fixed(),
+            main_place: None,
+            layout_banners: Vec::new(),
             opened: 0,
             quit_confirmed: false,
             #[cfg(feature = "design-preview")]
@@ -59,8 +77,9 @@ impl PensshApp {
     /// The app with the user's profiles, `~/.ssh/config` and the built-in agent.
     ///
     /// @param ctx the egui context, redrawn when the agent changes.
+    /// @param layout the window positions `main()` read, and where the main window was placed.
     /// @return the app.
-    pub fn load(ctx: &egui::Context) -> PensshApp {
+    pub fn load(ctx: &egui::Context, layout: LayoutStart) -> PensshApp {
         let (engine, agent) = match Engine::start() {
             Ok(mut engine) => {
                 // Without its folder, opening a remote file says why.
@@ -79,9 +98,18 @@ impl PensshApp {
                 (None, KeyAgent::fixed(snapshot))
             }
         };
+        let layout_banners = layout
+            .read_error
+            .as_deref()
+            .map(crate::window_layout::read_error_banner)
+            .into_iter()
+            .collect();
         PensshApp {
             main: MainWindow::load(agent),
             sftp_windows: Vec::new(),
+            places: WindowPlaces::new(layout.layout, layout.path),
+            main_place: Some(PlacedWindow::new(layout.main)),
+            layout_banners,
             opened: 0,
             quit_confirmed: false,
             #[cfg(feature = "design-preview")]
@@ -111,7 +139,74 @@ impl PensshApp {
                 "The engine thread did not start.",
             ),
         };
-        self.sftp_windows.push(OpenSftp { id, window });
+        let newest_open = self
+            .sftp_windows
+            .iter()
+            .rev()
+            .find_map(|open| open.place.normal_rect());
+        let placement = self.places.place_sftp(newest_open);
+        let zoom = self
+            .repaint
+            .as_ref()
+            .map_or(1.0, egui::Context::zoom_factor);
+        let builder = crate::window_layout::placed_builder(
+            crate::main_viewport(crate::SFTP_WINDOW_SIZE, &window.title),
+            &placement,
+            zoom,
+        );
+        self.sftp_windows.push(OpenSftp {
+            id,
+            window,
+            builder,
+            place: PlacedWindow::new(placement),
+        });
+    }
+
+    /// Records a window's layout in the file.
+    ///
+    /// @param kind the kind of window.
+    /// @param saved the layout to write; nothing happens for None.
+    fn store_layout(&mut self, kind: WindowKind, saved: Option<SavedWindow>) {
+        if let Some(saved) = saved {
+            self.places.store(kind, saved);
+        }
+    }
+
+    /// Saves the layout of every window the user changed, as the app closes. Closing the app
+    /// counts as closing each SFTP window.
+    fn store_layouts_on_close(&mut self) {
+        let mut sftp_layouts = Vec::new();
+        for open in &mut self.sftp_windows {
+            sftp_layouts.push(open.place.on_close());
+        }
+        for saved in sftp_layouts {
+            self.store_layout(WindowKind::Sftp, saved);
+        }
+        let main = self.main_place.as_mut().and_then(PlacedWindow::on_close);
+        self.store_layout(WindowKind::Main, main);
+    }
+
+    /// Follows the main window and saves its layout when it is due.
+    ///
+    /// @param ctx the egui context of the main window.
+    /// @param now the time.
+    fn track_main_window(&mut self, ctx: &egui::Context, now: Instant) {
+        let due = self
+            .main_place
+            .as_mut()
+            .and_then(|place| place.frame(ctx, now));
+        self.store_layout(WindowKind::Main, due);
+    }
+
+    /// Shows a window position error in the Hosts page's banner once the banner is free, so it
+    /// never hides an error about the profiles.
+    fn show_layout_errors(&mut self) {
+        if let Some(banner) = self.places.take_save_error() {
+            self.layout_banners.push(banner);
+        }
+        if self.main.banner.is_none() && !self.layout_banners.is_empty() {
+            self.main.banner = Some(self.layout_banners.remove(0));
+        }
     }
 
     /// Puts the app in the state of a design screen.
@@ -164,6 +259,7 @@ impl PensshApp {
     /// @param ctx the egui context of the main window.
     fn quit_now(&mut self, ctx: &egui::Context) {
         self.quit_confirmed = true;
+        self.store_layouts_on_close();
         self.sftp_windows.clear();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
@@ -171,11 +267,14 @@ impl PensshApp {
     /// Draws the SFTP windows, each in its own native window, and forgets the closed ones.
     ///
     /// @param ctx the egui context.
-    fn show_sftp_windows(&mut self, ctx: &egui::Context) {
+    /// @param now the time.
+    fn show_sftp_windows(&mut self, ctx: &egui::Context, now: Instant) {
         let mut actions = Vec::new();
+        let mut layouts = Vec::new();
         self.sftp_windows.retain_mut(|open| {
-            let builder = crate::main_viewport(crate::SFTP_WINDOW_SIZE, &open.window.title);
+            let builder = open.builder.clone().with_title(open.window.title.as_str());
             ctx.show_viewport_immediate(open.id, builder, |ui, _class| {
+                layouts.push(open.place.frame(ui.ctx(), now));
                 if let Some(action) = open.window.show(ui) {
                     actions.push(action);
                 }
@@ -183,9 +282,16 @@ impl PensshApp {
                 // (screen 2.10). Dropping the window drops its handle, which ends the
                 // connection.
                 let close_requested = ui.input(|input| input.viewport().close_requested());
-                !(close_requested && open.window.allow_close(ui.ctx()))
+                let closes = close_requested && open.window.allow_close(ui.ctx());
+                if closes {
+                    layouts.push(open.place.on_close());
+                }
+                !closes
             })
         });
+        for saved in layouts {
+            self.store_layout(WindowKind::Sftp, saved);
+        }
         for action in actions {
             match action {
                 SftpAction::OpenTerminal(target) => self.main.terminal_for(&target),
@@ -202,20 +308,78 @@ impl eframe::App for PensshApp {
             return;
         }
         let ctx = ui.ctx().clone();
+        let now = Instant::now();
+        self.track_main_window(&ctx, now);
         // Closing the main window with SFTP work left asks first, like File > Quit.
-        if !self.quit_confirmed && ctx.input(|input| input.viewport().close_requested()) {
+        if ctx.input(|input| input.viewport().close_requested()) {
             let busy = self.busy_windows();
-            if !busy.is_empty() {
+            if self.quit_confirmed || busy.is_empty() {
+                // The close goes through: this is the last frame.
+                self.store_layouts_on_close();
+            } else {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.main.ask_quit(busy);
             }
         }
+        self.show_layout_errors();
         match self.main.show(ui) {
             Some(MainAction::Quit) => self.quit(&ctx),
             Some(MainAction::QuitNow) => self.quit_now(&ctx),
             Some(MainAction::OpenSftp(target)) => self.open_sftp(&target),
             None => {}
         }
-        self.show_sftp_windows(&ctx);
+        self.show_sftp_windows(&ctx, now);
+    }
+
+    /// Writes the window positions still pending before the app ends.
+    ///
+    /// @param _gl the OpenGL context, unused.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.places.finish();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use penssh_core::window_layout::WindowLayout;
+
+    #[test]
+    fn the_fixture_app_saves_no_window_positions() {
+        let mut app = PensshApp::with_fixtures();
+        assert!(!app.places.saves());
+        assert!(app.main_place.is_none());
+        // An SFTP window of the fixtures opens where Windows puts it: no monitors are read.
+        app.open_sftp(&HostRef::Profile("no-such-profile".to_owned()));
+        let opened = app.sftp_windows.first().expect("the window opened");
+        assert_eq!(opened.place.placement().position, None);
+        assert_eq!(opened.builder.position, None);
+        // Closing everything stores nothing and writes nothing.
+        app.store_layouts_on_close();
+        assert_eq!(app.places.layout(), WindowLayout::default());
+        assert!(app.places.take_save_error().is_none());
+    }
+
+    #[test]
+    fn a_window_position_error_waits_for_a_free_banner() {
+        let mut app = PensshApp::with_fixtures();
+        let profiles = Banner {
+            title: "Your profiles could not be read.".to_owned(),
+            detail: "profiles.toml: broken.".to_owned(),
+        };
+        app.main.banner = Some(profiles.clone());
+        app.layout_banners
+            .push(crate::window_layout::read_error_banner(
+                "windows.toml: broken.",
+            ));
+        app.show_layout_errors();
+        assert_eq!(app.main.banner, Some(profiles));
+        app.main.banner = None;
+        app.show_layout_errors();
+        assert_eq!(
+            app.main.banner.map(|banner| banner.title),
+            Some("Window positions could not be read.".to_owned())
+        );
+        assert!(app.layout_banners.is_empty());
     }
 }

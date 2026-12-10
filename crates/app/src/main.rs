@@ -14,6 +14,7 @@ mod ui;
 #[cfg(test)]
 mod ui_tests;
 mod win;
+mod window_layout;
 
 use eframe::egui;
 
@@ -35,8 +36,17 @@ fn main() -> eframe::Result {
         }
     }
 
+    // Before the window exists, so it opens where it was left, without a jump.
+    let layout = window_layout::LayoutStart::read();
+    let viewport = window_layout::placed_builder(
+        main_viewport(MAIN_WINDOW_SIZE, penssh_core::DISPLAY_NAME),
+        &layout.main,
+        1.0,
+    );
     let options = eframe::NativeOptions {
-        viewport: main_viewport(MAIN_WINDOW_SIZE, penssh_core::DISPLAY_NAME),
+        viewport,
+        // PenSSH saves its windows itself (`window_layout`); eframe must not move them too.
+        persist_window: false,
         // OpenGL, as in pendevo: a wgpu surface on Windows can stop showing frames after a fast
         // resize.
         renderer: eframe::Renderer::Glow,
@@ -45,9 +55,12 @@ fn main() -> eframe::Result {
     eframe::run_native(
         penssh_core::DISPLAY_NAME,
         options,
-        Box::new(|creation_context| {
+        Box::new(move |creation_context| {
             ui::fonts::install(&creation_context.egui_ctx);
-            Ok(Box::new(app::PensshApp::load(&creation_context.egui_ctx)))
+            Ok(Box::new(app::PensshApp::load(
+                &creation_context.egui_ctx,
+                layout,
+            )))
         }),
     )
 }

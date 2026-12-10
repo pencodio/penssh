@@ -233,6 +233,22 @@ quits. When PenSSH starts, it also deletes the folders of PenSSH programs that a
 running (for example after a crash). It never touches the folder of a program that is still
 running. A copy that its app still holds open stays until a later start finds it free.
 
+## Where windows open
+
+PenSSH remembers where its main window and its SFTP windows were: position, size and whether
+they were maximized. They open there again at the next start. The places are saved in
+`%LOCALAPPDATA%\penssh\windows.toml`. The file holds only numbers. Delete it to reset all
+windows; PenSSH writes a new one when a window moves.
+
+- All SFTP windows share one place: the one where you last moved, resized, maximized or closed
+  an SFTP window. When an SFTP window is already open, the next one opens a little lower and to
+  the right of it, so you can see both.
+- If the screen a window was on is gone (a monitor is unplugged, or the resolution or scale
+  changed), the window opens on a visible part of the screen instead.
+- If the file cannot be read, a banner says "Window positions could not be read." and PenSSH uses
+  the default places. If it cannot be written, the banner says "Window positions could not be
+  saved."
+
 ## Closing a window with work left
 
 If you close an SFTP window while rows are Checking, Waiting, Asking, running or Paused, or files

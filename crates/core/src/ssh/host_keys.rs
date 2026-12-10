@@ -81,7 +81,7 @@ pub fn replace(path: &Path, host: &str, port: u16, key: &PublicKey) -> Result<()
             )
         })?;
         let kept = without_lines(&text, &lines);
-        crate::profiles::store::write_replacing(path, &kept).map_err(|error| {
+        crate::file_write::write_replacing(path, &kept).map_err(|error| {
             format!(
                 "{} could not be written: {}",
                 path.display(),
