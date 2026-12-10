@@ -592,6 +592,28 @@ page and one connection shared by windows of the same host stay for later (brief
 - Step 4's direct stream into tar (archive written into the exec channel) is replaced by the
   steps above; its builder, probe, quoting, exit status handling and clean-up are reused.
 
+### Natural name order and file counts (step 4c)
+
+Both approved by the owner on 2026-12-09.
+
+- **Natural name order** in both panes (`crates/core/src/entry.rs`): folders first, then files;
+  names compare case-insensitively with runs of digits compared as numbers, so `IMG_2` comes
+  before `IMG_10` and `file9` before `file010` (equal numbers: fewer leading zeros first, then
+  plain text order as the last tie-break, so the order is total and stable). Sort keys are
+  computed once per entry (`sort_by_cached_key`), not per comparison. A test sorts 10 000
+  entries and checks the time stays well under one frame (a generous bound, so slow CI passes).
+  Where M6 wording or code says "sorted by name", it means this order.
+- **File counts on folder and tar rows** while Running: "Holiday/ (37 of 128 files)",
+  "412 files (37 of 412, tar stream)". A file counts when it is done; files of a tar batch count
+  when their batch unpacks. After a stop (Failed, Paused, Cancel of other rows) the count is
+  taken again from the files that are done. Done rows keep "(128 files)".
+- **Summary**: after the row count add the file count over all rows, "340 of 2 100 files", with
+  "+" after the total ("2 100+ files") while any row is still Checking. Numbers of 1 000 and
+  more use a space as the thousands separator, as in the mockups.
+- Mockups 2.1b and 2.1f show the new row and summary texts.
+- Tests: the order cases above (digits, leading zeros, case, folders first), the 10 000-entry
+  timing, the row count text in each state, tar batch counting, and the summary with "+".
+
 ### One file at a time over SFTP
 
 - The part file opens with `CREATE | EXCLUDE` (an old PenSSH part file of the same name is
