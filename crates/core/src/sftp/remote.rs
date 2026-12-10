@@ -6,7 +6,9 @@
 //! (Milestone 9, "Permissions and Owner columns"). When the server refused that channel the
 //! first session lists, and the Owner column shows uid numbers.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use russh::client::Handle;
 
 use russh_sftp::client::error::Error;
 use russh_sftp::client::{RawSftpSession, SftpSession};
@@ -15,25 +17,117 @@ use russh_sftp::protocol::{FileAttributes, StatusCode};
 use super::permissions::{MODE_BITS, parse_long_name};
 use crate::entry::{Entry, EntryKind};
 use crate::errors;
+use crate::ssh::connect::Client;
 
-/// The session a window lists its remote folders with.
+/// The session a window lists its remote folders with: the listing session while it works,
+/// else the first session. A listing session whose channel broke (an answer that is not the
+/// server's status) is opened again once; when that fails or it breaks again, the first
+/// session lists from then on.
 #[derive(Clone)]
-pub enum Lister {
-    /// The listing session: entries get owner and group names from their long names.
-    Listing(Arc<RawSftpSession>),
-    /// The first session (the server refused the listing session): numbers only.
-    First(Arc<SftpSession>),
+pub struct Lister {
+    slot: Arc<Mutex<ListingSlot>>,
+    /// The destination's SSH session, to open the listing session again.
+    destination: Option<Arc<Handle<Client>>>,
+    first: Arc<SftpSession>,
+}
+
+/// The listing session of a connection and whether it was opened again already.
+struct ListingSlot {
+    session: Option<Arc<RawSftpSession>>,
+    reopened: bool,
+}
+
+/// Why a listing through the listing session failed.
+struct RawFailure {
+    reason: String,
+    /// The channel broke (no status answer from the server).
+    channel: bool,
 }
 
 impl Lister {
-    /// Lists a folder with this session.
+    /// A lister for a connection.
+    ///
+    /// @param listing the listing session, or None when the server refused it.
+    /// @param destination the destination's SSH session, to open the listing session again.
+    /// @param first the first session.
+    /// @return the lister.
+    pub fn new(
+        listing: Option<Arc<RawSftpSession>>,
+        destination: Option<Arc<Handle<Client>>>,
+        first: Arc<SftpSession>,
+    ) -> Lister {
+        Lister {
+            slot: Arc::new(Mutex::new(ListingSlot {
+                session: listing,
+                reopened: false,
+            })),
+            destination,
+            first,
+        }
+    }
+
+    /// Locks the slot, also after a panic elsewhere.
+    ///
+    /// @return the guard.
+    fn slot(&self) -> MutexGuard<'_, ListingSlot> {
+        match self.slot.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    /// The listing session in use.
+    ///
+    /// @return it, or None when the first session lists.
+    pub fn listing_session(&self) -> Option<Arc<RawSftpSession>> {
+        self.slot().session.clone()
+    }
+
+    /// Lists a folder.
     ///
     /// @param folder the folder path.
     /// @return the entries without `.` and `..`, or the reason as a sentence.
     pub async fn list(&self, folder: &str) -> Result<Vec<Entry>, String> {
-        match self {
-            Lister::Listing(raw) => list_raw(raw, folder).await,
-            Lister::First(sftp) => list(sftp, folder).await,
+        let Some(raw) = self.listing_session() else {
+            return list(&self.first, folder).await;
+        };
+        match list_raw(&raw, folder).await {
+            Ok(entries) => return Ok(entries),
+            Err(failure) if !failure.channel => return Err(failure.reason),
+            Err(_) => {}
+        }
+        // Open it again once; another listing may have replaced it meanwhile.
+        let reopen = {
+            let mut slot = self.slot();
+            match slot.session.as_ref() {
+                Some(current) if Arc::ptr_eq(current, &raw) => {
+                    if slot.reopened {
+                        slot.session = None;
+                        false
+                    } else {
+                        slot.reopened = true;
+                        true
+                    }
+                }
+                _ => false,
+            }
+        };
+        if reopen && let Some(destination) = self.destination.as_ref() {
+            let opened = crate::ssh::connect::open_listing(destination)
+                .await
+                .map(Arc::new);
+            self.slot().session.clone_from(&opened);
+            if let Some(opened) = opened {
+                return list_raw(&opened, folder)
+                    .await
+                    .map_err(|failure| failure.reason);
+            }
+        }
+        match self.listing_session() {
+            Some(other) if !Arc::ptr_eq(&other, &raw) => list_raw(&other, folder)
+                .await
+                .map_err(|failure| failure.reason),
+            _ => list(&self.first, folder).await,
         }
     }
 }
@@ -83,13 +177,9 @@ pub fn entry_of(name: &str, attributes: &FileAttributes) -> Entry {
 ///
 /// @param raw the listing session.
 /// @param folder the folder path.
-/// @return the entries without `.` and `..`, or the reason as a sentence.
-pub async fn list_raw(raw: &RawSftpSession, folder: &str) -> Result<Vec<Entry>, String> {
-    let handle = raw
-        .opendir(folder)
-        .await
-        .map_err(|error| text(&error))?
-        .handle;
+/// @return the entries without `.` and `..`, or why not.
+async fn list_raw(raw: &RawSftpSession, folder: &str) -> Result<Vec<Entry>, RawFailure> {
+    let handle = raw.opendir(folder).await.map_err(raw_failure)?.handle;
     let mut files = Vec::new();
     loop {
         match raw.readdir(handle.clone()).await {
@@ -97,7 +187,7 @@ pub async fn list_raw(raw: &RawSftpSession, folder: &str) -> Result<Vec<Entry>, 
             Err(Error::Status(status)) if status.status_code == StatusCode::Eof => break,
             Err(error) => {
                 let _ = raw.close(handle).await;
-                return Err(text(&error));
+                return Err(raw_failure(error));
             }
         }
     }
@@ -236,4 +326,15 @@ pub async fn delete(sftp: &SftpSession, path: &str) -> Result<(), String> {
 /// @return the sentence.
 fn text(error: &Error) -> String {
     errors::sftp_text(error)
+}
+
+/// Tells a status answer of the server from a broken listing channel.
+///
+/// @param error the error of a listing request.
+/// @return the failure.
+fn raw_failure(error: Error) -> RawFailure {
+    RawFailure {
+        reason: text(&error),
+        channel: !matches!(error, Error::Status(_)),
+    }
 }

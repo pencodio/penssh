@@ -116,10 +116,10 @@ struct Core {
     chmod: Option<RunningChmod>,
     /// Counts the permissions changes.
     chmod_serial: u64,
-    /// Remote New folder, Rename and Delete operations that have not ended.
-    remote_operations: usize,
-    /// A remote listing asked for while an operation ran; it starts when they have ended.
-    waiting_list: Option<(Folder, ListKind)>,
+    /// Holds remote listings back while remote operations run.
+    gate: ListGate,
+    /// The session the remote pane lists with, while connected.
+    lister: Option<Lister>,
 }
 
 /// Without transfers moving, the timer publishes (the reconnect countdown) this often.
@@ -188,8 +188,8 @@ pub(crate) async fn run(
         last_tick_publish: Instant::now(),
         chmod: None,
         chmod_serial: 0,
-        remote_operations: 0,
-        waiting_list: None,
+        gate: ListGate::default(),
+        lister: None,
     };
     core.begin();
     if let Some((folder, instances)) = journal_place {
@@ -325,6 +325,7 @@ impl Core {
 
     /// Drops the live connection after it was lost, saying goodbye to the server.
     fn drop_live(&mut self) {
+        self.lister = None;
         if let Some(live) = self.live.take() {
             tokio::spawn(async move {
                 for handle in live.handles.iter().rev() {
@@ -549,29 +550,45 @@ impl Core {
     ///
     /// @return the session.
     fn lister(&self) -> Option<Lister> {
-        let live = self.live.as_ref()?;
-        Some(match live.listing.as_ref() {
-            Some(raw) => Lister::Listing(raw.clone()),
-            None => Lister::First(live.sftp.clone()),
-        })
+        self.live.as_ref()?;
+        self.lister.clone()
     }
 
-    /// Lists a remote folder; the window must be connected.
+    /// Lists a remote folder; the window must be connected. The listing takes its request
+    /// number now, so the newest folder asked for is the one shown, even when it is held back
+    /// by a running operation (see [`ListGate`]).
     ///
     /// @param folder the folder.
     /// @param kind why.
     fn list_remote(&mut self, folder: Folder, kind: ListKind) {
-        // The listing session is another channel: a listing sent now could pass a running New
-        // folder, Rename or Delete, so it waits for them.
-        if self.remote_operations > 0 {
-            self.waiting_list = Some((folder, kind));
-            self.snapshot.remote.loading = true;
+        if self.lister().is_none() {
             return;
         }
+        let request = self.request(false);
+        if let Some(listing) = self.gate.ask(HeldList {
+            folder,
+            kind,
+            request,
+        }) {
+            self.start_remote_list(listing);
+        }
+    }
+
+    /// Starts a remote listing that has its request number.
+    ///
+    /// @param listing the folder, why, and the request number.
+    fn start_remote_list(&mut self, listing: HeldList) {
+        let HeldList {
+            folder,
+            kind,
+            request,
+        } = listing;
         let Some(lister) = self.lister() else {
+            if request == self.latest_remote {
+                self.snapshot.remote.loading = false;
+            }
             return;
         };
-        let request = self.request(false);
         let done = self.done.clone();
         tokio::spawn(async move {
             let listing = remote_list(&lister, folder.clone())
@@ -745,10 +762,11 @@ impl Core {
         let lister = if local {
             None
         } else {
-            self.lister().or_else(|| sftp.clone().map(Lister::First))
+            self.lister()
+                .or_else(|| sftp.clone().map(|first| Lister::new(None, None, first)))
         };
         if !local {
-            self.remote_operations += 1;
+            self.gate.begin_operation();
         }
         let request = self.request(local);
         let done = self.done.clone();
@@ -913,13 +931,11 @@ impl Core {
                     // A permissions change keeps the remote spinner going.
                     self.snapshot.pane_mut(local).busy = !local && self.chmod.is_some();
                 }
-                let mut waiting = None;
-                if ends_operation {
-                    self.remote_operations = self.remote_operations.saturating_sub(1);
-                    if self.remote_operations == 0 {
-                        waiting = self.waiting_list.take();
-                    }
-                }
+                let waiting = if ends_operation {
+                    self.gate.end_operation()
+                } else {
+                    None
+                };
                 let latest = if local {
                     self.latest_local
                 } else {
@@ -934,8 +950,8 @@ impl Core {
                         Err(banner) => self.snapshot.show_error(&banner.title, &banner.reason),
                     }
                 }
-                if let Some((folder, kind)) = waiting {
-                    self.list_remote(folder, kind);
+                if let Some(held) = waiting {
+                    self.start_remote_list(held);
                 }
             }
             Done::Drives(drives) => self.snapshot.drives = drives,
@@ -1001,10 +1017,12 @@ impl Core {
         let reconnected = self.remote_folder.is_some();
         self.link.connected();
         let home = Folder::from_remote_path(&live.home);
-        let lister = match live.listing.as_ref() {
-            Some(raw) => Lister::Listing(raw.clone()),
-            None => Lister::First(live.sftp.clone()),
-        };
+        let lister = Lister::new(
+            live.listing.clone(),
+            live.handles.last().cloned(),
+            live.sftp.clone(),
+        );
+        self.lister = Some(lister.clone());
         if let Some(destination) = live.handles.last() {
             self.transfers
                 .connected(destination.clone(), live.sftp.clone());
@@ -1097,6 +1115,56 @@ impl Core {
     /// @param text the line.
     fn log(&mut self, level: LogLevel, text: &str) {
         self.snapshot.add_log(level, text);
+    }
+}
+
+/// A remote listing with its request number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HeldList {
+    folder: Folder,
+    kind: ListKind,
+    request: u64,
+}
+
+/// Holds remote listings back while a remote New folder, Rename or Delete runs. The listing
+/// session is another channel than the operations' first session, so a listing sent at once
+/// could be answered before the operation is done. Only the newest held listing is kept; it
+/// starts with the request number it got when it was asked for.
+#[derive(Debug, Default)]
+struct ListGate {
+    /// Operations that have not ended.
+    operations: usize,
+    held: Option<HeldList>,
+}
+
+impl ListGate {
+    /// A remote operation starts.
+    fn begin_operation(&mut self) {
+        self.operations += 1;
+    }
+
+    /// A listing is asked for.
+    ///
+    /// @param listing the listing.
+    /// @return the listing to start now, or None when it is held back.
+    fn ask(&mut self, listing: HeldList) -> Option<HeldList> {
+        if self.operations == 0 {
+            return Some(listing);
+        }
+        self.held = Some(listing);
+        None
+    }
+
+    /// A remote operation ended.
+    ///
+    /// @return the held listing to start now that none runs, if any.
+    fn end_operation(&mut self) -> Option<HeldList> {
+        self.operations = self.operations.saturating_sub(1);
+        if self.operations == 0 {
+            self.held.take()
+        } else {
+            None
+        }
     }
 }
 
@@ -1239,7 +1307,43 @@ pub(crate) fn start_folder(setting: &str, home: &Folder) -> Folder {
 
 #[cfg(test)]
 mod tests {
-    use super::{Folder, start_folder};
+    use super::{Folder, HeldList, ListGate, ListKind, start_folder};
+
+    fn held(path: &str, request: u64) -> HeldList {
+        HeldList {
+            folder: Folder::from_remote_path(path),
+            kind: ListKind::Refresh,
+            request,
+        }
+    }
+
+    #[test]
+    fn a_listing_waits_for_new_folder_rename_and_delete() {
+        let mut gate = ListGate::default();
+        assert_eq!(gate.ask(held("/a", 1)), Some(held("/a", 1)));
+        // New folder and Delete run: a refresh of /a waits for both.
+        gate.begin_operation();
+        gate.begin_operation();
+        assert_eq!(gate.ask(held("/a", 4)), None);
+        assert_eq!(gate.end_operation(), None);
+        assert_eq!(gate.end_operation(), Some(held("/a", 4)));
+        assert_eq!(gate.end_operation(), None);
+        // With nothing running, it starts at once again.
+        assert_eq!(gate.ask(held("/a", 5)), Some(held("/a", 5)));
+    }
+
+    #[test]
+    fn the_newest_held_listing_wins_with_its_own_request_number() {
+        let mut gate = ListGate::default();
+        gate.begin_operation();
+        // A refresh of /a, then opening /b, while a Rename in /a runs.
+        assert_eq!(gate.ask(held("/a", 6)), None);
+        assert_eq!(gate.ask(held("/b", 7)), None);
+        let started = gate.end_operation();
+        assert_eq!(started, Some(held("/b", 7)));
+        // The Rename's own listing of /a had request 5: older than /b's, so it is not shown.
+        assert!(started.is_some_and(|listing| listing.request > 5));
+    }
 
     #[test]
     fn the_start_folder_follows_the_profile() {

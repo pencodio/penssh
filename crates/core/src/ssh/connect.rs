@@ -445,7 +445,7 @@ async fn open_sftp(handle: &Handle<Client>) -> Result<SftpSession, Failure> {
 ///
 /// @param handle the destination's session.
 /// @return the started session, or None when the server refused the channel or SFTP on it.
-async fn open_listing(handle: &Handle<Client>) -> Option<RawSftpSession> {
+pub async fn open_listing(handle: &Handle<Client>) -> Option<RawSftpSession> {
     let channel = handle.channel_open_session().await.ok()?;
     channel.request_subsystem(true, "sftp").await.ok()?;
     let session = RawSftpSession::new_with_config(

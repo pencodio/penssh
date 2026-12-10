@@ -2075,6 +2075,10 @@ fn the_remote_pane_shows_owners_and_changes_permissions() {
          touch tree/f-$i tree/a/f-$i tree/a/b/f-$i; done && \
          chmod 600 tree/f-* tree/a/f-* tree/a/b/f-* && ln -s ../outside tree/to-outside"
     ));
+    // Deleting 300 files one by one through the window takes longer than it waits.
+    let _clean_up = CleanUp {
+        command: format!("rm -rf '{root}/tree' '{root}/outside'"),
+    };
 
     // The listing session gives the login user's name as the owner, and the modes.
     let user = test_plan().destination().unwrap().user.clone();
@@ -2133,5 +2137,82 @@ fn the_remote_pane_shows_owners_and_changes_permissions() {
     assert_eq!(
         unchanged.split_whitespace().collect::<Vec<_>>(),
         ["755", "755", "755", "700", "600"]
+    );
+}
+
+/// Runs a shell command on the test server when a test ends, also after a failure: it gives
+/// back rights or removes big trees, so the window deletes its test folder in time.
+struct CleanUp {
+    command: String,
+}
+
+impl Drop for CleanUp {
+    fn drop(&mut self) {
+        let _ = Command::new("ssh.exe")
+            .args(["-o", "BatchMode=yes", HOST, self.command.as_str()])
+            .output();
+    }
+}
+
+#[test]
+#[ignore = "needs ~/.ssh/servers_rsa, ssh.exe and the cayhost-buondua server"]
+fn a_recursive_change_keeps_every_folder_readable() {
+    let mut window = open_window(None, true);
+    let remote = window.remote.clone();
+    let root = remote.text();
+    remote_shell(&format!(
+        "cd '{root}' && mkdir -p site/sub/deeper && touch site/a site/sub/b site/sub/deeper/c && \
+         chmod 755 site site/sub site/sub/deeper && chmod 644 site/a site/sub/b site/sub/deeper/c"
+    ));
+    let _clean_up = CleanUp {
+        command: format!("chmod -R u+rwx '{root}/site'"),
+    };
+    list_remote(&mut window, &remote);
+    let line = format!("Changed the permissions of 6 items in {root}.");
+
+    // 0644 on files and folders: the folders lose their execute bit only after everything
+    // inside was read and changed.
+    send(
+        &mut window,
+        SftpCommand::ChangePermissions {
+            folder: remote.clone(),
+            names: vec!["site".to_owned()],
+            change: ModeChange::from_boxes(&boxes_of_mode(0o644)),
+            recursive: Some(Scope::FilesAndFolders),
+        },
+    );
+    let snapshot = wait_permissions_changed(&window, &line);
+    assert_eq!(remote_shell(&format!("stat -c %a '{root}/site'")), "644");
+    let listed = snapshot.remote.listing.unwrap();
+    assert_eq!(entry(&listed.entries, "site").permissions, Some(0o644));
+
+    // The classic fix of a `chmod -R 644`: 0755 again; each folder gets its bits back before
+    // it is read.
+    send(
+        &mut window,
+        SftpCommand::ChangePermissions {
+            folder: remote.clone(),
+            names: vec!["site".to_owned()],
+            change: ModeChange::from_boxes(&boxes_of_mode(0o755)),
+            recursive: Some(Scope::FilesAndFolders),
+        },
+    );
+    wait_for(&window.handle, 180, "the second change", |snapshot| {
+        assert!(snapshot.error.is_none(), "{:?}", snapshot.error);
+        snapshot.permissions.is_none()
+            && !snapshot.remote.loading
+            && snapshot
+                .log
+                .iter()
+                .filter(|logged| logged.text == line)
+                .count()
+                == 2
+    });
+    let modes = remote_shell(&format!(
+        "cd '{root}' && stat -c %a site site/a site/sub site/sub/b site/sub/deeper site/sub/deeper/c"
+    ));
+    assert_eq!(
+        modes.split_whitespace().collect::<Vec<_>>(),
+        ["755", "755", "755", "755", "755", "755"]
     );
 }

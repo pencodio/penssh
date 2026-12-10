@@ -342,3 +342,52 @@ fn a_changed_host_key_is_refused_or_replaced() {
     assert!(prompts.is_empty(), "{prompts:?}");
     let _ = std::fs::remove_file(&known_hosts);
 }
+
+#[test]
+#[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
+fn a_broken_listing_session_is_opened_again_once_then_the_first_session_lists() {
+    let unlocked = unlock_servers_key();
+    let runtime = runtime();
+    let known_hosts = temporary_known_hosts();
+    let (result, _) = connect_once(
+        &test_plan(false),
+        &unlocked.agent.keys(),
+        &known_hosts,
+        HostKeyAnswer::TrustNewCancelChanged,
+        &runtime,
+    );
+    let live = result.expect("connected");
+    let lister = remote::Lister::new(
+        live.listing.clone(),
+        live.handles.last().cloned(),
+        Arc::clone(&live.sftp),
+    );
+    let home = live.home.clone();
+    runtime.block_on(async {
+        let named = lister.list(&home).await.unwrap();
+        assert!(!named.is_empty());
+        assert!(named.iter().all(|entry| entry.owner.is_some()), "{named:?}");
+
+        // The channel closes while the connection stays up: it is opened again.
+        let first = lister.listing_session().expect("a listing session");
+        first.close_session().unwrap();
+        let again = lister.list(&home).await.unwrap();
+        assert!(again.iter().all(|entry| entry.owner.is_some()), "{again:?}");
+        let reopened = lister.listing_session().expect("opened again");
+        assert!(!Arc::ptr_eq(&first, &reopened));
+
+        // It breaks again: the first session lists from then on, with numbers only.
+        reopened.close_session().unwrap();
+        let numbers = lister.list(&home).await.unwrap();
+        assert!(lister.listing_session().is_none());
+        assert_eq!(numbers.len(), named.len());
+        assert!(
+            numbers
+                .iter()
+                .all(|entry| entry.owner.is_none() && entry.uid.is_some()),
+            "{numbers:?}"
+        );
+    });
+    drop(live);
+    let _ = std::fs::remove_file(&known_hosts);
+}

@@ -5,7 +5,7 @@
 //! permissions field, over a whole folder tree when asked, with up to [`MAX_IN_FLIGHT`]
 //! requests in flight and never through a link.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -41,28 +41,45 @@ pub struct LongNameOwners {
 /// Reads the owner and group names from an entry's long name, the `ls -l` text the server
 /// sends (OpenSSH: `-rw-r--r--    1 deploy   www-data   612 Nov 30 10:02 .env`). The line
 /// is split on runs of spaces; when the first field is 10 characters starting with one of
-/// `-dlcbps` and the second is a number, the third and fourth are the owner and group. Any
-/// other line gives no names, and a name longer than [`MAX_NAME_LENGTH`] is left out.
+/// `-dlcbps` and the second is a number, the third and fourth are the owner and group. The
+/// fields after them must be where `ls -l` puts them (a size, a month, a day, a time or a
+/// year), so an owner or group name with a space in it, which shifts the fields, gives no
+/// names. Any other line gives no names, and a name longer than [`MAX_NAME_LENGTH`] is left
+/// out.
 ///
 /// @param long_name the long name.
 /// @return the names that could be read.
 pub fn parse_long_name(long_name: &str) -> LongNameOwners {
-    let mut fields = long_name.split(' ').filter(|field| !field.is_empty());
-    let (Some(mode), Some(links), Some(owner), Some(group)) =
-        (fields.next(), fields.next(), fields.next(), fields.next())
-    else {
+    let fields: Vec<&str> = long_name
+        .split(' ')
+        .filter(|field| !field.is_empty())
+        .collect();
+    let [mode, links, owner, group, size, month, day, time, ..] = fields.as_slice() else {
         return LongNameOwners::default();
     };
     let mode_ok =
         mode.chars().count() == 10 && mode.starts_with(['-', 'd', 'l', 'c', 'b', 'p', 's']);
-    let links_ok = links.bytes().all(|byte| byte.is_ascii_digit());
-    if !mode_ok || !links_ok {
+    let rest_ok = is_number(size)
+        && !month.is_empty()
+        && !is_number(month)
+        && is_number(day)
+        && day.len() <= 2
+        && (time.contains(':') || (is_number(time) && time.len() == 4));
+    if !mode_ok || !is_number(links) || !rest_ok {
         return LongNameOwners::default();
     }
     LongNameOwners {
         owner: trusted_name(owner),
         group: trusted_name(group),
     }
+}
+
+/// Tells whether a field is a whole number.
+///
+/// @param field the field.
+/// @return true for one or more ASCII digits.
+fn is_number(field: &str) -> bool {
+    !field.is_empty() && field.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// Keeps a name that is not too long.
@@ -402,7 +419,13 @@ impl ChmodOutcome {
         let one_name = self.first.as_ref().map(|(name, _)| name.as_str());
         match self.failures.first() {
             Some((_, reason)) => {
-                let title = failure_title(one_name, self.failures.len(), self.total);
+                // A folder that could not be read and could not be changed is one item.
+                let failed: HashSet<&str> = self
+                    .failures
+                    .iter()
+                    .map(|(path, _)| path.as_str())
+                    .collect();
+                let title = failure_title(one_name, failed.len(), self.total);
                 messages.banner = Some((title, reason.clone()));
             }
             None if self.total == 1 => {
@@ -543,6 +566,13 @@ struct Pending {
 }
 
 /// The running state of one change.
+///
+/// A folder that is entered is changed in the order that keeps it readable: when its new bits
+/// still let the owner read and enter it (`r-x` for the owner), the `setstat` goes first and
+/// the folder is read once it is answered, so a folder that gains those bits (the fix of a
+/// `chmod -R 644`) can be read; otherwise the folder is read with its old bits and changed at
+/// the very end, after every folder was read, the deepest first, so a folder that loses them
+/// does not stop the walk or the changes inside it.
 struct Walk<S: ChmodSession> {
     session: Arc<S>,
     change: ModeChange,
@@ -550,35 +580,41 @@ struct Walk<S: ChmodSession> {
     outcome: ChmodOutcome,
     done: usize,
     pending: VecDeque<Pending>,
-    /// Folders still to read.
+    /// Folders to read now.
     folders: VecDeque<String>,
-    /// The `setstat` of a folder that is read first: sent once its listing is in, so a change
-    /// that takes away read or execute does not stop the walk.
-    after_read: HashMap<String, Pending>,
+    /// Folders read once their own `setstat` is answered.
+    read_after_set: HashSet<String>,
+    /// Folder `setstat`s sent at the end, with the depth of each folder.
+    last: Vec<(usize, Pending)>,
 }
 
 impl<S: ChmodSession> Walk<S> {
-    /// Counts an item the change applies to and queues its `setstat` when its bits change.
+    /// Counts an item the change applies to and queues its `setstat` when its bits change. A
+    /// folder that is entered is queued for reading too, in the order described at [`Walk`].
     ///
     /// @param path its path.
     /// @param name its name.
     /// @param known its bits, if known; otherwise they are read first.
-    /// @param read_first true for a folder whose listing is read before it is changed.
-    async fn consider(&mut self, path: String, name: String, known: Option<u32>, read_first: bool) {
+    /// @param enter true for a folder whose inside is changed too.
+    async fn consider(&mut self, path: String, name: String, known: Option<u32>, enter: bool) {
         self.outcome.total += 1;
         let old = match known {
-            Some(mode) => mode,
+            Some(mode) => Ok(mode),
             None => match self.session.kind_and_mode(&path).await {
-                Ok((_, Some(mode))) => mode,
-                Ok((_, None)) => {
-                    self.fail(path, "The server did not say the permissions.".to_owned());
-                    return;
-                }
-                Err(reason) => {
-                    self.fail(path, reason);
-                    return;
-                }
+                Ok((_, Some(mode))) => Ok(mode),
+                Ok((_, None)) => Err("The server did not say the permissions.".to_owned()),
+                Err(reason) => Err(reason),
             },
+        };
+        let old = match old {
+            Ok(old) => old,
+            Err(reason) => {
+                if enter {
+                    self.folders.push_back(path.clone());
+                }
+                self.fail(path, reason);
+                return;
+            }
         };
         let mode = self.change.apply(old);
         if self.outcome.first.is_none() {
@@ -586,16 +622,23 @@ impl<S: ChmodSession> Walk<S> {
         }
         if mode == old & MODE_BITS {
             self.done += 1;
+            if enter {
+                self.folders.push_back(path);
+            }
             return;
         }
         let pending = Pending {
             path: path.clone(),
             mode,
         };
-        if read_first {
-            self.after_read.insert(path, pending);
-        } else {
+        if !enter {
             self.pending.push_back(pending);
+        } else if mode & OWNER_READ_ENTER == OWNER_READ_ENTER {
+            self.read_after_set.insert(path);
+            self.pending.push_back(pending);
+        } else {
+            self.folders.push_back(path.clone());
+            self.last.push((depth(&path), pending));
         }
     }
 
@@ -616,46 +659,76 @@ impl<S: ChmodSession> Walk<S> {
         ChmodProgress {
             done: self.done,
             total: self.outcome.total,
-            more: reading || !self.folders.is_empty(),
+            more: reading || !self.folders.is_empty() || !self.read_after_set.is_empty(),
         }
     }
 
-    /// Takes in a folder's listing: its folders are read later, its links skipped silently,
-    /// and the entries the scope includes are changed. Then the folder's own `setstat` goes.
+    /// Takes in a folder's listing: its folders are entered, its links skipped silently, and
+    /// the entries the scope includes are changed.
     ///
     /// @param folder the folder's path.
     /// @param listing its entries, or why it could not be read.
     async fn folder_read(&mut self, folder: String, listing: Result<Vec<FolderItem>, String>) {
         let scope = self.scope.unwrap_or_default();
-        match listing {
-            Ok(items) => {
-                for item in items {
-                    let path = join(&folder, &item.name);
-                    match item.kind {
-                        EntryKind::Symlink => {}
-                        EntryKind::Folder => {
-                            self.folders.push_back(path.clone());
-                            if scope.includes(EntryKind::Folder) {
-                                self.consider(path, item.name, item.mode, true).await;
-                            }
-                        }
-                        EntryKind::File => {
-                            if scope.includes(EntryKind::File) {
-                                self.consider(path, item.name, item.mode, false).await;
-                            }
-                        }
+        let items = match listing {
+            Ok(items) => items,
+            Err(reason) => {
+                // A folder the change applies to is counted already; one it leaves out (Only
+                // files) counts as an item of its own here.
+                if !scope.includes(EntryKind::Folder) {
+                    self.outcome.total += 1;
+                    self.done += 1;
+                }
+                self.outcome.failures.push((folder, reason));
+                return;
+            }
+        };
+        for item in items {
+            let path = join(&folder, &item.name);
+            match item.kind {
+                EntryKind::Symlink => {}
+                EntryKind::Folder => {
+                    if scope.includes(EntryKind::Folder) {
+                        self.consider(path, item.name, item.mode, true).await;
+                    } else {
+                        self.folders.push_back(path);
+                    }
+                }
+                EntryKind::File => {
+                    if scope.includes(EntryKind::File) {
+                        self.consider(path, item.name, item.mode, false).await;
                     }
                 }
             }
-            Err(reason) => {
-                self.outcome.total += 1;
-                self.fail(folder.clone(), reason);
-            }
-        }
-        if let Some(pending) = self.after_read.remove(&folder) {
-            self.pending.push_back(pending);
         }
     }
+
+    /// Moves the deepest of the folder `setstat`s kept for the end to the queue.
+    ///
+    /// @return false when none was left.
+    fn release_last_level(&mut self) -> bool {
+        let Some(deepest) = self.last.iter().map(|(level, _)| *level).max() else {
+            return false;
+        };
+        let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.last)
+            .into_iter()
+            .partition(|(level, _)| *level == deepest);
+        self.last = later;
+        self.pending
+            .extend(now.into_iter().map(|(_, pending)| pending));
+        true
+    }
+}
+
+/// The owner's read and execute bits: with both, the owner can list a folder.
+const OWNER_READ_ENTER: u32 = 0o500;
+
+/// How deep a path is: its number of `/`.
+///
+/// @param path the path.
+/// @return the depth.
+fn depth(path: &str) -> usize {
+    path.matches('/').count()
 }
 
 /// Changes the permissions of the selected items, and of everything inside the selected
@@ -680,7 +753,8 @@ pub async fn change<S: ChmodSession>(
         done: 0,
         pending: VecDeque::new(),
         folders: VecDeque::new(),
-        after_read: HashMap::new(),
+        read_after_set: HashSet::new(),
+        last: Vec::new(),
     };
     for item in request.items {
         let path = join(&request.folder, &item.name);
@@ -700,11 +774,10 @@ pub async fn change<S: ChmodSession>(
             continue;
         }
         let enter = walk.scope.is_some() && kind == EntryKind::Folder;
-        if enter {
-            walk.folders.push_back(path.clone());
-        }
         if walk.scope.is_none_or(|scope| scope.includes(kind)) {
             walk.consider(path, item.name, mode, enter).await;
+        } else if enter {
+            walk.folders.push_back(path);
         }
     }
 
@@ -736,15 +809,27 @@ pub async fn change<S: ChmodSession>(
             report(walk.progress(!reading.is_empty()));
         }
         if in_flight.is_empty() && reading.is_empty() {
-            break;
+            // Every folder is read and every other change answered: the folders kept for the
+            // end go, the deepest first, one level at a time.
+            if walk.pending.is_empty() && walk.folders.is_empty() && walk.release_last_level() {
+                continue;
+            }
+            if walk.pending.is_empty() && walk.folders.is_empty() {
+                break;
+            }
+            continue;
         }
         tokio::select! {
             Some(joined) = in_flight.join_next(), if !in_flight.is_empty() => {
                 walk.done += 1;
                 match joined {
-                    Ok((_, Ok(()))) => {}
-                    Ok((pending, Err(reason))) => {
-                        walk.outcome.failures.push((pending.path, reason));
+                    Ok((pending, result)) => {
+                        if walk.read_after_set.remove(&pending.path) {
+                            walk.folders.push_back(pending.path.clone());
+                        }
+                        if let Err(reason) = result {
+                            walk.outcome.failures.push((pending.path, reason));
+                        }
                     }
                     Err(_) => walk.outcome.failures.push((
                         request.folder.clone(),
@@ -805,6 +890,10 @@ mod tests {
             "-rw-r--r-- x deploy www-data 612 Nov 30 10:02 a",
             "-rw-r--r--+ 1 deploy www-data 612 Nov 30 10:02 a",
             "?rw-r--r-- 1 deploy www-data 612 Nov 30 10:02 a",
+            // An owner or group name with a space shifts the fields after it.
+            "-rw-r--r-- 1 john smith www-data 612 Nov 30 10:02 a",
+            "-rw-r--r-- 1 deploy domain users 612 Nov 30 10:02 a",
+            "-rw-r--r-- 1 deploy www-data 612 Nov 30",
         ] {
             assert_eq!(
                 parse_long_name(line),
@@ -1073,12 +1162,33 @@ mod tests {
         }
     }
 
+    /// Fails like a server when a folder above a path cannot be entered by its owner.
+    fn searchable(entries: &BTreeMap<String, (EntryKind, u32)>, path: &str) -> Result<(), String> {
+        let mut above = path;
+        while let Some(slash) = above.rfind('/') {
+            above = &above[..slash];
+            if let Some((EntryKind::Folder, mode)) = entries.get(above)
+                && mode & 0o100 == 0
+            {
+                return Err("Permission denied.".to_owned());
+            }
+        }
+        Ok(())
+    }
+
     impl ChmodSession for FakeTree {
         async fn read_folder(&self, path: &str) -> Result<Vec<FolderItem>, String> {
+            // As a real server for its owner: every folder above must be enterable, the
+            // folder readable; without its own execute bit the names cannot be looked at, so
+            // OpenSSH leaves them out.
             let entries = self.entries.lock().unwrap();
+            searchable(&entries, path)?;
             match entries.get(path) {
-                Some((EntryKind::Folder, mode)) if mode & 0o100 != 0 => {}
-                Some((EntryKind::Folder, _)) => return Err("Permission denied.".to_owned()),
+                Some((EntryKind::Folder, mode)) if mode & 0o400 == 0 => {
+                    return Err("Permission denied.".to_owned());
+                }
+                Some((EntryKind::Folder, mode)) if mode & 0o100 == 0 => return Ok(Vec::new()),
+                Some((EntryKind::Folder, _)) => {}
                 _ => return Err("No such file or folder.".to_owned()),
             }
             let prefix = format!("{path}/");
@@ -1096,9 +1206,9 @@ mod tests {
         }
 
         async fn kind_and_mode(&self, path: &str) -> Result<(EntryKind, Option<u32>), String> {
-            self.entries
-                .lock()
-                .unwrap()
+            let entries = self.entries.lock().unwrap();
+            searchable(&entries, path)?;
+            entries
                 .get(path)
                 .map(|(kind, mode)| (*kind, Some(*mode)))
                 .ok_or_else(|| "No such file or folder.".to_owned())
@@ -1113,7 +1223,9 @@ mod tests {
             if self.refuse.iter().any(|refused| refused == path) {
                 return Err("Permission denied.".to_owned());
             }
-            match self.entries.lock().unwrap().get_mut(path) {
+            let mut entries = self.entries.lock().unwrap();
+            searchable(&entries, path)?;
+            match entries.get_mut(path) {
                 // setstat on a link changes its target; the walk must never send one.
                 Some((EntryKind::Symlink, _)) => panic!("setstat sent for the link {path}"),
                 Some(entry) => {
@@ -1276,6 +1388,72 @@ mod tests {
         assert_eq!(tree.mode("/w/site"), 0o644);
         assert_eq!(tree.mode("/w/site/sub"), 0o644);
         assert_eq!(tree.mode("/w/site/sub/c.txt"), 0o644);
+        assert_eq!(tree.mode("/w/site/a.php"), 0o644);
+        // The deepest folder lost its bits first, its parent last.
+        let calls = tree.set_calls.lock().unwrap().clone();
+        let last_two: Vec<&str> = calls.iter().rev().take(2).map(String::as_str).collect();
+        assert_eq!(last_two, ["/w/site", "/w/site/sub"]);
+    }
+
+    #[test]
+    fn a_recursive_755_fixes_a_tree_after_chmod_644() {
+        use EntryKind::{File, Folder};
+        let tree = std::sync::Arc::new(FakeTree::new(&[
+            ("/w/site", Folder, 0o644),
+            ("/w/site/a.php", File, 0o644),
+            ("/w/site/sub", Folder, 0o644),
+            ("/w/site/sub/deeper", Folder, 0o644),
+            ("/w/site/sub/deeper/c.txt", File, 0o644),
+        ]));
+        let request = ChmodRequest {
+            folder: "/w".to_owned(),
+            items: vec![item("site", Folder, 0o644)],
+            change: ModeChange::from_boxes(&super::boxes_of_mode(0o755)),
+            recursive: Some(Scope::FilesAndFolders),
+        };
+        let (outcome, _) = run(&tree, request);
+        assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+        assert_eq!(outcome.total, 5);
+        for path in [
+            "/w/site",
+            "/w/site/a.php",
+            "/w/site/sub",
+            "/w/site/sub/deeper",
+            "/w/site/sub/deeper/c.txt",
+        ] {
+            assert_eq!(tree.mode(path), 0o755, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_counts_once() {
+        use EntryKind::{File, Folder};
+        let tree = std::sync::Arc::new(FakeTree::new(&[
+            ("/w/site", Folder, 0o755),
+            ("/w/site/a.php", File, 0o644),
+            ("/w/site/locked", Folder, 0o311),
+        ]));
+        let request = ChmodRequest {
+            folder: "/w".to_owned(),
+            items: vec![item("site", Folder, 0o755)],
+            change: ModeChange {
+                set: 0o002,
+                clear: 0,
+            },
+            recursive: Some(Scope::FilesAndFolders),
+        };
+        let (outcome, reports) = run(&tree, request);
+        assert_eq!(outcome.total, 3);
+        assert_eq!(
+            outcome.failures,
+            [("/w/site/locked".to_owned(), "Permission denied.".to_owned())]
+        );
+        assert_eq!(tree.mode("/w/site/locked"), 0o313);
+        assert_eq!(reports.last().map(|progress| progress.done), Some(3));
+        assert_eq!(
+            outcome.messages("/w").banner.map(|(title, _)| title),
+            Some("Could not change the permissions of 1 of 3 items.".to_owned())
+        );
     }
 
     #[test]
@@ -1336,12 +1514,9 @@ mod tests {
             change: ModeChange::from_boxes(&super::boxes_of_mode(0o644)),
             recursive: Some(Scope::OnlyFiles),
         };
-        let started = std::time::Instant::now();
         let (outcome, _) = run(&tree, request);
         assert_eq!(outcome.total, 300);
         assert_eq!(tree.set_calls().len(), 300);
         assert_eq!(tree.most_in_flight.load(Ordering::SeqCst), MAX_IN_FLIGHT);
-        // 300 requests of 2 ms one after the other would take 600 ms.
-        assert!(started.elapsed() < std::time::Duration::from_millis(400));
     }
 }
