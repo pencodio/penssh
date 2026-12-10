@@ -1,5 +1,7 @@
 # Builds the portable zip when a tag like v0.1.0 is pushed and attaches it to a DRAFT release.
-# The owner reads the draft and publishes it by hand.
+# The owner reads the draft and publishes it by hand. Steps: docs/release.md.
+# Calls cargo directly, not scripts/build.ps1: a runner starts empty (see ci.yml).
+# Third-party actions are pinned by commit SHA, with the tag in a comment.
 name: Release
 
 on:
@@ -7,36 +9,56 @@ on:
     tags:
       - "v*"
 
+# Never cancelled: a release run that is half done must finish.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   release:
+    needs: ci
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         shell: pwsh
-        run: rustup show active-toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: cargo-about
 
       - name: Check the tag matches the crate version
         shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
-          $tagVersion = "${{ github.ref_name }}".TrimStart("v")
           $crateVersion = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          if ($tagVersion -ne $crateVersion) {
-            throw "Tag $tagVersion does not match Cargo.toml version $crateVersion"
+          if ("v$crateVersion" -ne $env:TAG) {
+            throw "Tag $env:TAG does not match Cargo.toml version $crateVersion"
           }
+          "VERSION=$crateVersion" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # Fails before the long build when the changelog is not ready.
+      - name: Release notes from CHANGELOG.md
+        shell: pwsh
+        run: ./scripts/release-notes.ps1 -Version $env:VERSION -Output dist/release-notes.md
 
       - name: Build
         run: cargo build --release --locked -p penssh --target x86_64-pc-windows-msvc
@@ -45,11 +67,15 @@ jobs:
         shell: pwsh
         run: ./scripts/package.ps1
 
+      - name: Check the package
+        shell: pwsh
+        run: ./scripts/check-package.ps1
+
       - name: Create the draft release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
         run: |
-          $zip = Get-ChildItem dist/penssh-*-windows-x64.zip | Select-Object -First 1
-          $sum = "$($zip.FullName).sha256"
-          gh release create "${{ github.ref_name }}" $zip.FullName $sum --draft --title "penssh ${{ github.ref_name }}" --generate-notes
+          $zip = "dist/penssh-$env:VERSION-windows-x64.zip"
+          gh release create $env:TAG $zip "$zip.sha256" --draft --title "PenSSH $env:VERSION" --notes-file dist/release-notes.md

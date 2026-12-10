@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>penssh third-party notices</title>
+<title>PenSSH third-party notices</title>
 <style>
   body { font-family: sans-serif; max-width: 60em; margin: 2em auto; padding: 0 1em; }
   pre { white-space: pre-wrap; background: #f4f4f4; padding: 1em; }
@@ -10,9 +10,11 @@
 </style>
 </head>
 <body>
-<h1>Third-party notices</h1>
-<p>penssh is released under the MIT License (see LICENSE). It includes the open-source crates
-below, each under its own licence. Code based on e-sh is covered in LICENSES/e-sh-MIT.txt.</p>
+<h1>PenSSH @VERSION@: third-party notices</h1>
+<p>PenSSH is released under the MIT License (see LICENSE). It includes the open-source crates
+below, each under its own licence. Code based on e-sh is covered in LICENSES/e-sh-MIT.txt. The
+Noto fonts built into penssh.exe are under the SIL Open Font License 1.1
+(LICENSES/Noto-fonts-OFL.txt).</p>
 
 <h2>Licences used</h2>
 <ul class="overview">
@@ -24,7 +26,8 @@ below, each under its own licence. Code based on e-sh is covered in LICENSES/e-s
 <h2>Licence texts</h2>
 {{#each licenses}}
 <div class="licence">
-  <h3 id="{{id}}">{{name}}</h3>
+  {{! Several entries can share one licence id (one per distinct text); only the first gets the anchor. }}
+  <h3{{#if first_of_kind}} id="{{id}}"{{/if}}>{{name}}</h3>
   <h4>Used by</h4>
   <ul>
   {{#each used_by}}

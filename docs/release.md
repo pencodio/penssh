@@ -1,40 +1,63 @@
 # Release
 
+Everything below runs on the owner's PC except the GitHub steps. The GitHub repository
+`trananhmanh89/penssh` does not exist yet; nothing in the dry run needs it.
+
 ## What is set up
 
-- `.github/workflows/ci.yml`: on every push and pull request, on windows-latest: `cargo fmt --check`,
-  clippy with `-D warnings`, tests (never the `--ignored` real-server tests) and `cargo deny check`.
-- `.github/workflows/release.yml`: on a `v*` tag: checks the tag against the `Cargo.toml` version,
-  builds `--release`, runs `scripts/package.ps1`, and creates a **draft** GitHub Release with the
-  zip and its `.sha256` file. Only `GITHUB_TOKEN` is used.
+- `.github/workflows/ci.yml`: on every push to a branch, every pull request and when
+  `release.yml` calls it, on GitHub's runners: `cargo fmt --check`, clippy with `-D warnings` and
+  tests (never the `#[ignore]` real-server tests) on `windows-latest`; `cargo deny check` on
+  `ubuntu-latest` (the deny action is a Docker action, which Windows runners cannot run).
+- `.github/workflows/release.yml`: on a `v*` tag: runs CI, checks the tag against the
+  `Cargo.toml` version, takes the release notes from `CHANGELOG.md`, builds `--release`, runs
+  `scripts/package.ps1` and `scripts/check-package.ps1`, and creates a **draft** GitHub Release
+  with the zip and its `.sha256` file. Only `GITHUB_TOKEN` is used.
+- Workflows call cargo directly, not `scripts/build.ps1`: a runner starts empty, so
+  `scripts/clean-target.ps1` has nothing to clean. This is the one exception to the `CLAUDE.md`
+  rule. Third-party actions are pinned by commit SHA with the tag in a comment; to update one,
+  look up the tag's commit and change both.
 - `about.toml` and `about.hbs`: cargo-about settings and template. The accepted licences are the
   same as `licenses.allow` in `deny.toml`; change both together.
-- `scripts/package.ps1`: builds `dist\penssh-<version>-windows-x64.zip` (penssh.exe, LICENSE,
-  LICENSES\, THIRD-PARTY-NOTICES.html, README.md) and a SHA-256 file. Needs a finished
-  `cargo build --release -p penssh` and cargo-about. `dist/` is git-ignored.
+- `scripts/release-notes.ps1 -Version <v>`: prints the `CHANGELOG.md` section of a version; fails
+  when it is missing, still "unreleased" or empty.
+- `scripts/package.ps1`: builds `dist\penssh-<version>-windows-x64.zip` and its SHA-256 file
+  from a finished release build. `dist/` is git-ignored.
+- `scripts/check-package.ps1 [-Launch]`: smoke test of that zip (file list, checksum, version,
+  notices, licence files; `-Launch` starts the unpacked exe and closes it again).
 
-None of it has been run yet. Action versions are pinned to majors (`@v4`, `@v2`).
+Decided: portable zip only (no installer for now), no code signing (the README says how to get
+past SmartScreen), first version `0.1.0`.
 
-## Left to do
+## Dry run (no GitHub needed)
+
+1. Once: `cargo install cargo-about --locked --features cli`.
+2. `powershell -ExecutionPolicy Bypass -File scripts\build.ps1` (the release exe).
+3. `powershell -ExecutionPolicy Bypass -File scripts\package.ps1`
+4. `powershell -ExecutionPolicy Bypass -File scripts\check-package.ps1 -Launch`
+5. Open `THIRD-PARTY-NOTICES.html` from the zip and read it. If cargo-about rejects a crate's
+   licence, add a clarification to `about.toml`; never widen `accepted`.
+
+A zip built here is only for the dry run; release zips come from CI.
+
+## First release
 
 1. Create the public GitHub repo `trananhmanh89/penssh` (MIT) and add the remote with the
    trananhmanh89 account rules from `CLAUDE.md` (username in the URL, wincred helper override,
-   check with `git push --dry-run`).
-2. Install cargo-about locally: `cargo install cargo-about --locked`.
-3. Dry run: `cargo build --release -p penssh`, then `.\scripts\package.ps1`. Open the zip, start
-   `penssh.exe` from it, read `THIRD-PARTY-NOTICES.html`. If cargo-about rejects a licence or
-   needs a clarification, fix `about.toml`.
-4. Push and check that CI is green (the first run shows whether `rustup show` installs the pinned
-   toolchain and whether the deny action works with `deny.toml`).
-5. **Open decision:** installer or portable zip only. The workflow builds the zip only.
-6. **Decided: no code signing.** Unsigned exes trigger SmartScreen warnings, so the README
-   says so and tells users to choose "More info" > "Run anyway".
-7. **Open decision:** the version number of the first release and its changelog. The version is
-   `version` in the root `Cargo.toml` (now 0.1.0). The draft's notes are generated from commits;
-   edit them before publishing.
-8. Tag and push:
+   check with `git push --dry-run`). Push; both CI jobs must be green. If a test fails only on
+   the runner, fix it or mark it `#[ignore = "<reason>"]`.
+2. In `CHANGELOG.md` change `## 0.1.0 - unreleased` to `## 0.1.0 - <YYYY-MM-DD>`; commit.
+3. Tag and push:
    ```powershell
    git tag v0.1.0
    git push origin v0.1.0
    ```
-9. Open the draft release, check the zip and checksum, edit the notes, publish.
+4. Open the draft release, download and run the zip, check the checksum, publish.
+
+If the run fails after the draft exists, delete the draft and the tag before pushing the tag
+again.
+
+## Next release
+
+Bump `version` in the root `Cargo.toml`, build so `Cargo.lock` follows, add the changelog section
+(`## <version> - unreleased`, then the date when tagging), commit, tag `v<version>`.

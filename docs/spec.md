@@ -1171,7 +1171,19 @@ with the owner (`docs/release.md`, step 1).
 
 ### Decisions
 
-- **Portable zip only** for the first release (owner to confirm). PenSSH keeps its data in
+- **Owner decisions, 2026-12-10**: the first version is `0.1.0`; `CHANGELOG.md` is hand-written and
+  its section for a version becomes the release notes; the GitHub repository is **not created
+  yet** and the owner is not releasing now, so nothing in this milestone may need a remote to be
+  checked (everything is checked locally: `cargo about generate`, `scripts\package.ps1`,
+  `scripts\check-package.ps1 -Launch`); third-party actions are pinned by commit SHA; no
+  `--version` switch.
+- **Exception to the `CLAUDE.md` cargo rule**: the workflows call cargo directly (see "CI calls
+  cargo directly" below). Scripts run on the owner's PC still use `scripts\build.ps1` or call
+  `scripts\clean-target.ps1`.
+- **`about.toml` is passed with `-c about.toml`**: cargo-about looks for it next to the manifest
+  given by `--manifest-path` (`crates/app/`), not in the repo root. The install needs
+  `--features cli` (cargo-about 0.9.3): `cargo install cargo-about --locked --features cli`.
+- **Portable zip only** for the first release (owner decision 2026-12-10: no installer for now). PenSSH keeps its data in
   `%APPDATA%\penssh` and `%LOCALAPPDATA%\penssh` and needs no registry entries, services or
   admin rights, so unpacking anywhere and running is enough; removing it is deleting the folder.
   An installer can come later without changing the app.
@@ -1284,7 +1296,7 @@ penssh-0.1.0-windows-x64\
 - Action versions: GitHub's own (`actions/checkout`) by major tag; third-party ones
   (`Swatinem/rust-cache`, `EmbarkStudios/cargo-deny-action`, `taiki-e/install-action`) by full
   commit SHA with the version in a comment (`@<sha> # v2.x.y`), because the release job has
-  write access (owner to confirm).
+  write access (owner decision 2026-12-10).
 
 ### Release (`.github/workflows/release.yml`)
 

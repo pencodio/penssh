@@ -19,3 +19,5 @@ accepted = [
 targets = ["x86_64-pc-windows-msvc"]
 ignore-dev-dependencies = true
 ignore-build-dependencies = true
+# PenSSH's own crates (publish = false) are not third party; same as [licenses.private] in deny.toml.
+private = { ignore = true }
