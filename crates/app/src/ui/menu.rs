@@ -1,5 +1,6 @@
 // Design screens: 2.6 (right-click on files), 2.6b (right-click on empty space), 2.6c (drive
-// list); the Terminal and "Lock unlocked keys after" lists of the main window look the same.
+// list), 2.13 (Bookmarks list); the Terminal and "Lock unlocked keys after" lists of the main
+// window look the same.
 
 //! Menus drawn over the window at a point: right-click menus and open drop-down lists
 //! (`.menu`, `.mi`, `.msep`). A click outside the menu or Escape closes it.
@@ -25,9 +26,26 @@ pub struct MenuItem {
     pub checked: bool,
     /// Off: grey, not clickable, and this text as a tooltip ("" for none).
     pub disabled: Option<&'static str>,
+    /// A tooltip of a line that is on (the full path of a bookmark).
+    pub tooltip: Option<String>,
+    /// A long label is cut in the middle instead of at the end (paths).
+    pub elide_middle: bool,
+    /// A muted line that is not clickable and has no icon ("No bookmarks yet.").
+    pub note: bool,
 }
 
 impl MenuItem {
+    /// A muted line that only tells something ("No bookmarks yet.").
+    ///
+    /// @param text the text.
+    /// @return the line.
+    pub fn note(text: impl Into<String>) -> MenuItem {
+        MenuItem {
+            note: true,
+            ..MenuItem::new(text, "", None)
+        }
+    }
+
     /// A plain line.
     ///
     /// @param label the text.
@@ -42,6 +60,9 @@ impl MenuItem {
             danger: false,
             checked: false,
             disabled: None,
+            tooltip: None,
+            elide_middle: false,
+            note: false,
         }
     }
 
@@ -91,6 +112,9 @@ pub struct Menu {
     pub items: Vec<MenuItem>,
     /// The frame it opened in: the click that opened it does not close it.
     pub opened_at: u64,
+    /// This many first lines scroll when the menu is taller than the window (a long Bookmarks
+    /// list); the lines after them always show. 0: nothing scrolls.
+    pub scrolling_lines: usize,
 }
 
 impl Menu {
@@ -107,16 +131,26 @@ impl Menu {
             width,
             items,
             opened_at: ctx.cumulative_frame_nr(),
+            scrolling_lines: 0,
         }
     }
 
-    /// The height of the menu box.
+    /// Lets the first lines scroll when the menu does not fit the window.
     ///
+    /// @param lines how many first lines may scroll.
+    /// @return the menu.
+    pub fn scrolling(mut self, lines: usize) -> Menu {
+        self.scrolling_lines = lines;
+        self
+    }
+
+    /// The height of some lines.
+    ///
+    /// @param items the lines.
     /// @return the height in points.
-    fn height(&self) -> f32 {
+    fn lines_height(items: &[MenuItem]) -> f32 {
         let theme = theme();
-        12.0 + self
-            .items
+        items
             .iter()
             .map(|item| {
                 if item.is_separator() {
@@ -136,14 +170,24 @@ impl Menu {
     pub fn show(&self, ctx: &egui::Context, id: Id) -> MenuOutcome {
         let theme = theme();
         let window = ctx.content_rect();
-        let height = self.height();
+        let split = self.scrolling_lines.min(self.items.len());
+        let (scrolled, fixed) = self.items.split_at(split);
+        let fixed_height = Menu::lines_height(fixed);
+        let mut scrolled_height = Menu::lines_height(scrolled);
+        // A menu taller than the window keeps its fixed lines and scrolls the others.
+        let room = window.height() - 8.0 - 12.0 - fixed_height;
+        let scrolls = split > 0 && scrolled_height > room;
+        if scrolls {
+            scrolled_height = room.max(theme.menu_item_height);
+        }
+        let height = 12.0 + scrolled_height + fixed_height;
         let x = self
             .pos
             .x
             .min(window.right() - self.width - 4.0)
             .max(window.left() + 4.0);
         let y = if self.pos.y + height > window.bottom() - 4.0 {
-            (self.pos.y - height).max(4.0)
+            (self.pos.y - height).max(window.top() + 4.0)
         } else {
             self.pos.y
         };
@@ -162,102 +206,30 @@ impl Menu {
                     .show(ui, |ui| {
                         ui.set_width(self.width - 12.0);
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        for (index, item) in self.items.iter().enumerate() {
-                            if item.is_separator() {
-                                let (line, _) = ui.allocate_exact_size(
-                                    Vec2::new(self.width - 12.0, 11.0),
-                                    Sense::hover(),
-                                );
-                                pen::hline(
-                                    ui,
-                                    line.left(),
-                                    line.right(),
-                                    line.center().y - 0.5,
-                                    theme.divider,
-                                );
-                                continue;
-                            }
-                            let off = item.disabled.is_some();
-                            let (line, response) = ui.allocate_exact_size(
-                                Vec2::new(self.width - 12.0, theme.menu_item_height),
-                                if off { Sense::hover() } else { Sense::click() },
-                            );
-                            let response = match item.disabled {
-                                Some(tooltip) if !tooltip.is_empty() => {
-                                    response.on_hover_text(tooltip)
+                        if scrolls {
+                            egui::ScrollArea::vertical()
+                                .id_salt("menu-lines")
+                                .max_height(scrolled_height)
+                                .min_scrolled_height(scrolled_height)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    for (index, item) in scrolled.iter().enumerate() {
+                                        if self.draw_line(ui, item) {
+                                            chosen = Some(index);
+                                        }
+                                    }
+                                });
+                        } else {
+                            for (index, item) in scrolled.iter().enumerate() {
+                                if self.draw_line(ui, item) {
+                                    chosen = Some(index);
                                 }
-                                _ => response,
-                            };
-                            if response.hovered() && !off {
-                                ui.painter().rect_filled(
-                                    line,
-                                    CornerRadius::same(theme.radius_menu_item),
-                                    theme.chip,
-                                );
                             }
-                            let color = if off {
-                                theme.disabled
-                            } else if item.danger {
-                                theme.error_text
-                            } else {
-                                theme.ink
-                            };
-                            let mark = Rect::from_center_size(
-                                Pos2::new(line.left() + 17.0, line.center().y),
-                                Vec2::splat(14.0),
-                            );
-                            if item.checked {
-                                Icon::Check.paint(ui, mark, theme.primary);
-                            } else if let Some(icon) = item.icon {
-                                icon.paint(
-                                    ui,
-                                    mark,
-                                    if off {
-                                        theme.disabled
-                                    } else if item.danger {
-                                        theme.error_text
-                                    } else {
-                                        theme.muted
-                                    },
-                                );
-                            }
-                            let label_left = line.left() + 34.0;
-                            let shortcut_width = if item.shortcut.is_empty() {
-                                0.0
-                            } else {
-                                let galley = ui.painter().layout_no_wrap(
-                                    item.shortcut.to_owned(),
-                                    theme.body(11.0),
-                                    theme.muted,
-                                );
-                                let width = galley.size().x;
-                                ui.painter().galley(
-                                    Pos2::new(
-                                        line.right() - 10.0 - width,
-                                        line.center().y - galley.size().y / 2.0,
-                                    ),
-                                    galley,
-                                    theme.muted,
-                                );
-                                width + 10.0
-                            };
-                            let galley = pen::elided(
-                                ui,
-                                &item.label,
-                                theme.body(13.0),
-                                line.right() - 10.0 - shortcut_width - label_left,
-                            );
-                            let size = galley.size();
-                            ui.painter().galley(
-                                Pos2::new(label_left, line.center().y - size.y / 2.0),
-                                galley,
-                                color,
-                            );
-                            response.widget_info(|| {
-                                egui::WidgetInfo::labeled(egui::Role::Button, !off, &item.label)
-                            });
-                            if response.clicked() {
-                                chosen = Some(index);
+                        }
+                        for (index, item) in fixed.iter().enumerate() {
+                            if self.draw_line(ui, item) {
+                                chosen = Some(split + index);
                             }
                         }
                     });
@@ -278,6 +250,100 @@ impl Menu {
             return MenuOutcome::Closed;
         }
         MenuOutcome::Open
+    }
+
+    /// Draws one line of the menu.
+    ///
+    /// @param ui the menu's inside.
+    /// @param item the line.
+    /// @return true when it was clicked.
+    fn draw_line(&self, ui: &mut egui::Ui, item: &MenuItem) -> bool {
+        let theme = theme();
+        if item.is_separator() {
+            let (line, _) =
+                ui.allocate_exact_size(Vec2::new(self.width - 12.0, 11.0), Sense::hover());
+            pen::hline(
+                ui,
+                line.left(),
+                line.right(),
+                line.center().y - 0.5,
+                theme.divider,
+            );
+            return false;
+        }
+        let off = item.disabled.is_some() || item.note;
+        let (line, response) = ui.allocate_exact_size(
+            Vec2::new(self.width - 12.0, theme.menu_item_height),
+            if off { Sense::hover() } else { Sense::click() },
+        );
+        let response = match (item.disabled, item.tooltip.as_deref()) {
+            (Some(tooltip), _) if !tooltip.is_empty() => response.on_hover_text(tooltip),
+            (None, Some(tooltip)) => response.on_hover_text(tooltip),
+            _ => response,
+        };
+        if response.hovered() && !off {
+            ui.painter()
+                .rect_filled(line, CornerRadius::same(theme.radius_menu_item), theme.chip);
+        }
+        let color = if item.note {
+            theme.muted
+        } else if off {
+            theme.disabled
+        } else if item.danger {
+            theme.error_text
+        } else {
+            theme.ink
+        };
+        let mark = Rect::from_center_size(
+            Pos2::new(line.left() + 17.0, line.center().y),
+            Vec2::splat(14.0),
+        );
+        if item.checked {
+            Icon::Check.paint(ui, mark, theme.primary);
+        } else if let Some(icon) = item.icon {
+            let icon_color = if off {
+                theme.disabled
+            } else if item.danger {
+                theme.error_text
+            } else {
+                theme.muted
+            };
+            icon.paint(ui, mark, icon_color);
+        }
+        let label_left = line.left() + 34.0;
+        let shortcut_width = if item.shortcut.is_empty() {
+            0.0
+        } else {
+            let galley = ui.painter().layout_no_wrap(
+                item.shortcut.to_owned(),
+                theme.body(11.0),
+                theme.muted,
+            );
+            let width = galley.size().x;
+            ui.painter().galley(
+                Pos2::new(
+                    line.right() - 10.0 - width,
+                    line.center().y - galley.size().y / 2.0,
+                ),
+                galley,
+                theme.muted,
+            );
+            width + 10.0
+        };
+        let label_width = line.right() - 10.0 - shortcut_width - label_left;
+        let galley = if item.elide_middle {
+            pen::elided_middle(ui, &item.label, theme.body(13.0), label_width)
+        } else {
+            pen::elided(ui, &item.label, theme.body(13.0), label_width)
+        };
+        let size = galley.size();
+        ui.painter().galley(
+            Pos2::new(label_left, line.center().y - size.y / 2.0),
+            galley,
+            color,
+        );
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !off, &item.label));
+        response.clicked()
     }
 }
 

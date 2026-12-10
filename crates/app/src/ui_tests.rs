@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use penssh_core::agent::{AgentCommand, TerminalOutcome, TerminalRequest};
 use penssh_core::fixtures;
 use penssh_core::openssh::{LaunchResult, OpenSshTools};
+use penssh_core::places::BookmarkList;
 use penssh_core::sftp::ConnectionState;
 use penssh_core::sftp::permissions::BitBox;
 use penssh_core::terminal::SshFound;
@@ -4088,4 +4089,321 @@ fn a_dash_box_is_announced_as_mixed() {
         .accesskit_node()
         .toggled();
     assert_eq!(empty, Some(Toggled::False));
+}
+
+// ---------------------------------------------------------------- bookmarks (screen 2.13)
+
+/// Opens the Bookmarks list of a pane with its button.
+///
+/// @param harness the SFTP window.
+/// @param local true for the local pane's button.
+fn open_bookmarks(harness: &mut Harness<'_, SftpWindow>, local: bool) {
+    let index = if local { 0 } else { 1 };
+    harness
+        .get_all_by_label("Bookmarks")
+        .nth(index)
+        .expect("both panes have the button")
+        .click();
+    harness.run_steps(STEPS);
+}
+
+/// The bookmarks of a pane in the window's store.
+///
+/// @param window the SFTP window.
+/// @param local true for the local list.
+/// @return the bookmarks in order.
+fn stored_bookmarks(window: &SftpWindow, local: bool) -> Vec<String> {
+    let list = if local {
+        BookmarkList::Local
+    } else {
+        BookmarkList::Host("profile/web-01".to_owned())
+    };
+    window
+        .places_store()
+        .expect("the fixture window keeps bookmarks")
+        .bookmarks(&list)
+}
+
+/// The remote folder the pane shows.
+///
+/// @param window the SFTP window.
+/// @return the path text.
+fn remote_folder(window: &SftpWindow) -> String {
+    window.pane_state(false).path_text()
+}
+
+#[test]
+fn the_bookmarks_list_lists_the_bookmarks_and_marks_the_current_folder() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    open_bookmarks(&mut harness, false);
+    assert!(harness.state().menu_open());
+    for path in fixtures::REMOTE_BOOKMARKS {
+        assert!(harness.query_by_label(path).is_some(), "{path} is listed");
+    }
+    // The pane's folder /var/www/shop is a bookmark: the last line removes it.
+    assert!(harness.query_by_label("Remove this bookmark").is_some());
+    assert!(harness.query_by_label("Bookmark this folder").is_none());
+    assert!(harness.query_by_label("No bookmarks yet.").is_none());
+    // The local list has the local bookmarks only.
+    harness.key_press(Key::Escape);
+    harness.run_steps(STEPS);
+    open_bookmarks(&mut harness, true);
+    assert!(harness.query_by_label(r"D:\Work\Clients").is_some());
+    assert!(harness.query_by_label("/var/log/nginx").is_none());
+}
+
+#[test]
+fn a_bookmark_opens_its_folder_and_back_returns() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    let list = BookmarkList::Host("profile/web-01".to_owned());
+    harness
+        .state()
+        .places_store()
+        .unwrap()
+        .add_bookmark(&list, "/var/www/shop/html")
+        .unwrap();
+    open_bookmarks(&mut harness, false);
+    harness.get_by_label("/var/www/shop/html").click();
+    harness.run_steps(STEPS);
+    assert!(!harness.state().menu_open());
+    assert_eq!(remote_folder(harness.state()), "/var/www/shop/html");
+    // The html folder is a bookmark now: the list marks it and offers to remove it.
+    open_bookmarks(&mut harness, false);
+    assert!(harness.query_by_label("Remove this bookmark").is_some());
+    harness.key_press(Key::Escape);
+    harness.run_steps(STEPS);
+    harness.get_all_by_label("Back").nth(1).unwrap().click();
+    harness.run_steps(STEPS);
+    assert_eq!(remote_folder(harness.state()), "/var/www/shop");
+}
+
+#[test]
+fn a_bookmark_that_does_not_open_keeps_the_folder_and_the_bookmark() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    open_bookmarks(&mut harness, false);
+    harness.get_by_label("/var/log/nginx").click();
+    harness.run_steps(STEPS);
+    assert_eq!(remote_folder(harness.state()), "/var/www/shop");
+    assert_eq!(
+        harness
+            .state()
+            .snapshot()
+            .error
+            .as_ref()
+            .map(|banner| banner.title.clone()),
+        Some("Could not open /var/log/nginx.".to_owned())
+    );
+    assert!(stored_bookmarks(harness.state(), false).contains(&"/var/log/nginx".to_owned()));
+}
+
+#[test]
+fn the_last_line_removes_and_adds_the_current_folder() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    open_bookmarks(&mut harness, false);
+    harness.get_by_label("Remove this bookmark").click();
+    harness.run_steps(STEPS);
+    assert_eq!(
+        last_log(harness.state()).as_deref(),
+        Some("Removed the bookmark /var/www/shop")
+    );
+    assert!(!stored_bookmarks(harness.state(), false).contains(&"/var/www/shop".to_owned()));
+    open_bookmarks(&mut harness, false);
+    assert!(harness.query_by_label("Remove this bookmark").is_none());
+    harness.get_by_label("Bookmark this folder").click();
+    harness.run_steps(STEPS);
+    assert_eq!(
+        last_log(harness.state()).as_deref(),
+        Some("Bookmarked /var/www/shop")
+    );
+    // A new bookmark goes to the end of the list.
+    assert_eq!(
+        stored_bookmarks(harness.state(), false)
+            .last()
+            .map(String::as_str),
+        Some("/var/www/shop")
+    );
+}
+
+#[test]
+fn an_empty_list_says_so_and_can_still_bookmark() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    let store = harness.state().places_store().unwrap().clone();
+    for path in fixtures::LOCAL_BOOKMARKS {
+        store.remove_bookmark(&BookmarkList::Local, path).unwrap();
+    }
+    open_bookmarks(&mut harness, true);
+    assert!(harness.query_by_label("No bookmarks yet.").is_some());
+    // The line is only a note: a click on it does nothing.
+    harness.get_by_label("No bookmarks yet.").click();
+    harness.run_steps(STEPS);
+    assert!(harness.state().menu_open());
+    harness.get_by_label("Bookmark this folder").click();
+    harness.run_steps(STEPS);
+    assert_eq!(
+        stored_bookmarks(harness.state(), true),
+        vec![r"D:\Photos\2026".to_owned()]
+    );
+}
+
+#[test]
+fn fifty_bookmarks_turn_bookmark_this_folder_off() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    let store = harness.state().places_store().unwrap().clone();
+    let list = BookmarkList::Host("profile/web-01".to_owned());
+    store.remove_bookmark(&list, "/var/www/shop").unwrap();
+    let mut index = 0;
+    while store.bookmarks(&list).len() < penssh_core::places::MAX_BOOKMARKS {
+        store
+            .add_bookmark(&list, &format!("/srv/f{index}"))
+            .unwrap();
+        index += 1;
+    }
+    open_bookmarks(&mut harness, false);
+    assert!(is_off(&harness, "Bookmark this folder"));
+    // 52 lines do not fit the window: the bookmarks scroll and the last line stays inside it.
+    let last_line = harness
+        .get_by_label("Bookmark this folder")
+        .accesskit_node()
+        .bounding_box()
+        .expect("the line is drawn");
+    assert!(last_line.y1 <= 640.0, "{last_line:?}");
+    harness.get_by_label("Bookmark this folder").hover();
+    harness.run_steps(STEPS * 4);
+    assert!(
+        harness
+            .query_by_label("50 bookmarks at most. Remove one first.")
+            .is_some()
+    );
+    // Ctrl+D cannot add a 51st either; the banner says why.
+    harness.key_press(Key::Escape);
+    harness.run_steps(STEPS);
+    click_at(&mut harness, REMOTE_FILE_ROW, PointerButton::Primary);
+    harness.run_steps(STEPS);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::D);
+    harness.run_steps(STEPS);
+    assert_eq!(
+        store.bookmarks(&list).len(),
+        penssh_core::places::MAX_BOOKMARKS
+    );
+    assert_eq!(
+        harness
+            .state()
+            .snapshot()
+            .error
+            .as_ref()
+            .map(|banner| (banner.title.clone(), banner.reason.clone())),
+        Some((
+            "Could not save the bookmark.".to_owned(),
+            "50 bookmarks at most. Remove one first.".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn the_remote_bookmarks_button_is_off_while_not_connected() {
+    let mut harness = sftp_screen("2.5");
+    let remote_off = harness
+        .get_all_by_label("Bookmarks")
+        .nth(1)
+        .unwrap()
+        .accesskit_node()
+        .is_disabled();
+    assert!(remote_off);
+    let local_off = harness
+        .get_all_by_label("Bookmarks")
+        .next()
+        .unwrap()
+        .accesskit_node()
+        .is_disabled();
+    assert!(!local_off);
+    harness
+        .get_all_by_label("Bookmarks")
+        .nth(1)
+        .unwrap()
+        .hover();
+    harness.run_steps(STEPS * 4);
+    assert!(harness.query_by_label("Not connected.").is_some());
+    harness
+        .get_all_by_label("Bookmarks")
+        .nth(1)
+        .unwrap()
+        .click();
+    harness.run_steps(STEPS);
+    assert!(!harness.state().menu_open());
+    // Ctrl+D in the remote pane changes nothing either.
+    let before = stored_bookmarks(harness.state(), false);
+    click_at(&mut harness, REMOTE_FILE_ROW, PointerButton::Primary);
+    harness.run_steps(STEPS);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::D);
+    harness.run_steps(STEPS);
+    assert_eq!(stored_bookmarks(harness.state(), false), before);
+}
+
+#[test]
+fn ctrl_d_bookmarks_the_folder_of_the_active_pane() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    // The local pane is active at first; D:\Photos\2026 is a bookmark.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::D);
+    harness.run_steps(STEPS);
+    assert_eq!(
+        last_log(harness.state()).as_deref(),
+        Some(r"Removed the bookmark D:\Photos\2026")
+    );
+    assert_eq!(
+        stored_bookmarks(harness.state(), true),
+        vec![r"D:\Work\Clients".to_owned()]
+    );
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::D);
+    harness.run_steps(STEPS);
+    assert_eq!(
+        last_log(harness.state()).as_deref(),
+        Some(r"Bookmarked D:\Photos\2026")
+    );
+    // A click in the remote pane makes it the active one.
+    click_at(&mut harness, REMOTE_FILE_ROW, PointerButton::Primary);
+    harness.run_steps(STEPS);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::D);
+    harness.run_steps(STEPS);
+    assert_eq!(
+        last_log(harness.state()).as_deref(),
+        Some("Removed the bookmark /var/www/shop")
+    );
+    assert!(!stored_bookmarks(harness.state(), false).contains(&"/var/www/shop".to_owned()));
+}
+
+#[test]
+fn deleting_a_profile_removes_its_bookmarks_and_last_folders() {
+    let mut window = MainWindow::with_fixtures();
+    let id = window.store.profiles()[0].id.clone();
+    let deleted = BookmarkList::Host(format!("profile/{id}"));
+    let other = BookmarkList::Host("config/other".to_owned());
+    window.places.add_bookmark(&deleted, "/var/www").unwrap();
+    window.places.add_bookmark(&other, "/srv").unwrap();
+    window
+        .places
+        .save_last_folders(&format!("profile/{id}"), Some("/var/www"), None)
+        .unwrap();
+    window.open_edit_profile(0);
+    window.delete_profile_now();
+    assert!(
+        window
+            .store
+            .profiles()
+            .iter()
+            .all(|profile| profile.id != id)
+    );
+    assert!(window.places.bookmarks(&deleted).is_empty());
+    assert_eq!(
+        window.places.last_folders(&format!("profile/{id}")).remote,
+        None
+    );
+    // Other hosts keep theirs.
+    assert_eq!(window.places.bookmarks(&other), vec!["/srv".to_owned()]);
 }

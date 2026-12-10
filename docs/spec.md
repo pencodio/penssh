@@ -1755,6 +1755,28 @@ Cancel, Discard or a mismatch.
   over in that run (so the user can fix it). A failed write shows the error banner "Could not
   save the bookmark." or, for last folders, only the Log line "Could not save the last
   folders: <reason>".
+- **As built (step 6)**, where the points above left it open:
+  - Core API: `penssh_core::places::Places` (`open(path)` reads on a thread of its own,
+    `in_memory(data)` for fixtures and tests; `bookmarks(list)` reads memory without waiting;
+    `last_folders`, `add_bookmark`, `remove_bookmark`, `save_last_folders`, `forget_host` block
+    and run off the UI thread). `ssh::Settings` carries the store; `SftpHandle::bookmarks(local)`
+    gives a pane's list; `SftpCommand::Bookmark { local, path, add }` changes it.
+  - Two PenSSH processes take turns through a lock file next to the places file
+    (`places.toml.lock`, `File::lock`), so a write never meets another one half way. A window
+    reads its host's entry from the file again when it opens, so a folder another PenSSH saved
+    since is used. A change that is not saved (full list, long path, broken file, failed write)
+    leaves memory unchanged too.
+  - While the file is broken, a bookmark change shows the banner "Could not save the
+    bookmark." with the reason "Bookmarks and last folders could not be read: <reason>". Ctrl+D
+    with 50 bookmarks shows the same banner with "50 bookmarks at most. Remove one first.", a path
+    over 4096 characters with "The path is longer than 4096 characters.".
+  - Icons of the last line: bookmark for "Bookmark this folder", x for "Remove this bookmark"
+    (mockup 2.13). The line is off while the pane has not listed yet.
+  - A list taller than the window scrolls; the separator and the last line always show.
+  - A local last folder that does not open logs the same line as a remote one ("Could not open
+    the last folder <path>: <reason>").
+  - A window that could not make a plan keeps the local bookmarks (shared by all hosts) but no
+    last folders; its remote button is off as for any window that is not connected.
 
 ### One connection for the windows of a host
 

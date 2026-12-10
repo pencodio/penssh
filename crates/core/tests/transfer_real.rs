@@ -23,6 +23,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use penssh_core::agent::{AgentCommand, KeyAgent, LockAfter};
 use penssh_core::engine::{Engine, QUIT_WAIT};
 use penssh_core::entry::Entry;
+use penssh_core::places::{Places, PlacesData};
 use penssh_core::sftp::permissions::boxes_of_mode;
 use penssh_core::sftp::{
     Folder, ListKind, ModeChange, Scope, SftpCommand, SftpHandle, SftpSnapshot,
@@ -216,6 +217,7 @@ fn test_settings(
         journal: edit_temp.parent().map(|local| local.join("queue")),
         edit_temp: Some(edit_temp),
         open_copies: false,
+        places: Places::in_memory(PlacesData::default()),
     }
 }
 
@@ -2260,4 +2262,127 @@ fn a_folder_the_owner_cannot_enter_is_reported_not_skipped() {
         )),
         "600"
     );
+}
+
+/// Starts another window of the test host on the window's engine and agent, with a places
+/// store of its own (the host key is already in the window's `known_hosts`).
+///
+/// @param window the first test window.
+/// @param places the store.
+/// @param name a name for its folder of opened files' copies.
+/// @return the handle, once its remote pane listed.
+fn start_with_places(window: &Window, places: Places, name: &str) -> SftpHandle {
+    let mut settings = test_settings(&window.known_hosts, None, true, window.local.join(name));
+    settings.places = places;
+    start_handle(&window._engine, &window.agent, settings).0
+}
+
+#[test]
+#[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
+fn a_window_opens_at_the_last_folders_and_saves_them_when_it_closes() {
+    let mut window = open_window(None, true);
+    let remote = window.remote.clone();
+    send(
+        &mut window,
+        SftpCommand::NewFolder {
+            local: false,
+            folder: remote.clone(),
+            name: "sub".to_owned(),
+        },
+    );
+    list_remote(&mut window, &remote);
+    std::fs::create_dir_all(window.local.join("sub")).unwrap();
+    let host = penssh_core::places::host_key(&test_plan().target);
+    let file = window.local.join("places.toml");
+    let local_text = Folder::from_local_path(&window.local).unwrap().text();
+
+    // The last folders of the host open instead of the login folder.
+    let places = Places::open(Some(file.clone()));
+    places
+        .save_last_folders(&host, Some(&remote.text()), Some(&local_text))
+        .unwrap();
+    let mut second = start_with_places(&window, places, "second");
+    let opened = wait_for(&second, 30, "both start folders", |snapshot| {
+        snapshot
+            .remote
+            .listing
+            .as_ref()
+            .map(|listing| listing.folder.text())
+            == Some(remote.text())
+            && snapshot.local.listing.as_ref().is_some_and(|listing| {
+                listing.folder.text().to_lowercase() == local_text.to_lowercase()
+            })
+    });
+    assert!(opened.error.is_none(), "{:?}", opened.error);
+
+    // The window goes to the sub folders; closing it saves them.
+    let mut sub = remote.clone();
+    sub.parts.push("sub".to_owned());
+    second.send(SftpCommand::List {
+        local: false,
+        folder: sub.clone(),
+        kind: ListKind::Open,
+    });
+    let local_sub = Folder::from_local_path(&window.local.join("sub")).unwrap();
+    second.send(SftpCommand::List {
+        local: true,
+        folder: local_sub.clone(),
+        kind: ListKind::Open,
+    });
+    wait_for(&second, 30, "both sub folders", |snapshot| {
+        snapshot
+            .remote
+            .listing
+            .as_ref()
+            .map(|listing| listing.folder.text())
+            == Some(sub.text())
+            && snapshot.local.listing.as_ref().is_some_and(|listing| {
+                listing.folder.text().to_lowercase() == local_sub.text().to_lowercase()
+            })
+    });
+    drop(second);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let saved = Places::open(Some(file.clone())).last_folders(&host);
+        if saved.remote.as_deref() == Some(sub.text().as_str()) {
+            assert_eq!(
+                saved.local.map(|path| path.to_lowercase()),
+                Some(local_sub.text().to_lowercase())
+            );
+            break;
+        }
+        assert!(Instant::now() < deadline, "the last folders were not saved");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // A last folder that is gone: a Log line, no banner, and the login folder opens.
+    let gone = format!("{}/gone", remote.text());
+    let places = Places::open(Some(file));
+    places.save_last_folders(&host, Some(&gone), None).unwrap();
+    let third = start_with_places(&window, places, "third");
+    let snapshot = wait_for(
+        &third,
+        30,
+        "the Log line and the login folder",
+        |snapshot| {
+            snapshot.remote.listing.is_some()
+                && snapshot
+                    .log
+                    .iter()
+                    .any(|line| line.text.starts_with("Could not open the last folder"))
+        },
+    );
+    let line = snapshot
+        .log
+        .iter()
+        .find(|line| line.text.starts_with("Could not open the last folder"))
+        .unwrap();
+    assert_eq!(
+        line.text,
+        format!("Could not open the last folder {gone}: No such file or folder.")
+    );
+    let folder = snapshot.remote.listing.unwrap().folder;
+    assert_eq!(folder.text(), parent_of(&parent_of(&remote.text())));
+    assert!(snapshot.error.is_none(), "{:?}", snapshot.error);
+    drop(third);
 }

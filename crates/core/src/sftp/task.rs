@@ -10,6 +10,7 @@ use russh_sftp::client::SftpSession;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
+use super::WindowPlaces;
 use super::link::Link;
 use super::permissions::{
     self, ChmodItem, ChmodOutcome, ChmodProgress, ChmodRequest, ModeChange, Scope,
@@ -22,6 +23,7 @@ use super::{
 use crate::agent::{AgentKeys, Notify};
 use crate::entry::Entry;
 use crate::local;
+use crate::places::PlacesError;
 use crate::ssh::connect::{self, Attempt, Failure, Live};
 use crate::ssh::plan::Plan;
 use crate::ssh::{Answers, Event, LogLevel, PromptAnswer, Settings, SharedAnswers, Talk};
@@ -72,6 +74,14 @@ enum Done {
     },
     /// The permissions change ended.
     PermissionsEnded { serial: u64, outcome: ChmodOutcome },
+    /// A Log line from work that runs on its own (a last folder that did not open).
+    Log(LogLevel, String),
+    /// A bookmark change was saved, or not.
+    Bookmark {
+        path: String,
+        add: bool,
+        result: Result<bool, PlacesError>,
+    },
 }
 
 /// The permissions change that runs.
@@ -120,6 +130,8 @@ struct Core {
     gate: ListGate,
     /// The session the remote pane lists with, while connected.
     lister: Option<Lister>,
+    /// The bookmarks and last folders of the window's host.
+    places: WindowPlaces,
 }
 
 /// Without transfers moving, the timer publishes (the reconnect countdown) this often.
@@ -159,6 +171,10 @@ pub(crate) async fn run(
             .and_then(Instances::of_folder),
     );
     let host = journal::host_key(&setup.plan.target);
+    let places = WindowPlaces {
+        store: setup.settings.places.clone(),
+        host: Some(host.clone()),
+    };
     if let Some((folder, instances)) = &journal_place {
         let path = journal::new_window_path(folder, &instances.own);
         transfers.set_journal(transfers::Keeping::start(
@@ -190,6 +206,7 @@ pub(crate) async fn run(
         chmod_serial: 0,
         gate: ListGate::default(),
         lister: None,
+        places,
     };
     core.begin();
     if let Some((folder, instances)) = journal_place {
@@ -241,10 +258,7 @@ pub(crate) async fn run(
 impl Core {
     /// Starts the first connection, the local pane and the drive list.
     fn begin(&mut self) {
-        let start = crate::paths::home_dir()
-            .and_then(|home| Folder::from_local_path(&home))
-            .unwrap_or_else(|| Folder::local("C:", Vec::new()));
-        self.list_local(start, ListKind::Open);
+        self.list_local_start();
         let done = self.done.clone();
         tokio::spawn(async move {
             if let Ok(drives) = tokio::task::spawn_blocking(local::drives).await {
@@ -253,6 +267,45 @@ impl Core {
         });
         self.connect();
         self.publish();
+    }
+
+    /// Lists the local start folder: the host's last local folder when it opens, otherwise the
+    /// Windows user folder. Also logs a places file that could not be read.
+    fn list_local_start(&mut self) {
+        let request = self.request(true);
+        let done = self.done.clone();
+        let places = self.places.clone();
+        tokio::spawn(async move {
+            let (problem, last) = tokio::task::spawn_blocking(move || {
+                let problem = places.store.read_problem();
+                let last = places
+                    .host
+                    .as_deref()
+                    .and_then(|host| places.store.last_folders(host).local);
+                (problem, last)
+            })
+            .await
+            .unwrap_or((None, None));
+            if let Some(problem) = problem {
+                let _ = done.send(Done::Log(
+                    LogLevel::Warning,
+                    crate::places::read_problem_text(&problem),
+                ));
+            }
+            let home = crate::paths::home_dir()
+                .and_then(|home| Folder::from_local_path(&home))
+                .unwrap_or_else(|| Folder::local("C:", Vec::new()));
+            let mut tries = Vec::new();
+            if let Some(last) = last
+                .as_deref()
+                .and_then(|path| Folder::from_local_path(std::path::Path::new(path)))
+            {
+                tries.push(StartTry::last(last));
+            }
+            tries.push(StartTry::open(home));
+            let outcome = first_that_lists(tries, local_list).await;
+            outcome.send(&done, true, request);
+        });
     }
 
     /// Copies the snapshot for the window and wakes it.
@@ -287,6 +340,8 @@ impl Core {
         if let Some(chmod) = self.chmod.take() {
             chmod.job.abort();
         }
+        // First, so a quitting PenSSH keeps them even when the transfers take long to stop.
+        self.save_last_folders().await;
         if let Ok(mut answers) = self.answers.lock() {
             *answers = Answers::default();
         }
@@ -528,6 +583,7 @@ impl Core {
             SftpCommand::AnswerEditChanged { serial, answer } => {
                 self.transfers.answer_edit(serial, answer);
             }
+            SftpCommand::Bookmark { local, path, add } => self.bookmark(local, path, add),
         }
     }
 
@@ -956,6 +1012,10 @@ impl Core {
             }
             Done::Drives(drives) => self.snapshot.drives = drives,
             Done::Banner(banner) => self.snapshot.show_error(&banner.title, &banner.reason),
+            Done::Log(level, text) => self.log(level, &text),
+            Done::Bookmark { path, add, result } => {
+                super::report_bookmark(&mut self.snapshot, &path, add, &result);
+            }
         }
     }
 
@@ -1037,46 +1097,85 @@ impl Core {
             );
         }
         let start = start_folder(&self.setup.plan.remote_folder, &home);
-        let mut tries: Vec<(Folder, ListKind)> = Vec::new();
-        if let Some(previous) = self.remote_folder.clone() {
-            tries.push((previous, ListKind::Refresh));
-        }
-        tries.push((start, ListKind::Open));
-        tries.push((home, ListKind::Open));
+        let previous = self.remote_folder.clone();
+        let places = self.places.clone();
         let request = self.request(false);
         let done = self.done.clone();
         tokio::spawn(async move {
-            let mut failed: Option<ErrorBanner> = None;
-            let mut listing = Err(ErrorBanner {
-                title: "Could not open a folder.".to_owned(),
-                reason: crate::errors::NOT_FOUND.to_owned(),
-            });
-            let mut kind = ListKind::Open;
-            for (folder, try_kind) in tries {
-                match remote_list(&lister, folder.clone()).await {
-                    Ok(found) => {
-                        listing = Ok(found);
-                        kind = try_kind;
-                        break;
-                    }
-                    Err(reason) => {
-                        let banner = open_error(&folder, reason);
-                        if failed.is_none() {
-                            failed = Some(banner.clone());
-                        }
-                        listing = Err(banner);
-                    }
-                }
-            }
-            let _ = done.send(Done::Pane {
-                local: false,
-                request,
-                failed: if listing.is_ok() { failed } else { None },
-                listing,
-                kind,
-                select: None,
-                ends_busy: false,
-                ends_operation: false,
+            // After a reconnect the folder of before opens; the last folder only when the
+            // window opens.
+            let last = if previous.is_none() {
+                tokio::task::spawn_blocking(move || {
+                    places
+                        .host
+                        .as_deref()
+                        .and_then(|host| places.store.last_folders(host).remote)
+                })
+                .await
+                .ok()
+                .flatten()
+            } else {
+                None
+            };
+            let tries = remote_start_tries(previous, last.as_deref(), start, home);
+            let outcome = first_that_lists(tries, |folder| {
+                let lister = lister.clone();
+                async move { remote_list(&lister, folder).await }
+            })
+            .await;
+            outcome.send(&done, false, request);
+        });
+    }
+
+    /// Saves the folders the panes show as the host's last folders (the window closes). A pane
+    /// that never listed leaves its saved folder. A failure only goes to the Log.
+    async fn save_last_folders(&mut self) {
+        let Some(host) = self.places.host.clone() else {
+            return;
+        };
+        let remote = self.remote_folder.as_ref().map(Folder::text);
+        let local = self
+            .snapshot
+            .local
+            .listing
+            .as_ref()
+            .map(|listing| listing.folder.text());
+        let store = self.places.store.clone();
+        let saved = tokio::task::spawn_blocking(move || {
+            store.save_last_folders(&host, remote.as_deref(), local.as_deref())
+        })
+        .await;
+        if let Ok(Err(error)) = saved {
+            self.log(
+                LogLevel::Warning,
+                &format!("Could not save the last folders: {}", error.reason()),
+            );
+        }
+    }
+
+    /// Saves a bookmark change off the async loop; the answer comes back as
+    /// [`Done::Bookmark`].
+    ///
+    /// @param local the pane.
+    /// @param path the folder.
+    /// @param add true to add, false to remove.
+    fn bookmark(&mut self, local: bool, path: String, add: bool) {
+        let places = self.places.clone();
+        let done = self.done.clone();
+        tokio::spawn(async move {
+            let answer_path = path.clone();
+            let result =
+                tokio::task::spawn_blocking(move || places.change_bookmark(local, &path, add))
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(PlacesError::Write(
+                            "The change stopped unexpectedly.".to_owned(),
+                        ))
+                    });
+            let _ = done.send(Done::Bookmark {
+                path: answer_path,
+                add,
+                result,
             });
         });
     }
@@ -1275,6 +1374,151 @@ fn real_case(folder: Folder) -> Folder {
     real
 }
 
+/// One folder a pane tries when the window opens or reconnects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StartTry {
+    pub folder: Folder,
+    pub kind: ListKind,
+    /// The host's last folder: when it does not open, a Log line says so instead of the
+    /// error banner.
+    pub last: bool,
+}
+
+impl StartTry {
+    /// A folder to open.
+    ///
+    /// @param folder the folder.
+    /// @return the try.
+    fn open(folder: Folder) -> StartTry {
+        StartTry {
+            folder,
+            kind: ListKind::Open,
+            last: false,
+        }
+    }
+
+    /// The host's last folder.
+    ///
+    /// @param folder the folder.
+    /// @return the try.
+    fn last(folder: Folder) -> StartTry {
+        StartTry {
+            folder,
+            kind: ListKind::Open,
+            last: true,
+        }
+    }
+}
+
+/// The remote folders to try in order: after a reconnect the folder of before; otherwise the
+/// host's last folder; then the profile's folder and the login folder.
+///
+/// @param previous the folder shown before a reconnect, or None when the window opens.
+/// @param last the host's last remote folder, or None.
+/// @param profile the profile's start folder (the login folder without one).
+/// @param home the login folder.
+/// @return the tries.
+pub(crate) fn remote_start_tries(
+    previous: Option<Folder>,
+    last: Option<&str>,
+    profile: Folder,
+    home: Folder,
+) -> Vec<StartTry> {
+    let mut tries = Vec::new();
+    if let Some(previous) = previous {
+        tries.push(StartTry {
+            folder: previous,
+            kind: ListKind::Refresh,
+            last: false,
+        });
+    } else if let Some(last) = last.filter(|path| path.starts_with('/')) {
+        tries.push(StartTry::last(Folder::from_remote_path(last)));
+    }
+    tries.push(StartTry::open(profile));
+    tries.push(StartTry::open(home));
+    tries
+}
+
+/// What the start tries of a pane found.
+#[derive(Debug)]
+pub(crate) struct StartOutcome {
+    pub listing: Result<(Folder, Vec<Entry>), ErrorBanner>,
+    pub kind: ListKind,
+    /// The first failure that shows the banner, when a later folder opened.
+    pub banner: Option<ErrorBanner>,
+    /// "Could not open the last folder <path>: <reason>".
+    pub logs: Vec<String>,
+}
+
+impl StartOutcome {
+    /// Hands the outcome to the task: the Log lines, then the listing.
+    ///
+    /// @param done the task's channel.
+    /// @param local the pane.
+    /// @param request the listing's request number.
+    fn send(self, done: &mpsc::UnboundedSender<Done>, local: bool, request: u64) {
+        for line in self.logs {
+            let _ = done.send(Done::Log(LogLevel::Warning, line));
+        }
+        let _ = done.send(Done::Pane {
+            local,
+            request,
+            failed: self.banner,
+            listing: self.listing,
+            kind: self.kind,
+            select: None,
+            ends_busy: false,
+            ends_operation: false,
+        });
+    }
+}
+
+/// Lists the start tries in order until one opens.
+///
+/// @param tries the folders.
+/// @param list lists one folder.
+/// @return the first listing, or the last failure when none opened.
+pub(crate) async fn first_that_lists<F, Fut>(tries: Vec<StartTry>, list: F) -> StartOutcome
+where
+    F: Fn(Folder) -> Fut,
+    Fut: std::future::Future<Output = ListResult>,
+{
+    let mut outcome = StartOutcome {
+        listing: Err(ErrorBanner {
+            title: "Could not open a folder.".to_owned(),
+            reason: crate::errors::NOT_FOUND.to_owned(),
+        }),
+        kind: ListKind::Open,
+        banner: None,
+        logs: Vec::new(),
+    };
+    let mut first_failure: Option<ErrorBanner> = None;
+    for start in tries {
+        match list(start.folder.clone()).await {
+            Ok(found) => {
+                outcome.listing = Ok(found);
+                outcome.kind = start.kind;
+                outcome.banner = first_failure;
+                return outcome;
+            }
+            Err(reason) if start.last => {
+                outcome.logs.push(format!(
+                    "Could not open the last folder {}: {reason}",
+                    start.folder.text()
+                ));
+            }
+            Err(reason) => {
+                let banner = open_error(&start.folder, reason);
+                if first_failure.is_none() {
+                    first_failure = Some(banner.clone());
+                }
+                outcome.listing = Err(banner);
+            }
+        }
+    }
+    outcome
+}
+
 /// The remote start folder: the profile's folder (`~` is the login folder; a relative path
 /// starts there), or the login folder.
 ///
@@ -1307,7 +1551,118 @@ pub(crate) fn start_folder(setting: &str, home: &Folder) -> Folder {
 
 #[cfg(test)]
 mod tests {
-    use super::{Folder, HeldList, ListGate, ListKind, start_folder};
+    use super::{
+        Folder, HeldList, ListGate, ListKind, ListResult, StartTry, first_that_lists,
+        remote_start_tries, start_folder,
+    };
+
+    /// Runs the start tries against a fake disk where only some folders open.
+    fn run_tries(tries: Vec<StartTry>, opening: &[&str]) -> super::StartOutcome {
+        let opening: Vec<String> = opening.iter().map(|path| (*path).to_owned()).collect();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(first_that_lists(tries, |folder: Folder| {
+            let opens = opening.contains(&folder.text());
+            async move {
+                let result: ListResult = if opens {
+                    Ok((folder, Vec::new()))
+                } else {
+                    Err(crate::errors::NOT_FOUND.to_owned())
+                };
+                result
+            }
+        }))
+    }
+
+    #[test]
+    fn the_last_folder_wins_over_the_profile_folder() {
+        let home = Folder::from_remote_path("/home/deploy");
+        let profile = Folder::from_remote_path("/var/www");
+        let tries = remote_start_tries(None, Some("/srv/shop"), profile, home);
+        let paths: Vec<(String, bool)> = tries
+            .iter()
+            .map(|start| (start.folder.text(), start.last))
+            .collect();
+        assert_eq!(
+            paths,
+            vec![
+                ("/srv/shop".to_owned(), true),
+                ("/var/www".to_owned(), false),
+                ("/home/deploy".to_owned(), false),
+            ]
+        );
+        // It opens: no banner, no Log line.
+        let outcome = run_tries(tries.clone(), &["/srv/shop", "/var/www", "/home/deploy"]);
+        assert_eq!(outcome.listing.unwrap().0.text(), "/srv/shop");
+        assert!(outcome.banner.is_none());
+        assert!(outcome.logs.is_empty());
+        // It fails: a Log line, no banner, and the profile folder opens.
+        let outcome = run_tries(tries.clone(), &["/var/www", "/home/deploy"]);
+        assert_eq!(outcome.listing.unwrap().0.text(), "/var/www");
+        assert!(outcome.banner.is_none());
+        assert_eq!(
+            outcome.logs,
+            vec!["Could not open the last folder /srv/shop: No such file or folder.".to_owned()]
+        );
+        // The profile folder fails too: the login folder opens with the M6 banner.
+        let outcome = run_tries(tries, &["/home/deploy"]);
+        assert_eq!(outcome.listing.unwrap().0.text(), "/home/deploy");
+        assert_eq!(
+            outcome.banner.map(|banner| banner.title),
+            Some("Could not open /var/www.".to_owned())
+        );
+        assert_eq!(outcome.logs.len(), 1);
+    }
+
+    #[test]
+    fn without_a_last_folder_the_profile_then_the_login_folder_open() {
+        let home = Folder::from_remote_path("/home/deploy");
+        let profile = Folder::from_remote_path("/var/www");
+        let tries = remote_start_tries(None, None, profile.clone(), home.clone());
+        assert_eq!(
+            tries,
+            vec![
+                StartTry::open(profile.clone()),
+                StartTry::open(home.clone())
+            ]
+        );
+        // A saved path that is not absolute is not used.
+        assert_eq!(
+            remote_start_tries(None, Some("relative"), profile.clone(), home.clone()).len(),
+            2
+        );
+        // After a reconnect the folder of before comes first, never the last folder.
+        let previous = Folder::from_remote_path("/tmp");
+        let tries = remote_start_tries(Some(previous.clone()), Some("/srv"), profile, home);
+        assert_eq!(
+            tries.first().map(|start| start.folder.clone()),
+            Some(previous)
+        );
+        assert_eq!(
+            tries.first().map(|start| start.kind),
+            Some(ListKind::Refresh)
+        );
+        assert!(tries.iter().all(|start| !start.last));
+        // Nothing opens: the last failure is the error, with no extra banner.
+        let outcome = run_tries(tries, &[]);
+        assert!(outcome.listing.is_err());
+        assert!(outcome.banner.is_none());
+    }
+
+    #[test]
+    fn a_local_last_folder_that_fails_falls_back_to_the_user_folder() {
+        let last = Folder::local("D:", vec!["Gone".to_owned()]);
+        let home = Folder::local("C:", vec!["Users".to_owned(), "me".to_owned()]);
+        let tries = vec![StartTry::last(last), StartTry::open(home)];
+        let outcome = run_tries(tries, &[r"C:\Users\me"]);
+        assert_eq!(outcome.listing.unwrap().0.text(), r"C:\Users\me");
+        assert!(outcome.banner.is_none());
+        assert_eq!(
+            outcome.logs,
+            vec![r"Could not open the last folder D:\Gone: No such file or folder.".to_owned()]
+        );
+    }
 
     fn held(path: &str, request: u64) -> HeldList {
         HeldList {

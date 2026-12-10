@@ -374,6 +374,8 @@ impl Fake {
                     snapshot.edit_changed = None;
                 }
             }
+            // The handle saves bookmarks itself (`SftpHandle::fake_bookmark`).
+            SftpCommand::Bookmark { .. } => {}
         }
     }
 
@@ -843,6 +845,42 @@ mod tests {
     use crate::transfer::Direction;
     use crate::transfer::conflict::ClashAnswer;
     use crate::transfer::queue::{RowIcon, RowState};
+
+    #[test]
+    fn a_failed_window_saves_local_bookmarks_on_a_thread_of_its_own() {
+        let folder = std::env::temp_dir().join(format!(
+            "penssh-fake-places-{}",
+            crate::profiles::new_id(&[])
+        ));
+        let file = folder.join("places.toml");
+        let places = crate::places::Places::open(Some(file.clone()));
+        let (sender, woken) = std::sync::mpsc::channel();
+        let sender = std::sync::Mutex::new(sender);
+        let notify: crate::agent::Notify = Arc::new(move || {
+            let _ = sender.lock().unwrap().send(());
+        });
+        let mut handle = SftpHandle::failed("web-01", "No such host.", Some(places), Some(notify));
+        // A window without a plan has no remote list.
+        assert_eq!(handle.bookmarks(false), None);
+        assert_eq!(handle.bookmarks(true), Some(Vec::new()));
+        handle.send(SftpCommand::Bookmark {
+            local: true,
+            path: r"D:\Photos".to_owned(),
+            add: true,
+        });
+        woken
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the window is woken after the save");
+        let log = handle.snapshot().log;
+        assert_eq!(
+            log.last().map(|line| line.text.as_str()),
+            Some(r"Bookmarked D:\Photos")
+        );
+        assert_eq!(handle.bookmarks(true), Some(vec![r"D:\Photos".to_owned()]));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains(r"D:\Photos"), "{text}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     #[test]
     fn the_fixture_window_answers_the_queue_commands_in_memory() {

@@ -8,6 +8,7 @@ use std::time::Instant;
 use eframe::egui;
 use penssh_core::agent::{AgentSnapshot, AgentStatus, KeyAgent, Notify};
 use penssh_core::engine::Engine;
+use penssh_core::places::Places;
 use penssh_core::ssh::plan::HostRef;
 use penssh_core::transfer::journal::Instances;
 use penssh_core::window_layout::{SavedWindow, WindowKind};
@@ -111,10 +112,17 @@ impl PensshApp {
             .map(crate::window_layout::read_error_banner)
             .into_iter()
             .collect();
-        let mut main = MainWindow::load(agent, settings.default_terminal, {
-            let repaint = ctx.clone();
-            Arc::new(move || repaint.request_repaint())
-        });
+        // The last folders and bookmarks are read on a thread of their own.
+        let places = Places::open(penssh_core::paths::places_file());
+        let mut main = MainWindow::load(
+            agent,
+            settings.default_terminal,
+            {
+                let repaint = ctx.clone();
+                Arc::new(move || repaint.request_repaint())
+            },
+            places,
+        );
         // The journals of earlier runs are read on a thread of their own.
         let instances = engine
             .as_ref()
@@ -146,17 +154,24 @@ impl PensshApp {
         self.opened += 1;
         let id = egui::ViewportId::from_hash_of(("sftp", self.opened));
         let (title, plan) = self.main.sftp_plan(target);
-        let window = match (plan, self._engine.as_ref(), self.repaint.as_ref()) {
-            (Ok(plan), Some(engine), Some(repaint)) => {
-                let repaint = repaint.clone();
-                let notify: Notify = Arc::new(move || repaint.request_repaint());
-                SftpWindow::connect(engine, plan, self.main.agent.keys(), notify)
+        let places = self.main.places.clone();
+        let notify: Option<Notify> = self.repaint.clone().map(|repaint| {
+            let notify: Notify = Arc::new(move || repaint.request_repaint());
+            notify
+        });
+        let window = match (plan, self._engine.as_ref(), notify) {
+            (Ok(plan), Some(engine), Some(notify)) => {
+                SftpWindow::connect(engine, plan, self.main.agent.keys(), places, notify)
             }
-            (Err(reason), _, _) => SftpWindow::failed(&title, Some(target.clone()), &reason),
-            (Ok(_), _, _) => SftpWindow::failed(
+            (Err(reason), _, notify) => {
+                SftpWindow::failed(&title, Some(target.clone()), &reason, places, notify)
+            }
+            (Ok(_), _, notify) => SftpWindow::failed(
                 &title,
                 Some(target.clone()),
                 "The engine thread did not start.",
+                places,
+                notify,
             ),
         };
         let newest_open = self

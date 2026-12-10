@@ -196,14 +196,17 @@ pub struct Settings {
     /// Open the copies of opened remote files with their Windows app (off in tests, which
     /// change the copy themselves).
     pub open_copies: bool,
+    /// The last folders and bookmarks: the app's one store (a store in memory in tests).
+    pub places: crate::places::Places,
 }
 
 impl Settings {
     /// The settings of the app: the user's `known_hosts` and Credential Manager.
     ///
     /// @param engine the engine, which holds this process's folder of opened files' copies.
+    /// @param places the app's store of last folders and bookmarks.
     /// @return the settings.
-    pub fn for_user(engine: &crate::engine::Engine) -> Settings {
+    pub fn for_user(engine: &crate::engine::Engine, places: crate::places::Places) -> Settings {
         let home = crate::paths::home_dir();
         let known_hosts = crate::paths::ssh_dir()
             .unwrap_or_else(|| PathBuf::from(".ssh"))
@@ -217,6 +220,7 @@ impl Settings {
             edit_temp: engine.edit_temp(),
             journal: crate::paths::queue_dir(),
             open_copies: true,
+            places,
         }
     }
 }

@@ -92,6 +92,8 @@ pub struct Button {
     kind: ButtonKind,
     size: ButtonSize,
     enabled: bool,
+    /// The name for screen readers and tests of a button without text ("Bookmarks").
+    name: Option<String>,
 }
 
 impl Button {
@@ -107,6 +109,7 @@ impl Button {
             kind: ButtonKind::Secondary,
             size: ButtonSize::Normal,
             enabled: true,
+            name: None,
         }
     }
 
@@ -154,6 +157,15 @@ impl Button {
     /// @return the button.
     pub fn icon_size(mut self, size: f32) -> Button {
         self.icon_size = size;
+        self
+    }
+
+    /// Names a button without text for screen readers and tests.
+    ///
+    /// @param name the name: "Bookmarks".
+    /// @return the button.
+    pub fn name(mut self, name: &str) -> Button {
+        self.name = Some(name.to_owned());
         self
     }
 
@@ -213,7 +225,7 @@ impl Button {
                     .galley(Pos2::new(x, rect.center().y - size.y / 2.0), text, color);
             }
         }
-        let label = self.text.clone();
+        let label = self.name.clone().unwrap_or_else(|| self.text.clone());
         let enabled = self.enabled;
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
         if self.enabled {
@@ -377,6 +389,45 @@ pub fn elided(ui: &Ui, text: &str, font: FontId, max_width: f32) -> Arc<Galley> 
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
     ui.painter().layout_job(job)
+}
+
+/// Lays out one line of text, cut in the middle with "…" when it is wider than `max_width`, so
+/// both the start and the end of a path stay readable.
+///
+/// @param ui where it will be drawn.
+/// @param text the text.
+/// @param font the font.
+/// @param max_width the widest it may be.
+/// @return the laid-out text; its colour comes from the painter call.
+pub fn elided_middle(ui: &Ui, text: &str, font: FontId, max_width: f32) -> Arc<Galley> {
+    let layout = |line: String| {
+        ui.painter()
+            .layout_no_wrap(line, font.clone(), Color32::PLACEHOLDER)
+    };
+    let whole = layout(text.to_owned());
+    if whole.size().x <= max_width {
+        return whole;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let cut = |kept: usize| -> String {
+        let front = kept.div_ceil(2);
+        let back = kept / 2;
+        let start: String = chars.iter().take(front).collect();
+        let end: String = chars.iter().skip(chars.len() - back).collect();
+        format!("{start}…{end}")
+    };
+    // The most characters that still fit, found by halving.
+    let mut fits = 0;
+    let mut too_many = chars.len();
+    while too_many - fits > 1 {
+        let middle = (fits + too_many) / 2;
+        if layout(cut(middle)).size().x <= max_width {
+            fits = middle;
+        } else {
+            too_many = middle;
+        }
+    }
+    layout(cut(fits))
 }
 
 /// Draws one line of text at its natural size, cut with "…" when it does not fit the space left.

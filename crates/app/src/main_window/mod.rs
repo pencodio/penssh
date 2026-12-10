@@ -27,6 +27,7 @@ use penssh_core::agent::{AgentCommand, AgentSnapshot, AgentStatus, KeyAgent, Loc
 #[cfg(any(test, feature = "design-preview"))]
 use penssh_core::fixtures;
 use penssh_core::openssh::OpenSshTools;
+use penssh_core::places::{Places, PlacesData};
 use penssh_core::profiles::ssh_config::SshConfig;
 use penssh_core::profiles::store::{KeySources, ProfileStore};
 use penssh_core::profiles::{FieldErrors, ProfileFields};
@@ -215,6 +216,9 @@ pub struct MainWindow {
     terminal_requests: Vec<(u64, String)>,
     /// The last terminal request id used.
     next_terminal_request: u64,
+    /// The last folders and bookmarks: the app's one store, handed to every SFTP window; one in
+    /// memory for the fixtures.
+    pub places: Places,
 }
 
 impl MainWindow {
@@ -253,11 +257,13 @@ impl MainWindow {
     /// @param agent the built-in agent, started on the engine thread.
     /// @param saved_terminal the default terminal saved in `settings.toml`, if any.
     /// @param notify redraws the window, after a settings save.
+    /// @param places the app's store of last folders and bookmarks.
     /// @return the window state; problems reading the files show in the banner.
     pub fn load(
         agent: KeyAgent,
         saved_terminal: Option<TerminalKind>,
         notify: std::sync::Arc<dyn Fn() + Send + Sync>,
+        places: Places,
     ) -> MainWindow {
         let home = penssh_core::paths::home_dir();
         let ssh_dir = penssh_core::paths::ssh_dir().unwrap_or_default();
@@ -286,6 +292,7 @@ impl MainWindow {
         );
         window.ssh.start_check();
         window.terminal_saved = saved_terminal.is_some();
+        window.places = places;
         if let Some(path) = penssh_core::paths::settings_file() {
             window.settings = SettingsSaver::start(path, notify);
         }
@@ -351,6 +358,7 @@ impl MainWindow {
             unfinished: unfinished::Unfinished::default(),
             terminal_requests: Vec::new(),
             next_terminal_request: 0,
+            places: Places::in_memory(PlacesData::default()),
         }
     }
 

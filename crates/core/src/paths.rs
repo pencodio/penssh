@@ -82,6 +82,13 @@ pub fn profiles_file() -> Option<PathBuf> {
     app_data_dir().map(|dir| dir.join("profiles.toml"))
 }
 
+/// The last folders and bookmarks: `%APPDATA%\penssh\places.toml`.
+///
+/// @return the file path, or None when `APPDATA` is not set.
+pub fn places_file() -> Option<PathBuf> {
+    app_data_dir().map(|dir| dir.join("places.toml"))
+}
+
 /// The app settings: `%APPDATA%\penssh\settings.toml`.
 ///
 /// @return the file path, or None when `APPDATA` is not set.

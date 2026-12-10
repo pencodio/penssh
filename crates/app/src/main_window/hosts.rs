@@ -275,7 +275,8 @@ impl MainWindow {
         }
     }
 
-    /// Deletes the profile of the open dialog (Delete in screen 1.2c), with its queue journals.
+    /// Deletes the profile of the open dialog (Delete in screen 1.2c), with its queue journals
+    /// and its entry of `places.toml`.
     fn delete_profile(&mut self) {
         if self.profile_save.is_some() {
             return;
@@ -292,6 +293,11 @@ impl MainWindow {
                 if matches!(self.source, Source::Files { .. }) {
                     penssh_core::transfer::journal::forget_profile(&id);
                 }
+                // Its last folders and bookmarks go too, off the UI thread.
+                self.places
+                    .forget_host_in_background(penssh_core::places::host_key(&HostRef::Profile(
+                        id.clone(),
+                    )));
             }
             Err(error) => {
                 self.banner = Some(Banner {

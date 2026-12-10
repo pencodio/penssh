@@ -22,6 +22,7 @@ use crate::agent::{AgentKeys, Notify};
 use crate::engine::Engine;
 use crate::entry::Entry;
 use crate::local::Drive;
+use crate::places::{BookmarkList, Places, PlacesError};
 use crate::ssh::plan::Plan;
 use crate::ssh::{LogLevel, Prompt, PromptAnswer, Settings};
 use crate::transfer::conflict::{ClashAnswer, FileExistsQuestion};
@@ -414,7 +415,79 @@ pub enum SftpCommand {
     StopEditing { row: RowId },
     /// Answer the open "changed on the server" question.
     AnswerEditChanged { serial: u64, answer: EditAnswer },
+    /// Bookmark a folder of a pane, or remove its bookmark (screen 2.13, Ctrl+D). The Log says
+    /// "Bookmarked <path>" or "Removed the bookmark <path>"; a failure shows the error banner.
+    Bookmark {
+        local: bool,
+        /// The folder as the path box shows it.
+        path: String,
+        /// True to add, false to remove.
+        add: bool,
+    },
 }
+
+/// The places of one window: the app's store and the window's host key.
+#[derive(Debug, Clone)]
+pub(crate) struct WindowPlaces {
+    pub store: Places,
+    /// `profile/<id>` or `config/<name>`; None for a window without a plan, which has only the
+    /// local bookmarks and remembers no last folders.
+    pub host: Option<String>,
+}
+
+impl WindowPlaces {
+    /// The bookmark list of a pane.
+    ///
+    /// @param local true for the local pane.
+    /// @return the list, or None for the remote pane of a window without a host key.
+    pub fn list(&self, local: bool) -> Option<BookmarkList> {
+        if local {
+            Some(BookmarkList::Local)
+        } else {
+            self.host.clone().map(BookmarkList::Host)
+        }
+    }
+
+    /// Adds or removes a bookmark. Blocks when the store writes a file.
+    ///
+    /// @param local the pane.
+    /// @param path the folder.
+    /// @param add true to add.
+    /// @return true when the list changed; or why not.
+    pub fn change_bookmark(&self, local: bool, path: &str, add: bool) -> Result<bool, PlacesError> {
+        let Some(list) = self.list(local) else {
+            return Ok(false);
+        };
+        if add {
+            self.store.add_bookmark(&list, path)
+        } else {
+            self.store.remove_bookmark(&list, path)
+        }
+    }
+}
+
+/// Shows what a bookmark change did: a Log line, or the error banner.
+///
+/// @param snapshot the window's snapshot.
+/// @param path the folder.
+/// @param add true when it was added.
+/// @param result what the store answered.
+pub(crate) fn report_bookmark(
+    snapshot: &mut SftpSnapshot,
+    path: &str,
+    add: bool,
+    result: &Result<bool, PlacesError>,
+) {
+    match result {
+        Ok(true) if add => snapshot.add_log(LogLevel::Info, &format!("Bookmarked {path}")),
+        Ok(true) => snapshot.add_log(LogLevel::Info, &format!("Removed the bookmark {path}")),
+        Ok(false) => {}
+        Err(error) => snapshot.show_error(BOOKMARK_FAILED, &error.reason()),
+    }
+}
+
+/// The banner title of a bookmark that was not saved.
+pub const BOOKMARK_FAILED: &str = "Could not save the bookmark.";
 
 /// The snapshot and a counter of its changes.
 #[derive(Debug)]
@@ -428,6 +501,10 @@ pub struct SftpHandle {
     shared: Arc<Mutex<Shared>>,
     commands: Option<mpsc::UnboundedSender<SftpCommand>>,
     fake: Option<fake::Fake>,
+    /// The window's bookmarks and last folders; None for a window that keeps none.
+    places: Option<WindowPlaces>,
+    /// Wakes the window after a change made outside a task (a fake window's saved bookmark).
+    notify: Option<Notify>,
 }
 
 impl SftpHandle {
@@ -453,6 +530,10 @@ impl SftpHandle {
             snapshot: SftpSnapshot::starting(&plan),
         }));
         let (sender, receiver) = mpsc::unbounded_channel();
+        let places = WindowPlaces {
+            store: settings.places.clone(),
+            host: Some(crate::places::host_key(&plan.target)),
+        };
         engine.spawn_kept(task::run(
             task::Setup {
                 plan,
@@ -467,15 +548,25 @@ impl SftpHandle {
             shared,
             commands: Some(sender),
             fake: None,
+            places: Some(places),
+            notify: None,
         }
     }
 
-    /// A window that could not start (no engine thread, or a plan that cannot be made).
+    /// A window that could not start (no engine thread, or a plan that cannot be made). It
+    /// keeps no last folders; the local bookmarks work when a store is given.
     ///
     /// @param title the window title.
     /// @param reason why, for the 2.1d banner.
+    /// @param places the app's store, or None.
+    /// @param notify wakes the window after a bookmark was saved, or None.
     /// @return the handle; the local pane still works through the fixtures-free fake.
-    pub fn failed(title: &str, reason: &str) -> SftpHandle {
+    pub fn failed(
+        title: &str,
+        reason: &str,
+        places: Option<Places>,
+        notify: Option<Notify>,
+    ) -> SftpHandle {
         let mut snapshot = fake::empty_snapshot(title, "");
         snapshot.connection = ConnectionState::Failed {
             reason: reason.to_owned(),
@@ -488,16 +579,20 @@ impl SftpHandle {
             })),
             commands: None,
             fake: Some(fake::Fake::real_disk()),
+            places: places.map(|store| WindowPlaces { store, host: None }),
+            notify,
         }
     }
 
-    /// A window filled with the fixture data of screen 2.1, connected.
+    /// A window filled with the fixture data of screen 2.1, connected, with the bookmarks of
+    /// screen 2.13 in a store in memory.
     ///
-    /// @param title the window title.
+    /// @param title the window title; the host key is that of a profile with this id.
     /// @return the handle.
     pub fn fixtures(title: &str) -> SftpHandle {
         let mut fake = fake::Fake::fixtures();
         let snapshot = fake.start_snapshot(title);
+        let host = crate::places::host_key(&crate::ssh::plan::HostRef::Profile(title.to_owned()));
         SftpHandle {
             shared: Arc::new(Mutex::new(Shared {
                 version: 1,
@@ -505,7 +600,68 @@ impl SftpHandle {
             })),
             commands: None,
             fake: Some(fake),
+            places: Some(WindowPlaces {
+                store: Places::in_memory(crate::fixtures::places(&host)),
+                host: Some(host),
+            }),
+            notify: None,
         }
+    }
+
+    /// The bookmarks of a pane, from memory (a change of another window of the host shows
+    /// here at once).
+    ///
+    /// @param local true for the local pane.
+    /// @return the bookmarks in the order they were added, or None when the window keeps none
+    ///   for that pane.
+    pub fn bookmarks(&self, local: bool) -> Option<Vec<String>> {
+        let places = self.places.as_ref()?;
+        let list = places.list(local)?;
+        Some(places.store.bookmarks(&list))
+    }
+
+    /// The store of the window's bookmarks (tests fill it).
+    ///
+    /// @return the store, or None.
+    pub fn places(&self) -> Option<&Places> {
+        self.places.as_ref().map(|places| &places.store)
+    }
+
+    /// Saves a bookmark change of a window without a task (fixtures, a failed window): in
+    /// memory at once, or on a thread of its own when the store writes a file.
+    ///
+    /// @param local the pane.
+    /// @param path the folder.
+    /// @param add true to add.
+    fn fake_bookmark(&mut self, local: bool, path: String, add: bool) {
+        let Some(places) = self.places.clone() else {
+            return;
+        };
+        if !places.store.writes_file() {
+            let result = places.change_bookmark(local, &path, add);
+            let mut shared = self.lock();
+            report_bookmark(&mut shared.snapshot, &path, add, &result);
+            shared.version += 1;
+            return;
+        }
+        let shared = self.shared.clone();
+        let notify = self.notify.clone();
+        let _ = std::thread::Builder::new()
+            .name(format!("{}-bookmark", crate::APP_NAME))
+            .spawn(move || {
+                let result = places.change_bookmark(local, &path, add);
+                {
+                    let mut shared = match shared.lock() {
+                        Ok(guard) => guard,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    report_bookmark(&mut shared.snapshot, &path, add, &result);
+                    shared.version += 1;
+                }
+                if let Some(notify) = notify {
+                    notify();
+                }
+            });
     }
 
     /// Locks the snapshot, also after a panic elsewhere.
@@ -542,6 +698,12 @@ impl SftpHandle {
     ///
     /// @param command what to do.
     pub fn send(&mut self, command: SftpCommand) {
+        if self.fake.is_some()
+            && let SftpCommand::Bookmark { local, path, add } = command
+        {
+            self.fake_bookmark(local, path, add);
+            return;
+        }
         if let Some(fake) = self.fake.as_mut() {
             let mut shared = match self.shared.lock() {
                 Ok(guard) => guard,

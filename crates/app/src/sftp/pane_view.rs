@@ -1,5 +1,6 @@
 // Design screens: 2.1, 2.1d (empty), 2.5 (dimmed), 2.3 (connecting cover), 2.6, 2.6b, 2.8, 2.9,
-// 2.11 (Permissions and Owner columns), 2.12c (footer while permissions change).
+// 2.11 (Permissions and Owner columns), 2.12c (footer while permissions change), 2.13 (Bookmarks
+// button).
 
 //! Draws one file pane of the SFTP window (`.pane`, `.pane-head`, `.path`, `.cols`, `.row`,
 //! `.foot`) and turns clicks and drags into [`PaneEvent`]s. The state lives in [`Pane`]; the
@@ -25,6 +26,8 @@ pub enum PaneEvent {
     ToggleHidden,
     /// The drive box was clicked; the list opens under this point.
     DriveMenu(Pos2),
+    /// The Bookmarks button was clicked; the list opens under this point (screen 2.13).
+    BookmarksMenu(Pos2),
     /// A part of the path was clicked: -1 for the root.
     PathPart(i32),
     /// A path was typed and Enter pressed.
@@ -74,6 +77,10 @@ pub struct PaneLook {
     pub show_hidden: bool,
     /// Added to the footer: " · as of 12:41".
     pub footer_suffix: String,
+    /// The Bookmarks list of this pane is open: the button shows pressed (screen 2.13).
+    pub bookmarks_open: bool,
+    /// The Bookmarks button is off, with this tooltip ("Not connected.").
+    pub bookmarks_off: Option<&'static str>,
 }
 
 /// What a pane remembers between frames besides its [`Pane`] state.
@@ -239,7 +246,8 @@ pub fn show(
     events
 }
 
-/// Draws the pane head: Back, Up, the drive box or eye button, the filter and the path box.
+/// Draws the pane head: Back, Up, Bookmarks, the drive box or eye button, the filter and the path
+/// box.
 ///
 /// @param ui the window.
 /// @param head the head area.
@@ -278,6 +286,25 @@ fn draw_head(
             .clicked()
         {
             events.push(PaneEvent::Up);
+        }
+        let kind = if look.bookmarks_open {
+            ButtonKind::On
+        } else {
+            ButtonKind::Secondary
+        };
+        let response = Button::new("")
+            .icon(Icon::Bookmark)
+            .name("Bookmarks")
+            .kind(kind)
+            .size(ButtonSize::Small)
+            .enabled(look.bookmarks_off.is_none())
+            .show(ui)
+            .on_hover_text(look.bookmarks_off.unwrap_or("Bookmarks"));
+        if response.clicked() {
+            events.push(PaneEvent::BookmarksMenu(Pos2::new(
+                response.rect.left(),
+                response.rect.bottom() + 4.0,
+            )));
         }
         if pane.local {
             let drive = pane.drive.clone();

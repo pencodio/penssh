@@ -29,6 +29,42 @@ pub const REMOTE_PATH: [&str; 3] = ["var", "www", "shop"];
 /// The server of the fixture SFTP window.
 pub const REMOTE_ADDRESS: &str = "deploy@web-01.example.com:22";
 
+/// The remote bookmarks of screen 2.13, in the order they were added; the first one is the
+/// fixture window's remote folder.
+pub const REMOTE_BOOKMARKS: [&str; 4] = [
+    "/var/www/shop",
+    "/var/log/nginx",
+    "/home/deploy/backups",
+    "/srv/storage/photos/2026/holiday",
+];
+
+/// The local bookmarks of the fixture window.
+pub const LOCAL_BOOKMARKS: [&str; 2] = [r"D:\Photos\2026", r"D:\Work\Clients"];
+
+/// The places of the fixture window (screen 2.13): its remote bookmarks and the local ones.
+///
+/// @param host the fixture window's host key.
+/// @return the content of a places store.
+pub fn places(host: &str) -> crate::places::PlacesData {
+    let mut data = crate::places::PlacesData::default();
+    data.local.bookmarks = LOCAL_BOOKMARKS
+        .iter()
+        .map(|path| (*path).to_owned())
+        .collect();
+    data.hosts.insert(
+        host.to_owned(),
+        crate::places::HostPlaces {
+            last_remote: None,
+            last_local: None,
+            bookmarks: REMOTE_BOOKMARKS
+                .iter()
+                .map(|path| (*path).to_owned())
+                .collect(),
+        },
+    );
+    data
+}
+
 /// Builds the local fixture listing (`D:\Photos\2026`), sorted by name.
 ///
 /// @return 2 folders and 10 510 photos and videos.

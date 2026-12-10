@@ -1,5 +1,5 @@
 // Design screens: 2.1, 2.1b, 2.1c, 2.1d, 2.1e, 2.1f, 2.2, 2.2b, 2.3, 2.3b, 2.4, 2.5, 2.5b, 2.6,
-// 2.6b, 2.6c, 2.6d, 2.7, 2.8, 2.9, 2.10, 2.11, 2.12, 2.12b, 2.12c.
+// 2.6b, 2.6c, 2.6d, 2.7, 2.8, 2.9, 2.10, 2.11, 2.12, 2.12b, 2.12c, 2.13.
 
 //! The SFTP window: the toolbar and connection status, the banners (connect failed, lost
 //! connection, a failed operation), the local and remote panes, the Queue and Log tabs, the
@@ -21,6 +21,7 @@ use penssh_core::engine::Engine;
 use penssh_core::entry::{Entry, EntryKind};
 #[cfg(any(test, feature = "design-preview"))]
 use penssh_core::fixtures;
+use penssh_core::places::{self, Places, same_folder};
 use penssh_core::secrets::Secret;
 use penssh_core::sftp::{
     ChmodProgress, ConnectionState, Folder, ListKind, OpenPrompt, SftpCommand, SftpHandle,
@@ -140,6 +141,10 @@ enum MenuAction {
     Up,
     ToggleHidden,
     Drive(String),
+    /// A bookmark: open its folder.
+    OpenBookmark(String),
+    /// "Bookmark this folder" or "Remove this bookmark".
+    ToggleBookmark,
 }
 
 /// An open menu, the pane it belongs to and what its lines do.
@@ -147,6 +152,8 @@ struct OpenMenu {
     menu: Menu,
     local: bool,
     actions: Vec<MenuAction>,
+    /// The Bookmarks list (its button shows pressed).
+    bookmarks: bool,
 }
 
 /// Rows being dragged from one pane to the other.
@@ -348,12 +355,20 @@ impl SftpWindow {
     /// @param engine the engine thread.
     /// @param plan what to connect to.
     /// @param agent the unlocked keys.
+    /// @param places the app's store of last folders and bookmarks.
     /// @param notify wakes the UI after a change.
     /// @return the window.
-    pub fn connect(engine: &Engine, plan: Plan, agent: AgentKeys, notify: Notify) -> SftpWindow {
+    pub fn connect(
+        engine: &Engine,
+        plan: Plan,
+        agent: AgentKeys,
+        places: Places,
+        notify: Notify,
+    ) -> SftpWindow {
         let title = plan.title.clone();
         let target = plan.target.clone();
-        let handle = SftpHandle::start(engine, plan, agent, Settings::for_user(engine), notify);
+        let settings = Settings::for_user(engine, places);
+        let handle = SftpHandle::start(engine, plan, agent, settings, notify);
         let mut window = SftpWindow::around(&title, Some(target), handle, true);
         window.drag_temp = engine.edit_temp();
         window
@@ -364,9 +379,18 @@ impl SftpWindow {
     /// @param title the profile or host name.
     /// @param target what it was for.
     /// @param reason why.
+    /// @param places the app's store; the window keeps only local bookmarks in it.
+    /// @param notify wakes the UI after a bookmark was saved, or None.
     /// @return the window.
-    pub fn failed(title: &str, target: Option<HostRef>, reason: &str) -> SftpWindow {
-        let mut window = SftpWindow::around(title, target, SftpHandle::failed(title, reason), true);
+    pub fn failed(
+        title: &str,
+        target: Option<HostRef>,
+        reason: &str,
+        places: Places,
+        notify: Option<Notify>,
+    ) -> SftpWindow {
+        let handle = SftpHandle::failed(title, reason, Some(places), notify);
+        let mut window = SftpWindow::around(title, target, handle, true);
         let start = penssh_core::paths::home_dir()
             .and_then(|home| Folder::from_local_path(&home))
             .unwrap_or_else(|| Folder::local("C:", Vec::new()));
@@ -575,6 +599,8 @@ impl SftpWindow {
             show_hidden: self.show_hidden,
             cover: cover(self.local_waiting, now, self.local.loaded),
             busy: self.snapshot.local.busy,
+            bookmarks_open: self.bookmarks_open(true),
+            bookmarks_off: self.bookmarks_off(true),
             ..PaneLook::default()
         };
         let events = pane_view::show(
@@ -655,6 +681,8 @@ impl SftpWindow {
                 .and_then(ChmodProgress::footer_text),
             show_hidden: self.show_hidden,
             footer_suffix: suffix,
+            bookmarks_open: self.bookmarks_open(false),
+            bookmarks_off: self.bookmarks_off(false),
         }
     }
 
@@ -1272,6 +1300,7 @@ impl SftpWindow {
                 PaneEvent::Up => self.go_up(local),
                 PaneEvent::ToggleHidden => self.toggle_hidden(),
                 PaneEvent::DriveMenu(pos) => self.open_drive_menu(ctx, pos),
+                PaneEvent::BookmarksMenu(pos) => self.open_bookmarks_menu(ctx, local, pos),
                 PaneEvent::PathPart(index) => {
                     self.active_local = local;
                     let folder = self.pane(local).part_target(index);
@@ -1343,6 +1372,10 @@ impl SftpWindow {
                 Key::Delete => "delete",
                 Key::F5 => "refresh",
                 Key::A if modifiers.command => "select-all",
+                Key::D if modifiers.command => {
+                    self.toggle_bookmark(self.active_local);
+                    continue;
+                }
                 Key::Tab => {
                     self.active_local = !self.active_local;
                     continue;
@@ -1562,6 +1595,7 @@ impl SftpWindow {
             menu: Menu::new(ctx, pos, width, items),
             local,
             actions,
+            bookmarks: false,
         });
     }
 
@@ -1593,7 +1627,141 @@ impl SftpWindow {
             menu: Menu::new(ctx, pos, 180.0, items),
             local: true,
             actions,
+            bookmarks: false,
         });
+    }
+
+    /// Tells whether the Bookmarks list of a pane is open.
+    ///
+    /// @param local the pane.
+    /// @return true while it is open.
+    fn bookmarks_open(&self, local: bool) -> bool {
+        self.menu
+            .as_ref()
+            .is_some_and(|open| open.bookmarks && open.local == local)
+    }
+
+    /// Why the Bookmarks button of a pane is off.
+    ///
+    /// @param local the pane.
+    /// @return "Not connected." for the remote pane while the connection is down, else None.
+    fn bookmarks_off(&self, local: bool) -> Option<&'static str> {
+        if (!local && !self.connected()) || self.handle.bookmarks(local).is_none() {
+            return Some("Not connected.");
+        }
+        None
+    }
+
+    /// The bookmarks of a pane and whether its folder is one of them.
+    ///
+    /// @param local the pane.
+    /// @return the bookmarks (none when the pane keeps none) and the bookmark of the pane's
+    ///   folder, if any.
+    fn pane_bookmarks(&self, local: bool) -> (Vec<String>, Option<String>) {
+        let bookmarks = self.handle.bookmarks(local).unwrap_or_default();
+        let pane = if local { &self.local } else { &self.remote };
+        if !pane.loaded {
+            return (bookmarks, None);
+        }
+        let folder = pane.path_text();
+        let current = bookmarks
+            .iter()
+            .find(|path| same_folder(local, path, &folder))
+            .cloned();
+        (bookmarks, current)
+    }
+
+    /// Opens the Bookmarks list of a pane under its button (screen 2.13).
+    ///
+    /// @param ctx the egui context.
+    /// @param local the pane.
+    /// @param pos the top-left corner of the list.
+    fn open_bookmarks_menu(&mut self, ctx: &egui::Context, local: bool, pos: Pos2) {
+        if self.bookmarks_off(local).is_some() {
+            return;
+        }
+        self.active_local = local;
+        let (bookmarks, current) = self.pane_bookmarks(local);
+        let mut items = Vec::new();
+        let mut actions = Vec::new();
+        if bookmarks.is_empty() {
+            items.push(MenuItem::note("No bookmarks yet."));
+            actions.push(MenuAction::None);
+        }
+        for path in &bookmarks {
+            items.push(MenuItem {
+                checked: current.as_deref() == Some(path.as_str()),
+                tooltip: Some(path.clone()),
+                elide_middle: true,
+                ..MenuItem::new(path.clone(), "", Some(Icon::Folder))
+            });
+            actions.push(MenuAction::OpenBookmark(path.clone()));
+        }
+        // A long list scrolls; the separator and the last line always show.
+        let scrolling = items.len();
+        items.push(MenuItem::separator());
+        actions.push(MenuAction::None);
+        let loaded = if local {
+            self.local.loaded
+        } else {
+            self.remote.loaded
+        };
+        let last = if current.is_some() {
+            MenuItem::new("Remove this bookmark", "Ctrl+D", Some(Icon::X))
+        } else if bookmarks.len() >= places::MAX_BOOKMARKS {
+            MenuItem::new("Bookmark this folder", "Ctrl+D", Some(Icon::Bookmark))
+                .off_when(true, places::FULL_TEXT)
+        } else {
+            MenuItem::new("Bookmark this folder", "Ctrl+D", Some(Icon::Bookmark))
+        };
+        items.push(last.off_when(!loaded, ""));
+        actions.push(MenuAction::ToggleBookmark);
+        self.menu = Some(OpenMenu {
+            menu: Menu::new(ctx, pos, 320.0, items).scrolling(scrolling),
+            local,
+            actions,
+            bookmarks: true,
+        });
+    }
+
+    /// Bookmarks the folder of a pane, or removes its bookmark ("Bookmark this folder",
+    /// "Remove this bookmark", Ctrl+D). Core saves it and logs it.
+    ///
+    /// @param local the pane.
+    fn toggle_bookmark(&mut self, local: bool) {
+        if self.bookmarks_off(local).is_some() {
+            return;
+        }
+        let pane = if local { &self.local } else { &self.remote };
+        if !pane.loaded {
+            return;
+        }
+        let (_, current) = self.pane_bookmarks(local);
+        let command = match current {
+            Some(path) => SftpCommand::Bookmark {
+                local,
+                path,
+                add: false,
+            },
+            None => SftpCommand::Bookmark {
+                local,
+                path: pane.path_text(),
+                add: true,
+            },
+        };
+        self.handle.send(command);
+    }
+
+    /// Opens the folder of a bookmark like a typed path: Back returns; a folder that does not
+    /// open keeps the pane where it is and shows the error banner.
+    ///
+    /// @param local the pane.
+    /// @param path the bookmark.
+    fn open_bookmark(&mut self, local: bool, path: &str) {
+        self.active_local = local;
+        if let Some(folder) = self.pane(local).typed_target(path) {
+            self.list(local, folder, ListKind::Open);
+        }
     }
 
     /// Draws the open menu and carries out a chosen line.
@@ -1645,6 +1813,8 @@ impl SftpWindow {
                 self.active_local = true;
                 self.list(true, Folder::local(&drive, Vec::new()), ListKind::Open);
             }
+            MenuAction::OpenBookmark(path) => self.open_bookmark(local, &path),
+            MenuAction::ToggleBookmark => self.toggle_bookmark(local),
         }
     }
 
@@ -3075,7 +3245,10 @@ impl SftpWindow {
             }
             "2.6" => self.open_context_menu(ctx, true, 4, Pos2::new(236.0, 320.0)),
             "2.6b" => self.open_context_menu(ctx, false, -1, Pos2::new(760.0, 334.0)),
-            "2.6c" => self.open_drive_menu(ctx, Pos2::new(88.0, 102.0)),
+            // Under the drive box, which sits after the Bookmarks button (milestone 9).
+            "2.6c" => self.open_drive_menu(ctx, Pos2::new(122.0, 102.0)),
+            // The remote Bookmarks list under its button; /var/www/shop is bookmarked.
+            "2.13" => self.open_bookmarks_menu(ctx, false, Pos2::new(632.0, 104.0)),
             "2.6d" => self.open_context_menu(ctx, false, 6, Pos2::new(760.0, 386.0)),
             "2.7" => self.show_delete(true),
             "2.11" => {
@@ -3264,6 +3437,14 @@ impl SftpWindow {
     #[cfg(test)]
     pub fn menu_open(&self) -> bool {
         self.menu.is_some()
+    }
+
+    /// Gives the store of the window's bookmarks (tests fill it).
+    ///
+    /// @return the store, or None.
+    #[cfg(test)]
+    pub fn places_store(&self) -> Option<&Places> {
+        self.handle.places()
     }
 }
 

@@ -14,6 +14,7 @@ pub mod fixtures;
 pub mod local;
 pub mod openssh;
 pub mod paths;
+pub mod places;
 pub mod profiles;
 pub mod secrets;
 pub mod settings;

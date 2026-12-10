@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use penssh_core::agent::{AgentCommand, AgentKeys, KeyAgent, LockAfter};
 use penssh_core::engine::Engine;
 use penssh_core::entry::EntryKind;
+use penssh_core::places::{Places, PlacesData};
 use penssh_core::profiles::ssh_config::SshConfig;
 use penssh_core::sftp::remote;
 use penssh_core::ssh::connect::{self, Attempt, Failure, Live};
@@ -131,6 +132,7 @@ fn connect_once(
         edit_temp: None,
         journal: None,
         open_copies: false,
+        places: Places::in_memory(PlacesData::default()),
     };
     let answers: SharedAnswers = Arc::new(Mutex::new(Answers::default()));
     let asked: Arc<Mutex<Vec<Prompt>>> = Arc::new(Mutex::new(Vec::new()));
