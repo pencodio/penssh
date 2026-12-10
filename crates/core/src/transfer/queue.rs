@@ -556,6 +556,7 @@ impl Row {
             .map(|item| SentFile {
                 path: self.folder_of(&item.relative).path_of(&item.name),
                 size: item.size,
+                modified: item.modified,
                 original: if item.overwrite {
                     item.existing
                         .as_ref()
@@ -3504,6 +3505,31 @@ mod tests {
         let asked = files(&work);
         assert_eq!(asked.len(), 1, "the asked file goes one by one");
         assert!(asked[0].overwrite);
+        let asked = files(&work);
+        assert_eq!(asked.len(), 1, "the asked file goes one by one");
+        assert!(asked[0].overwrite); // tar fails after 10 files: those are done; the 44 originals it did not reach fail, so
+        // Retry sends them again.
+        let reason = "tar: f20: Cannot write: No space left on device";
+        queue.tar_finished(
+            overwrite.job,
+            outcome(
+                StreamEnd::Failed(reason.to_owned()),
+                Vec::new(),
+                Vec::new(),
+                Some((0..10).collect()),
+            ),
+            now,
+        );
+        queue.tar_finished(
+            job.job,
+            outcome(StreamEnd::Finished, Vec::new(), Vec::new(), None),
+            now,
+        );
+        queue.file_finished(asked[0].job, FileOutcome::Done, now);
+        let _ = start(&mut queue, now);
+        let row = row_of(&queue, now, 0);
+        assert_eq!(row.state, RowState::Failed);
+        assert_eq!(row.note, format!("44 of 120 files failed: {reason}"));
     }
 
     #[test]

@@ -95,6 +95,8 @@ pub struct SentFile {
     pub path: String,
     /// The size of the source: a file of this size arrived whole.
     pub size: u64,
+    /// The source's modified time (seconds since 1970): tar gives a whole copy this time.
+    pub modified: Option<i64>,
     /// The file an overwrite batch replaces (size and time from Checking): still there
     /// unchanged when tar stopped before it, so it is not deleted.
     pub original: Option<(u64, Option<i64>)>,
@@ -659,6 +661,45 @@ async fn server_now(sftp: &SftpSession, folder: &str) -> i64 {
     time.unwrap_or(local)
 }
 
+/// What the clean-up does with a file of a failed batch found on the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    /// tar wrote it whole: done.
+    Whole,
+    /// The file an overwrite batch had not replaced yet: it stays, and is sent again.
+    Keep,
+    /// Half written by tar: deleted.
+    Delete,
+}
+
+/// Decides what the clean-up does with a file of a failed batch. A plain batch's file of the
+/// source's size is whole. An overwrite batch's file is whole only with the source's size and
+/// time (tar sets the time after writing it); one that still has the replaced file's size and
+/// time was not reached by tar and stays.
+///
+/// @param file the batch's file.
+/// @param size the size found on the server.
+/// @param modified the modified time found on the server.
+/// @return the verdict.
+fn verdict(file: &SentFile, size: u64, modified: Option<i64>) -> Verdict {
+    let Some(original) = file.original else {
+        return if size == file.size {
+            Verdict::Whole
+        } else {
+            Verdict::Delete
+        };
+    };
+    let is_original = original == (size, modified);
+    let is_source = size == file.size && file.modified.is_some() && modified == file.modified;
+    if is_source {
+        Verdict::Whole
+    } else if is_original {
+        Verdict::Keep
+    } else {
+        Verdict::Delete
+    }
+}
+
 /// After tar failed: lists each destination folder of the batch once and deletes the files
 /// whose size differs from the source (half written by tar). Whole files stay, and so does a
 /// file an overwrite batch had not replaced yet (its size and time are still those of
@@ -697,20 +738,18 @@ pub async fn clean_up(sftp: &SftpSession, files: &[SentFile]) -> Option<HashSet<
             })
             .collect();
         for (file, name) in wanted {
-            match present.get(name) {
-                Some((true, found, _)) if *found == file.size => {
+            let Some((true, found, modified)) = present.get(name) else {
+                continue;
+            };
+            match verdict(file, *found, *modified) {
+                Verdict::Whole => {
                     whole.insert(file.path.clone());
                 }
-                Some((true, found, modified)) => {
-                    if file.original == Some((*found, *modified)) {
-                        continue;
-                    }
-                    match sftp.remove_file(file.path.as_str()).await {
-                        Ok(()) | Err(SftpError::Status(_)) => {}
-                        Err(_) => return None,
-                    }
-                }
-                _ => {}
+                Verdict::Keep => {}
+                Verdict::Delete => match sftp.remove_file(file.path.as_str()).await {
+                    Ok(()) | Err(SftpError::Status(_)) => {}
+                    Err(_) => return None,
+                },
             }
         }
     }
@@ -722,8 +761,9 @@ mod tests {
     use std::cell::Cell;
 
     use super::{
-        BATCH_BYTES, BATCH_FILES, Heard, StreamFile, StreamFolder, archive_path, build,
-        count_batches, enough, fits, is_old, is_small, quote, unpack_command, unpack_end,
+        BATCH_BYTES, BATCH_FILES, Heard, SentFile, StreamFile, StreamFolder, Verdict, archive_path,
+        build, count_batches, enough, fits, is_old, is_small, quote, unpack_command, unpack_end,
+        verdict,
     };
 
     #[test]
@@ -917,5 +957,31 @@ mod tests {
             unpack_end(&refused),
             Err("The tar batch stopped: the server did not run tar.".to_owned())
         );
+    }
+
+    #[test]
+    fn a_failed_overwrite_batch_keeps_the_files_tar_did_not_reach() {
+        let file = |original: Option<(u64, Option<i64>)>| SentFile {
+            path: "/srv/a.txt".to_owned(),
+            size: 10,
+            modified: Some(2_000),
+            original,
+        };
+        // An overwrite whose new copy has the old size: only the source's time makes it whole.
+        let same_size = file(Some((10, Some(1_000))));
+        assert_eq!(verdict(&same_size, 10, Some(2_000)), Verdict::Whole);
+        assert_eq!(
+            verdict(&same_size, 10, Some(1_000)),
+            Verdict::Keep,
+            "the untouched original stays and is not done"
+        );
+        assert_eq!(verdict(&same_size, 4, Some(1_700_000_000)), Verdict::Delete);
+        let other_size = file(Some((7, Some(1_000))));
+        assert_eq!(verdict(&other_size, 7, Some(1_000)), Verdict::Keep);
+        assert_eq!(verdict(&other_size, 10, Some(2_000)), Verdict::Whole);
+        // A plain batch: the size decides, as before.
+        let plain = file(None);
+        assert_eq!(verdict(&plain, 10, Some(5)), Verdict::Whole);
+        assert_eq!(verdict(&plain, 3, Some(2_000)), Verdict::Delete);
     }
 }
