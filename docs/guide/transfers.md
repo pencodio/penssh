@@ -339,8 +339,9 @@ open for editing". The dialog says "Quitting pauses them. They can be resumed wh
 the next time you open the host." **Quit** pauses them in the same way. **Cancel** keeps PenSSH
 running. Without such work, windows and PenSSH close at once.
 
+See also [Permissions and owners on the server](permissions.md) and
+[Last folders and bookmarks](places.md).
+
 ## Coming later
 
-- Permission and owner columns and chmod.
-- The last folder and bookmarks per host.
-- One SSH connection shared by windows of the same host.
+- One SSH connection shared by windows of the same host (planned, on hold).

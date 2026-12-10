@@ -20,6 +20,10 @@ First release.
 - Pause and resume transfers, one row or all of them. A transfer cut off by a lost connection, a
   closed window or a crash goes on from the byte where it stopped; unfinished transfers come back
   paused when you open the host again, with Resume all and Discard.
+- See the permissions and owner of each file in the server pane, and change permissions with
+  Permissions… for one item, several, or a whole folder tree (files only, folders only, or both).
+- Each host remembers the last folder of both panes. Bookmark folders in either pane with the
+  Bookmarks button or Ctrl+D (up to 50 per list).
 - Browse a server in a two-pane SFTP window: connect with host key checks, password or key login,
   ProxyJump and automatic reconnect; create, rename, delete and move files and folders.
 - Upload, download and drag files between the panes, or drop them from Windows Explorer. Drag

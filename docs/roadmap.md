@@ -17,7 +17,8 @@ Milestones in order. Details for each are in `docs/brief.md`; the full behaviour
 7. **Transfers** (done): queue, file-exists dialog, mtime kept, tar batches for many small files,
    pipelined parallel uploads, open/edit remote file, natural name order, drop from Explorer.
 8. **Release**: CI on Windows, `cargo deny`, `cargo-about` notices, installer or portable zip.
-9. **Resume, permissions, places and shared connections**: pause and resume of queue rows,
+9. **Resume, permissions, places and shared connections** (done except step 7, which the owner
+   paused: the shared SSH connection is not built): pause and resume of queue rows,
    resuming interrupted uploads and downloads (also after a restart), Permissions and Owner
    columns and chmod in the remote pane, the last folders and bookmarks per host, one SSH
    connection shared by the SFTP windows of the same host.

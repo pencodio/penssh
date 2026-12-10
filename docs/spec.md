@@ -1430,6 +1430,14 @@ second window opens without a new login. Left out: changing owner or group (chow
 permissions in the local pane, a Settings page, Bitvise's preset overwrite rules and file
 filters (not wanted by the owner), resuming inside a tar batch (a batch is sent again whole).
 
+### Status
+
+Built: pause and resume, the queue journal, the Permissions and Owner columns, the Permissions
+dialog and chmod, last folders and bookmarks. Step 7, "One connection for the windows of a host",
+was paused by the owner on 2026-12-10 and is not built: each SFTP window still makes its own SSH
+connection. Its section below is the plan, not the behaviour. User docs: `docs/guide/transfers.md`,
+`docs/guide/permissions.md`, `docs/guide/places.md`.
+
 ### Decisions
 
 The owner did not answer the planner's questions; the points marked "recommended, owner may
