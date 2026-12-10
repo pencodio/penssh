@@ -4,12 +4,22 @@
 
 First release.
 
-- Keep all your servers as profiles in one place, and import the hosts of `~/.ssh/config`.
+- Keep all your servers as profiles in one place, and import the hosts of `~/.ssh/config`. The
+  main window is the hosts list; a gear button opens Settings.
 - Open a terminal for a profile in Windows Terminal, PowerShell 7 or Windows PowerShell with
   `ssh.exe`, logged in automatically through PenSSH's built-in key agent. Keys stay in memory
   only.
-- Manage keys in the Keys screen: load, unlock and remove them. Passwords and key passphrases can
-  be saved in Windows Credential Manager.
+- Give each profile its own key with Import key… or Change…. PenSSH keeps only the path of the
+  file, asks for its passphrase once for terminals and SFTP windows, and keeps the key in memory
+  until the lock time of the Settings dialog (15 minutes, 1 hour, 4 hours or until PenSSH closes).
+  The status bar shows the unlocked keys and Lock all. Passwords and key passphrases can be saved
+  in Windows Credential Manager. PuTTY `.ppk` keys work in terminals. Profiles of an older PenSSH
+  that logged in with the Agent are changed to Key; the old file is kept as
+  `profiles.toml.before-keys`.
+- Open `~/.ssh/config` in your editor from the hosts list or the File menu.
+- Pause and resume transfers, one row or all of them. A transfer cut off by a lost connection, a
+  closed window or a crash goes on from the byte where it stopped; unfinished transfers come back
+  paused when you open the host again, with Resume all and Discard.
 - Browse a server in a two-pane SFTP window: connect with host key checks, password or key login,
   ProxyJump and automatic reconnect; create, rename, delete and move files and folders.
 - Upload, download and drag files between the panes, or drop them from Windows Explorer. Drag

@@ -55,8 +55,10 @@ What is sent:
 
 A file is never visible under its real name until it is complete. An upload first writes a part
 file ending in `.penssh-part` on the server. A download writes `<name>.penssh-part` in the local
-folder. When the file is complete, the part file gets the real name. If a transfer fails or you
-cancel it, the part file is deleted.
+folder. When the file is complete, the part file gets the real name. **Cancel** deletes the part
+file. When a transfer stops for another reason (you pause it, the connection drops, you close the
+window, PenSSH crashes), the part file stays, so the transfer can go on from where it stopped. See
+"Pause, resume and unfinished transfers" below.
 
 ## The Queue tab
 
@@ -73,7 +75,7 @@ progress bar, the size, the speed, a status and a button.
 | Waiting | The row waits for a free slot. |
 | `37 s`, `2 min`, `1 h 5 min` | The row is running. The text is the time left. |
 | Asking… | A file of the row waits for your answer in the file-exists dialog. |
-| Paused | The connection is down. The row continues after it comes back. |
+| Paused | You paused the row, the connection is down, or the row is left over from an earlier run. See "Pause, resume and unfinished transfers". |
 | Done | Finished. |
 | Failed | At least one file failed. The reason follows the name in red. |
 
@@ -86,11 +88,13 @@ file.
 
 The summary next to the tabs reads like "1 of 5 done · 38 of 132 files · 1 failed", followed by a
 bar, the percent, the speed and the time left. While a folder is still being checked, the file
-total has a "+" after it ("2 100+ files"). While the connection is down, the speed and time are
-replaced by "paused". Numbers of 1 000 and more use a space as the thousands separator.
+total has a "+" after it ("2 100+ files"). Paused rows are counted after the failed ones ("· 2
+paused"). While the connection is down, the speed and time are replaced by "paused". Numbers of 1 000 and more use a space as the thousands separator.
 
 Buttons:
 
+- **Pause** and **Resume** on a row, and **Pause all** and **Resume all** in the header. See the
+  next section.
 - **Cancel** on a row stops it, deletes its part files and removes the row. Files of the row that
   were already finished stay.
 - **Retry** on a failed row (or **Retry failed** at the top right for all of them) sends only the
@@ -98,7 +102,71 @@ Buttons:
   and modified time counts as done.
 - **Clear finished** removes the rows that are Done.
 
-The queue belongs to its window. It is gone when the window closes.
+### Pause, resume and unfinished transfers
+
+Every row that is Checking, Waiting, Asking or running has a **Pause** button (two bars) and a
+**Cancel** button (x). A Paused row has **Resume** (a triangle) and **Cancel**. **Pause all** in the
+header pauses every row that can be paused. While no row can be paused and some row is Paused, the
+same place shows **Resume all**.
+
+![A running upload with Pause, and Paused rows with Resume](images/sftp-2.1g.png)
+
+- Pausing stops the files of the row and keeps their part files. The free slots go to the next
+  rows. A tar batch that is uploading stops and its archive is deleted, so PenSSH sends that batch
+  again from the start. A batch that is unpacking finishes first.
+- **Resume** puts the row back to Waiting at its place in the queue. Files that were running go on
+  from the byte where they stopped. While a file runs this way, the row says "resumed at 64.0 MB".
+  The Log says "Paused <name>" and "Resumed <name>".
+- Before PenSSH goes on, it checks that the part file still fits: the source has the same size
+  and modified time as when the file started, and the last 1 MiB of the part file equals the
+  same bytes of the source. If the check fails, PenSSH deletes the part file, writes "<name>: the
+  part sent before does not match any more; sending it again from the beginning." to the Log and
+  starts again from byte 0.
+- An answer you gave in the file-exists dialog stays with its row, so a resumed file does not
+  ask again.
+
+#### When the connection drops
+
+Rows that were running show **Paused** while the window reconnects, and continue by themselves
+when the connection is back. Their **Resume** button is off; its tooltip says "Waiting for the
+connection". A row that you paused yourself stays paused after the reconnect until you resume it.
+
+#### Unfinished transfers after a restart
+
+When you close an SFTP window or quit PenSSH with unfinished transfers, PenSSH pauses them and
+keeps their part files. It also keeps a list of them in a small file in
+`%LOCALAPPDATA%\penssh\queue\` (the file holds paths and sizes, no passwords). A crash leaves the
+same list and the same part files.
+
+The next time PenSSH starts, the **Hosts** page shows a note such as "Transfers did not finish last
+time: web-01 (3), storage (1)." with one **Open web-01** button per host. At most three hosts get a
+button; more hosts end the note with "and 2 more". The x hides the note until the next start.
+
+![The note on the Hosts page](images/sftp-1.1h.png)
+
+When the SFTP window of that host opens (from the button or as usual), the unfinished rows come
+back as **Paused** rows. Their note says "interrupted", followed by the size of the part file when
+there is one, for example "interrupted, 64.0 MB on the server". A banner says "3 transfers to
+web-01 did not finish last time. They go on from where they stopped." Nothing starts by itself.
+
+![Restored rows with the banner](images/sftp-2.1h.png)
+
+- **Resume all** goes on with them as soon as the window is connected.
+- **Discard** asks "Discard 3 unfinished transfers?" ("Their half-sent parts are deleted.
+  Finished files stay."). Choose **Discard** to remove the rows and their part files, or **Cancel**
+  (the default) to keep them. Part files on the server are deleted at once when the window is
+  connected; otherwise the 7-day clean-up below removes them.
+
+Another running PenSSH never takes the list of a PenSSH that still runs. Deleting a profile
+deletes its list and the local part files.
+
+#### Part files and the clean-up
+
+Part files stay where they were made: `.<name>.penssh-part` in the destination folder on the
+server (or a `.penssh-part` file in `~/.penssh-tmp/`), and `<name>.penssh-part` in the local
+folder. Only **Cancel**, **Discard** and a failed check delete them. Part files in `~/.penssh-tmp/`
+that have not changed for 7 days are deleted the next time a window connects. Tar archives there
+still go after 1 hour.
 
 ### How many files run at once
 
@@ -106,8 +174,9 @@ PenSSH sends up to 4 files at a time per window. A folder can use all of them. E
 uses its own SFTP channel on the window's SSH connection, and a file is sent with several requests
 in flight, so a slow connection stays busy.
 
-You can change the number in `%APPDATA%\penssh\settings.toml`. There is no Settings page yet.
-PenSSH only reads this file, and only when an SFTP window opens.
+You can change the number in `%APPDATA%\penssh\settings.toml`. The Settings dialog does not
+have this setting. PenSSH reads it when an SFTP window opens. (The Settings dialog saves its own
+values in the same file and keeps this one.)
 
 ```toml
 [transfers]
@@ -166,7 +235,8 @@ In the Queue tab a row sent this way has "tar stream" in the brackets, for examp
 
 The temporary files live in the folder `~/.penssh-tmp/` in your home folder on the server. The
 folder is private to you (mode 0700). Each time a window connects, PenSSH deletes the entries
-there that are more than 1 hour old, for example after a crash. If PenSSH cannot make the folder,
+there that are more than 1 hour old, for example after a crash. Part files there are kept for 7
+days (see "Part files and the clean-up" above). If PenSSH cannot make the folder,
 the Log warns you and the archives and part files go to the destination folder instead.
 
 If you cancel or the connection drops while an archive is uploading, nothing in the destination
@@ -257,19 +327,20 @@ are open for editing, PenSSH asks first.
 ![Closing a window with transfers and an open file](images/sftp-2.10.png)
 
 The dialog "Close web-01?" says how many transfers run or wait, and warns that "config.php is
-open for editing. Saves after the window closes are not uploaded." **Close window** stops the
-transfers: unfinished files are removed, finished files stay. **Cancel** (Escape) keeps the
-window.
+open for editing. Saves after the window closes are not uploaded." The text about transfers reads
+"2 transfers are running and 1 is waiting. Closing pauses them: the next time you open web-01 you
+can resume them where they stopped." **Close window** pauses the transfers and keeps their part
+files, and finished files stay. **Cancel** (Escape) keeps the window. Files open for editing are
+not kept: their temporary copies are deleted.
 
 Quitting PenSSH (**File** > **Quit**, or closing the main window) asks "Quit PenSSH?" when any
 SFTP window has such work. It lists each busy window, for example "web-01: 3 transfers, 1 file
-open for editing". **Quit** stops them in the same way. **Cancel** keeps PenSSH running. Without
-such work, windows and PenSSH close at once.
+open for editing". The dialog says "Quitting pauses them. They can be resumed where they stopped
+the next time you open the host." **Quit** pauses them in the same way. **Cancel** keeps PenSSH
+running. Without such work, windows and PenSSH close at once.
 
 ## Coming later
 
-- Pausing and resuming transfers, and resuming an interrupted transfer, also after PenSSH was
-  closed.
 - Permission and owner columns and chmod.
 - The last folder and bookmarks per host.
 - One SSH connection shared by windows of the same host.

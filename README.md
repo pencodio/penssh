@@ -3,12 +3,15 @@
 An SSH profile manager and two-pane SFTP client for Windows, written in Rust with
 [egui](https://github.com/emilk/egui).
 
-- Profiles in one place, plus the hosts of `~/.ssh/config`.
+- Profiles in one place, each with its own key file (PenSSH keeps only the path), plus the hosts
+  of `~/.ssh/config`. A key's passphrase is asked once and can be saved in Windows Credential
+  Manager.
 - Terminals open in Windows Terminal, PowerShell 7 or Windows PowerShell with `ssh.exe`, logged in
   automatically through penssh's built-in key agent (keys stay in memory only).
 - A two-pane SFTP window per server. Upload, download and drag files between the panes or drop
   them from Explorer. A queue shows the progress; many small files go in tar batches; a remote
-  file opens in its Windows app and its saves go back to the server.
+  file opens in its Windows app and its saves go back to the server. Transfers can be paused and
+  resumed, and unfinished ones come back after a restart.
 
 ## Download
 
@@ -29,8 +32,9 @@ PenSSH is not code signed, so Windows SmartScreen may show "Windows protected yo
 
 PenSSH keeps its data here:
 
-- `%APPDATA%\penssh`: profiles, key list and settings.
-- `%LOCALAPPDATA%\penssh`: window positions and temporary copies of opened remote files.
+- `%APPDATA%\penssh`: profiles (and the backup `profiles.toml.before-keys` of an upgrade), settings.
+- `%LOCALAPPDATA%\penssh`: window positions, temporary copies of opened remote files, public key
+  files for `ssh.exe` (`public`) and the list of unfinished transfers (`queue`).
 - Windows Credential Manager: saved passwords (`penssh/<profile id>`) and key passphrases
   (`penssh/key/<fingerprint>`). Keys stay in memory only.
 
@@ -40,6 +44,7 @@ with `penssh/`.
 
 ## Guide
 
+- [Keys: import, passphrases and the built-in agent](docs/guide/keys.md)
 - [Uploads, downloads and opening files](docs/guide/transfers.md)
 - [Terminal window position](docs/guide/terminals.md)
 - [Installing OpenSSH Client](docs/guide/openssh-client.md) (terminals need `ssh.exe`; SFTP does not)

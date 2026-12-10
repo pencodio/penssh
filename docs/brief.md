@@ -38,7 +38,7 @@ Follow the approach of `E:\pendevo` (read its `CLAUDE.md`, `Cargo.toml`, `design
   `design/INDEX.md`, and a preview mode (`--preview <screen> --screenshot <png>`, feature
   `design-preview`, with fixture data, `crates/app/src/dev/`) to compare the app with the
   mockup; `design/render.ps1` renders both. UI tests drive the windows with `egui_kittest`. Planned screens:
-  1.1 main, 1.1b main with search, 1.2 profile edit, 1.3 keys, 1.4 about; 2.1 SFTP, 2.1b queue,
+  1.1 main, 1.1b main with search, 1.2 profile edit, 1.4 about (no keys screen since milestone 10); 2.1 SFTP, 2.1b queue,
   2.1c log, 2.2 file exists, 2.3 host key, 2.4 password, 2.5 disconnected, 2.5b reconnecting.
 - Planned core modules: `command.rs`, `snapshot.rs`, `engine.rs` (tokio thread), `profiles/`
   (`store.rs`, `ssh_config.rs`), `secrets.rs`, `agent/` (`keys.rs`, `pipe.rs`, `server.rs`),
@@ -51,8 +51,9 @@ Follow the approach of `E:\pendevo` (read its `CLAUDE.md`, `Cargo.toml`, `design
 
 1. **Main window**: profile list from the app's own profile store (add / edit / delete), plus the
    hosts of `~/.ssh/config` (Host, HostName, User, Port, IdentityFile, ProxyJump; read and import
-   only, never write that file), with per-host actions "New terminal" and "New SFTP". Also a
-   "Keys" screen for the built-in agent (see "Profiles, secrets and keys").
+   only, never write that file), with per-host actions "New terminal" and "New SFTP". No Keys
+   screen (milestone 10): a key is unlocked the first time a profile uses it, and the status bar
+   shows the unlocked keys and Lock all (see "Profiles, secrets and keys").
 2. **SFTP window** (its own OS window, one per server): toolbar (Upload, Download, New folder,
    Delete, Refresh, Open terminal), local pane left and remote pane right with address bars,
    sortable Name/Size/Modified columns, multi-select, drag-and-drop; bottom panel with tabs
@@ -150,21 +151,23 @@ big).
   `penssh/<profile-id>`. Saved only when the user ticks "Remember" and the login succeeded; asked
   again and replaced when rejected; deleted with the profile or by "Forget password". Never in the
   TOML, logs, the Log tab, command lines or environment variables. No master password.
-- **Private keys**: the app never copies, converts or writes key files; profiles keep the path.
+- **Private keys**: the app never copies, converts or writes key files, except the public key, written to
+  `%LOCALAPPDATA%\penssh\public\` for `ssh.exe`; profiles keep the path.
   `.ppk` (PPK v2 and v3, with passphrase) is read directly (russh 0.62 → `ssh-key` `from_ppk`), so
   no OpenSSH copy is needed. Warn about keys without a passphrase and key files with loose ACLs.
   No agent forwarding.
 - **Built-in agent, keys in RAM only** (instead of Windows ssh-agent, which keeps keys in the
   registry across reboots, and instead of Pageant: the installed one is 0.69, too old for
   ssh.exe and PPK v3):
-  - "Unlock key" reads the key file, asks for the passphrase, keeps the decrypted key in the
-    app's memory; Lock, a timeout and closing the app wipe it (`zeroize`).
+  - A key is unlocked the first time a profile uses it: the app reads the key file, asks for the
+    passphrase, keeps the decrypted key in its memory; Lock all, a timeout and closing the app
+    wipe it (`zeroize`).
   - Served on a named pipe `\\.\pipe\penssh-agent-<user>` with russh's `agent::server::serve`.
     The pipe gets an explicit security descriptor that allows only the current user (the default
     pipe DACL lets Everyone read).
   - Terminals get `SSH_AUTH_SOCK` pointing to that pipe; SFTP windows use the key in memory
     directly. No change to `~/.ssh/config`.
-  - "Keys" screen: list loaded keys (fingerprint, comment), Unlock, Lock, Remove.
+  - No Keys screen; the status bar shows the unlocked keys and Lock all.
   - Later: a "Rotate key" helper (add the new public key to the servers, test, remove the old one
     from `authorized_keys`).
 - **Host keys**: `~/.ssh/known_hosts` through russh's `check_known_hosts_path` /
