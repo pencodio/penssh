@@ -11,7 +11,11 @@
 //! file's permission bits to the part file first and replaces the file with
 //! `posix-rename@openssh.com` when the server has it (otherwise remove, then rename). Any other
 //! rename never replaces a file.
+//!
+//! A file that stops or fails keeps its part file (only Cancel deletes it); the next try goes on
+//! from it when the check of `transfer::resume` says it still matches (Milestone 9).
 
+use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, UNIX_EPOCH};
@@ -20,11 +24,12 @@ use russh::client::Handle;
 use russh_sftp::client::SftpSession;
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::watch;
 
 use super::conflict::{self, DestEntry};
 use super::queue::{FileJob, FileOutcome};
+use super::resume::{self, LocalReader, PartFile, RemoteReader, Resume};
 use crate::errors;
 use crate::local;
 use crate::sftp::remote::join;
@@ -209,12 +214,14 @@ fn sftp_time(modified: Option<i64>) -> Option<u32> {
     modified.and_then(|time| u32::try_from(time).ok())
 }
 
-/// Sends one file to the server. The caller handles Cancel by dropping the future (after any
+/// Sends one file to the server. A file with a part file from an earlier try goes on from it
+/// when it still matches (`transfer::resume`); the part file stays when the file stops or
+/// fails, for the next try. The caller handles Cancel by dropping the future (after any
 /// protected step) and calling [`remove_remote_part`].
 ///
 /// @param sftp the slot's session.
 /// @param job the file.
-/// @param part the part file's full path.
+/// @param part the part file's full path (the earlier try's when there is one).
 /// @param protect marks the steps Cancel must let finish.
 /// @return how it ended.
 pub async fn upload(
@@ -224,11 +231,6 @@ pub async fn upload(
     protect: &Protect,
 ) -> FileOutcome {
     let destination = join(&job.folder, &job.name);
-    if job.recheck {
-        // A restart after a lost connection: the stopped try's part file may still be there,
-        // also when the file is not sent again (already there, or the answer is Skip).
-        let _ = sftp.remove_file(part).await;
-    }
     let mut permissions = None;
     if job.recheck || job.overwrite {
         match sftp.metadata(destination.as_str()).await {
@@ -240,14 +242,12 @@ pub async fn upload(
                     modified: attributes.mtime.map(i64::from),
                     permissions: None,
                 };
-                if entry.folder {
-                    return FileOutcome::Failed(conflict::FOLDER_EXISTS.to_owned());
-                }
-                if job.recheck && conflict::same_size_and_time(job.size, job.modified, &entry) {
-                    return FileOutcome::AlreadyThere;
-                }
-                if !job.overwrite {
-                    return FileOutcome::Exists(entry);
+                if let Some(outcome) = recheck_outcome(job, entry) {
+                    if outcome == FileOutcome::AlreadyThere {
+                        // The file got its name before the stop: a part file of it is stale.
+                        let _ = sftp.remove_file(part).await;
+                    }
+                    return outcome;
                 }
                 permissions = attributes.permissions.map(|bits| bits & 0o7777);
             }
@@ -255,7 +255,14 @@ pub async fn upload(
             Err(error) => return FileOutcome::Failed(errors::sftp_text(&error)),
         }
     }
-    let result = send(sftp, job, part, permissions, protect).await;
+    let start = match &job.resume {
+        Some(recorded) => match upload_start(sftp, job, recorded, part).await {
+            Ok(start) => start,
+            Err(reason) => return FileOutcome::Failed(reason),
+        },
+        None => 0,
+    };
+    let result = send(sftp, job, part, permissions, protect, start).await;
     let result = match result {
         Ok(()) => {
             let _protected = protect.guard();
@@ -265,11 +272,109 @@ pub async fn upload(
     };
     match result {
         Ok(()) => FileOutcome::Done,
-        Err(reason) => {
-            let _ = sftp.remove_file(part).await;
-            FileOutcome::Failed(reason)
+        Err(reason) => FileOutcome::Failed(reason),
+    }
+}
+
+/// What a restart finds at the destination: the same file (done), another file than the one
+/// an answer was given for (ask), a file without an answer (ask), a folder (fail), or nothing
+/// that stops the file.
+///
+/// @param job the file.
+/// @param entry what the destination holds.
+/// @return the outcome, or None when the file goes.
+fn recheck_outcome(job: &FileJob, entry: DestEntry) -> Option<FileOutcome> {
+    if entry.folder {
+        return Some(FileOutcome::Failed(conflict::FOLDER_EXISTS.to_owned()));
+    }
+    if job.recheck && conflict::same_size_and_time(job.size, job.modified, &entry) {
+        return Some(FileOutcome::AlreadyThere);
+    }
+    if !job.overwrite {
+        return Some(FileOutcome::Exists(entry));
+    }
+    if job.recheck
+        && let Some((size, modified)) = job.agreed
+        && !conflict::same_size_and_time(size, modified, &entry)
+    {
+        // The file the overwrite was agreed for changed since: ask again.
+        return Some(FileOutcome::Exists(entry));
+    }
+    None
+}
+
+/// The check before an upload goes on from its part file on the server: notes where it goes
+/// on from, or deletes a part that does not match (the new part file replaces it).
+///
+/// @param sftp the session.
+/// @param job the file.
+/// @param recorded the part file as the earlier try recorded it.
+/// @param part the part file's path.
+/// @return the offset to go on from (0: from the beginning), or why the source cannot be read.
+async fn upload_start(
+    sftp: &SftpSession,
+    job: &FileJob,
+    recorded: &PartFile,
+    part: &str,
+) -> Result<u64, String> {
+    let (size, modified) = {
+        let source = PathBuf::from(&job.source);
+        tokio::task::spawn_blocking(move || local_facts(&source))
+            .await
+            .unwrap_or_else(|_| Err(STOPPED.to_owned()))?
+    };
+    let part_size = match sftp.metadata(part).await {
+        Ok(attributes) if !attributes.is_dir() => Some(attributes.size.unwrap_or(0)),
+        _ => None,
+    };
+    let checked = resume::check(
+        recorded,
+        size,
+        modified,
+        part_size,
+        &mut LocalReader {
+            path: PathBuf::from(&job.source),
+        },
+        &mut RemoteReader {
+            sftp,
+            path: part.to_owned(),
+        },
+    )
+    .await?;
+    Ok(went_on(job, recorded, checked))
+}
+
+/// Notes the result of the check before going on.
+///
+/// @param job the file.
+/// @param recorded the part file as recorded.
+/// @param checked the result.
+/// @return the offset to go on from.
+fn went_on(job: &FileJob, recorded: &PartFile, checked: Resume) -> u64 {
+    match checked {
+        Resume::From(offset) => {
+            job.track.set_part(recorded.clone());
+            job.track.set_resumed_at(offset);
+            offset
+        }
+        Resume::Fresh => 0,
+        Resume::Mismatch => {
+            job.track.note_mismatch();
+            0
         }
     }
+}
+
+/// The size and modified time of a local file. Blocks.
+///
+/// @param path the file.
+/// @return (size, seconds since 1970), or why it cannot be read.
+fn local_facts(path: &Path) -> Result<(u64, Option<i64>), String> {
+    let metadata = std::fs::metadata(path).map_err(|error| errors::io_text(&error))?;
+    Ok((
+        metadata.len(),
+        metadata.modified().ok().and_then(super::walk::unix_seconds),
+    ))
 }
 
 /// Writes the part file of an upload, closes it and sets its time.
@@ -279,6 +384,7 @@ pub async fn upload(
 /// @param part the part file's path.
 /// @param permissions the permission bits to copy (an agreed overwrite).
 /// @param protect marks the creation of the part file as a step Cancel lets finish.
+/// @param start the bytes already in the part file (0: a new part file).
 /// @return the reason as a sentence when it failed.
 async fn send(
     sftp: &SftpSession,
@@ -286,17 +392,37 @@ async fn send(
     part: &str,
     permissions: Option<u32>,
     protect: &Protect,
+    start: u64,
 ) -> Result<(), String> {
-    // An old PenSSH part file of the same name goes first; EXCLUDE then never truncates.
-    let _ = sftp.remove_file(part).await;
-    let mut remote = {
+    let mut remote = if start > 0 {
+        // Going on: the part file is opened for writing only, never truncated.
+        let mut remote = sftp
+            .open_with_flags(part, OpenFlags::WRITE)
+            .await
+            .map_err(|error| errors::sftp_text(&error))?;
+        remote
+            .seek(SeekFrom::Start(start))
+            .await
+            .map_err(|error| errors::io_text(&error))?;
+        remote
+    } else {
+        // An old part file of the same name goes first (one that did not match, or one of an
+        // earlier PenSSH); EXCLUDE then never truncates.
+        let _ = sftp.remove_file(part).await;
         let _protected = protect.guard();
-        sftp.open_with_flags(
-            part,
-            OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
-        )
-        .await
-        .map_err(|error| errors::sftp_text(&error))?
+        let created = sftp
+            .open_with_flags(
+                part,
+                OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
+            )
+            .await
+            .map_err(|error| errors::sftp_text(&error))?;
+        job.track.set_part(PartFile {
+            path: part.to_owned(),
+            size: job.size,
+            modified: job.modified,
+        });
+        created
     };
     if let Some(bits) = permissions {
         let attributes = FileAttributes {
@@ -311,6 +437,12 @@ async fn send(
     let mut source = tokio::fs::File::open(&job.source)
         .await
         .map_err(|error| errors::io_text(&error))?;
+    if start > 0 {
+        source
+            .seek(SeekFrom::Start(start))
+            .await
+            .map_err(|error| errors::io_text(&error))?;
+    }
     let mut buffer = vec![0_u8; BUFFER];
     loop {
         let read = source
@@ -424,8 +556,10 @@ fn local_entry(path: &Path, name: &str) -> Result<Option<DestEntry>, String> {
     }
 }
 
-/// Brings one file from the server. The caller handles Cancel by dropping the future (after
-/// any protected step) and calling [`remove_download_part`].
+/// Brings one file from the server. A file with a part file from an earlier try goes on from
+/// it when it still matches (`transfer::resume`); the part file stays when the file stops or
+/// fails, for the next try. The caller handles Cancel by dropping the future (after any
+/// protected step) and calling [`remove_download_part`].
 ///
 /// @param sftp the slot's session.
 /// @param job the file.
@@ -433,7 +567,7 @@ fn local_entry(path: &Path, name: &str) -> Result<Option<DestEntry>, String> {
 /// @return how it ended.
 pub async fn download(sftp: &SftpSession, job: &FileJob, protect: &Protect) -> FileOutcome {
     let (destination, part) = download_paths(job);
-    if job.recheck {
+    if job.recheck || job.overwrite {
         let checked = {
             let destination = destination.clone();
             let name = job.name.clone();
@@ -441,14 +575,12 @@ pub async fn download(sftp: &SftpSession, job: &FileJob, protect: &Protect) -> F
         };
         match checked {
             Ok(Ok(Some(entry))) => {
-                if entry.folder {
-                    return FileOutcome::Failed(conflict::FOLDER_EXISTS.to_owned());
-                }
-                if conflict::same_size_and_time(job.size, job.modified, &entry) {
-                    return FileOutcome::AlreadyThere;
-                }
-                if !job.overwrite {
-                    return FileOutcome::Exists(entry);
+                if let Some(outcome) = recheck_outcome(job, entry) {
+                    if outcome == FileOutcome::AlreadyThere {
+                        // The file got its name before the stop: a part file of it is stale.
+                        remove_local(part).await;
+                    }
+                    return outcome;
                 }
             }
             Ok(Ok(None)) => {}
@@ -456,12 +588,15 @@ pub async fn download(sftp: &SftpSession, job: &FileJob, protect: &Protect) -> F
             Err(_) => return FileOutcome::Failed(STOPPED.to_owned()),
         }
     }
-    match receive(sftp, job, &part, protect).await {
-        Ok(()) => {}
-        Err(reason) => {
-            remove_local(part).await;
-            return FileOutcome::Failed(reason);
-        }
+    let start = match &job.resume {
+        Some(recorded) => match download_start(sftp, job, recorded, &part).await {
+            Ok(start) => start,
+            Err(reason) => return FileOutcome::Failed(reason),
+        },
+        None => 0,
+    };
+    if let Err(reason) = receive(sftp, job, &part, protect, start).await {
+        return FileOutcome::Failed(reason);
     }
     let overwrite = job.overwrite;
     let finish = {
@@ -480,11 +615,60 @@ pub async fn download(sftp: &SftpSession, job: &FileJob, protect: &Protect) -> F
     };
     match finish {
         Ok(()) => FileOutcome::Done,
-        Err(reason) => {
-            remove_local(part).await;
-            FileOutcome::Failed(reason)
-        }
+        Err(reason) => FileOutcome::Failed(reason),
     }
+}
+
+/// The check before a download goes on from its part file on this PC: notes where it goes on
+/// from, or notes a part that does not match (the new part file replaces it).
+///
+/// @param sftp the session.
+/// @param job the file.
+/// @param recorded the part file as the earlier try recorded it.
+/// @param part the part file's path.
+/// @return the offset to go on from (0: from the beginning), or why the source cannot be read.
+async fn download_start(
+    sftp: &SftpSession,
+    job: &FileJob,
+    recorded: &PartFile,
+    part: &Path,
+) -> Result<u64, String> {
+    let attributes = sftp
+        .metadata(job.source.as_str())
+        .await
+        .map_err(|error| errors::sftp_text(&error))?;
+    let size = attributes.size.unwrap_or(0);
+    let modified = attributes.mtime.map(i64::from);
+    let part_size = {
+        let part = part.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            std::fs::metadata(&part)
+                .ok()
+                .filter(std::fs::Metadata::is_file)
+                .map(|metadata| metadata.len())
+        })
+        .await
+        .unwrap_or(None)
+    };
+    let recorded = PartFile {
+        path: part.to_string_lossy().into_owned(),
+        ..recorded.clone()
+    };
+    let checked = resume::check(
+        &recorded,
+        size,
+        modified,
+        part_size,
+        &mut RemoteReader {
+            sftp,
+            path: job.source.clone(),
+        },
+        &mut LocalReader {
+            path: part.to_path_buf(),
+        },
+    )
+    .await?;
+    Ok(went_on(job, &recorded, checked))
 }
 
 /// The sentence for a blocking task that ended without an answer.
@@ -496,36 +680,63 @@ const STOPPED: &str = "The transfer stopped unexpectedly.";
 /// @param job the file.
 /// @param part the part file.
 /// @param protect marks the creation of the part file as a step Cancel lets finish.
+/// @param start the bytes already in the part file (0: a new part file).
 /// @return the reason as a sentence when it failed.
 async fn receive(
     sftp: &SftpSession,
     job: &FileJob,
     part: &Path,
     protect: &Protect,
+    start: u64,
 ) -> Result<(), String> {
-    let created = {
+    let opened = {
         let _protected = protect.guard();
-        let part = part.to_path_buf();
-        tokio::task::spawn_blocking(move || {
+        let opening = part.to_path_buf();
+        let opened = tokio::task::spawn_blocking(move || {
             use std::os::windows::fs::OpenOptionsExt;
-            // An old PenSSH part file of the same name goes first; create_new then never
-            // truncates anything.
-            let _ = std::fs::remove_file(&part);
+            if start > 0 {
+                // Going on: the part file is opened for writing, never truncated.
+                return std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&opening)
+                    .map_err(|error| errors::io_text(&error));
+            }
+            // An old part file of the same name goes first (one that did not match, or one of
+            // an earlier PenSSH); create_new then never truncates anything.
+            let _ = std::fs::remove_file(&opening);
             std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .attributes(windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN)
-                .open(&part)
+                .open(&opening)
                 .map_err(|error| errors::io_text(&error))
         })
         .await
-        .unwrap_or_else(|_| Err(STOPPED.to_owned()))?
+        .unwrap_or_else(|_| Err(STOPPED.to_owned()))?;
+        if start == 0 {
+            job.track.set_part(PartFile {
+                path: part.to_string_lossy().into_owned(),
+                size: job.size,
+                modified: job.modified,
+            });
+        }
+        opened
     };
-    let mut local = tokio::fs::File::from_std(created);
+    let mut local = tokio::fs::File::from_std(opened);
     let mut remote = sftp
         .open(job.source.as_str())
         .await
         .map_err(|error| errors::sftp_text(&error))?;
+    if start > 0 {
+        local
+            .seek(SeekFrom::Start(start))
+            .await
+            .map_err(|error| errors::io_text(&error))?;
+        remote
+            .seek(SeekFrom::Start(start))
+            .await
+            .map_err(|error| errors::io_text(&error))?;
+    }
     let mut buffer = vec![0_u8; BUFFER];
     loop {
         let read = remote
@@ -567,7 +778,7 @@ async fn remove_local(path: PathBuf) {
     let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(path)).await;
 }
 
-/// Removes the part file of a download after Cancel or a lost connection.
+/// Removes the part file of a download after Cancel.
 ///
 /// @param job the file.
 pub async fn remove_download_part(job: &FileJob) {
@@ -661,9 +872,76 @@ pub fn set_local_folder_times(times: &[(String, i64)]) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
     use std::time::Duration;
 
-    use super::{Protect, download_part_name, temp_part_path, unprotected, upload_part_name};
+    use super::{
+        Protect, download_part_name, recheck_outcome, temp_part_path, unprotected, upload_part_name,
+    };
+    use crate::transfer::Direction;
+    use crate::transfer::conflict::DestEntry;
+    use crate::transfer::queue::{FileJob, FileOutcome};
+
+    /// A restarted file whose overwrite was agreed for a 1-byte file of time 900.
+    fn restarted(overwrite: bool) -> FileJob {
+        FileJob {
+            job: 1,
+            row: 1,
+            direction: Direction::Upload,
+            source: "D:\\a.jpg".to_owned(),
+            folder: "/srv".to_owned(),
+            name: "a.jpg".to_owned(),
+            size: 5,
+            modified: Some(1_000),
+            overwrite,
+            recheck: true,
+            agreed: overwrite.then_some((1, Some(900))),
+            resume: None,
+            progress: Arc::new(AtomicU64::new(0)),
+            track: Arc::default(),
+        }
+    }
+
+    fn there(size: u64, modified: i64) -> DestEntry {
+        DestEntry {
+            name: "a.jpg".to_owned(),
+            folder: false,
+            size,
+            modified: Some(modified),
+            permissions: None,
+        }
+    }
+
+    #[test]
+    fn a_restart_asks_again_only_when_the_agreed_file_changed() {
+        let job = restarted(true);
+        assert_eq!(
+            recheck_outcome(&job, there(1, 900)),
+            None,
+            "still the same file"
+        );
+        assert_eq!(
+            recheck_outcome(&job, there(2, 900)),
+            Some(FileOutcome::Exists(there(2, 900)))
+        );
+        assert_eq!(
+            recheck_outcome(&job, there(5, 1_000)),
+            Some(FileOutcome::AlreadyThere),
+            "the file got its name before the stop"
+        );
+        let job = restarted(false);
+        assert_eq!(
+            recheck_outcome(&job, there(1, 900)),
+            Some(FileOutcome::Exists(there(1, 900)))
+        );
+        let mut folder = there(0, 0);
+        folder.folder = true;
+        assert!(matches!(
+            recheck_outcome(&job, folder),
+            Some(FileOutcome::Failed(_))
+        ));
+    }
 
     #[test]
     fn a_stop_waits_for_a_protected_step() {

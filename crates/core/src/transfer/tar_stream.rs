@@ -44,8 +44,12 @@ pub const BATCH_FILES: usize = 1000;
 pub const BATCH_BYTES: u64 = 64 * 1024 * 1024;
 /// The server temp folder's name in the user's home.
 pub const TEMP_FOLDER: &str = ".penssh-tmp";
-/// Entries of the server temp folder not modified for this many seconds are removed.
+/// Entries of the server temp folder not modified for this many seconds are removed (tar
+/// archives, markers, leftovers).
 pub const TEMP_MAX_AGE: i64 = 60 * 60;
+/// Part files (`*.penssh-part`) in the server temp folder are removed after this many seconds
+/// without a change, so an upload can be resumed after a weekend (Milestone 9).
+pub const PART_MAX_AGE: i64 = 7 * 24 * 60 * 60;
 /// The probe gives up after this long (no tar then).
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// The archive goes to the server in pieces of this size.
@@ -750,8 +754,9 @@ fn unpack_end(heard: &Heard) -> Result<(), String> {
 }
 
 /// Makes the server temp folder `~/.penssh-tmp/` (mode 0700) when it is missing, and removes
-/// its entries that were not modified for [`TEMP_MAX_AGE`] (left by a crash or a killed
-/// PenSSH). Ages are measured with the server's clock.
+/// its entries left by a crash, a killed PenSSH or a stopped upload: part files not modified for
+/// [`PART_MAX_AGE`], everything else not modified for [`TEMP_MAX_AGE`]. Ages are measured with
+/// the server's clock.
 ///
 /// @param sftp the window's first session.
 /// @return the folder's full path, or why it cannot be used.
@@ -790,7 +795,7 @@ pub async fn prepare_temp_folder(sftp: &SftpSession) -> Result<String, String> {
             }
             let attributes = item.metadata();
             let modified = attributes.mtime.map(i64::from);
-            if !is_old(modified, now) {
+            if !is_old(&name, modified, now) {
                 continue;
             }
             let path = join(&folder, &name);
@@ -804,13 +809,20 @@ pub async fn prepare_temp_folder(sftp: &SftpSession) -> Result<String, String> {
     Ok(folder)
 }
 
-/// Tells whether an entry of the server temp folder is old enough to remove.
+/// Tells whether an entry of the server temp folder is old enough to remove: a part file
+/// (`*.penssh-part`) after [`PART_MAX_AGE`], anything else after [`TEMP_MAX_AGE`].
 ///
+/// @param name the entry's name.
 /// @param modified the entry's modified time (seconds since 1970).
 /// @param now the server's time.
-/// @return true when it was not modified for [`TEMP_MAX_AGE`]; an entry without a time stays.
-pub fn is_old(modified: Option<i64>, now: i64) -> bool {
-    modified.is_some_and(|time| now.saturating_sub(time) >= TEMP_MAX_AGE)
+/// @return true when it was not modified for its age; an entry without a time stays.
+pub fn is_old(name: &str, modified: Option<i64>, now: i64) -> bool {
+    let age = if name.ends_with(super::pipelined::PART_ENDING) {
+        PART_MAX_AGE
+    } else {
+        TEMP_MAX_AGE
+    };
+    modified.is_some_and(|time| now.saturating_sub(time) >= age)
 }
 
 /// The server's time: the modified time of an empty file made for that in the temp folder (and
@@ -992,12 +1004,22 @@ mod tests {
     }
 
     #[test]
-    fn temp_entries_older_than_an_hour_are_old() {
+    fn archives_are_old_after_an_hour_and_part_files_after_7_days() {
         let now = 1_700_000_000;
-        assert!(is_old(Some(now - 3_600), now));
-        assert!(!is_old(Some(now - 3_599), now));
-        assert!(!is_old(Some(now + 50), now));
-        assert!(!is_old(None, now));
+        let archive = "x1y2.tar";
+        assert!(is_old(archive, Some(now - 3_600), now));
+        assert!(!is_old(archive, Some(now - 3_599), now));
+        assert!(!is_old(archive, Some(now + 50), now));
+        assert!(!is_old(archive, None, now));
+        let part = "x1y2.penssh-part";
+        let week = 7 * 24 * 3_600;
+        assert!(
+            !is_old(part, Some(now - 3_600), now),
+            "a part outlives an hour"
+        );
+        assert!(!is_old(part, Some(now - week + 1), now));
+        assert!(is_old(part, Some(now - week), now));
+        assert!(!is_old(part, None, now));
     }
 
     #[test]

@@ -12,7 +12,7 @@ use crate::entry::{Entry, EntryKind, sort_by_name};
 use crate::fixtures;
 use crate::local::{self, Drive};
 use crate::ssh::{LogLevel, PromptAnswer};
-use crate::transfer::queue::{self, QueueRow, RowIcon, RowId, RowState};
+use crate::transfer::queue::{self, QueueRow, RowButton, RowIcon, RowId, RowState};
 
 /// Where the fake reads folders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -244,6 +244,35 @@ impl Fake {
                 }
                 set_rows(snapshot, rows);
             }
+            SftpCommand::PauseRow { row } => {
+                let mut rows = (*snapshot.queue).clone();
+                for candidate in rows.iter_mut().filter(|candidate| candidate.id == row) {
+                    set_paused(candidate, true);
+                }
+                set_rows(snapshot, rows);
+            }
+            SftpCommand::ResumeRow { row } => {
+                let mut rows = (*snapshot.queue).clone();
+                for candidate in rows.iter_mut().filter(|candidate| candidate.id == row) {
+                    set_paused(candidate, false);
+                }
+                set_rows(snapshot, rows);
+            }
+            SftpCommand::PauseAll => {
+                let mut rows = (*snapshot.queue).clone();
+                for candidate in &mut rows {
+                    set_paused(candidate, true);
+                }
+                set_rows(snapshot, rows);
+            }
+            SftpCommand::ResumeAll => {
+                let mut rows = (*snapshot.queue).clone();
+                for candidate in &mut rows {
+                    set_paused(candidate, false);
+                }
+                set_rows(snapshot, rows);
+            }
+            SftpCommand::DropConnectionForTests => {}
             SftpCommand::RetryRow { row } => {
                 let mut rows = (*snapshot.queue).clone();
                 for candidate in rows.iter_mut().filter(|candidate| candidate.id == row) {
@@ -361,7 +390,7 @@ impl Fake {
             progress: 1.0,
             size: queue::format_size(size),
             speed: String::new(),
-            button: queue::button_for(RowState::Editing),
+            buttons: queue::buttons_for(RowState::Editing),
             bytes_done: size,
             bytes_total: size,
             speed_bytes: 0,
@@ -423,7 +452,7 @@ impl Fake {
                     queue::format_size(size)
                 },
                 speed: String::new(),
-                button: queue::button_for(RowState::Waiting),
+                buttons: queue::buttons_for(RowState::Waiting),
                 bytes_done: 0,
                 bytes_total: size,
                 speed_bytes: 0,
@@ -659,7 +688,31 @@ fn back_to_waiting(row: &mut QueueRow) {
     row.state = RowState::Waiting;
     "Waiting".clone_into(&mut row.status);
     row.note.clear();
-    row.button = queue::button_for(RowState::Waiting);
+    row.buttons = queue::buttons_for(RowState::Waiting);
+}
+
+/// Pauses a fake row that can be paused, or puts a paused one back to Waiting.
+///
+/// @param row the row.
+/// @param pause true for Pause, false for Resume.
+fn set_paused(row: &mut QueueRow, pause: bool) {
+    let state = if pause {
+        if !row.buttons.contains(&RowButton::Pause) {
+            return;
+        }
+        RowState::Paused
+    } else {
+        if row.state != RowState::Paused {
+            return;
+        }
+        RowState::Waiting
+    };
+    row.state = state;
+    let status = if pause { "Paused" } else { "Waiting" };
+    status.clone_into(&mut row.status);
+    row.speed.clear();
+    row.speed_bytes = 0;
+    row.buttons = queue::buttons_for(state);
 }
 
 #[cfg(test)]

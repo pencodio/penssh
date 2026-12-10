@@ -482,7 +482,7 @@ fn queue_row(
         } else {
             String::new()
         },
-        button: queue::button_for(state),
+        buttons: queue::buttons_for(state),
         bytes_done: done,
         bytes_total: total,
         speed_bytes: speed,

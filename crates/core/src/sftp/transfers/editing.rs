@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use russh_sftp::client::SftpSession;
 use tokio::sync::watch;
 
-use super::{SharedPool, TransferDone, Transfers, lock, run_file};
+use super::{SharedPool, Stop, TransferDone, Transfers, lock, run_file};
 use crate::local;
 use crate::sftp::Folder;
 use crate::ssh::LogLevel;
@@ -27,6 +27,7 @@ use crate::transfer::conflict;
 use crate::transfer::edit::{self, CopyFacts, EditAnswer, RemoteFacts, SaveUpload, WATCH_EVERY};
 use crate::transfer::pipelined;
 use crate::transfer::queue::{FileJob, FileOutcome, RowId};
+use crate::transfer::resume::FileTrack;
 
 /// Deleting a stopped file's copy waits this long for its work to end.
 const STOP_WAIT: Duration = Duration::from_secs(5);
@@ -155,7 +156,7 @@ impl Transfers {
             return;
         };
         let job = self.edit_jobs.remove(&row).map(|(stop, task)| {
-            let _ = stop.send(true);
+            let _ = stop.send(Stop::Discard);
             task
         });
         let folder = removed.copy_folder;
@@ -216,7 +217,7 @@ impl Transfers {
     /// stopped) and open questions go.
     pub(super) fn edits_disconnected(&mut self) {
         for (stop, _) in self.edit_jobs.values() {
-            let _ = stop.send(true);
+            let _ = stop.send(Stop::Discard);
         }
         self.edits.disconnected();
     }
@@ -440,7 +441,7 @@ impl Transfers {
             copy_folder: found.copy_folder.clone(),
             progress: found.progress.clone(),
         };
-        let (stop, mut stop_receiver) = watch::channel(false);
+        let (stop, mut stop_receiver) = watch::channel(Stop::Run);
         let pool = self.pool.clone();
         let limit = self.parallel;
         let done = self.done.clone();
@@ -461,7 +462,7 @@ impl Transfers {
         };
         let (folder, name) = (found.folder.clone(), found.name.clone());
         let remembered = found.remembered();
-        let (stop, mut stop_receiver) = watch::channel(false);
+        let (stop, mut stop_receiver) = watch::channel(Stop::Run);
         let pool = self.pool.clone();
         let done = self.done.clone();
         let task = tokio::spawn(async move {
@@ -479,7 +480,7 @@ impl Transfers {
     /// @param upload what to upload where.
     fn start_save(&mut self, upload: SaveUpload) {
         let row = upload.row;
-        let (stop, mut stop_receiver) = watch::channel(false);
+        let (stop, mut stop_receiver) = watch::channel(Stop::Run);
         let pool = self.pool.clone();
         let limit = self.parallel;
         let done = self.done.clone();
@@ -558,7 +559,7 @@ async fn download_copy(
     limit: usize,
     target: &DownloadTarget,
     done: &tokio::sync::mpsc::UnboundedSender<TransferDone>,
-    stop: &mut watch::Receiver<bool>,
+    stop: &mut watch::Receiver<Stop>,
 ) -> Downloaded {
     let Some((main, generation)) = session_of(pool) else {
         return Downloaded::Stopped;
@@ -598,7 +599,10 @@ async fn download_copy(
         modified: remote.modified,
         overwrite: false,
         recheck: false,
+        agreed: None,
+        resume: None,
         progress: target.progress.clone(),
+        track: Arc::new(FileTrack::default()),
     };
     match run_file(pool, limit, &job, stop).await {
         FileOutcome::Done => {}
@@ -668,7 +672,7 @@ async fn upload_save(
     pool: &SharedPool,
     limit: usize,
     upload: &SaveUpload,
-    stop: &mut watch::Receiver<bool>,
+    stop: &mut watch::Receiver<Stop>,
 ) -> Saved {
     let Some((_, generation)) = session_of(pool) else {
         return Saved::Stopped;
@@ -684,7 +688,10 @@ async fn upload_save(
         modified: upload.facts.modified_seconds(),
         overwrite: upload.original,
         recheck: false,
+        agreed: None,
+        resume: None,
         progress: Arc::new(AtomicU64::new(0)),
+        track: Arc::new(FileTrack::default()),
     };
     match run_file(pool, limit, &job, stop).await {
         FileOutcome::Done => {}

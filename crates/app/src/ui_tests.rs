@@ -1562,7 +1562,7 @@ fn the_row_retry_button_retries_only_its_row() {
         let mut rows = (*snapshot.queue).clone();
         if let Some(row) = rows.iter_mut().find(|row| row.id == 5) {
             row.state = RowState::Failed;
-            row.button = Some(RowButton::Retry);
+            row.buttons = vec![RowButton::Retry];
             "Permission denied".clone_into(&mut row.note);
         }
         snapshot.queue = Arc::new(rows);
@@ -2321,7 +2321,7 @@ fn enter_on_a_remote_file_opens_it_for_editing_and_stop_ends_it() {
     let row = snapshot.queue.last().unwrap();
     assert_eq!(row.name, "composer.json");
     assert_eq!(row.state, RowState::Editing);
-    assert_eq!(row.button, Some(RowButton::Stop));
+    assert_eq!(row.buttons, vec![RowButton::Stop]);
     assert_eq!(
         harness.state().bottom_tab(),
         0,

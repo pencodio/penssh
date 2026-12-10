@@ -7,8 +7,10 @@
 //!   its own (so one channel's SSH window does not cap all transfers together); sessions idle
 //!   for 30 s are closed. If the server refuses another channel, transfers share the window's
 //!   first session. The pane listings and Checking keep the first session.
-//! - **Cancel and disconnect** tell the running jobs to stop; each job then deletes its part
-//!   file and gives its session back.
+//! - **Cancel** tells the row's running jobs to stop and delete their part files; the part
+//!   files its stopped files left are deleted too. **Pause, a disconnect and closing the
+//!   window** stop jobs and keep their part files, so the next try goes on from them
+//!   (Milestone 9).
 //! - **The server** is made ready after each connection, before any transfer: `tar --version`
 //!   is probed once and the server temp folder (`~/.penssh-tmp/`) is made and its old entries
 //!   removed. Upload part files go there when a rename from there into the destination folder
@@ -139,9 +141,9 @@ struct Pool {
     refused: bool,
     /// Counts the connections; a lease of an older one is dropped.
     generation: u64,
-    /// Upload part files a stopped job could not remove (the connection was gone), with their
-    /// rows. A restart of the row removes them; Cancel of the row hands them to the clean-up.
-    leftovers: Vec<(RowId, String)>,
+    /// Upload part files a cancelled job could not remove (the connection was gone); the
+    /// window's clean-up removes them with the next connection.
+    leftovers: Vec<String>,
     /// The server temp folder of this connection; None when it cannot be used (or not ready).
     temp: Option<String>,
     /// Whether a rename from the temp folder into a destination folder works, by folder.
@@ -261,18 +263,38 @@ fn discard(pool: &SharedPool, lease: Lease) {
     });
 }
 
+/// What a job is told: go on, or stop and keep or delete what it wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stop {
+    /// Keep going.
+    Run,
+    /// Stop and keep the part file (Pause, a lost connection, the window closing).
+    Keep,
+    /// Stop and delete the part file (Cancel, Stop on an opened file).
+    Discard,
+}
+
 /// Waits until a job is told to stop (or its window is gone).
 ///
 /// @param stop the job's stop flag.
-async fn stopped(stop: &mut watch::Receiver<bool>) {
+async fn stopped(stop: &mut watch::Receiver<Stop>) {
     loop {
-        if *stop.borrow() {
+        if *stop.borrow() != Stop::Run {
             return;
         }
         if stop.changed().await.is_err() {
             return;
         }
     }
+}
+
+/// Tells whether a stopped job must delete its part file.
+///
+/// @param stop the job's stop flag.
+/// @return true after Cancel; false after Pause, a lost connection or a closed window (a
+///   window that is gone keeps the part file too).
+fn discards(stop: &watch::Receiver<Stop>) -> bool {
+    *stop.borrow() == Stop::Discard
 }
 
 /// The transfers of one window.
@@ -282,7 +304,9 @@ pub(super) struct Transfers {
     pool: SharedPool,
     done: mpsc::UnboundedSender<TransferDone>,
     /// The stop flags and tasks of the running jobs.
-    jobs: std::collections::HashMap<JobId, (watch::Sender<bool>, JoinHandle<()>)>,
+    jobs: std::collections::HashMap<JobId, (watch::Sender<Stop>, JoinHandle<()>)>,
+    /// The tasks of jobs told to stop that may still run (a closing window waits for them).
+    stopping: Vec<JoinHandle<()>>,
     /// The running check and its serial.
     checking: Option<(u64, JoinHandle<()>)>,
     check_serial: u64,
@@ -294,8 +318,6 @@ pub(super) struct Transfers {
     cleaner: Option<JoinHandle<()>>,
     /// Use tar batches when the server has tar.
     tar_stream: bool,
-    /// The local part files of running downloads, removed at the latest when the window closes.
-    download_parts: std::collections::HashMap<JobId, PathBuf>,
     /// The orphans are being removed: no job starts meanwhile, so none can make a part file
     /// of the same name.
     cleaning: bool,
@@ -307,7 +329,7 @@ pub(super) struct Transfers {
     /// The files opened for editing.
     edits: crate::transfer::edit::Edits,
     /// The stop flags and tasks of the opened files' work, at most one per row.
-    edit_jobs: std::collections::HashMap<RowId, (watch::Sender<bool>, JoinHandle<()>)>,
+    edit_jobs: std::collections::HashMap<RowId, (watch::Sender<Stop>, JoinHandle<()>)>,
     /// The folder of the opened copies; None when it is not known.
     edit_temp: Option<PathBuf>,
     /// Open the copies with their Windows app (off in tests).
@@ -339,13 +361,13 @@ impl Transfers {
             pool: Arc::new(Mutex::new(Pool::default())),
             done,
             jobs: std::collections::HashMap::new(),
+            stopping: Vec::new(),
             checking: None,
             check_serial: 0,
             orphans: Vec::new(),
             tar_orphans: Vec::new(),
             cleaner: None,
             tar_stream,
-            download_parts: std::collections::HashMap::new(),
             cleaning: false,
             logs: Vec::new(),
             dirty: false,
@@ -420,7 +442,8 @@ impl Transfers {
         self.pump();
     }
 
-    /// The connection dropped: Checking and Running rows pause and their jobs stop.
+    /// The connection dropped: Checking and Running rows pause and their jobs stop, keeping
+    /// their part files.
     pub(super) fn disconnected(&mut self) {
         {
             let mut pool = lock(&self.pool);
@@ -431,17 +454,21 @@ impl Transfers {
             pool.open = 0;
         }
         let (jobs, stop_check) = self.queue.set_online(false);
-        self.stop_jobs(&jobs, stop_check);
+        self.stop_jobs(&jobs, stop_check, Stop::Keep);
         self.server_ready = false;
         self.edits_disconnected();
         self.dirty = true;
     }
 
-    /// Stops every job (the window closes).
+    /// Stops every job because the window closes (or PenSSH quits): the rows are paused, so
+    /// their files keep their part files (local ones too) and can be resumed later; opened
+    /// files' work stops and deletes its part files as on Stop.
     ///
-    /// @return the tasks, which delete their part files (and a tar batch its archive or half copies)
-    ///   before they end, and the clean-up of cancelled rows when it runs.
-    pub(super) fn stop_all(&mut self) -> Vec<JoinHandle<()>> {
+    /// @return the tasks, which end once their jobs stopped (a tar batch deletes its archive,
+    ///   or its half copies), and the clean-up of cancelled rows when it runs.
+    pub(super) fn close(&mut self) -> Vec<JoinHandle<()>> {
+        let (jobs, _) = self.queue.pause_all();
+        self.stop_jobs(&jobs, true, Stop::Keep);
         if let Some((_, checking)) = self.checking.take() {
             checking.abort();
         }
@@ -449,38 +476,99 @@ impl Transfers {
             .jobs
             .drain()
             .map(|(_, (stop, task))| {
-                let _ = stop.send(true);
+                // Folder and time steps and unpacking batches: stop them as on a lost
+                // connection.
+                let _ = stop.send(Stop::Keep);
                 task
             })
             .collect();
+        tasks.append(&mut self.stopping);
         tasks.extend(self.cleaner.take());
         tasks.extend(self.edit_jobs.drain().map(|(_, (stop, task))| {
-            let _ = stop.send(true);
+            let _ = stop.send(Stop::Discard);
             task
         }));
         tasks
     }
 
-    /// The local part files of the running downloads.
-    ///
-    /// @return their paths.
-    pub(super) fn local_parts(&self) -> Vec<PathBuf> {
-        self.download_parts.values().cloned().collect()
-    }
-
-    /// Tells jobs to stop.
+    /// Tells jobs to stop. Their tasks are kept until they end, so a closing window can wait
+    /// for them.
     ///
     /// @param jobs the jobs.
     /// @param stop_check also stop the running check.
-    fn stop_jobs(&mut self, jobs: &[JobId], stop_check: bool) {
+    /// @param how keep or delete their part files.
+    fn stop_jobs(&mut self, jobs: &[JobId], stop_check: bool, how: Stop) {
         for job in jobs {
-            if let Some((stop, _)) = self.jobs.remove(job) {
-                let _ = stop.send(true);
+            if let Some((stop, task)) = self.jobs.remove(job) {
+                let _ = stop.send(how);
+                self.stopping.push(task);
             }
         }
+        self.stopping.retain(|task| !task.is_finished());
         if stop_check && let Some((_, checking)) = self.checking.take() {
             checking.abort();
         }
+    }
+
+    /// Pause on a row.
+    ///
+    /// @param row the row.
+    pub(super) fn pause(&mut self, row: RowId) {
+        if let Some((jobs, stop_check)) = self.queue.pause(row) {
+            self.stop_jobs(&jobs, stop_check, Stop::Keep);
+        }
+        self.dirty = true;
+        self.pump();
+    }
+
+    /// Resume on a row.
+    ///
+    /// @param row the row.
+    pub(super) fn resume(&mut self, row: RowId) {
+        self.queue.resume(row);
+        self.dirty = true;
+        self.pump();
+    }
+
+    /// Pause all in the header.
+    pub(super) fn pause_all(&mut self) {
+        let (jobs, stop_check) = self.queue.pause_all();
+        self.stop_jobs(&jobs, stop_check, Stop::Keep);
+        self.dirty = true;
+        self.pump();
+    }
+
+    /// Resume all in the header.
+    pub(super) fn resume_all(&mut self) {
+        self.queue.resume_all();
+        self.dirty = true;
+        self.pump();
+    }
+
+    /// Deletes the part files no try goes on from any more (Cancel, a Skip answer): local ones
+    /// at once, remote ones with the clean-up (now when connected, otherwise after the next
+    /// connection).
+    fn drop_parts(&mut self) {
+        let mut local = Vec::new();
+        for (direction, part) in self.queue.take_dropped_parts() {
+            match direction {
+                Direction::Upload => self.orphans.push(part.path),
+                Direction::Download => local.push(PathBuf::from(part.path)),
+            }
+        }
+        if !local.is_empty() {
+            tokio::spawn(async move {
+                let _ = tokio::task::spawn_blocking(move || {
+                    for path in local {
+                        let _ = std::fs::remove_file(path);
+                    }
+                })
+                .await;
+            });
+        }
+        let leftovers = std::mem::take(&mut lock(&self.pool).leftovers);
+        self.orphans.extend(leftovers);
+        self.clean();
     }
 
     /// Upload: looks at the picked local paths off the async loop, then adds the rows.
@@ -545,17 +633,7 @@ impl Transfers {
     /// @param row the row.
     pub(super) fn cancel(&mut self, row: RowId) {
         if let Some((jobs, stop_check)) = self.queue.cancel(row) {
-            self.stop_jobs(&jobs, stop_check);
-        }
-        {
-            let mut pool = lock(&self.pool);
-            let (cancelled, kept): (Vec<_>, Vec<_>) = pool
-                .leftovers
-                .drain(..)
-                .partition(|(owner, _)| *owner == row);
-            pool.leftovers = kept;
-            self.orphans
-                .extend(cancelled.into_iter().map(|(_, part)| part));
+            self.stop_jobs(&jobs, stop_check, Stop::Discard);
         }
         self.tar_orphans.extend(self.queue.take_cleanups());
         self.dirty = true;
@@ -631,7 +709,6 @@ impl Transfers {
             }
             TransferDone::File { job, outcome } => {
                 self.jobs.remove(&job);
-                self.download_parts.remove(&job);
                 self.queue.file_finished(job, outcome, now);
             }
             TransferDone::Prepared {
@@ -686,24 +763,12 @@ impl Transfers {
     /// @param tar whether the server has tar; None when tar batches are off in the settings.
     /// @param temp the server temp folder's full path, or why it cannot be used.
     fn prepared(&mut self, generation: u64, tar: Option<bool>, temp: Result<String, String>) {
-        let mut in_temp = Vec::new();
         {
             let mut pool = lock(&self.pool);
             if pool.generation != generation {
                 return;
             }
             pool.temp = temp.as_ref().ok().cloned();
-            if let Some(folder) = &pool.temp {
-                // Part files a stopped job left there are never used again (a restart picks a
-                // new name): delete them now.
-                let prefix = format!("{folder}/");
-                let (left_there, kept): (Vec<_>, Vec<_>) = pool
-                    .leftovers
-                    .drain(..)
-                    .partition(|(_, part)| part.starts_with(&prefix));
-                pool.leftovers = kept;
-                in_temp = left_there;
-            }
         }
         if let Err(reason) = &temp {
             self.logs.push((
@@ -726,11 +791,6 @@ impl Transfers {
         self.queue.set_tar_found(Some(tar.unwrap_or(false)));
         self.queue.set_ready(true);
         self.server_ready = true;
-        if !in_temp.is_empty() {
-            self.orphans
-                .extend(in_temp.into_iter().map(|(_, part)| part));
-            self.clean();
-        }
     }
 
     /// Removes the part files and tar half copies of cancelled rows with the first session,
@@ -763,8 +823,10 @@ impl Transfers {
         }));
     }
 
-    /// Starts what the queue says can start now.
+    /// Starts what the queue says can start now, after the part files nothing goes on from
+    /// are deleted.
     fn pump(&mut self) {
+        self.drop_parts();
         if self.cleaning {
             return;
         }
@@ -795,7 +857,7 @@ impl Transfers {
     ///
     /// @param job the batch.
     fn start_tar(&mut self, job: TarJob) {
-        let (stop, mut stop_receiver) = watch::channel(false);
+        let (stop, mut stop_receiver) = watch::channel(Stop::Run);
         let pool = self.pool.clone();
         let limit = self.parallel;
         let done = self.done.clone();
@@ -817,7 +879,7 @@ impl Transfers {
     /// @param job the job.
     /// @param files the batch's files.
     fn start_tar_cleanup(&mut self, job: JobId, files: Vec<SentFile>) {
-        let (stop, _) = watch::channel(false);
+        let (stop, _) = watch::channel(Stop::Run);
         let pool = self.pool.clone();
         let done = self.done.clone();
         let task = tokio::spawn(async move {
@@ -858,17 +920,7 @@ impl Transfers {
     ///
     /// @param job the file.
     fn start_file(&mut self, job: FileJob) {
-        if job.direction == Direction::Upload {
-            // The job removes an old part file of its own before it sends.
-            let part = pipelined::upload_part_path(&job);
-            lock(&self.pool)
-                .leftovers
-                .retain(|(_, leftover)| *leftover != part);
-        } else {
-            let (_, part) = pipelined::download_paths(&job);
-            self.download_parts.insert(job.job, part);
-        }
-        let (stop, mut stop_receiver) = watch::channel(false);
+        let (stop, mut stop_receiver) = watch::channel(Stop::Run);
         let pool = self.pool.clone();
         let limit = self.parallel;
         let done = self.done.clone();
@@ -894,7 +946,7 @@ impl Transfers {
         direction: Direction,
         folders: Vec<(Vec<String>, String)>,
     ) {
-        let (stop, _) = watch::channel(false);
+        let (stop, _) = watch::channel(Stop::Run);
         let pool = self.pool.clone();
         let done = self.done.clone();
         let task = tokio::spawn(async move {
@@ -923,7 +975,7 @@ impl Transfers {
     /// @param direction where the folders are.
     /// @param times (full path, seconds), deepest first.
     fn start_times(&mut self, job: JobId, direction: Direction, times: Vec<(String, i64)>) {
-        let (stop, _) = watch::channel(false);
+        let (stop, _) = watch::channel(Stop::Run);
         let pool = self.pool.clone();
         let done = self.done.clone();
         let task = tokio::spawn(async move {
@@ -1015,7 +1067,8 @@ impl Transfers {
 }
 
 /// Runs one file: takes a session, sends the file, gives the session back. A stop lets a
-/// protected step finish (see [`pipelined::Protect`]), then deletes the part file.
+/// protected step finish (see [`pipelined::Protect`]); then Cancel deletes the part file, while
+/// Pause, a lost connection or a closing window keep it for the next try.
 ///
 /// @param pool the sessions.
 /// @param limit the most slot sessions.
@@ -1026,24 +1079,22 @@ async fn run_file(
     pool: &SharedPool,
     limit: usize,
     job: &FileJob,
-    stop: &mut watch::Receiver<bool>,
+    stop: &mut watch::Receiver<Stop>,
 ) -> FileOutcome {
     let lease = tokio::select! {
         lease = acquire(pool, limit) => lease,
-        () = stopped(stop) => {
-            if job.direction == Direction::Download {
-                pipelined::remove_download_part(job).await;
-            }
-            return FileOutcome::Cancelled;
-        }
+        () = stopped(stop) => return FileOutcome::Cancelled,
     };
     let lease = match lease {
         Ok(lease) => lease,
         Err(reason) => return FileOutcome::Failed(reason),
     };
-    let part = match job.direction {
-        Direction::Upload => upload_part(pool, &lease.session, job).await,
-        Direction::Download => String::new(),
+    let part = match (job.direction, &job.resume) {
+        // The earlier try's part file, wherever it is (the server temp folder or the
+        // destination folder).
+        (Direction::Upload, Some(recorded)) => recorded.path.clone(),
+        (Direction::Upload, None) => upload_part(pool, &lease.session, job).await,
+        (Direction::Download, _) => String::new(),
     };
     let (protect, mut protected) = pipelined::Protect::new();
     let finished = {
@@ -1065,23 +1116,28 @@ async fn run_file(
         release(pool, lease);
         return outcome;
     }
+    let discard_part = discards(stop);
     match job.direction {
         Direction::Upload => {
-            // The slot's channel still carries the writes that were in flight, so the part
-            // file is removed through the first session, and the slot session is closed
-            // instead of given back.
-            let main = lock(pool).main.clone();
-            let cleaner = main.unwrap_or_else(|| lease.session.clone());
-            if !pipelined::remove_remote_part(&cleaner, &part).await {
-                lock(pool).leftovers.push((job.row, part));
+            if discard_part {
+                // The slot's channel still carries the writes that were in flight, so the
+                // part file is removed through the first session.
+                let main = lock(pool).main.clone();
+                let cleaner = main.unwrap_or_else(|| lease.session.clone());
+                if !pipelined::remove_remote_part(&cleaner, &part).await {
+                    lock(pool).leftovers.push(part);
+                }
             }
-            discard(pool, lease);
         }
         Direction::Download => {
-            pipelined::remove_download_part(job).await;
-            discard(pool, lease);
+            if discard_part {
+                pipelined::remove_download_part(job).await;
+            }
         }
     }
+    // Replies to the requests in flight may still come: the slot session is closed instead
+    // of given back.
+    discard(pool, lease);
     FileOutcome::Cancelled
 }
 
@@ -1177,7 +1233,7 @@ async fn run_batch(
     pool: &SharedPool,
     limit: usize,
     job: &TarJob,
-    stop: &mut watch::Receiver<bool>,
+    stop: &mut watch::Receiver<Stop>,
 ) -> (TarOutcome, Vec<SentFile>) {
     let (connection, main, generation, temp) = {
         let pool = lock(pool);
@@ -1651,7 +1707,10 @@ mod tests {
     use crate::ssh::LogLevel;
     use crate::transfer::Direction;
     use crate::transfer::conflict::DestEntry;
+    use crate::transfer::conflict::{Planned, PlannedFile};
+    use crate::transfer::queue::Work;
     use crate::transfer::queue::{RowLabel, RowRequest, RowState, TarJob};
+    use crate::transfer::resume::PartFile;
     use crate::transfer::tar_stream::{SentFile, StreamFile, TarReport};
 
     fn request() -> RowRequest {
@@ -1711,24 +1770,80 @@ mod tests {
     }
 
     #[test]
-    fn cancel_hands_the_part_files_of_its_row_to_the_clean_up() {
-        let (done, _reports) = mpsc::unbounded_channel();
-        let mut transfers = Transfers::new(4, true, done);
-        lock(&transfers.pool).leftovers = vec![
-            (1, "/srv/.a.jpg.penssh-part".to_owned()),
-            (2, "/srv/.b.jpg.penssh-part".to_owned()),
-        ];
-        transfers.cancel(1);
-        assert_eq!(
-            transfers.orphans,
-            vec!["/srv/.a.jpg.penssh-part".to_owned()]
-        );
-        assert_eq!(
-            lock(&transfers.pool).leftovers,
-            vec![(2, "/srv/.b.jpg.penssh-part".to_owned())]
-        );
-        // Not connected: the clean-up waits for the next connection.
-        assert!(!transfers.cleaning);
+    fn cancel_deletes_the_part_files_its_row_left() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (done, _reports) = mpsc::unbounded_channel();
+            let mut transfers = Transfers::new(4, false, done);
+            let temp = std::env::temp_dir().join(format!(
+                "penssh-cancel-test-{}",
+                crate::profiles::new_id(&[])
+            ));
+            std::fs::create_dir_all(&temp).unwrap();
+            let local_part = temp.join("IMG_1.jpg.penssh-part");
+            std::fs::write(&local_part, b"half").unwrap();
+            let now = Instant::now();
+            let row = transfers.queue.add(RowRequest {
+                direction: Direction::Download,
+                sources: vec!["/srv/IMG_1.jpg".to_owned()],
+                destination: Folder::from_local_path(&temp).unwrap(),
+                label: RowLabel::One {
+                    name: "IMG_1.jpg".to_owned(),
+                    folder: false,
+                },
+            });
+            transfers.queue.set_online(true);
+            transfers.queue.next_work(now);
+            let planned = Planned {
+                files: vec![PlannedFile {
+                    relative: vec!["IMG_1.jpg".to_owned()],
+                    source: "/srv/IMG_1.jpg".to_owned(),
+                    size: 8,
+                    modified: Some(1_700_000_000),
+                    existing: None,
+                    failed: None,
+                }],
+                ..Planned::default()
+            };
+            transfers
+                .queue
+                .checked(row, planned, Vec::new(), Some(false), now);
+            let work = transfers.queue.next_work(now);
+            let Some(Work::File(job)) = work.first() else {
+                panic!("the file starts: {work:?}");
+            };
+            // The download stopped after writing half its part file on this PC.
+            job.track.set_part(PartFile {
+                path: local_part.to_string_lossy().into_owned(),
+                size: 8,
+                modified: Some(1_700_000_000),
+            });
+            transfers.pause(row);
+            assert!(local_part.exists(), "Pause keeps the part file");
+            // An upload part a cancelled job could not remove waits for the clean-up too.
+            lock(&transfers.pool)
+                .leftovers
+                .push("/srv/.a.jpg.penssh-part".to_owned());
+
+            transfers.cancel(row);
+            assert_eq!(
+                transfers.orphans,
+                vec!["/srv/.a.jpg.penssh-part".to_owned()],
+                "not connected: the clean-up waits for the next connection"
+            );
+            assert!(!transfers.cleaning);
+            for _ in 0..100 {
+                if !local_part.exists() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            assert!(!local_part.exists(), "Cancel deletes the part file");
+            std::fs::remove_dir_all(&temp).unwrap();
+        });
     }
 
     #[test]
@@ -1861,10 +1976,6 @@ mod tests {
         let (done, _reports) = mpsc::unbounded_channel();
         let mut transfers = Transfers::new(4, true, done);
         transfers.queue.set_ready(false);
-        lock(&transfers.pool).leftovers = vec![
-            (1, "/home/a/.penssh-tmp/0f.penssh-part".to_owned()),
-            (2, "/srv/.b.jpg.penssh-part".to_owned()),
-        ];
         // An answer for an older connection is ignored.
         transfers.prepared(7, Some(true), Ok("/home/a/.penssh-tmp".to_owned()));
         assert!(lock(&transfers.pool).temp.is_none());
@@ -1874,15 +1985,6 @@ mod tests {
         assert_eq!(
             lock(&transfers.pool).temp.as_deref(),
             Some("/home/a/.penssh-tmp")
-        );
-        assert_eq!(
-            transfers.orphans,
-            vec!["/home/a/.penssh-tmp/0f.penssh-part".to_owned()],
-            "part files left in the temp folder are deleted"
-        );
-        assert_eq!(
-            lock(&transfers.pool).leftovers,
-            vec![(2, "/srv/.b.jpg.penssh-part".to_owned())]
         );
         assert_eq!(
             transfers.logs,

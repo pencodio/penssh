@@ -1,7 +1,12 @@
 //! The transfer queue of one SFTP window (docs/spec.md, Milestone 7, "Queue rows"): rows in the
 //! order the user picked them, their files, the parallel limit, Checking one row at a time,
-//! the file-exists question, pause on disconnect and restart, Cancel, Retry and Clear finished,
-//! and the text the Queue tab shows.
+//! the file-exists question, pause on disconnect, pause and resume by the user (Milestone 9),
+//! Cancel, Retry and Clear finished, and the text the Queue tab shows.
+//!
+//! A file that stops for any reason but Cancel keeps its part file: the queue records it on the
+//! file (from the try's [`FileTrack`]) and hands it to the next try, which goes on from it when
+//! it still matches (`transfer::resume`). Cancel and a Skip answer hand the recorded part files
+//! to the window to delete ([`Queue::take_dropped_parts`]).
 //!
 //! The queue does no I/O. [`Queue::next_work`] says what to start; the window's task runs it and
 //! reports back with [`Queue::checked`], [`Queue::file_finished`], [`Queue::folders_made`] and
@@ -16,6 +21,7 @@ use super::Direction;
 use super::conflict::{
     self, ClashAnswer, DestEntry, FileExistsQuestion, Planned, Resolution, same_size_and_time,
 };
+use super::resume::{self, FileTrack, PartFile};
 use super::tar_stream::{self, SentFile, SharedReport, StreamEnd, StreamFile, StreamFolder};
 use crate::sftp::Folder;
 use crate::ssh::LogLevel;
@@ -39,7 +45,7 @@ pub enum RowState {
     Running,
     /// A file of the row waits for the file-exists dialog.
     Asking,
-    /// The connection is lost.
+    /// The connection is lost, or the user paused the row.
     Paused,
     Done,
     Failed,
@@ -56,15 +62,28 @@ pub enum RowIcon {
     Edit,
 }
 
-/// The button at the end of a queue row.
+/// A button at the end of a queue row (screen 2.1g).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowButton {
+    /// Checking, Waiting, Asking, Running (tooltip "Pause").
+    Pause,
+    /// Paused (tooltip "Resume").
+    Resume,
     /// Checking, Waiting, Asking, Running, Paused.
     Cancel,
     /// Failed.
     Retry,
     /// Editing.
     Stop,
+}
+
+/// The pause or resume button of the Queue tab's header (screen 2.1g).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AllButton {
+    /// Pause all: some row can be paused.
+    PauseAll,
+    /// Resume all: no row can be paused and some row is paused.
+    ResumeAll,
 }
 
 /// One row of the Queue tab, ready to draw.
@@ -85,7 +104,8 @@ pub struct QueueRow {
     pub size: String,
     /// "11.4 MB/s" while Running, else empty.
     pub speed: String,
-    pub button: Option<RowButton>,
+    /// The buttons at the end of the row, in order (Pause or Resume, then Cancel).
+    pub buttons: Vec<RowButton>,
     /// Bytes of the row that are done (finished, skipped or written so far).
     pub bytes_done: u64,
     /// Bytes of the row in all.
@@ -104,8 +124,8 @@ pub struct QueueRow {
 /// 1 min left".
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueueSummary {
-    /// "1 of 5 done · 340 of 2 100 files · 1 failed · 1 open for editing" (zero parts left
-    /// out); the file total has a "+" while a row's files are not counted yet.
+    /// "1 of 5 done · 340 of 2 100 files · 1 failed · 2 paused · 1 open for editing" (zero
+    /// parts left out); the file total has a "+" while a row's files are not counted yet.
     pub counts: String,
     /// The bar, from 0 to 1, over the bytes of all transfers.
     pub progress: f32,
@@ -179,8 +199,15 @@ pub struct FileJob {
     pub overwrite: bool,
     /// A restart or retry: look at the destination first (the same-size-and-time rule).
     pub recheck: bool,
-    /// Bytes written so far; the job adds to it.
+    /// The size and time of the destination file the overwrite was agreed for: a restart that
+    /// finds another one there asks again.
+    pub agreed: Option<(u64, Option<i64>)>,
+    /// The part file an earlier try left: the job goes on from it when it still matches.
+    pub resume: Option<PartFile>,
+    /// Bytes written so far by this try; the job adds to it.
     pub progress: Arc<AtomicU64>,
+    /// What this try finds out while it runs (its part file, where it went on from).
+    pub track: Arc<FileTrack>,
 }
 
 /// What the window's task is asked to start.
@@ -292,7 +319,7 @@ pub enum FileOutcome {
     /// A restart or retry found a different file at the destination: the dialog asks.
     Exists(DestEntry),
     Failed(String),
-    /// Stopped by Cancel or a disconnect.
+    /// Stopped by Cancel, Pause, a disconnect or the window closing.
     Cancelled,
 }
 
@@ -326,6 +353,14 @@ struct Item {
     state: ItemState,
     progress: Option<Arc<AtomicU64>>,
     route: Route,
+    /// The part file an earlier try left (see [`Item::recorded_part`]).
+    part: Option<PartFile>,
+    /// What the last try found out; kept after it stops, since a stopping job may still make
+    /// its part file.
+    track: Option<Arc<FileTrack>>,
+    /// The destination changed since the answer: the dialog asks again, also with "do the
+    /// same" on.
+    ask_again: bool,
 }
 
 /// How a file of a row is sent.
@@ -350,14 +385,60 @@ impl Item {
         )
     }
 
-    /// The bytes written so far by the running job.
+    /// The bytes the running job wrote so far itself (for the speed).
     ///
-    /// @return the bytes, at most the size.
+    /// @return the bytes.
     fn running_bytes(&self) -> u64 {
         self.progress
             .as_ref()
             .map_or(0, |progress| progress.load(Ordering::Relaxed))
     }
+
+    /// Where the running job went on from (0 when it started from the beginning).
+    ///
+    /// @return the bytes that were already there.
+    fn resumed_at(&self) -> u64 {
+        match (&self.state, &self.track) {
+            (ItemState::Running(_), Some(track)) => track.resumed_at(),
+            _ => 0,
+        }
+    }
+
+    /// The part file the next try goes on from: the one the last try wrote, or the one
+    /// recorded before it.
+    ///
+    /// @return the part file, or None.
+    fn recorded_part(&self) -> Option<PartFile> {
+        self.track
+            .as_ref()
+            .and_then(|track| track.part())
+            .or_else(|| self.part.clone())
+    }
+
+    /// Moves what the last try found out into the record, before a new try starts or the
+    /// part file is handed over.
+    fn settle_part(&mut self) {
+        self.part = self.recorded_part();
+        self.track = None;
+    }
+}
+
+/// What a file of a row keeps when the row is checked again (Retry): its end, its part file
+/// and the answer given for it.
+struct Carried {
+    /// Done or Skipped.
+    finished: Option<ItemState>,
+    part: Option<PartFile>,
+    answer: Option<Answered>,
+}
+
+/// A file-exists answer given for a file.
+struct Answered {
+    /// The destination file the answer was given for.
+    existing: DestEntry,
+    overwrite: bool,
+    /// The destination name (another one after Keep both).
+    name: String,
 }
 
 /// Where a row is before its files go.
@@ -418,6 +499,12 @@ struct Row {
     phase: Phase,
     /// Was checking or running when the connection was lost.
     paused: bool,
+    /// Paused by the user (Pause, Pause all, or the window closing): nothing of the row
+    /// starts until Resume, also after a reconnect.
+    user_paused: bool,
+    /// The bytes that were already there when the row's finished files went on from their
+    /// part files, for the row's Log line.
+    resumed_bytes: u64,
     items: Vec<Item>,
     /// (relative path, modified time, create) of the row's folders.
     folders: Vec<(Vec<String>, Option<i64>, bool)>,
@@ -580,7 +667,8 @@ impl Row {
             ))
     }
 
-    /// The bytes done and in all, for the bar.
+    /// The bytes done and in all, for the bar. A file that went on from its part file counts
+    /// the bytes that were already there as done.
     ///
     /// @return (done, total).
     fn bytes(&self) -> (u64, u64) {
@@ -590,11 +678,96 @@ impl Row {
             total = item.size.saturating_add(total);
             done = done.saturating_add(match item.state {
                 ItemState::Done | ItemState::Skipped => item.size,
-                ItemState::Running(_) => item.running_bytes().min(item.size),
+                ItemState::Running(_) => item
+                    .resumed_at()
+                    .saturating_add(item.running_bytes())
+                    .min(item.size),
                 _ => 0,
             });
         }
         (done.min(total), total)
+    }
+
+    /// The bytes the running files of the row found already there when they went on.
+    ///
+    /// @return the bytes, 0 when no running file went on from a part file.
+    fn running_resumed(&self) -> u64 {
+        saturating_sum(self.items.iter().map(Item::resumed_at))
+    }
+
+    /// Tells whether the user can pause the row now.
+    ///
+    /// @return true while the row is not finished and not paused by the user.
+    fn can_pause(&self) -> bool {
+        !self.finished() && !self.user_paused
+    }
+
+    /// Stops the row's running files (they go on from their part files next time) and its
+    /// tar batches. A batch whose upload was cut changed nothing in the destination; one cut
+    /// while tar unpacked may have left half copies of the files tar named, deleted before the
+    /// row goes on (a file tar never named is never touched). A stopped batch's files go again
+    /// as a batch (the same-size-and-time rule finds the whole ones).
+    ///
+    /// @param everything a lost connection: also batches that unpack, folder and time steps
+    ///   and clean-ups stop; otherwise (Pause) those finish.
+    /// @return the stopped jobs.
+    fn stop_work(&mut self, everything: bool) -> Vec<JobId> {
+        let mut stopped = Vec::new();
+        let (cut, kept): (Vec<RunningBatch>, Vec<RunningBatch>) = std::mem::take(&mut self.batches)
+            .into_iter()
+            .partition(|batch| everything || !batch.unpacking.load(Ordering::Relaxed));
+        self.batches = kept;
+        for batch in cut {
+            stopped.push(batch.job);
+            self.moved_finished = self
+                .moved_finished
+                .saturating_add(batch.progress.load(Ordering::Relaxed));
+            let written = self.written_items(&batch.items, &batch.report);
+            if batch.unpacking.load(Ordering::Relaxed) && !written.is_empty() {
+                let files = self.stream_files(&written);
+                self.tar_cleanups.push(Cleanup::Todo(files));
+            }
+            if self.extra_folders == Step::Running(batch.job) {
+                self.extra_folders = Step::Todo;
+            }
+        }
+        if everything {
+            if let Step::Running(_) = self.extra_folders {
+                self.extra_folders = Step::Todo;
+            }
+            for cleanup in &mut self.tar_cleanups {
+                if let Cleanup::Running(job, files) = cleanup {
+                    stopped.push(*job);
+                    *cleanup = Cleanup::Todo(std::mem::take(files));
+                }
+            }
+            if let Step::Running(job) = self.folders_step {
+                stopped.push(job);
+                self.folders_step = Step::Todo;
+            }
+            if let Step::Running(job) = self.times_step {
+                stopped.push(job);
+                self.times_step = Step::Todo;
+            }
+        }
+        let unpacking: HashSet<JobId> = self.batches.iter().map(|batch| batch.job).collect();
+        for item in &mut self.items {
+            let ItemState::Running(job) = item.state else {
+                continue;
+            };
+            if unpacking.contains(&job) {
+                continue;
+            }
+            if !stopped.contains(&job) {
+                stopped.push(job);
+            }
+            self.moved_finished = self.moved_finished.saturating_add(item.running_bytes());
+            item.state = ItemState::Pending;
+            item.recheck = true;
+            item.progress = None;
+        }
+        self.samples.clear();
+        stopped
     }
 
     /// The items of a batch tar may have written (named on its output and not refused).
@@ -773,6 +946,9 @@ pub struct Queue {
     tar_found: Option<bool>,
     /// Half copies of cancelled rows' tar batches that still need their clean-up.
     cleanups: Vec<Vec<SentFile>>,
+    /// Part files no try goes on from any more (Cancel, a Skip answer), for the window to
+    /// delete.
+    dropped_parts: Vec<(Direction, PartFile)>,
     /// The server is ready for transfers (its temp folder was looked at); until then only
     /// Checking runs.
     ready: bool,
@@ -797,6 +973,7 @@ impl Queue {
             logs: Vec::new(),
             tar_found: None,
             cleanups: Vec::new(),
+            dropped_parts: Vec::new(),
             ready: true,
         }
     }
@@ -898,6 +1075,8 @@ impl Queue {
             request,
             phase: Phase::NeedsCheck,
             paused: false,
+            user_paused: false,
+            resumed_bytes: 0,
             items: Vec::new(),
             folders: Vec::new(),
             folders_step: Step::Todo,
@@ -920,7 +1099,8 @@ impl Queue {
     }
 
     /// The connection came up or went down. Going down pauses Checking and Running rows and
-    /// stops their work; running files start again from their beginning later.
+    /// stops all their work; running files go on from their part files later. Rows the user
+    /// paused stay paused after the connection comes back.
     ///
     /// @param online true when connected.
     /// @return the jobs to stop, and whether the check that runs must stop.
@@ -939,49 +1119,129 @@ impl Queue {
             if row.running() {
                 row.paused = true;
             }
-            // A batch whose upload was cut changed nothing in the destination; one cut while
-            // tar unpacked may have left half copies of the files tar named, deleted after
-            // reconnecting (a file tar never named is never touched). Its files go
-            // again as a batch (the same-size-and-time rule finds the whole ones).
-            for batch in std::mem::take(&mut row.batches) {
-                row.moved_finished = row
-                    .moved_finished
-                    .saturating_add(batch.progress.load(Ordering::Relaxed));
-                let written = row.written_items(&batch.items, &batch.report);
-                if batch.unpacking.load(Ordering::Relaxed) && !written.is_empty() {
-                    let files = row.stream_files(&written);
-                    row.tar_cleanups.push(Cleanup::Todo(files));
-                }
-            }
-            if let Step::Running(_) = row.extra_folders {
-                row.extra_folders = Step::Todo;
-            }
-            for cleanup in &mut row.tar_cleanups {
-                if let Cleanup::Running(_, files) = cleanup {
-                    *cleanup = Cleanup::Todo(std::mem::take(files));
-                }
-            }
+            row.stop_work(true);
             if row.phase == Phase::Checking {
                 row.phase = Phase::NeedsCheck;
                 row.paused = true;
             }
-            if let Step::Running(_) = row.folders_step {
-                row.folders_step = Step::Todo;
-            }
-            if let Step::Running(_) = row.times_step {
-                row.times_step = Step::Todo;
-            }
-            for item in &mut row.items {
-                if let ItemState::Running(_) = item.state {
-                    row.moved_finished = row.moved_finished.saturating_add(item.running_bytes());
-                    item.state = ItemState::Pending;
-                    item.recheck = true;
-                    item.progress = None;
-                }
-            }
-            row.samples.clear();
         }
         (stopped, stop_check)
+    }
+
+    /// Pause on a row: its files stop and keep their part files, a tar batch that uploads
+    /// stops (it is sent again whole), one that unpacks finishes; a check stops and runs again
+    /// on Resume; an open question closes and comes back on Resume. Its slots go to the next
+    /// rows.
+    ///
+    /// @param row the row.
+    /// @return the jobs to stop and whether the check that runs must stop; None when the row
+    ///   is gone, finished or paused already.
+    pub fn pause(&mut self, row: RowId) -> Option<(Vec<JobId>, bool)> {
+        let index = self.index_of(row)?;
+        let found = self.rows.get_mut(index)?;
+        if !found.can_pause() {
+            return None;
+        }
+        found.user_paused = true;
+        let stopped = found.stop_work(false);
+        let mut stop_check = false;
+        if found.phase == Phase::Checking {
+            found.phase = Phase::NeedsCheck;
+            stop_check = self.checking == Some(row);
+        }
+        for item in &mut found.items {
+            if item.state == ItemState::NeedsAnswer {
+                item.state = ItemState::Pending;
+            }
+        }
+        let name = found.short_label();
+        for job in &stopped {
+            self.jobs.remove(job);
+        }
+        if stop_check {
+            self.checking = None;
+        }
+        if self.question.is_some_and(|(_, owner, _)| owner == row) {
+            self.question = None;
+        }
+        self.logs.push((LogLevel::Info, format!("Paused {name}")));
+        Some((stopped, stop_check))
+    }
+
+    /// Resume on a row the user paused: it goes back to Waiting at its place in the queue.
+    ///
+    /// @param row the row.
+    /// @return true when the row was paused by the user.
+    pub fn resume(&mut self, row: RowId) -> bool {
+        let Some(found) = self.rows.iter_mut().find(|candidate| candidate.id == row) else {
+            return false;
+        };
+        if !found.user_paused {
+            return false;
+        }
+        found.user_paused = false;
+        let line = format!("Resumed {}", found.short_label());
+        self.logs.push((LogLevel::Info, line));
+        true
+    }
+
+    /// Pause all: pauses every row that can be paused (also when the window closes, so the
+    /// rows can be resumed later).
+    ///
+    /// @return the jobs to stop, and whether the check that runs must stop.
+    pub fn pause_all(&mut self) -> (Vec<JobId>, bool) {
+        let rows: Vec<RowId> = self
+            .rows
+            .iter()
+            .filter(|row| row.can_pause())
+            .map(|row| row.id)
+            .collect();
+        let mut stopped = Vec::new();
+        let mut stop_check = false;
+        for row in rows {
+            if let Some((jobs, check)) = self.pause(row) {
+                stopped.extend(jobs);
+                stop_check |= check;
+            }
+        }
+        (stopped, stop_check)
+    }
+
+    /// Resume all: every row the user paused goes back to Waiting.
+    pub fn resume_all(&mut self) {
+        let rows: Vec<RowId> = self
+            .rows
+            .iter()
+            .filter(|row| row.user_paused)
+            .map(|row| row.id)
+            .collect();
+        for row in rows {
+            self.resume(row);
+        }
+    }
+
+    /// The part files the queue's unfinished files would go on from (for the journal, and for
+    /// Discard).
+    ///
+    /// @return (row, direction, part file) in row order.
+    pub fn recorded_parts(&self) -> Vec<(RowId, Direction, PartFile)> {
+        let mut parts = Vec::new();
+        for row in &self.rows {
+            for item in &row.items {
+                if let Some(part) = item.recorded_part() {
+                    parts.push((row.id, row.request.direction, part));
+                }
+            }
+        }
+        parts
+    }
+
+    /// Takes the part files no try goes on from any more (Cancel, a Skip answer); the window
+    /// deletes them (a remote one when connected).
+    ///
+    /// @return (direction, part file).
+    pub fn take_dropped_parts(&mut self) -> Vec<(Direction, PartFile)> {
+        std::mem::take(&mut self.dropped_parts)
     }
 
     /// Changes the parallel limit (it applies to the next files started).
@@ -1005,7 +1265,7 @@ impl Queue {
             && let Some(row) = self
                 .rows
                 .iter_mut()
-                .find(|row| row.phase == Phase::NeedsCheck)
+                .find(|row| row.phase == Phase::NeedsCheck && !row.user_paused)
         {
             row.phase = Phase::Checking;
             self.checking = Some(row.id);
@@ -1045,7 +1305,7 @@ impl Queue {
         let Some(row) = self.rows.get(index) else {
             return free;
         };
-        if row.phase != Phase::Ready || row.ended {
+        if row.phase != Phase::Ready || row.ended || row.user_paused {
             return free;
         }
         let row_id = row.id;
@@ -1126,8 +1386,18 @@ impl Queue {
                 continue;
             };
             let progress = Arc::new(AtomicU64::new(0));
+            let track = Arc::new(FileTrack::default());
+            item.settle_part();
             item.state = ItemState::Running(job);
             item.progress = Some(progress.clone());
+            item.track = Some(track.clone());
+            let agreed = if item.overwrite {
+                item.existing
+                    .as_ref()
+                    .map(|existing| (existing.size, existing.modified))
+            } else {
+                None
+            };
             work.push(Work::File(FileJob {
                 job,
                 row: row_id,
@@ -1139,7 +1409,10 @@ impl Queue {
                 modified: item.modified,
                 overwrite: item.overwrite,
                 recheck: item.recheck,
+                agreed,
+                resume: item.part.clone(),
                 progress,
+                track,
             }));
             self.jobs.insert(job, row_id);
             self.start_row(index, now);
@@ -1501,7 +1774,9 @@ impl Queue {
         if item.resolved || item.existing.is_none() {
             return true;
         }
-        match row.same_answer {
+        // A destination that changed since the answer is asked about again, whatever the row
+        // said for the others.
+        match row.same_answer.filter(|_| !item.ask_again) {
             Some(answer) => {
                 self.apply_answer(index, item_index, answer);
                 self.rows
@@ -1584,6 +1859,14 @@ impl Queue {
                 item.overwrite = false;
             }
         }
+        item.ask_again = false;
+        if item.state == ItemState::Skipped {
+            // A skipped file is never sent: the part an earlier try left goes.
+            item.settle_part();
+            if let Some(part) = item.part.take() {
+                self.dropped_parts.push((direction, part));
+            }
+        }
     }
 
     /// Opens the next file-exists question when none is open: the first waiting clash in row
@@ -1592,7 +1875,7 @@ impl Queue {
         if self.question.is_some() {
             return;
         }
-        for row in &self.rows {
+        for row in self.rows.iter().filter(|row| !row.user_paused) {
             if let Some(item_index) = row
                 .items
                 .iter()
@@ -1831,11 +2114,18 @@ impl Queue {
         let millis = u64::try_from(elapsed.as_millis())
             .unwrap_or(u64::MAX)
             .max(1);
-        let speed = total.saturating_mul(1000) / millis;
+        // Bytes that were already there before a file went on are not counted in the speed.
+        let sent = total.saturating_sub(row.resumed_bytes);
+        let speed = sent.saturating_mul(1000) / millis;
+        let resumed = if row.resumed_bytes > 0 {
+            format!(" (resumed at {})", format_size(row.resumed_bytes))
+        } else {
+            String::new()
+        };
         self.logs.push((
             LogLevel::Info,
             format!(
-                "Done {name} in {} ({})",
+                "Done {name} in {} ({}){resumed}",
                 format_duration(elapsed),
                 format_speed(speed)
             ),
@@ -1876,11 +2166,30 @@ impl Queue {
             *folder = is_folder;
         }
         let again = !row.items.is_empty();
-        let finished_before: HashMap<Vec<String>, ItemState> = row
+        let before: HashMap<Vec<String>, Carried> = row
             .items
             .iter()
-            .filter(|item| matches!(item.state, ItemState::Done | ItemState::Skipped))
-            .map(|item| (item.relative.clone(), item.state.clone()))
+            .map(|item| {
+                let finished = matches!(item.state, ItemState::Done | ItemState::Skipped)
+                    .then(|| item.state.clone());
+                let answer = item
+                    .existing
+                    .as_ref()
+                    .filter(|_| item.resolved)
+                    .map(|existing| Answered {
+                        existing: existing.clone(),
+                        overwrite: item.overwrite,
+                        name: item.name.clone(),
+                    });
+                (
+                    item.relative.clone(),
+                    Carried {
+                        finished,
+                        part: item.recorded_part(),
+                        answer,
+                    },
+                )
+            })
             .collect();
         let direction = row.request.direction;
         let key = |name: &str| match direction {
@@ -1897,6 +2206,7 @@ impl Queue {
             .iter()
             .map(|folder| (folder.relative.clone(), folder.modified, folder.create))
             .collect();
+        let mut dropped = Vec::new();
         row.items = planned
             .files
             .into_iter()
@@ -1906,8 +2216,9 @@ impl Queue {
                     Some(reason) => ItemState::Failed(reason.clone()),
                     None => ItemState::Pending,
                 };
-                if let Some(before) = finished_before.get(&file.relative) {
-                    state = before.clone();
+                let carried = before.get(&file.relative);
+                if let Some(finished) = carried.and_then(|carried| carried.finished.clone()) {
+                    state = finished;
                 } else if again
                     && state == ItemState::Pending
                     && file.existing.as_ref().is_some_and(|existing| {
@@ -1916,7 +2227,7 @@ impl Queue {
                 {
                     state = ItemState::Done;
                 }
-                Item {
+                let mut item = Item {
                     resolved: file.existing.is_none(),
                     relative: file.relative,
                     source: file.source,
@@ -1929,9 +2240,40 @@ impl Queue {
                     state,
                     progress: None,
                     route: Route::OneByOne,
+                    part: carried.and_then(|carried| carried.part.clone()),
+                    track: None,
+                    ask_again: false,
+                };
+                // An answer given before holds while the destination is as it was then.
+                if let Some(answer) = carried.and_then(|carried| carried.answer.as_ref())
+                    && let Some(now) = &item.existing
+                    && same_size_and_time(answer.existing.size, answer.existing.modified, now)
+                {
+                    item.resolved = true;
+                    item.overwrite = answer.overwrite;
+                    if item.name != answer.name {
+                        // Keep both: the row claims its other name again.
+                        let parent: Vec<String> = item
+                            .relative
+                            .split_last()
+                            .map(|(_, parent)| parent.to_vec())
+                            .unwrap_or_default();
+                        row.taken
+                            .entry(parent)
+                            .or_default()
+                            .insert(key(&answer.name));
+                        item.name = answer.name.clone();
+                    }
                 }
+                if item.finished()
+                    && let Some(part) = item.part.take()
+                {
+                    dropped.push((direction, part));
+                }
+                item
             })
             .collect();
+        self.dropped_parts.extend(dropped);
         row.file_count = Some(row.items.len());
         row.phase = Phase::Ready;
         row.folders_step = Step::Todo;
@@ -2006,11 +2348,25 @@ impl Queue {
             return;
         };
         let moved = item.running_bytes();
+        let resumed_at = item.resumed_at();
+        let mismatch = item
+            .track
+            .as_ref()
+            .is_some_and(|track| track.take_mismatch());
         item.progress = None;
         let mut failure = None;
+        let mismatch_name = mismatch.then(|| item.name.clone());
         match outcome {
-            FileOutcome::Done | FileOutcome::AlreadyThere => item.state = ItemState::Done,
+            FileOutcome::Done | FileOutcome::AlreadyThere => {
+                item.state = ItemState::Done;
+                // The part file got the real name, or an earlier one was deleted.
+                item.track = None;
+                item.part = None;
+                row.resumed_bytes = row.resumed_bytes.saturating_add(resumed_at);
+            }
             FileOutcome::Exists(entry) => {
+                // An answer given for another file there is asked again.
+                item.ask_again = item.resolved && item.existing.is_some();
                 item.existing = Some(entry);
                 item.resolved = false;
                 item.overwrite = false;
@@ -2018,6 +2374,7 @@ impl Queue {
                 item.state = ItemState::Pending;
             }
             FileOutcome::Failed(reason) => {
+                // The part file stays for Retry.
                 failure = Some(format!("{}: {reason}", item.source));
                 item.state = ItemState::Failed(reason);
             }
@@ -2027,6 +2384,10 @@ impl Queue {
             }
         }
         row.moved_finished = row.moved_finished.saturating_add(moved);
+        if let Some(name) = mismatch_name {
+            self.logs
+                .push((LogLevel::Warning, resume::mismatch_line(&name)));
+        }
         if let Some(line) = failure {
             self.logs.push((LogLevel::Error, line));
         }
@@ -2213,7 +2574,7 @@ impl Queue {
         self.end_row(index, now);
     }
 
-    /// Cancel: stops the row's work and removes it. Finished files stay.
+    /// Cancel: stops the row's work and removes it; its part files go. Finished files stay.
     ///
     /// @param row the row.
     /// @return the jobs to stop, and whether the check that runs must stop; None when the row
@@ -2221,6 +2582,13 @@ impl Queue {
     pub fn cancel(&mut self, row: RowId) -> Option<(Vec<JobId>, bool)> {
         let index = self.index_of(row)?;
         let removed = self.rows.remove(index);
+        // Part files go: a running file deletes its own when it stops, the window deletes the
+        // ones stopped files left.
+        for item in &removed.items {
+            if let Some(part) = item.recorded_part() {
+                self.dropped_parts.push((removed.request.direction, part));
+            }
+        }
         // A running batch deletes its own archive (or half copies) when it stops; the half
         // copies of a cut unpack are left to the window.
         for cleanup in &removed.tar_cleanups {
@@ -2272,6 +2640,7 @@ impl Queue {
         row.same_answer = None;
         row.started = None;
         row.moved_finished = 0;
+        row.resumed_bytes = 0;
         row.samples.clear();
     }
 
@@ -2299,6 +2668,17 @@ impl Queue {
     /// @param now the time.
     pub fn sample(&mut self, now: Instant) {
         for row in &mut self.rows {
+            for item in &row.items {
+                let mismatch = matches!(item.state, ItemState::Running(_))
+                    && item
+                        .track
+                        .as_ref()
+                        .is_some_and(|track| track.take_mismatch());
+                if mismatch {
+                    self.logs
+                        .push((LogLevel::Warning, resume::mismatch_line(&item.name)));
+                }
+            }
             if !row.running() {
                 row.samples.clear();
                 continue;
@@ -2331,18 +2711,21 @@ impl Queue {
     /// @return the row.
     fn view(&self, row: &Row, now: Instant) -> QueueRow {
         let (bytes_done, bytes_total) = row.bytes();
+        let resumed = row.running_resumed();
         let note = if row.finished() {
             failure_note(row).unwrap_or_default()
+        } else if resumed > 0 {
+            format!("resumed at {}", format_size(resumed))
         } else {
             String::new()
         };
         let state = if row.finished() {
-            if note.is_empty() {
-                RowState::Done
-            } else {
+            if failure_note(row).is_some() {
                 RowState::Failed
+            } else {
+                RowState::Done
             }
-        } else if row.paused {
+        } else if row.paused || row.user_paused {
             RowState::Paused
         } else {
             match row.phase {
@@ -2412,7 +2795,7 @@ impl Queue {
             } else {
                 String::new()
             },
-            button: button_for(state),
+            buttons: buttons_for(state),
             bytes_done,
             bytes_total,
             speed_bytes,
@@ -2423,16 +2806,37 @@ impl Queue {
     }
 }
 
-/// The button of a row in a state.
+/// The buttons of a row in a state (screen 2.1g).
 ///
 /// @param state the state.
-/// @return the button, or None for Done.
-pub fn button_for(state: RowState) -> Option<RowButton> {
+/// @return the buttons in order; none for Done.
+pub fn buttons_for(state: RowState) -> Vec<RowButton> {
     match state {
-        RowState::Done => None,
-        RowState::Failed => Some(RowButton::Retry),
-        RowState::Editing => Some(RowButton::Stop),
-        _ => Some(RowButton::Cancel),
+        RowState::Checking | RowState::Waiting | RowState::Asking | RowState::Running => {
+            vec![RowButton::Pause, RowButton::Cancel]
+        }
+        RowState::Paused => vec![RowButton::Resume, RowButton::Cancel],
+        RowState::Done => Vec::new(),
+        RowState::Failed => vec![RowButton::Retry],
+        RowState::Editing => vec![RowButton::Stop],
+    }
+}
+
+/// The pause or resume button of the Queue tab's header: Pause all while any row can be
+/// paused, otherwise Resume all while any row is paused.
+///
+/// @param rows the rows.
+/// @return the button, or None.
+pub fn all_button(rows: &[QueueRow]) -> Option<AllButton> {
+    if rows
+        .iter()
+        .any(|row| row.buttons.contains(&RowButton::Pause))
+    {
+        Some(AllButton::PauseAll)
+    } else if rows.iter().any(|row| row.state == RowState::Paused) {
+        Some(AllButton::ResumeAll)
+    } else {
+        None
     }
 }
 
@@ -2709,6 +3113,14 @@ pub fn summarize(rows: &[QueueRow], paused: bool) -> Option<QueueSummary> {
     if failed > 0 {
         counts.push_str(&format!(" · {failed} failed"));
     }
+    let paused_rows = transfers
+        .iter()
+        .filter(|row| row.state == RowState::Paused)
+        .count();
+    // While the connection is lost the rate says "paused" instead (screen 2.5).
+    if paused_rows > 0 && !paused {
+        counts.push_str(&format!(" · {paused_rows} paused"));
+    }
     if editing > 0 {
         counts.push_str(&format!(" · {editing} open for editing"));
     }
@@ -2731,6 +3143,13 @@ pub fn summarize(rows: &[QueueRow], paused: bool) -> Option<QueueSummary> {
     );
     let rate = if paused {
         format!("{percent} % · paused")
+    } else if paused_rows > 0 {
+        // Paused rows do not move: no time left, only the speed while something runs.
+        if speed > 0 {
+            format!("{percent} % · {}", format_speed(speed))
+        } else {
+            format!("{percent} %")
+        }
     } else {
         match seconds_left(remaining, speed) {
             Some(seconds) => format!(
@@ -2784,9 +3203,9 @@ mod tests {
     use crate::transfer::tar_stream::{StreamEnd, StreamFile, TarReport};
 
     use super::{
-        FileJob, FileOutcome, Queue, QueueRow, RowButton, RowLabel, RowRequest, RowState, TarJob,
-        TarOutcome, Work, busy_counts, format_duration, format_queue_time_left, format_size,
-        format_speed, format_time_left, fraction, summarize,
+        AllButton, FileJob, FileOutcome, Queue, QueueRow, RowButton, RowLabel, RowRequest,
+        RowState, TarJob, TarOutcome, Work, all_button, busy_counts, buttons_for, format_duration,
+        format_queue_time_left, format_size, format_speed, format_time_left, fraction, summarize,
     };
     use crate::sftp::Folder;
     use crate::ssh::LogLevel;
@@ -2794,6 +3213,7 @@ mod tests {
     use crate::transfer::conflict::{
         ClashAnswer, DestEntry, Planned, PlannedFile, PlannedFolder, plan,
     };
+    use crate::transfer::resume::PartFile;
     use crate::transfer::walk::{WalkEntry, WalkKind};
 
     fn request(name: &str, folder: bool) -> RowRequest {
@@ -2994,7 +3414,7 @@ mod tests {
         assert_eq!(row.speed, "244.1 KB/s");
         // 1 250 000 bytes left at 250 000 B/s.
         assert_eq!(row.status, "5 s");
-        assert_eq!(row.button, Some(RowButton::Cancel));
+        assert_eq!(row.buttons, vec![RowButton::Pause, RowButton::Cancel]);
         let summary = summarize(&queue.rows(now), false).expect("a summary");
         assert_eq!(summary.counts, "0 of 1 done · 0 of 2 files");
         assert_eq!(summary.rate, "37 % · 244.1 KB/s · 5 s left");
@@ -3015,8 +3435,8 @@ mod tests {
         queue.times_set(job, now);
         let row = row_of(&queue, now, 0);
         assert_eq!(
-            (row.state, row.status.as_str(), row.button),
-            (RowState::Done, "Done", None)
+            (row.state, row.status.as_str(), row.buttons.clone()),
+            (RowState::Done, "Done", Vec::new())
         );
         assert!((row.progress - 1.0).abs() < f32::EPSILON);
         let logs = queue.take_logs();
@@ -3054,7 +3474,7 @@ mod tests {
         let failed = row_of(&queue, now, 0);
         assert_eq!(failed.state, RowState::Failed);
         assert_eq!(failed.note, "1 of 3 files failed: Permission denied");
-        assert_eq!(failed.button, Some(RowButton::Retry));
+        assert_eq!(failed.buttons, vec![RowButton::Retry]);
         let logs = queue.take_logs();
         assert!(logs.contains(&(
             LogLevel::Error,
@@ -3083,7 +3503,7 @@ mod tests {
     }
 
     #[test]
-    fn a_disconnect_pauses_and_the_reconnect_restarts_from_the_beginning() {
+    fn a_disconnect_pauses_and_the_reconnect_goes_on_from_the_part_files() {
         let now = Instant::now();
         let mut queue = Queue::new(2);
         queue.set_online(true);
@@ -3093,6 +3513,12 @@ mod tests {
         let jobs = start(&mut queue, now);
         assert_eq!(jobs.len(), 2);
         jobs[0].progress.store(60, Ordering::Relaxed);
+        let part = PartFile {
+            path: "/srv/Holiday/.f0.penssh-part".to_owned(),
+            size: 100,
+            modified: Some(500),
+        };
+        jobs[0].track.set_part(part.clone());
         // The second row's check started with the files.
         assert_eq!(queue.rows(now)[1].state, RowState::Checking);
         let (stopped, stop_check) = queue.set_online(false);
@@ -3107,7 +3533,8 @@ mod tests {
         // Reports of the stopped jobs change nothing.
         queue.file_finished(jobs[0].job, FileOutcome::Cancelled, now);
         assert_eq!(queue.rows(now)[0].state, RowState::Paused);
-        // Back online: the files start again from 0 and look at the destination first.
+        // Back online: the files look at the destination first; the one that wrote a part
+        // file goes on from it, the other starts at 0.
         queue.set_online(true);
         let work = queue.next_work(now);
         assert!(work.iter().any(|work| matches!(work, Work::Check { .. })));
@@ -3119,6 +3546,9 @@ mod tests {
                 .iter()
                 .all(|job| job.progress.load(Ordering::Relaxed) == 0)
         );
+        assert_eq!(restarted[0].source, jobs[0].source);
+        assert_eq!(restarted[0].resume, Some(part));
+        assert_eq!(restarted[1].resume, None);
         assert_eq!(queue.rows(now)[0].state, RowState::Running);
     }
 
@@ -4221,5 +4651,481 @@ mod tests {
         let cleanups = queue.take_cleanups();
         assert_eq!(cleanups.len(), 1);
         assert_eq!(cleanups[0].len(), 50);
+    }
+
+    /// A part file record for a test.
+    fn part(path: &str, size: u64) -> PartFile {
+        PartFile {
+            path: path.to_owned(),
+            size,
+            modified: Some(1_000),
+        }
+    }
+
+    #[test]
+    fn rows_get_pause_resume_and_cancel_buttons_and_the_header_follows() {
+        assert_eq!(
+            buttons_for(RowState::Running),
+            vec![RowButton::Pause, RowButton::Cancel]
+        );
+        for state in [RowState::Checking, RowState::Waiting, RowState::Asking] {
+            assert_eq!(
+                buttons_for(state),
+                vec![RowButton::Pause, RowButton::Cancel]
+            );
+        }
+        assert_eq!(
+            buttons_for(RowState::Paused),
+            vec![RowButton::Resume, RowButton::Cancel]
+        );
+        assert_eq!(buttons_for(RowState::Failed), vec![RowButton::Retry]);
+        assert_eq!(buttons_for(RowState::Editing), vec![RowButton::Stop]);
+        assert!(buttons_for(RowState::Done).is_empty());
+
+        let now = Instant::now();
+        let mut queue = Queue::new(1);
+        queue.set_online(true);
+        let first = queue.add(request("Holiday", true));
+        let second = queue.add(request("Later", true));
+        check_row(&mut queue, folder_plan("Holiday", 2, 100), now);
+        let jobs = start(&mut queue, now);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(all_button(&queue.rows(now)), Some(AllButton::PauseAll));
+
+        // Pause on the running row: its file stops and the slot goes to the next row.
+        let (stopped, stop_check) = queue.pause(first).expect("the row pauses");
+        assert_eq!(stopped, vec![jobs[0].job]);
+        assert!(!stop_check);
+        assert!(queue.pause(first).is_none(), "paused already");
+        let row = row_of(&queue, now, 0);
+        assert_eq!(
+            (row.state, row.status.as_str()),
+            (RowState::Paused, "Paused")
+        );
+        assert_eq!(row.buttons, vec![RowButton::Resume, RowButton::Cancel]);
+        // The second row's check runs; once it ends, its file takes the freed slot.
+        assert_eq!(row_of(&queue, now, 1).state, RowState::Checking);
+        queue.checked(
+            second,
+            folder_plan("Later", 1, 100),
+            Vec::new(),
+            Some(true),
+            now,
+        );
+        let later = start(&mut queue, now);
+        assert_eq!(later.len(), 1);
+        assert_eq!(later[0].row, second, "the slot goes to the next row");
+        assert_eq!(all_button(&queue.rows(now)), Some(AllButton::PauseAll));
+
+        // Pause all, then Resume all.
+        let (stopped, _) = queue.pause_all();
+        assert_eq!(stopped, vec![later[0].job]);
+        let rows = queue.rows(now);
+        assert!(rows.iter().all(|row| row.state == RowState::Paused));
+        assert_eq!(all_button(&rows), Some(AllButton::ResumeAll));
+        assert!(queue.next_work(now).is_empty());
+        queue.resume_all();
+        let rows = queue.rows(now);
+        assert!(rows.iter().all(|row| row.state == RowState::Waiting));
+        let restarted = files(&queue.next_work(now));
+        assert_eq!(restarted.len(), 1);
+        assert_eq!(
+            restarted[0].source, jobs[0].source,
+            "the rows keep their places"
+        );
+        assert!(restarted[0].recheck);
+        let logs: Vec<String> = queue
+            .take_logs()
+            .into_iter()
+            .map(|(_, line)| line)
+            .collect();
+        assert!(logs.contains(&"Paused Holiday/".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"Paused Later/".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"Resumed Holiday/".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"Resumed Later/".to_owned()), "{logs:?}");
+
+        // Nothing to pause or resume.
+        assert_eq!(all_button(&[]), None);
+    }
+
+    #[test]
+    fn a_user_pause_survives_a_reconnect_and_a_lost_connection_pause_does_not() {
+        let now = Instant::now();
+        let mut queue = Queue::new(4);
+        queue.set_online(true);
+        let paused = queue.add(request("Holiday", true));
+        let later_row = queue.add(request("Later", true));
+        check_row(&mut queue, folder_plan("Holiday", 1, 100), now);
+        let first = start(&mut queue, now);
+        queue.checked(
+            later_row,
+            folder_plan("Later", 1, 100),
+            Vec::new(),
+            Some(true),
+            now,
+        );
+        let second = start(&mut queue, now);
+        assert_eq!((first.len(), second.len()), (1, 1));
+        queue.pause(paused);
+        queue.set_online(false);
+        let rows = queue.rows(now);
+        assert!(rows.iter().all(|row| row.state == RowState::Paused));
+        // While the connection is lost the summary says "paused" instead of a count.
+        let summary = summarize(&rows, true).expect("a summary");
+        assert!(!summary.counts.contains("paused"), "{}", summary.counts);
+        assert!(summary.rate.ends_with("· paused"), "{}", summary.rate);
+        queue.set_online(true);
+        let rows = queue.rows(now);
+        assert_eq!(rows[0].state, RowState::Paused, "paused by the user");
+        assert_eq!(rows[1].state, RowState::Waiting, "goes on by itself");
+        let restarted = files(&queue.next_work(now));
+        assert_eq!(restarted.len(), 1);
+        assert_eq!(restarted[0].source, second[0].source);
+        // A Resume of a row the user did not pause changes nothing.
+        assert!(!queue.resume(restarted[0].row));
+    }
+
+    #[test]
+    fn pause_closes_the_question_and_resume_asks_it_again() {
+        let now = Instant::now();
+        let mut queue = Queue::new(4);
+        queue.set_online(true);
+        let row = queue.add(request("Holiday", true));
+        let mut plan = folder_plan("Holiday", 0, 0);
+        plan.folders[0].create = false;
+        plan.files = vec![planned_file(
+            &["Holiday", "a.jpg"],
+            5,
+            Some(existing("a.jpg", 1, Some(900))),
+        )];
+        check_row(&mut queue, plan, now);
+        queue.next_work(now);
+        let question = queue.question().expect("a question");
+        assert_eq!(row_of(&queue, now, 0).state, RowState::Asking);
+        queue.pause(row);
+        assert!(queue.question().is_none(), "the question closes");
+        queue.next_work(now);
+        assert!(queue.question().is_none(), "and stays closed while paused");
+        queue.answer(question.serial, ClashAnswer::Overwrite, false);
+        queue.resume(row);
+        queue.next_work(now);
+        let again = queue.question().expect("the question comes back");
+        assert_eq!(again.name, "a.jpg");
+        assert_ne!(again.serial, question.serial);
+    }
+
+    #[test]
+    fn pause_of_a_checking_row_checks_it_again_on_resume() {
+        let now = Instant::now();
+        let mut queue = Queue::new(4);
+        queue.set_online(true);
+        let row = queue.add(request("Holiday", true));
+        let work = queue.next_work(now);
+        assert!(matches!(work.first(), Some(Work::Check { .. })));
+        let (stopped, stop_check) = queue.pause(row).expect("the row pauses");
+        assert!(stopped.is_empty());
+        assert!(stop_check, "the check stops");
+        // The stopped check's answer is ignored.
+        queue.checked(
+            row,
+            folder_plan("Holiday", 1, 10),
+            Vec::new(),
+            Some(true),
+            now,
+        );
+        assert_eq!(row_of(&queue, now, 0).state, RowState::Paused);
+        assert!(queue.next_work(now).is_empty());
+        queue.resume(row);
+        let work = queue.next_work(now);
+        assert!(matches!(work.first(), Some(Work::Check { .. })), "{work:?}");
+    }
+
+    #[test]
+    fn pause_stops_an_uploading_batch_and_lets_an_unpacking_one_finish() {
+        let (mut queue, now) = tar_queue(2500, 1000);
+        let work = queue.next_work(now);
+        let batches = tar_jobs(&work);
+        assert!(!batches.is_empty());
+        let unpacking = &batches[0];
+        unpacking.unpacking.store(true, Ordering::Relaxed);
+        let (stopped, _) = queue.pause(unpacking.row).expect("the row pauses");
+        assert!(!stopped.contains(&unpacking.job), "the unpack finishes");
+        assert_eq!(stopped.len(), batches.len() - 1);
+        assert_eq!(row_of(&queue, now, 0).state, RowState::Paused);
+        // The unpack ends: its files are done, the row stays paused.
+        let finished = queue.tar_finished(
+            unpacking.job,
+            outcome(StreamEnd::Finished, Vec::new(), Vec::new(), None),
+            now,
+        );
+        assert!(finished);
+        let row = row_of(&queue, now, 0);
+        assert_eq!(row.state, RowState::Paused);
+        assert_eq!(row.files_done, unpacking.files.len());
+        // Resume: the stopped batches are sent again whole.
+        queue.resume(unpacking.row);
+        let again = tar_jobs(&queue.next_work(now));
+        assert!(!again.is_empty());
+        assert!(again.iter().all(|batch| batch.recheck));
+    }
+
+    #[test]
+    fn a_resumed_file_counts_the_bytes_already_there_but_not_in_its_speed() {
+        let start = Instant::now();
+        let mut queue = Queue::new(4);
+        queue.set_online(true);
+        let row = queue.add(request("VID.mp4", false));
+        let mut plan = folder_plan("x", 0, 0);
+        plan.folders.clear();
+        plan.files = vec![planned_file(&["VID.mp4"], 4_000_000, None)];
+        queue.next_work(start);
+        queue.checked(row, plan, Vec::new(), Some(false), start);
+        let first = start_files(&mut queue, start);
+        let recorded = part("/home/a/.penssh-tmp/v.penssh-part", 4_000_000);
+        first[0].track.set_part(recorded.clone());
+        first[0].progress.store(1_000_000, Ordering::Relaxed);
+        queue.pause(row);
+        queue.resume(row);
+        let second = start_files(&mut queue, start);
+        assert_eq!(
+            second[0].resume,
+            Some(recorded),
+            "the next try goes on from it"
+        );
+        // The job's check passed: it goes on at 1 MB.
+        second[0].track.set_resumed_at(1_000_000);
+        queue.sample(start);
+        let later = start + Duration::from_secs(2);
+        second[0].progress.store(1_000_000, Ordering::Relaxed);
+        queue.sample(later);
+        let row_view = row_of(&queue, later, 0);
+        assert_eq!(row_view.bytes_done, 2_000_000, "1 MB there and 1 MB new");
+        assert_eq!(row_view.speed_bytes, 500_000, "only new bytes count");
+        assert_eq!(row_view.note, "resumed at 976.6 KB");
+        second[0].progress.store(3_000_000, Ordering::Relaxed);
+        queue.file_finished(second[0].job, FileOutcome::Done, later);
+        queue.next_work(later);
+        let row_view = row_of(&queue, later, 0);
+        assert_eq!(row_view.state, RowState::Done);
+        assert!(row_view.note.is_empty());
+        let logs = queue.take_logs();
+        assert_eq!(
+            logs.last().map(|(_, line)| line.as_str()),
+            Some("Done VID.mp4 in 2 s (1.4 MB/s) (resumed at 976.6 KB)")
+        );
+        assert!(queue.recorded_parts().is_empty(), "a done file has no part");
+    }
+
+    /// Starts a queue's files (no folder steps).
+    fn start_files(queue: &mut Queue, now: Instant) -> Vec<FileJob> {
+        files(&queue.next_work(now))
+    }
+
+    #[test]
+    fn an_overwrite_answer_is_kept_and_asked_again_when_the_destination_changed() {
+        let now = Instant::now();
+        let mut queue = Queue::new(4);
+        queue.set_online(true);
+        let row = queue.add(request("Holiday", true));
+        let mut plan = folder_plan("Holiday", 0, 0);
+        plan.folders[0].create = false;
+        plan.files = vec![
+            planned_file(
+                &["Holiday", "a.jpg"],
+                5,
+                Some(existing("a.jpg", 1, Some(900))),
+            ),
+            planned_file(
+                &["Holiday", "b.jpg"],
+                5,
+                Some(existing("b.jpg", 1, Some(900))),
+            ),
+        ];
+        check_row(&mut queue, plan, now);
+        queue.next_work(now);
+        let question = queue.question().expect("a question");
+        queue.answer(question.serial, ClashAnswer::Overwrite, true);
+        let first = files(&queue.next_work(now));
+        assert_eq!(first.len(), 2);
+        assert!(first.iter().all(|job| job.overwrite));
+        assert_eq!(first[0].agreed, Some((1, Some(900))));
+        // A pause, then the restart keeps the answer (no question).
+        queue.pause(row);
+        queue.resume(row);
+        let second = files(&queue.next_work(now));
+        assert_eq!(second.len(), 2);
+        assert!(second.iter().all(|job| job.overwrite && job.recheck));
+        assert_eq!(second[0].agreed, Some((1, Some(900))));
+        assert!(queue.question().is_none());
+        // a.jpg changed on the server since the answer: the job finds another file there.
+        queue.file_finished(
+            second[0].job,
+            FileOutcome::Exists(existing("a.jpg", 7, Some(950))),
+            now,
+        );
+        queue.next_work(now);
+        let again = queue.question().expect("asked again despite do the same");
+        assert_eq!(again.name, "a.jpg");
+        assert_eq!(again.existing_size, 7);
+    }
+
+    #[test]
+    fn retry_keeps_the_part_file_and_the_answer_of_an_unchanged_destination() {
+        let now = Instant::now();
+        let mut queue = Queue::new(4);
+        queue.set_online(true);
+        let row = queue.add(request("Holiday", true));
+        let there = existing("a.jpg", 1, Some(900));
+        let plan = |there: DestEntry| {
+            let mut plan = folder_plan("Holiday", 0, 0);
+            plan.folders[0].create = false;
+            plan.files = vec![planned_file(&["Holiday", "a.jpg"], 5, Some(there))];
+            plan
+        };
+        check_row(&mut queue, plan(there.clone()), now);
+        queue.next_work(now);
+        let question = queue.question().expect("a question");
+        queue.answer(question.serial, ClashAnswer::KeepBoth, false);
+        let first = files(&queue.next_work(now));
+        assert_eq!(first[0].name, "a (1).jpg");
+        let recorded = part("/srv/Holiday/.a (1).jpg.penssh-part", 5);
+        first[0].track.set_part(recorded.clone());
+        queue.file_finished(
+            first[0].job,
+            FileOutcome::Failed("Disk full.".to_owned()),
+            now,
+        );
+        queue.next_work(now);
+        assert_eq!(row_of(&queue, now, 0).state, RowState::Failed);
+        assert_eq!(
+            queue.recorded_parts(),
+            vec![(row, Direction::Upload, recorded.clone())]
+        );
+        // Retry checks again and finds the same file there: no question, the same name, and
+        // the part file goes on.
+        queue.retry(row);
+        check_row(&mut queue, plan(there), now);
+        let second = files(&queue.next_work(now));
+        assert!(queue.question().is_none());
+        assert_eq!(second[0].name, "a (1).jpg");
+        assert_eq!(second[0].resume, Some(recorded));
+        // A destination that changed since asks again, and keeps the part.
+        queue.file_finished(
+            second[0].job,
+            FileOutcome::Failed("Disk full.".to_owned()),
+            now,
+        );
+        queue.next_work(now);
+        queue.retry(row);
+        check_row(&mut queue, plan(existing("a.jpg", 2, Some(901))), now);
+        queue.next_work(now);
+        assert!(queue.question().is_some());
+        assert_eq!(queue.recorded_parts().len(), 1);
+    }
+
+    #[test]
+    fn cancel_and_skip_hand_the_part_files_over_to_be_deleted() {
+        let now = Instant::now();
+        let mut queue = Queue::new(4);
+        queue.set_online(true);
+        let row = queue.add(request("Holiday", true));
+        let mut plan = folder_plan("Holiday", 0, 0);
+        plan.folders[0].create = false;
+        plan.files = vec![
+            planned_file(&["Holiday", "a.jpg"], 5, None),
+            planned_file(&["Holiday", "b.jpg"], 5, None),
+        ];
+        check_row(&mut queue, plan, now);
+        let first = files(&queue.next_work(now));
+        let a_part = part("/srv/Holiday/.a.jpg.penssh-part", 5);
+        let b_part = part("/srv/Holiday/.b.jpg.penssh-part", 5);
+        first[0].track.set_part(a_part.clone());
+        first[1].track.set_part(b_part.clone());
+        queue.pause(row);
+        assert!(queue.take_dropped_parts().is_empty(), "Pause keeps them");
+        queue.resume(row);
+        let second = files(&queue.next_work(now));
+        // b.jpg appeared on the server meanwhile, and the answer is Skip.
+        queue.file_finished(
+            second[1].job,
+            FileOutcome::Exists(existing("b.jpg", 9, Some(5))),
+            now,
+        );
+        queue.next_work(now);
+        let question = queue.question().expect("a question");
+        queue.answer(question.serial, ClashAnswer::Skip, false);
+        assert_eq!(
+            queue.take_dropped_parts(),
+            vec![(Direction::Upload, b_part)]
+        );
+        let (stopped, _) = queue.cancel(row).expect("the row");
+        assert_eq!(stopped, vec![second[0].job]);
+        assert_eq!(
+            queue.take_dropped_parts(),
+            vec![(Direction::Upload, a_part)]
+        );
+    }
+
+    #[test]
+    fn a_part_that_did_not_match_is_logged_once() {
+        let now = Instant::now();
+        let mut queue = Queue::new(4);
+        queue.set_online(true);
+        queue.add(request("VID.mp4", false));
+        let mut plan = folder_plan("x", 0, 0);
+        plan.folders.clear();
+        plan.files = vec![planned_file(&["VID.mp4"], 10, None)];
+        check_row(&mut queue, plan, now);
+        let jobs = files(&queue.next_work(now));
+        queue.take_logs();
+        jobs[0].track.note_mismatch();
+        queue.sample(now);
+        queue.sample(now);
+        queue.file_finished(jobs[0].job, FileOutcome::Done, now);
+        let lines: Vec<(LogLevel, String)> = queue
+            .take_logs()
+            .into_iter()
+            .filter(|(_, line)| line.contains("does not match"))
+            .collect();
+        assert_eq!(
+            lines,
+            vec![(
+                LogLevel::Warning,
+                "VID.mp4: the part sent before does not match any more; sending it again from \
+                 the beginning."
+                    .to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn the_summary_counts_paused_rows_and_leaves_out_the_time() {
+        let now = Instant::now();
+        let mut queue = Queue::new(4);
+        queue.set_online(true);
+        let paused = queue.add(request("Holiday", true));
+        let later_row = queue.add(request("Later", true));
+        check_row(&mut queue, folder_plan("Holiday", 1, 100), now);
+        start(&mut queue, now);
+        queue.checked(
+            later_row,
+            folder_plan("Later", 1, 100),
+            Vec::new(),
+            Some(true),
+            now,
+        );
+        let running = start(&mut queue, now);
+        queue.pause(paused);
+        queue.sample(now);
+        running[0].progress.store(50, Ordering::Relaxed);
+        let later = now + Duration::from_secs(1);
+        queue.sample(later);
+        let summary = summarize(&queue.rows(later), false).expect("a summary");
+        assert_eq!(summary.counts, "0 of 2 done · 0 of 2 files · 1 paused");
+        assert_eq!(summary.rate, "25 % · 50 B/s");
+        queue.pause_all();
+        let summary = summarize(&queue.rows(later), false).expect("a summary");
+        assert_eq!(summary.counts, "0 of 2 done · 0 of 2 files · 2 paused");
+        assert_eq!(summary.rate, "0 %");
     }
 }

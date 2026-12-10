@@ -444,7 +444,7 @@ impl EditRow {
                 String::new()
             },
             speed: String::new(),
-            button: queue::button_for(RowState::Editing),
+            buttons: queue::buttons_for(RowState::Editing),
             bytes_done,
             bytes_total: self.size,
             speed_bytes: 0,
@@ -1116,7 +1116,7 @@ mod tests {
         assert_eq!(row.icon, RowIcon::Edit);
         assert_eq!(row.status, "Opening…");
         assert_eq!(row.note, "open for editing, saves are uploaded");
-        assert_eq!(row.button, Some(RowButton::Stop));
+        assert_eq!(row.buttons, vec![RowButton::Stop]);
         assert_eq!(edits.views(false).remove(0).status, "Paused");
         edits.start_downloads();
         edits.set_size(3, 1_000);

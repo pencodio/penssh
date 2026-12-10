@@ -207,10 +207,11 @@ impl Core {
     }
 
     /// Ends the connection and forgets this window's answers (the window closed, or the app
-    /// quits). Running transfers stop and delete their part files before the connection says
-    /// goodbye; this waits for them at most [`CLOSE_JOBS_WAIT`], and the local part files of
-    /// downloads are removed in any case, like the copies of opened files (a copy its app still
-    /// holds stays until PenSSH starts again). The engine waits for this before it stops.
+    /// quits). Unfinished transfers are paused, not cancelled: their jobs stop and keep their
+    /// part files (on the server and on this PC), so they can be resumed later. This waits for
+    /// the jobs at most [`CLOSE_JOBS_WAIT`] before the connection says goodbye. The copies of
+    /// opened files are deleted (a copy its app still holds stays until PenSSH starts again).
+    /// The engine waits for this before it stops.
     async fn close(&mut self) {
         if let Some(attempt) = self.attempt.take() {
             attempt.abort();
@@ -218,9 +219,8 @@ impl Core {
         if let Ok(mut answers) = self.answers.lock() {
             *answers = Answers::default();
         }
-        let local_parts = self.transfers.local_parts();
         let edit_folders = self.transfers.edit_folders();
-        let mut jobs = self.transfers.stop_all();
+        let mut jobs = self.transfers.close();
         let _ = tokio::time::timeout(CLOSE_JOBS_WAIT, async {
             for job in &mut jobs {
                 let _ = job.await;
@@ -231,10 +231,6 @@ impl Core {
             job.abort();
         }
         let _ = tokio::task::spawn_blocking(move || {
-            for part in local_parts {
-                // Usually gone already: its job removed it, or it got its real name.
-                let _ = std::fs::remove_file(part);
-            }
             for folder in edit_folders {
                 let _ = std::fs::remove_dir_all(folder);
             }
@@ -433,6 +429,20 @@ impl Core {
                     .download(&from, entries, &to, &mut self.snapshot);
             }
             SftpCommand::CancelRow { row } => self.transfers.cancel(row),
+            SftpCommand::PauseRow { row } => self.transfers.pause(row),
+            SftpCommand::ResumeRow { row } => self.transfers.resume(row),
+            SftpCommand::PauseAll => self.transfers.pause_all(),
+            SftpCommand::ResumeAll => self.transfers.resume_all(),
+            SftpCommand::DropConnectionForTests => {
+                if let Some(destination) = self.live.as_ref().and_then(|live| live.handles.last()) {
+                    let destination = destination.clone();
+                    tokio::spawn(async move {
+                        let _ = destination
+                            .disconnect(russh::Disconnect::ByApplication, "", "en")
+                            .await;
+                    });
+                }
+            }
             SftpCommand::RetryRow { row } => self.transfers.retry(row),
             SftpCommand::RetryFailed => self.transfers.retry_failed(),
             SftpCommand::ClearFinished => self.transfers.clear_finished(),

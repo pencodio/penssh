@@ -1,4 +1,4 @@
-//! Real transfers (docs/spec.md, Milestone 7, Tests) through a whole SFTP window's task, the way
+//! Real transfers (docs/spec.md, Milestones 7 and 9, Tests) through a whole SFTP window's task, the way
 //! the app drives it: commands in, snapshots out.
 //!
 //! Run with `cargo test -p penssh-core --test transfer_real -- --ignored --test-threads=1
@@ -1038,7 +1038,7 @@ fn a_nested_folder_of_2500_small_files_goes_in_parallel_batches() {
     assert!(most_at_once >= 2, "the batches run in parallel");
 
     let snapshot = window.handle.snapshot();
-    assert_eq!(snapshot.queue[0].name, "nest/ (2500 files, tar stream)");
+    assert_eq!(snapshot.queue[0].name, "nest/ (2 500 files, tar stream)");
     let log: Vec<&str> = snapshot.log.iter().map(|line| line.text.as_str()).collect();
     assert!(
         log.contains(&"Upload nest/ in 3 tar batches (2500 files, 24.4 MB)"),
@@ -1109,7 +1109,7 @@ fn cancel_during_a_batch_upload_leaves_the_destination_unchanged() {
             .first()
             .is_some_and(|row| row.state == RowState::Running && row.bytes_done > 2_000_000)
     });
-    assert_eq!(running.queue[0].name, "cut/ (300 files, tar stream)");
+    assert_eq!(running.queue[0].name, "cut/ (0 of 300 files, tar stream)");
     send(
         &mut window,
         SftpCommand::CancelRow {
@@ -1195,13 +1195,16 @@ fn overwrite_for_all_sends_an_overwrite_batch_that_keeps_permission_bits() {
 
 #[test]
 #[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
-fn connecting_removes_temp_entries_older_than_an_hour() {
+fn connecting_removes_temp_entries_older_than_an_hour_and_part_files_older_than_7_days() {
     let id = penssh_core::profiles::new_id(&[]);
     let old = format!("penssh-test-old-{id}");
     let fresh = format!("penssh-test-fresh-{id}");
+    let old_part = format!("penssh-test-old-{id}.penssh-part");
+    let kept_part = format!("penssh-test-kept-{id}.penssh-part");
     remote_shell(&format!(
         "mkdir -p ~/.penssh-tmp && chmod 700 ~/.penssh-tmp && touch -d '2 hours ago' \
-         ~/.penssh-tmp/{old} && touch ~/.penssh-tmp/{fresh}"
+         ~/.penssh-tmp/{old} && touch ~/.penssh-tmp/{fresh} && touch -d '8 days ago' \
+         ~/.penssh-tmp/{old_part} && touch -d '6 days ago' ~/.penssh-tmp/{kept_part}"
     ));
     let mut window = open_window(None, true);
     // Transfers wait for the clean-up, so a finished upload means it ran.
@@ -1217,9 +1220,14 @@ fn connecting_removes_temp_entries_older_than_an_hour() {
     );
     wait_done(&window, 60);
     let listed = remote_shell("ls -1A ~/.penssh-tmp");
-    remote_shell(&format!("rm -f ~/.penssh-tmp/{fresh} ~/.penssh-tmp/{old}"));
+    remote_shell(&format!(
+        "rm -f ~/.penssh-tmp/{fresh} ~/.penssh-tmp/{old} ~/.penssh-tmp/{old_part} \
+         ~/.penssh-tmp/{kept_part}"
+    ));
     assert!(!listed.lines().any(|name| name == old), "{listed}");
     assert!(listed.lines().any(|name| name == fresh), "{listed}");
+    assert!(!listed.lines().any(|name| name == old_part), "{listed}");
+    assert!(listed.lines().any(|name| name == kept_part), "{listed}");
     assert_eq!(
         remote_shell("stat -c %a ~/.penssh-tmp"),
         "700",
@@ -1229,7 +1237,7 @@ fn connecting_removes_temp_entries_older_than_an_hour() {
 
 #[test]
 #[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
-fn quitting_during_transfers_leaves_no_part_file() {
+fn quitting_during_transfers_pauses_and_keeps_the_part_files() {
     let mut window = open_window(None, true);
     let before = temp_leftovers();
     let remote = window.remote.clone();
@@ -1285,16 +1293,26 @@ fn quitting_during_transfers_leaves_no_part_file() {
     println!("quitting waited {waited:?}");
     assert!(waited < QUIT_WAIT + Duration::from_secs(2));
 
-    let local_left: Vec<_> = std::fs::read_dir(&down)
+    let local_left: Vec<String> = std::fs::read_dir(&down)
         .unwrap()
         .filter_map(Result::ok)
-        .map(|item| item.file_name())
+        .map(|item| item.file_name().to_string_lossy().into_owned())
         .collect();
-    assert!(local_left.is_empty(), "{local_left:?}");
+    assert_eq!(
+        local_left,
+        ["big.bin.penssh-part"],
+        "quitting pauses: the part stays"
+    );
+    let parts = upload_parts(&window, &before, "second.bin");
+    assert_eq!(parts.len(), 1, "the upload's part stays: {parts:?}");
     let listed = list_remote(&mut window, &remote);
-    let names: Vec<&str> = listed.iter().map(|entry| entry.name.as_str()).collect();
+    let names: Vec<&str> = listed
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .filter(|name| !name.ends_with(pipelined::PART_ENDING))
+        .collect();
     assert_eq!(names, ["big.bin"]);
-    assert_eq!(temp_leftovers(), before, "no part file in ~/.penssh-tmp/");
+    remote_shell(&format!("rm -f {}", parts.join(" ")));
 }
 
 /// Finds the copy of an opened file under the window's temp folder for opened files.
@@ -1427,4 +1445,259 @@ fn an_opened_file_uploads_its_saves_and_asks_when_the_server_changed_it() {
         std::thread::sleep(Duration::from_millis(100));
     }
     assert!(!copy.exists(), "the copy is deleted");
+}
+
+/// The part files of an upload on the server that were not there before: new entries of
+/// `~/.penssh-tmp/` and `.<name>.penssh-part` in the destination folder.
+///
+/// @param window the window.
+/// @param before the temp folder's leftovers before the upload.
+/// @param name the uploaded file's name.
+/// @return the part files' remote paths (`~` for the home folder).
+fn upload_parts(window: &Window, before: &[String], name: &str) -> Vec<String> {
+    let mut parts: Vec<String> = temp_leftovers()
+        .into_iter()
+        .filter(|left| !before.contains(left) && left.ends_with(pipelined::PART_ENDING))
+        .map(|left| format!("~/.penssh-tmp/{left}"))
+        .collect();
+    let hidden = format!(
+        "{}/{}",
+        window.remote.text(),
+        pipelined::upload_part_name(name)
+    );
+    if remote_shell(&format!("test -e '{hidden}' && echo yes || true")) == "yes" {
+        parts.push(hidden);
+    }
+    parts
+}
+
+/// Waits until the first row runs and has moved past some bytes.
+///
+/// @param window the window.
+/// @param bytes how many bytes.
+/// @return the snapshot.
+fn wait_running_past(window: &Window, bytes: u64) -> SftpSnapshot {
+    wait_for(&window.handle, 120, "the row to move", |snapshot| {
+        snapshot
+            .queue
+            .first()
+            .is_some_and(|row| row.state == RowState::Running && row.bytes_done > bytes)
+    })
+}
+
+/// The log lines of the window that contain a text.
+///
+/// @param window the window.
+/// @param text the text.
+/// @return the lines.
+fn log_lines_with(window: &Window, text: &str) -> Vec<String> {
+    window
+        .handle
+        .snapshot()
+        .log
+        .iter()
+        .filter(|line| line.text.contains(text))
+        .map(|line| line.text.clone())
+        .collect()
+}
+
+#[test]
+#[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
+fn a_dropped_connection_goes_on_from_the_part_files() {
+    let mut window = open_window(None, true);
+    let big = window.local.join("big.bin");
+    write_file(&big, BIG, OLD_TIME);
+    let remote = window.remote.clone();
+
+    // Upload, cut off a third of the way.
+    let started = Instant::now();
+    send(
+        &mut window,
+        SftpCommand::Upload {
+            paths: vec![big.clone()],
+            to: remote.clone(),
+        },
+    );
+    wait_running_past(&window, BIG as u64 / 3);
+    let cut = started.elapsed();
+    send(&mut window, SftpCommand::DropConnectionForTests);
+    wait_for(&window.handle, 30, "the row to pause", |snapshot| {
+        snapshot
+            .queue
+            .first()
+            .is_some_and(|row| row.state == RowState::Paused)
+    });
+    let paused = Instant::now();
+    wait_for(&window.handle, 120, "the resumed upload", |snapshot| {
+        snapshot
+            .queue
+            .first()
+            .is_some_and(|row| row.state == RowState::Running && row.note.starts_with("resumed at"))
+    });
+    let back = paused.elapsed();
+    wait_done(&window, 600);
+    let up = started.elapsed();
+    let done = log_lines_with(&window, "Done big.bin");
+    assert!(
+        done.iter().any(|line| line.contains("(resumed at")),
+        "{done:?}"
+    );
+    assert!(log_lines_with(&window, "does not match").is_empty());
+    let listed = list_remote(&mut window, &remote);
+    let uploaded = entry(&listed, "big.bin");
+    assert_eq!(
+        (uploaded.size, uploaded.modified),
+        (BIG as u64, Some(OLD_SIGNED))
+    );
+    assert_eq!(listed.len(), 1, "no part file left: {listed:?}");
+    println!(
+        "upload: cut after {cut:?}, going again {back:?} after the cut, done in {up:?} ({})",
+        done.join(" | ")
+    );
+    clear_finished(&mut window);
+
+    // Download, cut off a third of the way; the bytes must match the original.
+    let down = window.local.join("down");
+    std::fs::create_dir_all(&down).unwrap();
+    let started = Instant::now();
+    send(
+        &mut window,
+        SftpCommand::Download {
+            from: remote.clone(),
+            names: vec!["big.bin".to_owned()],
+            to: Folder::from_local_path(&down).unwrap(),
+        },
+    );
+    wait_running_past(&window, BIG as u64 / 3);
+    let cut = started.elapsed();
+    send(&mut window, SftpCommand::DropConnectionForTests);
+    wait_for(&window.handle, 30, "the row to pause", |snapshot| {
+        snapshot
+            .queue
+            .first()
+            .is_some_and(|row| row.state == RowState::Paused)
+    });
+    assert!(down.join("big.bin.penssh-part").exists(), "the part stays");
+    wait_done(&window, 600);
+    let took = started.elapsed();
+    let done = log_lines_with(&window, "Done big.bin");
+    assert!(
+        done.iter().any(|line| line.contains("(resumed at")),
+        "{done:?}"
+    );
+    assert_eq!(local_facts(&down.join("big.bin")), (BIG as u64, OLD_TIME));
+    assert!(
+        std::fs::read(down.join("big.bin")).unwrap() == std::fs::read(&big).unwrap(),
+        "the resumed download has the same bytes"
+    );
+    assert!(!down.join("big.bin.penssh-part").exists());
+    println!(
+        "download: cut after {cut:?}, done in {took:?} ({})",
+        done.join(" | ")
+    );
+}
+
+#[test]
+#[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
+fn pause_resume_a_changed_part_and_cancel_of_a_paused_row() {
+    let mut window = open_window(None, true);
+    let before = temp_leftovers();
+    let big = window.local.join("big.bin");
+    write_file(&big, BIG, OLD_TIME);
+    let remote = window.remote.clone();
+    send(
+        &mut window,
+        SftpCommand::Upload {
+            paths: vec![big.clone()],
+            to: remote.clone(),
+        },
+    );
+    let running = wait_running_past(&window, BIG as u64 / 3);
+    let row = running.queue[0].id;
+    let pressed = Instant::now();
+    send(&mut window, SftpCommand::PauseRow { row });
+    wait_for(&window.handle, 10, "the row to pause", |snapshot| {
+        snapshot
+            .queue
+            .first()
+            .is_some_and(|row| row.state == RowState::Paused)
+    });
+    println!("pause took {:?}", pressed.elapsed());
+    // Let the stopped job finish its last writes, then spoil the end of the part file.
+    std::thread::sleep(Duration::from_secs(2));
+    let parts = upload_parts(&window, &before, "big.bin");
+    assert_eq!(parts.len(), 1, "one part file: {parts:?}");
+    let part = &parts[0];
+    let size: u64 = remote_shell(&format!("stat -c %s {part}")).parse().unwrap();
+    assert!(size > 0 && size < BIG as u64, "part of {size} bytes");
+    remote_shell(&format!(
+        "printf 'penssh-mismatch!' | dd of={part} bs=1 seek={} conv=notrunc 2>/dev/null",
+        size - 100
+    ));
+    send(&mut window, SftpCommand::ResumeRow { row });
+    wait_done(&window, 600);
+    let mismatch = log_lines_with(&window, "does not match");
+    assert_eq!(
+        mismatch,
+        vec![
+            "big.bin: the part sent before does not match any more; sending it again from the \
+             beginning."
+                .to_owned()
+        ]
+    );
+    let done = log_lines_with(&window, "Done big.bin");
+    assert!(
+        done.iter().all(|line| !line.contains("resumed at")),
+        "{done:?}"
+    );
+    assert!(upload_parts(&window, &before, "big.bin").is_empty());
+    clear_finished(&mut window);
+    // The upload sent everything again: the bytes are the original ones.
+    let down = window.local.join("down");
+    std::fs::create_dir_all(&down).unwrap();
+    send(
+        &mut window,
+        SftpCommand::Download {
+            from: remote.clone(),
+            names: vec!["big.bin".to_owned()],
+            to: Folder::from_local_path(&down).unwrap(),
+        },
+    );
+    wait_done(&window, 600);
+    assert!(
+        std::fs::read(down.join("big.bin")).unwrap() == std::fs::read(&big).unwrap(),
+        "the upload has the original bytes"
+    );
+    clear_finished(&mut window);
+
+    // Cancel of a paused row deletes its part file.
+    let second = window.local.join("second.bin");
+    write_file(&second, BIG, OLD_TIME);
+    send(
+        &mut window,
+        SftpCommand::Upload {
+            paths: vec![second],
+            to: remote.clone(),
+        },
+    );
+    let running = wait_running_past(&window, BIG as u64 / 4);
+    let row = running.queue[0].id;
+    send(&mut window, SftpCommand::PauseRow { row });
+    wait_for(&window.handle, 10, "the row to pause", |snapshot| {
+        snapshot
+            .queue
+            .first()
+            .is_some_and(|row| row.state == RowState::Paused)
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(upload_parts(&window, &before, "second.bin").len(), 1);
+    send(&mut window, SftpCommand::CancelRow { row });
+    wait_for(&window.handle, 10, "the row to go", |snapshot| {
+        snapshot.queue.is_empty()
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(upload_parts(&window, &before, "second.bin").is_empty());
+    let listed = list_remote(&mut window, &remote);
+    let names: Vec<&str> = listed.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(names, ["big.bin"]);
 }

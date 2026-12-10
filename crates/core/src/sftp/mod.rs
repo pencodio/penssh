@@ -356,8 +356,21 @@ pub enum SftpCommand {
         names: Vec<String>,
         to: Folder,
     },
-    /// Cancel a queue row (also Cancel upload / Cancel download in the file-exists dialog).
+    /// Cancel a queue row (also Cancel upload / Cancel download in the file-exists dialog):
+    /// its work stops and its part files are deleted.
     CancelRow { row: RowId },
+    /// Pause a queue row (screen 2.1g): its files stop and keep their part files.
+    PauseRow { row: RowId },
+    /// Resume a paused queue row: it goes back to Waiting at its place.
+    ResumeRow { row: RowId },
+    /// Pause all (the Queue tab's header).
+    PauseAll,
+    /// Resume all (the Queue tab's header).
+    ResumeAll,
+    /// Cut the connection as if the network dropped it (real-server tests of resuming; the app
+    /// never sends it).
+    #[doc(hidden)]
+    DropConnectionForTests,
     /// Retry a failed queue row.
     RetryRow { row: RowId },
     /// Retry failed (the Queue tab's header).
@@ -398,8 +411,8 @@ pub struct SftpHandle {
 
 impl SftpHandle {
     /// Starts connecting a window on the engine thread. Dropping the handle closes the window:
-    /// its task stops the transfers and removes their unfinished files, and a stopping engine
-    /// waits for that (at most [`crate::engine::QUIT_WAIT`]).
+    /// its task pauses the transfers (their part files stay, to be resumed later), and a
+    /// stopping engine waits for that (at most [`crate::engine::QUIT_WAIT`]).
     ///
     /// @param engine the engine thread.
     /// @param plan what to connect to.

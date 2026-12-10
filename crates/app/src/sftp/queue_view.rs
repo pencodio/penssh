@@ -191,6 +191,8 @@ fn direction_icon(icon: RowIcon) -> Icon {
 /// @return the label.
 fn button_label(button: RowButton) -> &'static str {
     match button {
+        RowButton::Pause => "Pause",
+        RowButton::Resume => "Resume",
         RowButton::Cancel => "Cancel",
         RowButton::Retry => "Retry",
         RowButton::Stop => "Stop",
@@ -303,7 +305,13 @@ fn queue_row(ui: &mut Ui, line: Rect, row: &QueueRow, index: usize) -> Option<Ro
         theme.body(12.0),
         status_color,
     );
-    let button = row.button?;
+    // The Pause and Resume icon buttons of screen 2.1g are not drawn yet: the row shows its
+    // Cancel, Retry or Stop button as before.
+    let button = row
+        .buttons
+        .iter()
+        .copied()
+        .rfind(|button| !matches!(button, RowButton::Pause | RowButton::Resume))?;
     let place = Rect::from_min_max(
         Pos2::new(action_x, line.top()),
         Pos2::new(line.right() - 12.0, line.bottom()),
@@ -323,11 +331,12 @@ fn queue_row(ui: &mut Ui, line: Rect, row: &QueueRow, index: usize) -> Option<Ro
     if !clicked {
         return None;
     }
-    Some(match button {
-        RowButton::Cancel => RowAction::Cancel(row.id),
-        RowButton::Retry => RowAction::Retry(row.id),
-        RowButton::Stop => RowAction::Stop(row.id),
-    })
+    match button {
+        RowButton::Cancel => Some(RowAction::Cancel(row.id)),
+        RowButton::Retry => Some(RowAction::Retry(row.id)),
+        RowButton::Stop => Some(RowAction::Stop(row.id)),
+        RowButton::Pause | RowButton::Resume => None,
+    }
 }
 
 #[cfg(test)]
