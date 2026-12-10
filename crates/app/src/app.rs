@@ -9,6 +9,7 @@ use eframe::egui;
 use penssh_core::agent::{AgentSnapshot, AgentStatus, KeyAgent, Notify};
 use penssh_core::engine::Engine;
 use penssh_core::ssh::plan::HostRef;
+use penssh_core::transfer::journal::Instances;
 use penssh_core::window_layout::{SavedWindow, WindowKind};
 
 use crate::main_window::quit::BusyWindow;
@@ -110,11 +111,21 @@ impl PensshApp {
             .map(crate::window_layout::read_error_banner)
             .into_iter()
             .collect();
+        let mut main = MainWindow::load(agent, settings.default_terminal, {
+            let repaint = ctx.clone();
+            Arc::new(move || repaint.request_repaint())
+        });
+        // The journals of earlier runs are read on a thread of their own.
+        let instances = engine
+            .as_ref()
+            .and_then(Engine::edit_temp)
+            .and_then(|folder| Instances::of_folder(&folder));
+        if let Some(instances) = instances {
+            let repaint = ctx.clone();
+            main.scan_unfinished(instances, Arc::new(move || repaint.request_repaint()));
+        }
         PensshApp {
-            main: MainWindow::load(agent, settings.default_terminal, {
-                let repaint = ctx.clone();
-                Arc::new(move || repaint.request_repaint())
-            }),
+            main,
             sftp_windows: Vec::new(),
             places: WindowPlaces::new(layout.layout, layout.path),
             main_place: Some(PlacedWindow::new(layout.main)),

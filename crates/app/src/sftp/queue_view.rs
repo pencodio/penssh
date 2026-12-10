@@ -1,24 +1,35 @@
-// Design screens: 2.1b, 2.1f, 2.5, 2.5b (the Queue tab and its summary line).
+// Design screens: 2.1b, 2.1f, 2.1g, 2.1h, 2.5, 2.5b (the Queue tab, its summary line, the
+// Pause and Resume buttons of the rows and the Pause all / Resume all button of the header).
 
-//! The Queue tab of the SFTP window: the summary next to the tabs, the Clear finished and Retry
-//! failed buttons, and the list of transfers (`.job`).
+//! The Queue tab of the SFTP window: the summary next to the tabs, the Pause all / Resume all,
+//! Retry failed and Clear finished buttons, and the list of transfers (`.job`).
 //!
 //! The rows and the summary texts come from core (the window's snapshot). The functions here
 //! only draw them and turn a click into the command to send; only the visible rows are drawn.
 
 use eframe::egui::{self, Color32, Pos2, Rect, ScrollArea, Sense, Ui, Vec2};
 use penssh_core::sftp::SftpCommand;
-use penssh_core::transfer::queue::{QueueRow, QueueSummary, RowButton, RowIcon, RowId, RowState};
+use penssh_core::transfer::queue::{
+    AllButton, QueueRow, QueueSummary, RowButton, RowIcon, RowId, RowState, all_button,
+};
 
 use crate::ui::icons::Icon;
 use crate::ui::pen::{self, Button, ButtonSize};
 use crate::ui::theme::theme;
+
+/// The tooltip of a Resume button that cannot be used yet: the row stopped because the
+/// connection was lost, and it goes on by itself once the connection is back.
+pub const WAITING_FOR_CONNECTION: &str = "Waiting for the connection";
 
 /// A button of the Queue tab's header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueueTool {
     ClearFinished,
     RetryFailed,
+    /// Pause all, while some row can be paused.
+    PauseAll,
+    /// Resume all, while no row can be paused and some row is paused.
+    ResumeAll,
 }
 
 /// A button on one row of the list.
@@ -30,6 +41,10 @@ pub enum RowAction {
     Retry(RowId),
     /// Stop on an opened file's row.
     Stop(RowId),
+    /// Pause on the row with this id.
+    Pause(RowId),
+    /// Resume on the row with this id.
+    Resume(RowId),
 }
 
 impl QueueTool {
@@ -40,6 +55,8 @@ impl QueueTool {
         match self {
             QueueTool::ClearFinished => SftpCommand::ClearFinished,
             QueueTool::RetryFailed => SftpCommand::RetryFailed,
+            QueueTool::PauseAll => SftpCommand::PauseAll,
+            QueueTool::ResumeAll => SftpCommand::ResumeAll,
         }
     }
 }
@@ -53,8 +70,20 @@ impl RowAction {
             RowAction::Cancel(row) => SftpCommand::CancelRow { row },
             RowAction::Stop(row) => SftpCommand::StopEditing { row },
             RowAction::Retry(row) => SftpCommand::RetryRow { row },
+            RowAction::Pause(row) => SftpCommand::PauseRow { row },
+            RowAction::Resume(row) => SftpCommand::ResumeRow { row },
         }
     }
+}
+
+/// Tells whether some paused row can be resumed by the user. A row that stopped because the
+/// connection was lost goes on by itself, so Resume all has nothing to do for it.
+///
+/// @param rows the transfers.
+/// @return true when a Paused row is not waiting for the connection.
+pub fn can_resume_any(rows: &[QueueRow]) -> bool {
+    rows.iter()
+        .any(|row| row.state == RowState::Paused && !row.waiting_for_connection)
 }
 
 /// Counts the paused rows, which the lost-connection banners (screens 2.5 and 2.5b) mention.
@@ -83,8 +112,9 @@ pub fn summary(ui: &mut Ui, summary: &QueueSummary) {
     });
 }
 
-/// Draws Clear finished and Retry failed at the right end of the tab row, which the caller lays
-/// out from right to left.
+/// Draws Pause all or Resume all, Retry failed and Clear finished at the right end of the tab
+/// row, which the caller lays out from right to left (so the first one drawn is the last in
+/// reading order).
 ///
 /// @param ui the tab row.
 /// @param rows the transfers.
@@ -109,6 +139,34 @@ pub fn header_buttons(ui: &mut Ui, rows: &[QueueRow]) -> Option<QueueTool> {
             .clicked()
     {
         tool = Some(QueueTool::RetryFailed);
+    }
+    match all_button(rows) {
+        Some(AllButton::PauseAll) => {
+            if Button::new("Pause all")
+                .icon(Icon::Pause)
+                .icon_size(14.0)
+                .size(ButtonSize::Small)
+                .show(ui)
+                .clicked()
+            {
+                tool = Some(QueueTool::PauseAll);
+            }
+        }
+        Some(AllButton::ResumeAll) => {
+            let usable = can_resume_any(rows);
+            let response = Button::new("Resume all")
+                .icon(Icon::Play)
+                .icon_size(14.0)
+                .size(ButtonSize::Small)
+                .enabled(usable)
+                .show(ui);
+            if !usable {
+                response.on_hover_text(WAITING_FOR_CONNECTION);
+            } else if response.clicked() {
+                tool = Some(QueueTool::ResumeAll);
+            }
+        }
+        None => {}
     }
     tool
 }
@@ -185,7 +243,7 @@ fn direction_icon(icon: RowIcon) -> Icon {
     }
 }
 
-/// The label of a row's button.
+/// The label and tooltip of a row's button.
 ///
 /// @param button the button from core.
 /// @return the label.
@@ -197,6 +255,43 @@ fn button_label(button: RowButton) -> &'static str {
         RowButton::Retry => "Retry",
         RowButton::Stop => "Stop",
     }
+}
+
+/// The icon of a row's icon button.
+///
+/// @param button the button from core.
+/// @return the icon, or None for the buttons that show their label (Retry and Stop).
+fn button_icon(button: RowButton) -> Option<Icon> {
+    match button {
+        RowButton::Pause => Some(Icon::Pause),
+        RowButton::Resume => Some(Icon::Play),
+        RowButton::Cancel => Some(Icon::X),
+        RowButton::Retry | RowButton::Stop => None,
+    }
+}
+
+/// Draws one button of a row: a small icon button with a tooltip for Pause, Resume and Cancel,
+/// a button with its label for Retry and Stop. Resume is off, with a tooltip, while the row
+/// waits for the connection.
+///
+/// @param ui the action cell, laid out from right to left.
+/// @param row the transfer.
+/// @param button the button to draw.
+/// @return true when it was clicked.
+fn row_button(ui: &mut Ui, row: &QueueRow, button: RowButton) -> bool {
+    let label = button_label(button);
+    let enabled = !(button == RowButton::Resume && row.waiting_for_connection);
+    let widget = match button_icon(button) {
+        Some(icon) => Button::new("").icon(icon).size(ButtonSize::Tiny),
+        None => Button::new(label).size(ButtonSize::Tiny),
+    };
+    let response = widget.enabled(enabled).show(ui);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    if enabled {
+        return response.on_hover_text(label).clicked();
+    }
+    response.on_hover_text(WAITING_FOR_CONNECTION);
+    false
 }
 
 /// Draws one transfer of the Queue tab (`.job`).
@@ -295,7 +390,8 @@ fn queue_row(ui: &mut Ui, line: Rect, row: &QueueRow, index: usize) -> Option<Ro
     let status_color = match row.state {
         RowState::Done => theme.ok,
         RowState::Failed => theme.error_text,
-        RowState::Paused => theme.warn_text,
+        // Paused by the lost connection is a warning; paused by the user is plain (2.1g).
+        RowState::Paused if row.waiting_for_connection => theme.warn_text,
         _ => theme.muted,
     };
     pen::paint_text(
@@ -305,13 +401,9 @@ fn queue_row(ui: &mut Ui, line: Rect, row: &QueueRow, index: usize) -> Option<Ro
         theme.body(12.0),
         status_color,
     );
-    // The Pause and Resume icon buttons of screen 2.1g are not drawn yet: the row shows its
-    // Cancel, Retry or Stop button as before.
-    let button = row
-        .buttons
-        .iter()
-        .copied()
-        .rfind(|button| !matches!(button, RowButton::Pause | RowButton::Resume))?;
+    if row.buttons.is_empty() {
+        return None;
+    }
     let place = Rect::from_min_max(
         Pos2::new(action_x, line.top()),
         Pos2::new(line.right() - 12.0, line.bottom()),
@@ -322,21 +414,24 @@ fn queue_row(ui: &mut Ui, line: Rect, row: &QueueRow, index: usize) -> Option<Ro
         pen::row_from_right(),
         ("queue-action", row.id),
         |ui| {
-            Button::new(button_label(button))
-                .size(ButtonSize::Tiny)
-                .show(ui)
-                .clicked()
+            ui.spacing_mut().item_spacing.x = 4.0;
+            // The list is in reading order and the cell fills from the right.
+            let mut clicked = None;
+            for button in row.buttons.iter().rev().copied() {
+                if row_button(ui, row, button) {
+                    clicked = Some(button);
+                }
+            }
+            clicked
         },
-    );
-    if !clicked {
-        return None;
-    }
-    match button {
-        RowButton::Cancel => Some(RowAction::Cancel(row.id)),
-        RowButton::Retry => Some(RowAction::Retry(row.id)),
-        RowButton::Stop => Some(RowAction::Stop(row.id)),
-        RowButton::Pause | RowButton::Resume => None,
-    }
+    )?;
+    Some(match clicked {
+        RowButton::Pause => RowAction::Pause(row.id),
+        RowButton::Resume => RowAction::Resume(row.id),
+        RowButton::Cancel => RowAction::Cancel(row.id),
+        RowButton::Retry => RowAction::Retry(row.id),
+        RowButton::Stop => RowAction::Stop(row.id),
+    })
 }
 
 #[cfg(test)]
@@ -355,6 +450,14 @@ mod tests {
             QueueTool::RetryFailed.command(),
             SftpCommand::RetryFailed
         ));
+        assert!(matches!(
+            QueueTool::PauseAll.command(),
+            SftpCommand::PauseAll
+        ));
+        assert!(matches!(
+            QueueTool::ResumeAll.command(),
+            SftpCommand::ResumeAll
+        ));
     }
 
     #[test]
@@ -370,6 +473,14 @@ mod tests {
         assert!(matches!(
             RowAction::Retry(9).command(),
             SftpCommand::RetryRow { row: 9 }
+        ));
+        assert!(matches!(
+            RowAction::Pause(10).command(),
+            SftpCommand::PauseRow { row: 10 }
+        ));
+        assert!(matches!(
+            RowAction::Resume(11).command(),
+            SftpCommand::ResumeRow { row: 11 }
         ));
     }
 }

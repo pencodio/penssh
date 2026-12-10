@@ -32,6 +32,10 @@ pub enum QuitAnswer {
     Cancel,
 }
 
+/// The hint under the list of windows: quitting pauses the transfers, it does not end them.
+pub const QUIT_HINT: &str =
+    "Quitting pauses them. They can be resumed where they stopped the next time you open the host.";
+
 /// Draws the "Quit PenSSH?" dialog (screen 1.5). Cancel is the default: Enter and Escape give it.
 ///
 /// @param ctx the egui context.
@@ -64,12 +68,7 @@ pub fn quit_busy_dialog(
                 theme.ink,
             );
             pen::code_box(ui, &lines.join("\n"));
-            pen::wrapped(
-                ui,
-                "Quitting stops them. Unfinished files are removed; finished files stay.",
-                theme.body(12.0),
-                theme.muted,
-            );
+            pen::wrapped(ui, QUIT_HINT, theme.body(12.0), theme.muted);
         },
         |ui| {
             if Button::new("Quit")
@@ -117,7 +116,7 @@ pub fn busy_line(window: &BusyWindow) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BusyWindow, busy_line};
+    use super::{BusyWindow, QUIT_HINT, busy_line};
 
     /// A window with work left.
     ///
@@ -130,6 +129,15 @@ mod tests {
             transfers,
             editing,
         }
+    }
+
+    #[test]
+    fn the_hint_says_quitting_pauses_the_transfers() {
+        assert_eq!(
+            QUIT_HINT,
+            "Quitting pauses them. They can be resumed where they stopped the next time you open the host."
+        );
+        assert!(!QUIT_HINT.contains("removed"));
     }
 
     #[test]

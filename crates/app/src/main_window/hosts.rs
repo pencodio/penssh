@@ -470,6 +470,11 @@ impl MainWindow {
             content.min.y += height + 12.0;
         }
 
+        let (height, open_unfinished) = self.unfinished_note(ui, content);
+        if height > 0.0 {
+            content.min.y += height + 12.0;
+        }
+
         let search = self.search.trim().to_owned();
         let profile_rows: Vec<HostRow> = self
             .store
@@ -580,7 +585,7 @@ impl MainWindow {
             Some((true, RowAction::OpenConfig)) => self.open_ssh_config(),
             _ => {}
         }
-        None
+        open_unfinished.map(MainAction::OpenSftp)
     }
 
     /// Draws an error banner (screens 1.1c to 1.1f): the warning icon (a spinner while an install

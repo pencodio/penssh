@@ -39,6 +39,7 @@ use crate::sftp::explorer_drop;
 use crate::sftp::pane::{KeyOutcome, Opened, Pane, group_thousands};
 use crate::sftp::pane_view::{self, PaneEvent, PaneLook, PaneView};
 use crate::sftp::queue_view;
+use crate::sftp::restored::{self, BannerButton, DiscardAnswer};
 use crate::sftp::transfer_dialogs::{
     self, CloseAnswer, CloseBusyInfo, EditChangedInfo, EditChoice, FileExistsAnswer,
 };
@@ -63,6 +64,8 @@ pub enum SftpDialog {
     EditChanged,
     /// Screen 2.10: closing the window with work left.
     CloseBusy,
+    /// The Discard question of the restored transfers (banner 2.1h).
+    DiscardRestored,
     HostKeyNew,
     HostKeyChanged,
     Password,
@@ -232,6 +235,10 @@ pub struct SftpWindow {
     edit_changed: EditChangedInfo,
     edit_choice: EditChoice,
     close_busy: CloseBusyInfo,
+    /// The banner of restored transfers (2.1h) was answered with Resume all or Discard.
+    restored_banner_closed: bool,
+    /// How many rows the open Discard question removes.
+    discard_count: usize,
     /// The user answered Close window in the 2.10 dialog: the next close request goes through.
     close_confirmed: bool,
     /// Typed in the Password dialog; wiped when it closes and never logged.
@@ -300,6 +307,8 @@ impl SftpWindow {
             edit_changed: EditChangedInfo::default(),
             edit_choice: EditChoice::default(),
             close_busy: CloseBusyInfo::default(),
+            restored_banner_closed: false,
+            discard_count: 0,
             close_confirmed: false,
             password: String::new(),
             remember_password: true,
@@ -533,6 +542,11 @@ impl SftpWindow {
                 Vec2::new(whole.width() - 24.0, 44.0),
             );
             self.error_banner(ui, banner);
+            top = banner.bottom();
+        }
+        if self.snapshot.restored > 0 && !self.restored_banner_closed {
+            let banner = restored::banner_rect(whole, top);
+            self.restored_banner(ui, banner);
             top = banner.bottom();
         }
         let bottom = Rect::from_min_max(
@@ -944,6 +958,45 @@ impl SftpWindow {
         );
         if let Some(command) = clicked {
             self.handle.send(command);
+        }
+    }
+
+    /// Draws the banner of transfers left from an earlier run (screen 2.1h). Resume all sends
+    /// the command and closes the banner; Discard asks first.
+    ///
+    /// @param ui the window.
+    /// @param rect the banner.
+    fn restored_banner(&mut self, ui: &mut Ui, rect: Rect) {
+        let count = self.snapshot.restored;
+        match restored::banner(ui, rect, count, &self.snapshot.title) {
+            Some(BannerButton::ResumeAll) => {
+                self.handle.send(SftpCommand::ResumeAll);
+                self.restored_banner_closed = true;
+            }
+            Some(BannerButton::Discard) => {
+                self.discard_count = count;
+                self.menu = None;
+                self.dialog = Some(SftpDialog::DiscardRestored);
+            }
+            None => {}
+        }
+    }
+
+    /// Draws the Discard question of the restored transfers (the shape of screen 2.7). Discard
+    /// sends the command and closes the banner; Cancel is the default.
+    ///
+    /// @param ctx the egui context.
+    /// @param id the dialog id.
+    /// @return true when it closes.
+    fn discard_restored_dialog(&mut self, ctx: &egui::Context, id: egui::Id) -> bool {
+        match restored::discard_dialog(ctx, id, self.discard_count) {
+            Some(DiscardAnswer::Discard) => {
+                self.handle.send(SftpCommand::DiscardRestored);
+                self.restored_banner_closed = true;
+                true
+            }
+            Some(DiscardAnswer::Cancel) => true,
+            None => false,
         }
     }
 
@@ -2132,6 +2185,7 @@ impl SftpWindow {
             SftpDialog::FileExists => self.file_exists_dialog(ctx, id),
             SftpDialog::EditChanged => self.edit_changed_dialog(ctx, id),
             SftpDialog::CloseBusy => self.close_busy_dialog(ctx, id),
+            SftpDialog::DiscardRestored => self.discard_restored_dialog(ctx, id),
             SftpDialog::HostKeyNew => self.host_key_dialog(ctx, id),
             SftpDialog::HostKeyChanged => self.host_key_changed_dialog(ctx, id),
             SftpDialog::Password => self.password_dialog(ctx, id),
@@ -2830,7 +2884,7 @@ impl SftpWindow {
     /// dialog and drag screens go through the same code as a real click.
     ///
     /// @param ctx the egui context.
-    /// @param screen the design screen number: 2.1 to 2.9.
+    /// @param screen the design screen number: 2.1 to 2.10.
     /// @return false when the screen is not an SFTP window screen.
     #[cfg(any(test, feature = "design-preview"))]
     pub fn show_screen(&mut self, ctx: &egui::Context, screen: &str) -> bool {
@@ -2857,6 +2911,16 @@ impl SftpWindow {
             "2.1f" => {
                 let (rows, summary) = fixtures::queue_2_1f();
                 self.show_fixture_queue(rows, summary);
+            }
+            "2.1g" => {
+                let (rows, summary) = fixtures::queue_2_1g();
+                self.show_fixture_queue(rows, summary);
+            }
+            "2.1h" => {
+                let (rows, summary) = fixtures::queue_2_1h();
+                let restored = rows.len();
+                self.show_fixture_queue(rows, summary);
+                self.edit_snapshot(move |snapshot| snapshot.restored = restored);
             }
             "2.1d" => self.edit_snapshot(|snapshot| {
                 snapshot.connection = ConnectionState::Failed {

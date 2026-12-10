@@ -17,6 +17,7 @@ mod key_field;
 pub mod quit;
 mod settings;
 mod ssh_setup;
+mod unfinished;
 mod unlock;
 
 use std::path::PathBuf;
@@ -204,6 +205,8 @@ pub struct MainWindow {
     key_box: KeyBox,
     /// Opens `~/.ssh/config` in the user's editor.
     config_open: ConfigOpen,
+    /// The hosts with transfers that did not finish last time (screen 1.1h).
+    unfinished: unfinished::Unfinished,
     /// Terminals waiting for their key in the agent: request id and profile id.
     terminal_requests: Vec<(u64, String)>,
     /// The last terminal request id used.
@@ -339,6 +342,7 @@ impl MainWindow {
             terminal_saved: false,
             key_box: KeyBox::new(!record_links),
             config_open: ConfigOpen::new(record_links),
+            unfinished: unfinished::Unfinished::default(),
             terminal_requests: Vec::new(),
             next_terminal_request: 0,
         }
@@ -455,6 +459,7 @@ impl MainWindow {
         match screen {
             "1.1" => {}
             "1.1b" => "st".clone_into(&mut self.search),
+            "1.1h" => self.unfinished.show_hosts(fixtures::left_over_hosts()),
             "1.1c" => {
                 self.banner = Some(Banner {
                     title: "Could not open a terminal for web-01.".to_owned(),

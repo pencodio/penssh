@@ -1283,8 +1283,8 @@ fn a_missing_notices_file_shows_the_note_until_the_dialog_closes() {
 #[test]
 fn every_design_screen_draws() {
     for screen in [
-        "2.1", "2.1b", "2.1c", "2.1d", "2.1e", "2.1f", "2.2", "2.2b", "2.3", "2.3b", "2.4", "2.5",
-        "2.5b", "2.6", "2.6b", "2.6c", "2.6d", "2.7", "2.8", "2.9", "2.10",
+        "2.1", "2.1b", "2.1c", "2.1d", "2.1e", "2.1f", "2.1g", "2.1h", "2.2", "2.2b", "2.3",
+        "2.3b", "2.4", "2.5", "2.5b", "2.6", "2.6b", "2.6c", "2.6d", "2.7", "2.8", "2.9", "2.10",
     ] {
         let mut harness = sftp_window();
         let ctx = harness.ctx.clone();
@@ -1299,8 +1299,8 @@ fn every_design_screen_draws() {
 #[test]
 fn every_main_screen_draws() {
     for screen in [
-        "1.1", "1.1b", "1.1c", "1.1d", "1.1e", "1.1f", "1.1g", "1.2", "1.2b", "1.2c", "1.2d",
-        "1.2e", "1.2f", "1.4", "1.4b", "1.5", "1.6", "1.6b", "1.7", "1.7b",
+        "1.1", "1.1b", "1.1c", "1.1d", "1.1e", "1.1f", "1.1g", "1.1h", "1.2", "1.2b", "1.2c",
+        "1.2d", "1.2e", "1.2f", "1.4", "1.4b", "1.5", "1.6", "1.6b", "1.7", "1.7b",
     ] {
         let mut harness = main_window();
         assert!(harness.state_mut().show_screen(screen), "screen {screen}");
@@ -3241,4 +3241,270 @@ fn open_ssh_config_is_off_with_its_tooltip_when_the_file_is_missing() {
     harness.run_steps(STEPS);
     assert!(harness.state().config_opens().is_empty());
     assert_eq!(harness.state().dialog, None);
+}
+
+// ---------------------------------------------------------------- pause and resume (2.1g, 2.1h, 1.1h)
+
+/// The state of a row of the Queue tab.
+///
+/// @param window the SFTP window.
+/// @param id the row id.
+/// @return the state.
+fn row_state(window: &SftpWindow, id: u64) -> RowState {
+    window
+        .snapshot()
+        .queue
+        .iter()
+        .find(|row| row.id == id)
+        .map(|row| row.state)
+        .expect("the row is in the queue")
+}
+
+#[test]
+fn a_row_pause_button_pauses_only_its_row_and_resume_puts_it_back_to_waiting() {
+    let mut harness = sftp_screen("2.1g");
+    assert_eq!(row_state(harness.state(), 2), RowState::Running);
+    assert_eq!(row_state(harness.state(), 3), RowState::Paused);
+    // The first Pause belongs to the running row; Pause all has another label.
+    harness.get_all_by_label("Pause").next().unwrap().click();
+    harness.run_steps(STEPS);
+    assert_eq!(row_state(harness.state(), 2), RowState::Paused);
+    assert_eq!(row_state(harness.state(), 3), RowState::Paused);
+
+    // The last visible Resume belongs to the download (row 4); the others stay paused.
+    harness.get_all_by_label("Resume").last().unwrap().click();
+    harness.run_steps(STEPS);
+    assert_eq!(row_state(harness.state(), 4), RowState::Waiting);
+    assert_eq!(row_state(harness.state(), 2), RowState::Paused);
+    assert_eq!(row_state(harness.state(), 3), RowState::Paused);
+}
+
+#[test]
+fn pause_all_pauses_every_row_that_can_be_paused_and_leaves_out_the_time_left() {
+    let mut harness = sftp_screen("2.1b");
+    assert!(
+        harness
+            .state()
+            .snapshot()
+            .queue_summary
+            .as_ref()
+            .is_some_and(|summary| summary.rate.contains("left"))
+    );
+    assert!(harness.query_by_label("Resume all").is_none());
+    harness.get_by_label("Pause all").click();
+    harness.run_steps(STEPS);
+    let snapshot = harness.state().snapshot();
+    assert!(snapshot.queue.iter().all(|row| {
+        !matches!(
+            row.state,
+            RowState::Running | RowState::Waiting | RowState::Checking | RowState::Asking
+        )
+    }));
+    let summary = snapshot.queue_summary.clone().expect("a summary");
+    assert!(summary.counts.contains("paused"), "{}", summary.counts);
+    assert!(!summary.rate.contains("left"), "{}", summary.rate);
+
+    // Nothing can be paused now: Resume all takes the place of Pause all.
+    assert!(harness.query_by_label("Pause all").is_none());
+    harness.get_by_label("Resume all").click();
+    harness.run_steps(STEPS);
+    assert!(
+        harness
+            .state()
+            .snapshot()
+            .queue
+            .iter()
+            .all(|row| row.state != RowState::Paused)
+    );
+    assert!(harness.query_by_label("Resume all").is_none());
+}
+
+#[test]
+fn a_row_paused_by_a_lost_connection_has_resume_off_with_its_tooltip() {
+    let mut harness = sftp_screen("2.5");
+    let paused = harness.get_all_by_label("Resume").count();
+    assert!(paused > 0);
+    for button in harness.get_all_by_label("Resume") {
+        assert!(button.accesskit_node().is_disabled());
+    }
+    // Clicking a disabled Resume sends nothing.
+    harness.get_all_by_label("Resume").next().unwrap().click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.get_all_by_label("Resume").count(), paused);
+    // Pause all stays while a waiting row can be paused. Once the connection took every row,
+    // Resume all takes its place and is off for the same reason.
+    assert!(harness.query_by_label("Pause all").is_some());
+    harness.state_mut().change_snapshot(|snapshot| {
+        let mut rows = (*snapshot.queue).clone();
+        for row in rows.iter_mut().filter(|row| row.state == RowState::Waiting) {
+            row.state = RowState::Paused;
+            row.waiting_for_connection = true;
+            row.buttons = penssh_core::transfer::queue::buttons_for(RowState::Paused);
+        }
+        snapshot.queue = Arc::new(rows);
+    });
+    harness.run_steps(STEPS);
+    assert!(
+        harness
+            .get_by_label("Resume all")
+            .accesskit_node()
+            .is_disabled()
+    );
+
+    harness.get_all_by_label("Resume").next().unwrap().hover();
+    harness.run_steps(STEPS * 4);
+    assert!(
+        harness
+            .query_by_label("Waiting for the connection")
+            .is_some()
+    );
+}
+
+#[test]
+fn a_row_the_user_paused_can_be_resumed_while_connected() {
+    let harness = sftp_screen("2.1g");
+    for button in harness.get_all_by_label("Resume") {
+        assert!(!button.accesskit_node().is_disabled());
+    }
+}
+
+#[test]
+fn restored_rows_show_the_banner_and_resume_all_closes_it() {
+    let mut harness = sftp_screen("2.1h");
+    assert_eq!(harness.state().snapshot().restored, 3);
+    // The banner and the Queue header both have Resume all; Discard is only in the banner.
+    assert_eq!(harness.get_all_by_label("Resume all").count(), 2);
+    assert!(harness.query_by_label("Discard").is_some());
+    harness
+        .get_all_by_label("Resume all")
+        .next()
+        .unwrap()
+        .click();
+    harness.run_steps(STEPS);
+    let snapshot = harness.state().snapshot();
+    assert!(
+        snapshot
+            .queue
+            .iter()
+            .all(|row| row.state == RowState::Waiting)
+    );
+    assert_eq!(snapshot.restored, 0);
+    assert!(harness.query_by_label("Discard").is_none());
+}
+
+#[test]
+fn discard_asks_first_and_cancel_keeps_the_rows() {
+    let mut harness = sftp_screen("2.1h");
+    harness.get_by_label("Discard").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), Some(SftpDialog::DiscardRestored));
+    // Enter is the default answer: Cancel.
+    harness.key_press(Key::Enter);
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), None);
+    assert_eq!(harness.state().snapshot().queue.len(), 3);
+    assert!(harness.query_by_label("Discard").is_some());
+
+    harness.get_by_label("Discard").click();
+    harness.run_steps(STEPS);
+    harness.key_press(Key::Escape);
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), None);
+    assert_eq!(harness.state().snapshot().queue.len(), 3);
+}
+
+#[test]
+fn discard_in_the_question_removes_the_restored_rows_and_the_banner() {
+    let mut harness = sftp_screen("2.1h");
+    harness.get_by_label("Discard").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), Some(SftpDialog::DiscardRestored));
+    // The banner button and the dialog button share the label; the dialog's is drawn last.
+    assert_eq!(harness.get_all_by_label("Discard").count(), 2);
+    harness.get_all_by_label("Discard").last().unwrap().click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), None);
+    assert!(harness.state().snapshot().queue.is_empty());
+    assert_eq!(harness.state().snapshot().restored, 0);
+    assert!(harness.query_by_label("Discard").is_none());
+}
+
+#[test]
+fn the_banner_closes_when_no_restored_row_is_left() {
+    let mut harness = sftp_screen("2.1h");
+    // Each row's own Resume takes it out of the count.
+    for _ in 0..3 {
+        harness.get_all_by_label("Resume").next().unwrap().click();
+        harness.run_steps(STEPS);
+    }
+    assert_eq!(harness.state().snapshot().restored, 0);
+    assert!(harness.query_by_label("Discard").is_none());
+}
+
+// ---------------------------------------------------------------- 1.1h
+
+/// The hosts with unfinished transfers, as screen 1.1h names them.
+///
+/// @return the fixture hosts.
+fn left_hosts() -> Vec<penssh_core::transfer::journal::LeftOver> {
+    fixtures::left_over_hosts()
+}
+
+#[test]
+fn the_hosts_page_names_hosts_with_unfinished_transfers_and_opens_one() {
+    let mut harness = main_run();
+    harness
+        .state_mut()
+        .window
+        .show_unfinished_hosts(left_hosts());
+    harness.run_steps(STEPS);
+    harness.get_by_label("Open storage").click();
+    harness.run_steps(STEPS);
+    assert_eq!(
+        harness.state().action,
+        Some(MainAction::OpenSftp(
+            penssh_core::ssh::plan::HostRef::ConfigHost("storage".to_owned())
+        ))
+    );
+
+    let mut harness = main_run();
+    harness
+        .state_mut()
+        .window
+        .show_unfinished_hosts(left_hosts());
+    harness.run_steps(STEPS);
+    harness.get_by_label("Open web-01").click();
+    harness.run_steps(STEPS);
+    assert_eq!(
+        harness.state().action,
+        Some(MainAction::OpenSftp(
+            penssh_core::ssh::plan::HostRef::Profile("web-01".to_owned())
+        ))
+    );
+}
+
+#[test]
+fn the_x_hides_the_unfinished_note_and_it_has_at_most_three_buttons() {
+    let mut harness = main_run();
+    let hosts: Vec<_> = (1..=5)
+        .map(|index| penssh_core::transfer::journal::LeftOver {
+            host: format!("profile/h{index}"),
+            title: format!("h{index}"),
+            rows: index,
+        })
+        .collect();
+    harness.state_mut().window.show_unfinished_hosts(hosts);
+    harness.run_steps(STEPS);
+    assert_eq!(harness.get_all_by_label_contains("Open h").count(), 3);
+    harness.get_by_label("Close").click();
+    harness.run_steps(STEPS);
+    assert!(harness.query_by_label("Open h1").is_none());
+    assert!(harness.query_by_label("Close").is_none());
+}
+
+#[test]
+fn no_note_shows_without_unfinished_transfers() {
+    let mut harness = main_run();
+    harness.run_steps(STEPS);
+    assert!(harness.query_by_label_contains("Open web-01").is_none());
 }

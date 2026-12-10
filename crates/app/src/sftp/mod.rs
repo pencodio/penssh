@@ -6,5 +6,6 @@ pub mod explorer_drop;
 pub mod pane;
 pub mod pane_view;
 pub mod queue_view;
+pub mod restored;
 pub mod transfer_dialogs;
 pub mod window;

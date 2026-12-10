@@ -258,6 +258,7 @@ impl Fake {
                     set_paused(candidate, false);
                 }
                 set_rows(snapshot, rows);
+                snapshot.restored = restored_rows(snapshot);
             }
             SftpCommand::PauseAll => {
                 let mut rows = (*snapshot.queue).clone();
@@ -272,16 +273,19 @@ impl Fake {
                     set_paused(candidate, false);
                 }
                 set_rows(snapshot, rows);
+                snapshot.restored = restored_rows(snapshot);
             }
             SftpCommand::DiscardRestored => {
                 let rows: Vec<QueueRow> = snapshot
                     .queue
                     .iter()
-                    .filter(|row| !row.note.starts_with("interrupted"))
+                    .filter(|row| {
+                        !(row.state == RowState::Paused && row.note.starts_with("interrupted"))
+                    })
                     .cloned()
                     .collect();
                 set_rows(snapshot, rows);
-                snapshot.restored = 0;
+                snapshot.restored = restored_rows(snapshot);
             }
             #[cfg(feature = "test-hooks")]
             SftpCommand::DropConnectionForTests => {}
@@ -703,6 +707,19 @@ fn back_to_waiting(row: &mut QueueRow) {
     "Waiting".clone_into(&mut row.status);
     row.note.clear();
     row.buttons = queue::buttons_for(RowState::Waiting);
+}
+
+/// Counts the rows taken back from an earlier run that still wait for Resume: the Paused ones
+/// whose note starts with "interrupted" (the fixture rows of screen 2.1h).
+///
+/// @param snapshot the window's snapshot.
+/// @return how many.
+fn restored_rows(snapshot: &SftpSnapshot) -> usize {
+    snapshot
+        .queue
+        .iter()
+        .filter(|row| row.state == RowState::Paused && row.note.starts_with("interrupted"))
+        .count()
 }
 
 /// Pauses a fake row that can be paused, or puts a paused one back to Waiting.

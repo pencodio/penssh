@@ -412,7 +412,7 @@ pub fn close_busy_dialog(
         title: &title,
         subtitle: &[],
     };
-    let transfers = transfers_text(info.running, info.waiting);
+    let transfers = transfers_text(info.running, info.waiting, &info.title);
     let editing = editing_text(&info.editing);
     let escape = dialog::show(
         ctx,
@@ -476,12 +476,14 @@ fn verb(count: usize) -> &'static str {
     if count == 1 { "is" } else { "are" }
 }
 
-/// Writes the sentence about transfers of the close dialog; a part with 0 is left out.
+/// Writes the sentence about transfers of the close dialog; a part with 0 is left out. Closing
+/// pauses the transfers: the next time the host's window opens they can go on.
 ///
 /// @param running transfers that are running.
 /// @param waiting transfers that are waiting (checking, asking and paused ones too).
+/// @param title the host's name, as the window shows it.
 /// @return the paragraph, or None when no transfer is left.
-pub fn transfers_text(running: usize, waiting: usize) -> Option<String> {
+pub fn transfers_text(running: usize, waiting: usize, title: &str) -> Option<String> {
     let status = match (running, waiting) {
         (0, 0) => return None,
         (running, 0) => format!("{} {} running.", transfers_word(running), verb(running)),
@@ -494,9 +496,13 @@ pub fn transfers_text(running: usize, waiting: usize) -> Option<String> {
             verb(waiting)
         ),
     };
-    let them = if running + waiting == 1 { "it" } else { "them" };
+    let (them, they) = if running + waiting == 1 {
+        ("it", "it")
+    } else {
+        ("them", "they")
+    };
     Some(format!(
-        "{status} Closing stops {them}: files that were not finished are removed, finished files stay."
+        "{status} Closing pauses {them}: the next time you open {title} you can resume {them} where {they} stopped."
     ))
 }
 
@@ -520,55 +526,48 @@ pub fn editing_text(names: &[String]) -> Option<String> {
 mod tests {
     use super::{editing_text, transfers_text};
 
+    const THEM: &str = " Closing pauses them: the next time you open web-01 you can resume them where they stopped.";
+    const IT: &str =
+        " Closing pauses it: the next time you open web-01 you can resume it where it stopped.";
+
     #[test]
     fn transfers_text_leaves_out_a_part_with_zero() {
-        assert_eq!(transfers_text(0, 0), None);
+        assert_eq!(transfers_text(0, 0, "web-01"), None);
         assert_eq!(
-            transfers_text(2, 1).as_deref(),
-            Some(
-                "2 transfers are running and 1 is waiting. Closing stops them: files that were \
-                 not finished are removed, finished files stay."
-            )
+            transfers_text(2, 1, "web-01").as_deref(),
+            Some(format!("2 transfers are running and 1 is waiting.{THEM}").as_str())
         );
         assert_eq!(
-            transfers_text(1, 3).as_deref(),
-            Some(
-                "1 transfer is running and 3 are waiting. Closing stops them: files that were \
-                 not finished are removed, finished files stay."
-            )
+            transfers_text(1, 3, "web-01").as_deref(),
+            Some(format!("1 transfer is running and 3 are waiting.{THEM}").as_str())
         );
         assert_eq!(
-            transfers_text(4, 0).as_deref(),
-            Some(
-                "4 transfers are running. Closing stops them: files that were not finished are \
-                 removed, finished files stay."
-            )
+            transfers_text(4, 0, "web-01").as_deref(),
+            Some(format!("4 transfers are running.{THEM}").as_str())
         );
         assert_eq!(
-            transfers_text(0, 2).as_deref(),
-            Some(
-                "2 transfers are waiting. Closing stops them: files that were not finished are \
-                 removed, finished files stay."
-            )
+            transfers_text(0, 2, "web-01").as_deref(),
+            Some(format!("2 transfers are waiting.{THEM}").as_str())
         );
     }
 
     #[test]
     fn transfers_text_uses_the_singular_for_one_transfer() {
         assert_eq!(
-            transfers_text(1, 0).as_deref(),
-            Some(
-                "1 transfer is running. Closing stops it: files that were not finished are \
-                 removed, finished files stay."
-            )
+            transfers_text(1, 0, "web-01").as_deref(),
+            Some(format!("1 transfer is running.{IT}").as_str())
         );
         assert_eq!(
-            transfers_text(0, 1).as_deref(),
-            Some(
-                "1 transfer is waiting. Closing stops it: files that were not finished are \
-                 removed, finished files stay."
-            )
+            transfers_text(0, 1, "web-01").as_deref(),
+            Some(format!("1 transfer is waiting.{IT}").as_str())
         );
+    }
+
+    #[test]
+    fn transfers_text_no_longer_says_files_are_removed() {
+        let text = transfers_text(2, 1, "web-01").unwrap_or_default();
+        assert!(!text.contains("removed"), "{text}");
+        assert!(!text.contains("stops"), "{text}");
     }
 
     #[test]

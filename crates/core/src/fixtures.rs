@@ -693,6 +693,137 @@ pub fn queue_2_1f() -> (Vec<QueueRow>, QueueSummary) {
     (rows, summary)
 }
 
+/// The Queue tab of screen 2.1g: a file that went on from where it stopped, two rows the user
+/// paused and one waiting.
+///
+/// @return the rows and the summary as the mockup shows them.
+pub fn queue_2_1g() -> (Vec<QueueRow>, QueueSummary) {
+    let mut resumed = queue_row(
+        2,
+        RowIcon::Upload,
+        "VID_20261124_183001.mp4",
+        RowState::Running,
+        (104_677_244, 222_717_542),
+        10_276_659,
+        "11 s",
+    );
+    "resumed at 64.0 MB".clone_into(&mut resumed.note);
+    let mut tar_row = queue_row(
+        3,
+        RowIcon::Upload,
+        "Holiday/ (37 of 128 files, tar stream)",
+        RowState::Paused,
+        (198_935_839, 641_728_512),
+        0,
+        "Paused",
+    );
+    tar_row.files_done = 37;
+    tar_row.files_total = 128;
+    let mut screenshots = queue_row(
+        5,
+        RowIcon::Upload,
+        "Screenshots/ (42 files)",
+        RowState::Waiting,
+        (0, 19_293_798),
+        0,
+        "Waiting",
+    );
+    screenshots.files_total = 42;
+    let rows = vec![
+        queue_row(
+            1,
+            RowIcon::Upload,
+            "IMG_20261124_181530.jpg",
+            RowState::Done,
+            (5_347_738, 5_347_738),
+            0,
+            "Done",
+        ),
+        resumed,
+        tar_row,
+        queue_row(
+            4,
+            RowIcon::Download,
+            "backup-2026-12-08.sql.gz",
+            RowState::Paused,
+            (283_467_841, 1_288_490_189),
+            0,
+            "Paused",
+        ),
+        screenshots,
+    ];
+    let summary = QueueSummary {
+        counts: "1 of 5 done · 38 of 172 files · 2 paused".to_owned(),
+        progress: 0.27,
+        rate: "27 % · 9.8 MB/s".to_owned(),
+    };
+    (rows, summary)
+}
+
+/// The Queue tab of screen 2.1h: three rows taken back from an earlier run, all paused. Their
+/// notes start with "interrupted", which the fixture window's Discard looks for.
+///
+/// @return the rows and the summary as the mockup shows them.
+pub fn queue_2_1h() -> (Vec<QueueRow>, QueueSummary) {
+    let mut video = queue_row(
+        1,
+        RowIcon::Upload,
+        "VID_20261124_183001.mp4",
+        RowState::Paused,
+        (66_815_262, 222_717_542),
+        0,
+        "Paused",
+    );
+    "interrupted, 64.0 MB on the server".clone_into(&mut video.note);
+    let mut folder = queue_row(
+        2,
+        RowIcon::Upload,
+        "Holiday/ (37 of 128 files)",
+        RowState::Paused,
+        (198_935_839, 641_728_512),
+        0,
+        "Paused",
+    );
+    "interrupted".clone_into(&mut folder.note);
+    folder.files_done = 37;
+    folder.files_total = 128;
+    let mut backup = queue_row(
+        3,
+        RowIcon::Download,
+        "backup-2026-12-08.sql.gz",
+        RowState::Paused,
+        (283_467_841, 1_288_490_189),
+        0,
+        "Paused",
+    );
+    "interrupted, 264 MB on this PC".clone_into(&mut backup.note);
+    let summary = QueueSummary {
+        counts: "0 of 3 done · 37 of 130 files · 3 paused".to_owned(),
+        progress: 0.24,
+        rate: "24 %".to_owned(),
+    };
+    (vec![video, folder, backup], summary)
+}
+
+/// The hosts of screen 1.1h whose transfers did not finish last time: a profile with 3 rows and
+/// a config host with 1.
+///
+/// @return the hosts as `journal::left_over` returns them.
+pub fn left_over_hosts() -> Vec<crate::transfer::journal::LeftOver> {
+    vec![
+        crate::transfer::journal::LeftOver {
+            host: "profile/web-01".to_owned(),
+            title: "web-01".to_owned(),
+            rows: 3,
+        },
+        crate::transfer::journal::LeftOver {
+            host: "config/storage".to_owned(),
+            title: "storage".to_owned(),
+            rows: 1,
+        },
+    ]
+}
+
 /// The file-exists question of screen 2.2: an upload onto an older file, six more clashes.
 ///
 /// @param direction upload (the mockup) or download (the same shape).
