@@ -21,7 +21,8 @@ Follow the approach of `E:\pendevo` (read its `CLAUDE.md`, `Cargo.toml`, `design
 
 - Cargo workspace: `crates/core` (`penssh-core`: all SSH/SFTP/file/process logic, no UI) and
   `crates/app` (`penssh.exe`: UI only, reads state, sends commands). A third crate
-  `crates/askpass` comes with the `SSH_ASKPASS` helper.
+  `crates/cli` (milestone 11) builds the `penssh` command (shipped as `cli\penssh.exe`) and
+  the `SSH_ASKPASS` helper `penssh-askpass.exe`.
 - UI in egui and eframe (glow renderer), pinned exactly, as in pendevo. `crates/app/src/ui/` holds
   the shared drawing code: `theme.rs` (kept in sync with `design/tokens.json`), `fonts.rs`,
   `icons.rs` (the mockups' SVG icons in `assets/icons/`), `pen.rs` (buttons, chips, inputs,
@@ -51,7 +52,8 @@ Follow the approach of `E:\pendevo` (read its `CLAUDE.md`, `Cargo.toml`, `design
 
 1. **Main window**: profile list from the app's own profile store (add / edit / delete), plus the
    hosts of `~/.ssh/config` (Host, HostName, User, Port, IdentityFile, ProxyJump; read and import
-   only, never write that file), with per-host actions "New terminal" and "New SFTP". No Keys
+   only, never write that file, except the two lines "Add to ~/.ssh/config" puts at its top
+   after the user confirms, milestone 11), with per-host actions "New terminal" and "New SFTP". No Keys
    screen (milestone 10): a key is unlocked the first time a profile uses it, and the status bar
    shows the unlocked keys and Lock all (see "Profiles, secrets and keys").
 2. **SFTP window** (its own OS window, one per server): toolbar (Upload, Download, New folder,
@@ -151,8 +153,12 @@ big).
   `penssh/<profile-id>`. Saved only when the user ticks "Remember" and the login succeeded; asked
   again and replaced when rejected; deleted with the profile or by "Forget password". Never in the
   TOML, logs, the Log tab, command lines or environment variables. No master password.
-- **Private keys**: the app never copies, converts or writes key files, except the public key, written to
-  `%LOCALAPPDATA%\penssh\public\` for `ssh.exe`; profiles keep the path.
+- **Private keys** (milestone 11): Import key… copies the private key file, unchanged, into
+  `%APPDATA%\penssh\keys\`, encrypted with DPAPI for the Windows account; profiles name the
+  stored key (profiles from before keep a path until imported). Export… writes it back out.
+  The app never converts key files. Public keys are written to `%LOCALAPPDATA%\penssh\public\`
+  for `ssh.exe`. DPAPI keeps the copy from other Windows accounts and other PCs, not from
+  programs running as the same user.
   `.ppk` (PPK v2 and v3, with passphrase) is read directly (russh 0.62 → `ssh-key` `from_ppk`), so
   no OpenSSH copy is needed. Warn about keys without a passphrase and key files with loose ACLs.
   No agent forwarding.
@@ -166,8 +172,12 @@ big).
     The pipe gets an explicit security descriptor that allows only the current user (the default
     pipe DACL lets Everyone read).
   - Terminals get `-o IdentityAgent=<pipe>` on the ssh command line (not `SSH_AUTH_SOCK`,
-    which Windows Terminal tabs may not inherit); SFTP windows use the key in memory
-    directly. No change to `~/.ssh/config`.
+    which Windows Terminal tabs may not inherit), with a pipe of their own made at each start
+    (milestone 11); SFTP windows use the key in memory directly.
+  - Other programs (milestone 11) reach the agent through `\\.\pipe\penssh-agent-<user>`,
+    named in the generated `%LOCALAPPDATA%\penssh\ssh_config` (which `~/.ssh/config` may
+    Include) and used by `penssh ssh`. PenSSH asks the user before a program uses a profile.
+    Only Windows OpenSSH can use the pipe (Git's MSYS ssh cannot).
   - No Keys screen; the status bar shows the unlocked keys and Lock all.
   - Later: a "Rotate key" helper (add the new public key to the servers, test, remove the old one
     from `authorized_keys`).

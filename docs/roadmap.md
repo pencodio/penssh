@@ -25,3 +25,7 @@ Milestones in order. Details for each are in `docs/brief.md`; the full behaviour
 10. **Keys made simple**: each profile owns its key (Import key… / Change…), no Keys page and no
     sidebar, one passphrase prompt in PenSSH for terminals and SFTP, a status bar with the unlocked
     keys and Lock all, a Settings dialog, and Open ~/.ssh/config in the user's editor.
+11. **PenSSH keeps the keys, other programs use the profiles**: keys stored by PenSSH (DPAPI) with
+    Import/Export, a generated ssh_config, the `penssh` command (`--help`, `list`, `status`,
+    `request`, `ssh`) for AI agents and scripts, askpass for password profiles, an Access requests
+    dialog with a Windows notification, and Include / PATH buttons in Settings.

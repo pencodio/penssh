@@ -2183,3 +2183,1059 @@ One after another (they share `hosts.rs`, `mod.rs` and the agent):
    menu, status bar, Open ~/.ssh/config), the profile dialog's Key field, the Settings dialog,
    removing the Keys page, previews and UI tests.
 4. Docs (penssh-docs): user guide and the brief changes listed above.
+
+## Milestone 11: PenSSH keeps the keys, other programs use the profiles
+
+The owner's goal of 2026-12-10: PenSSH profiles cover every SSH login. The owner, and normal
+users on other PCs (who usually have no `~/.ssh/config` and no loose key files), should not have
+to care about any other config. Any AI coding agent on the PC (Claude Code, Codex, Gemini CLI)
+should be able to reuse the profiles to connect, learning how from PenSSH itself, without
+instruction files written for each AI.
+
+After this milestone:
+- **PenSSH keeps keys itself.** Import key… copies the private key file into PenSSH's own
+  store, encrypted with DPAPI for the Windows account; an encrypted key also keeps its
+  passphrase. The original file can then be deleted. Export… writes a backup. Profiles that
+  still name a key file keep working and are offered an import.
+- **Plain ssh reaches every profile.** PenSSH writes `%LOCALAPPDATA%\penssh\ssh_config` with one
+  Host block per profile. One click (after a confirmation) adds an `Include` of it to
+  `~/.ssh/config`, so `ssh web-01`, `scp` and `sftp` work wherever the ssh of Windows
+  (OpenSSH for Windows) runs: cmd, PowerShell, Windows Terminal. Git Bash and MSYS2 run their
+  own ssh, which cannot use PenSSH's agent pipe; there, and for AI agents, `penssh ssh` is the
+  way.
+- **A command line, `penssh`**, the long-term way in for AI tools (owner, 2026-12-10):
+  `--help` (built from the code's own command list, so an AI can learn the tool from it),
+  `--version`, `list`, `status`, `request` and `ssh`, with stable `--json`. `penssh request`
+  lets an AI ask the user for access before it connects. `penssh ssh` works without the
+  Include and also logs in to password profiles, through `penssh-askpass`. `penssh scp` comes
+  later.
+- **Host keys are confirmed in PenSSH.** An unknown or changed host key met by `penssh ssh` or
+  by plain ssh through the generated config is shown in PenSSH's own host key dialog, never as
+  a question in the terminal.
+- **Programs ask first.** The first time a program outside PenSSH wants a profile's key or
+  password, PenSSH names the program and the profile and asks: Deny, Allow once, Allow for 1
+  hour or Allow until PenSSH closes. A locked key asks for its passphrase in the same prompt.
+  Every grant, denial and use is listed in a Program access log.
+
+Left out (owner, 2026-12-10): an editor for `~/.ssh/config`, key tools (generate, convert, copy
+to a server), instruction files for each AI, an MCP server. The "Open ~/.ssh/config" button of
+M10 stays. M9 step 7 (shared connection) stays paused. Terminals of password profiles still let
+`ssh.exe` ask in the console (see Decisions).
+
+### Decisions
+
+Points marked "owner, 2026-12-10" were agreed with the owner when the milestone was scoped.
+Points marked "recommended" were the planner's recommendations; the owner approved all of them
+on 2026-12-10 (see "Agreed with the owner"). Points marked "open" came from the review of
+2026-12-10 and are listed under "Questions for the owner"; the spec follows the recommendation
+until the owner answers.
+
+- **Keys are copied into PenSSH's store** (owner, 2026-12-10; this changes M10's "only the path
+  is stored" and the brief, see "Brief and earlier milestones"). The store is
+  `%APPDATA%\penssh\keys\`, next to `profiles.toml` (`paths::app_data_dir`,
+  `crates/core/src/paths.rs:32`). Each key is the file's bytes exactly as imported (OpenSSH,
+  PEM or PPK, encrypted or not), protected with `CryptProtectData` for the current user
+  (feature `Win32_Security_Cryptography` of windows-sys 0.61). An encrypted key stays encrypted
+  inside: DPAPI is a second lock, not a replacement for its passphrase. Decrypted keys stay in
+  memory only, as M5 says. **What DPAPI does not do**: it keeps the copy from other Windows
+  accounts, other PCs and a copied disk, but any program running as the same Windows user can
+  call `CryptUnprotectData` too (the entropy `penssh key v1` is in the source code, not a
+  secret). Against such a program only a key's passphrase helps; the guide says so.
+- **A profile names its stored key by fingerprint**: a new `key` field in `profiles.toml`
+  (`SHA256:…`). `key_file` (`Profile::key_file`, `crates/core/src/profiles/mod.rs:47`) stays for
+  profiles that were not imported yet; a profile has one or the other. Several profiles with the
+  same key share one stored copy, one unlock and one saved passphrase (as M10).
+- **PenSSH never deletes the user's key files** (owner, 2026-12-10: "the original file can then
+  be deleted by the user"). After an import the key box says the original can be deleted.
+- **Unused stored keys are kept** (recommended). A stored key is deleted only when the user
+  ticks "Also delete PenSSH's copy of the key" in the Delete profile dialog, which shows only
+  when no other profile uses that key (screen 1.2h). Change… on a profile leaves the old copy.
+- **The generated ssh config** (owner, 2026-12-10) is `%LOCALAPPDATA%\penssh\ssh_config`
+  (`paths::local_data_dir`, `paths.rs:41`), written by core on a thread of its own, atomically
+  (temporary file, then rename, `file_write::write_replacing`, `crates/core/src/file_write.rs:11`),
+  at start and after every change of the profiles or the stored keys.
+- **Add to ~/.ssh/config** (owner, 2026-12-10; this changes the brief's "never write that file"
+  and M10's "PenSSH still never writes or creates it"): after a confirmation that shows the exact
+  lines, PenSSH puts two lines at the top of `~/.ssh/config` (a comment and the `Include`) and
+  changes nothing else; it creates the file when it is missing. At the top, so a PenSSH profile
+  wins over a `~/.ssh/config` host with the same name (recommended).
+- **The command is `penssh`, a console program of its own** (owner, 2026-12-10, for the
+  name; recommended, for the layout). The app `penssh.exe` is a GUI program in release builds
+  (`#![windows_subsystem = "windows"]`, `crates/app/src/main.rs:6`): `cmd.exe` does not wait
+  for it and PowerShell loses its exit code, so an AI would see no output. So a new crate
+  `crates/cli` builds two console programs, `penssh-cli.exe` and `penssh-askpass.exe`; the
+  package ships them as `cli\penssh.exe` and `cli\penssh-askpass.exe` next to the app, and Add
+  to PATH adds that `cli` folder. Typing `penssh` anywhere then runs the command line; `penssh`
+  with no arguments prints the help, `penssh open` starts the app. (Cargo cannot build two
+  programs named `penssh` in one workspace, so the name changes only in the package; tests run
+  `penssh-cli.exe` from `target`.)
+- **JSON is stable**: every `--json` output is one object with `"format": 1` first; later
+  versions only add fields, and a change that breaks readers raises `format`.
+- **`penssh ssh` builds the ssh arguments itself** (recommended), the way a terminal does
+  (`terminal::ssh_args_for_profile`, `crates/core/src/terminal.rs:115`), instead of
+  `ssh -F <generated config>`: `-F` would drop the user's `~/.ssh/config`, so `Host *` defaults
+  and ProxyJump hops named there would stop working. It works without the Include all the same.
+- **Only the ssh of Windows** (recommended, open) (OpenSSH for Windows) can use PenSSH's agent pipe and run
+  `penssh host-key`. Git's ssh in Git Bash (what Claude Code uses on Windows) and MSYS2's ssh
+  cannot reach a `\\.\pipe\` agent, so plain `ssh web-01` through the Include fails there.
+  `penssh ssh` therefore always runs `<System32>\OpenSSH\ssh.exe` by its full path (the folder
+  from `terminal::system_directory`, `crates/core/src/terminal.rs:304`), never the first
+  `ssh.exe` on PATH (`terminal::find_ssh` looks at PATH first, `terminal.rs:268`-`:287`). The
+  help, Settings and the guide tell AI agents to use `penssh ssh`.
+- **Key profiles log in with keys only** when other programs use them: the generated config and
+  `penssh ssh` set `PreferredAuthentications publickey` for key profiles, and `penssh ssh`
+  adds `BatchMode=yes`, so a Deny, a timeout or a locked key ends the login at once instead of
+  falling back to a password or passphrase question that would hang an AI's command. (Today's
+  terminal arguments restrict nothing for key profiles, `terminal.rs:126`-`:135`; terminals
+  stay as they are.)
+- **PenSSH's security options come first and cannot be overridden** (recommended, open). OpenSSH keeps the first
+  value it gets for an option, so `penssh ssh` puts its own options before the caller's, and
+  refuses caller options that would change who is trusted or how ssh logs in (see `penssh ssh`).
+- **`penssh request <host>`** (recommended, open) lets an AI ask for access before it connects: it
+  raises the same prompt a connection would (access, unlock, password), waits for the user and
+  connects to nothing. `penssh status <host>` only tells; `request` asks.
+- **`penssh ssh` starts PenSSH when it is not running** (recommended): minimized, then it
+  waits up to 15 s for the control pipe.
+- **Two agent pipes** (recommended). The pipe of today, `\\.\pipe\penssh-agent-<user>`
+  (`agent::pipe::pipe_name`, `crates/core/src/agent/pipe.rs:14`), becomes the pipe for other
+  programs: it is named in the generated config and every signature on it is checked (see
+  "Access control"). Terminals that PenSSH opens get a second pipe,
+  `\\.\pipe\penssh-agent-<user>-<16 random hex digits>`, made new at each start and never
+  written to a file: the user just clicked Terminal, so it does not ask. (With one pipe every
+  Windows Terminal tab would ask: `wt.exe` hands the tab to the Windows Terminal process, so
+  PenSSH cannot tell its own `ssh.exe` from one the user or an AI started there.)
+- **Access control is a guard, not a wall** (owner, 2026-12-10). The program's name, signer
+  and parent chain help the user recognise it; they are not a security boundary. A hostile
+  program running as the same Windows user can fake them or read PenSSH's memory; the spec
+  and the guide say so plainly.
+- **Password profiles: `penssh-askpass`** (owner, 2026-12-10) answers ssh's password prompt
+  from Credential Manager (`penssh/<profile id>`, `ssh::plan::profile_password_target`,
+  `crates/core/src/ssh/plan.rs:106`) through PenSSH's control pipe. Only `penssh ssh` sets
+  it up (`SSH_ASKPASS` is an environment variable; plain `ssh` reading the config cannot get
+  it). Terminals of password profiles do not change in this milestone: `ssh.exe` asks in the
+  console, as M4 says (recommended).
+- **Host keys of other programs are confirmed in PenSSH** (owner, 2026-12-10). The generated
+  config and `penssh ssh` give ssh a `KnownHostsCommand` that asks the running PenSSH; an
+  unknown or changed key opens PenSSH's host key dialog (screens 1.11, 1.11b, drawn like 2.3
+  and 2.3b) in the main window. `penssh ssh` also passes `-o StrictHostKeyChecking=yes`, so ssh
+  itself never asks in the terminal and an AI cannot answer "yes" (see "Host keys of other
+  programs").
+- **A grant is for (program path, profile)** (owner, 2026-12-10), with Allow once, Allow for
+  1 hour and Allow until PenSSH closes; a request that gets no answer within 60 s fails. For a
+  profile whose user is `root`, Allow once is the primary button (owner, 2026-12-10, like
+  2.3b's safe default); otherwise Allow for 1 hour.
+  Grants live in
+  memory only, end when PenSSH closes, and Lock all ends them too (recommended).
+- **The Program access log** is a dialog (screen 1.9), opened from the status bar and File ›
+  Program access…, kept in memory (the last 500 lines) (recommended; the main window has no Log
+  tab).
+
+### Brief and earlier milestones
+
+The owner agreed to these changes on 2026-12-10; docs/brief.md was updated with them when this
+section was written.
+- Brief, "Private keys: the app never copies, converts or writes key files, except the public
+  key … profiles keep the path" becomes "Import key… copies the private key file, unchanged,
+  into `%APPDATA%\penssh\keys\`, encrypted with DPAPI for the Windows account; profiles name
+  the stored key. Export… writes it back out. Public keys are written to
+  `%LOCALAPPDATA%\penssh\public\` for `ssh.exe`."
+- Brief, main window: "the hosts of `~/.ssh/config` (…; read and import only, never write that
+  file)" gets "except the two lines Add to ~/.ssh/config puts at its top after the user
+  confirms".
+- Brief, built-in agent: "Terminals get `-o IdentityAgent=<pipe>` … No change to
+  `~/.ssh/config`" becomes: terminals get a pipe of their own; other programs reach the agent
+  through `\\.\pipe\penssh-agent-<user>` and the generated ssh config, and are asked first.
+- Brief, project structure: "A third crate `crates/askpass`" becomes "`crates/cli`, with the
+  `penssh` command (`cli\penssh.exe`) and `penssh-askpass.exe`".
+- Brief, libraries: the `windows` crate (WinRT toasts, "Telling the user") joins windows-sys;
+  its version is read from the cargo registry and it passes `cargo deny check`.
+- Brief, private keys: DPAPI does not protect a key from programs of the same Windows user.
+- M4 "Profile store": a profile has a `key` (stored key) or a `key_file`.
+- M10 Decisions, "Each profile owns its key … Only the path is stored": the key is stored by
+  PenSSH; path profiles keep working until imported.
+- M10 "Open ~/.ssh/config": the tooltip for a missing file becomes "There is no ~/.ssh/config
+  file." (today with "PenSSH never creates or writes it.",
+  `crates/app/src/main_window/config_open.rs:13`).
+- M10 "Terminal arguments": `IdentityAgent` names the terminal pipe.
+- M10 "Settings dialog": the grey note changes, a section "Other programs" is added, the dialog
+  is 560 px wide, and the lock time hint becomes "PenSSH asks for a key's passphrase the first
+  time a terminal, SFTP window or other program uses it, then keeps the key in memory for this
+  long. Closing PenSSH always locks every key." (today "…the first time a terminal or SFTP
+  window uses it…", `crates/app/src/main_window/settings.rs:227`).
+- M10 screen 1.6: the reason line becomes "<profile> logs in with this key. PenSSH asks once;
+  until the key locks, terminals, SFTP windows and allowed programs of every profile with this
+  key log in without asking." (`crates/app/src/main_window/unlock.rs:111`-`:112`).
+- M10 "Status bar": it also shows while a program is allowed or a request waits (see "Status
+  bar" below), and it gets the Activity button.
+- M10 "Profile dialog": the profile form's rows are 10 px apart (12 today) so the dialog fits
+  600 px with the new Name hint.
+
+### The key store
+
+- Folder `%APPDATA%\penssh\keys\`, made when the first key is imported, with an explicit ACL
+  that allows only the current user (built like the pipe's, `PipeSecurity::current_user_only`,
+  `crates/core/src/agent/security.rs:142`).
+- One file per key, `<name>.key`, where `<name>` is the fingerprint made safe for a file name as
+  M10's public files do (`public_keys::public_file_name` without `.pub`,
+  `crates/core/src/agent/public_keys.rs:20`). Its content is the DPAPI blob of the imported
+  file's bytes, made with `CRYPTPROTECT_UI_FORBIDDEN` and the entropy bytes `penssh key v1`.
+- `index.toml` in the same folder, no secrets, one `[[key]]` per stored key:
+  `fingerprint`, `name` (the original file name, "servers_ed25519"), `type` (the type chip,
+  "ED25519", "RSA 4096 · PPK v3"), `encrypted` (true when it has a passphrase),
+  `imported_from` (the path as shown, `~` form) and `imported` (the date, `2026-12-10`).
+  The `.key` file is written before `index.toml`; both through `write_replacing`.
+- Reading a stored key (agent unlock, SFTP login, Export) decrypts the blob into a wiped buffer
+  (`Zeroizing`), then goes on as M5's reading of a file (`keys::inspect`, `keys::unlock`,
+  `crates/core/src/agent/keys.rs:117`, `:204`). Errors, shown where the file errors show today
+  (key box, terminal banner, SFTP banner):
+  - `.key` missing: "PenSSH's copy of <name> is missing. Import the key again."
+  - DPAPI refuses (another Windows account, a copied profile folder, a reset password):
+    "PenSSH's copy of <name> cannot be opened by this Windows account. Import the key again
+    from a backup."
+- The public file of every stored key is written to `%LOCALAPPDATA%\penssh\public\` (M10
+  "Public key files") at import and again whenever the ssh config is written, so `ssh.exe`
+  finds it even when PenSSH has not unlocked the key since it started.
+- `index.toml` is read off the UI thread; the profile dialog and the key list of the agent use
+  the index, never the blobs, to show a key.
+
+### Importing a key (screens 1.2, 1.2e, 1.2f, 1.6c)
+
+- **Import key… and Change…** open M10's picker ("Choose the key file", in `~/.ssh`,
+  `crates/app/src/main_window/key_field.rs:158`) and check the file as M10 does
+  (`key_info::check_key_file`, `crates/core/src/agent/key_info.rs:38`, with its refusal texts).
+  A good file is imported at once, off the UI thread, before Save:
+  1. its public part gives the fingerprint. An encrypted PEM key without a `.pub` shows none,
+     so the dialog of screen 1.6c asks for its passphrase first: title "Import <name>", the
+     path and "PEM" under it, the line "This key shows its public part only when it is
+     unlocked. Type its passphrase once so PenSSH can import it.", Passphrase, buttons Cancel
+     and Import (primary, import icon). A wrong passphrase: "Wrong passphrase. Try again." as
+     1.6b. The decrypted key is dropped at once; the passphrase is not saved. Cancel imports
+     nothing.
+  2. A key with that fingerprint already in the store is not written again.
+  3. Otherwise the `.key` file, the index line and the public file are written.
+  A failed write keeps the old value and shows the red line under the box: "<name> could not be
+  imported: <reason>."
+- **The hint** under an empty Key box (screen 1.2e) becomes "The private key file this server
+  accepts. PenSSH keeps its own copy, protected for your Windows account." (M10's text ends
+  "PenSSH keeps only its path.").
+- **Stored key box** (screens 1.2, 1.2f): as M10 (key icon, name in bold, type chip, state
+  chip). The second line, 12 px: a green shield icon and "Kept by PenSSH" in green, then,
+  muted, "· from ~/.ssh/servers_ed25519" (path in mono, elided at the end when too long; its
+  full text and the import date in the tooltip). Buttons Export… and Change…, one above the
+  other, at the right. Under the box:
+  - for a key without a passphrase, in the warning style: "No passphrase: protected only by
+    your Windows account" (instead of M10's text, `keys::NO_PASSPHRASE_WARNING`, `keys.rs:15`);
+  - no loose-ACL warning (`LOOSE_ACL_WARNING`, `keys.rs:27`): the store has its own ACL;
+  - the saved passphrase line with Forget, as M10;
+  - right after an import from a file, muted: "PenSSH has its own copy now. You can delete
+    <path> if no other program uses it; Export… makes a backup." until the dialog closes.
+- **Name hint** (screens 1.2, 1.2b, 1.2e, 1.2f, 1.2g): on the Name label's line, at the right,
+  muted 12 px, "Other programs: ssh <alias>" with the alias in mono (see "Host names"), updated
+  as the name is typed; left out while the name is empty.
+- Save stores `key = "<fingerprint>"` and an empty `key_file`. Save with Password stores no key
+  (M10). Cancel after an import leaves the stored copy (an unused key, see Decisions).
+
+### Profiles that still name a key file (screens 1.1i, 1.2g)
+
+- They work as in M10: the agent and SFTP windows read the file each time.
+- **Key box** (screen 1.2g): M10's box (path, warnings), and under it a line in the warning
+  style "PenSSH reads this file each time." with a small primary button "Import into PenSSH"
+  (import icon) at the right; its tooltip: "PenSSH keeps its own copy, protected for your
+  Windows account." It imports the file as "Importing a key"
+  says; on success the box becomes the stored key box and Save stores `key`.
+- **Hosts page note** (screen 1.1i), at start when at least one profile names a key file that
+  exists: under the toolbar, in the style of the unfinished-transfers note (1.1h,
+  `crates/app/src/main_window/unfinished.rs`): key icon, bold "<N> profiles use key files
+  outside PenSSH." ("1 profile uses a key file outside PenSSH."), then "Import the keys so
+  PenSSH keeps its own copies; the files can then be deleted." Buttons Later and "Import keys"
+  (primary).
+  - Later hides the note until PenSSH starts again.
+  - Import keys imports each different file once (encrypted PEM keys without `.pub` ask with
+    1.6c, one after the other), then sets `key` and empties `key_file` of every profile whose
+    file was imported, in one write of `profiles.toml`. Before that write, the file as it was is
+    copied once to `%APPDATA%\penssh\profiles.toml.before-key-store` (never overwritten, like
+    M10's backup, `store::backup_path`, `crates/core/src/profiles/store.rs:154`). Files that
+    fail stay as they are, and the error banner (1.1c) says "<N> keys were not imported." with
+    "<path>: <reason>" for each (at most three, then "and <M> more").
+  - A profile whose file is gone counts as no key (M10 "Migration" step 5) and is not offered.
+- An older PenSSH reading a profile with `key` and no `key_file` shows it as "No key".
+
+### Export (screen 1.10)
+
+- Export… in the stored key box opens a dialog: title "Export <name>" (download icon), 460 px.
+  - Encrypted key: "PenSSH writes the key file as it was imported. It stays protected by its
+    passphrase."
+  - Key without a passphrase: an error note "This key has no passphrase: anyone who gets the
+    exported file can log in with it."
+  - Then: "Keep the copy outside this PC, for example on a USB stick or in your password
+    manager. PenSSH's own copy opens only for your Windows account on this PC: if the account
+    or the PC is lost, so is the key."
+  - Buttons Cancel and "Choose where to save…" (primary).
+- That opens the Windows save picker (rfd, titled "Export the key file", the original file
+  name, in Documents). The file gets the imported bytes and an ACL for the current user only;
+  a path inside the store folder is refused. Afterwards, under the key box: "Exported to
+  <path>." (green) or "<name> could not be exported: <reason>." (red).
+
+### Delete profile (screen 1.2h)
+
+M4's confirmation (screen 1.2c) gets, when the profile has a stored key that no other profile
+uses, a checkbox (off) "Also delete PenSSH's copy of the key <name>" with the hint "Export it
+first if you have no other copy. Without it, the key is gone." Ticked, Delete also removes the
+`.key` file, its index line and its saved passphrase (`secrets::delete`,
+`crates/core/src/secrets.rs:173`). The text "Key files and ~/.ssh/config are not changed."
+stays for the unticked case and is left out when ticked.
+
+### Host names
+
+Every profile has an **alias** for ssh, made from its name (not stored):
+- lower-case; ASCII letters, digits, `.`, `_` and `-` are kept; any other character becomes `-`;
+  runs of `-` become one; `-` and `.` are trimmed at both ends; an empty result is `profile`;
+- when an earlier profile (in `profiles.toml` order) has the same alias, `-2`, `-3`… is added.
+Examples: "web-01" → `web-01`, "Shop staging" → `shop-staging`, "DB (backup)" → `db-backup`.
+Renaming a profile changes its alias. Names are unique already (`profiles::validate`,
+`profiles/mod.rs:205`); ssh lower-cases the host it is given, so aliases are lower-case too.
+
+### The generated ssh config
+
+`%LOCALAPPDATA%\penssh\ssh_config`, written as "Decisions" says, only when its text changes,
+with an ACL for the current user, SYSTEM and Administrators (OpenSSH for Windows refuses config
+files, included ones too, that others can write). Paths are written with `/`, in the `~/…` form
+when under the user folder (`paths::contract_tilde`, `paths.rs:111`), quoted, with `%` doubled
+(ssh expands `%` in IdentityFile). Text:
+
+```
+# Managed by PenSSH. Do not edit: PenSSH writes this file again when profiles change.
+# Run "penssh --help" to learn more.
+
+Host web-01
+  HostName web-01.example.com
+  User deploy
+  IdentityFile "~/AppData/Local/penssh/public/q3Vt-R0hN6l1y….pub"
+  IdentitiesOnly yes
+  IdentityAgent "\\\\.\\pipe\\penssh-agent-dev"
+  PreferredAuthentications publickey
+  UserKnownHostsFile "~/.ssh/known_hosts"
+  KnownHostsCommand "C:/Users/dev/Apps/PenSSH/cli/penssh.exe" host-key %I %H %p %t %K
+
+Host shop-staging
+  HostName staging.shop.example.com
+  Port 2222
+  …
+  ProxyJump bastion
+
+Host db-backup
+  HostName 10.0.4.17
+  User backup
+  PreferredAuthentications password,keyboard-interactive
+  UserKnownHostsFile "~/.ssh/known_hosts"
+  KnownHostsCommand "C:/Users/dev/Apps/PenSSH/cli/penssh.exe" host-key %I %H %p %t %K
+```
+
+- `KnownHostsCommand` names the `penssh` command next to the running app by its full path
+  (with `/`, never the `~` form; PenSSH unzipped to `C:\Users\dev\Apps\PenSSH` in the examples);
+  every block has it (see "Host keys of other programs"). It is left out until step 3 and with
+  an ssh older than 8.5.
+- Key profiles get `PreferredAuthentications publickey` (see Decisions).
+- `Port` only when not 22, `User` only when set, `ProxyJump` only when set (as the terminal
+  arguments, `terminal.rs:122`-`:145`).
+- Key profiles: `IdentityFile` is the key's public file (M10); for a key file whose public part
+  is unknown (encrypted PEM without `.pub`, not imported), the private file. `IdentityAgent` is
+  the pipe for other programs, escaped as on the command line (`pipe::identity_agent_value`,
+  `pipe.rs:43`).
+- Password profiles: the options of the terminal's arguments (`terminal.rs:137`-`:140`), no
+  IdentityFile.
+- A key profile without a key: only the comment "# <name> has no key yet."
+- Profiles in `profiles.toml` order. Nothing else goes in the file.
+- A write that fails shows the error banner (1.1c) once per reason: "Could not write the ssh
+  config for other programs." with the path and reason. Profiles still work in PenSSH.
+
+### Add to ~/.ssh/config (screens 1.7, 1.7c, 1.7d)
+
+- In Settings, "Other programs" (see "Settings dialog"). Set up means `~/.ssh/config`
+  (`paths::ssh_config_file`, `paths.rs:25`) has an `Include` line whose path is the generated
+  config (any spelling of the same path; checked when Settings opens).
+- The button "Add to ~/.ssh/config…" opens the confirmation (screen 1.7d, over Settings), title
+  "Add PenSSH's hosts to ~/.ssh/config?" (settings icon), 500 px:
+  - "PenSSH adds these two lines at the top of C:\Users\dev\.ssh\config and changes nothing
+    else:" (with no file: "PenSSH creates C:\Users\dev\.ssh\config with these two lines:");
+  - a code block with exactly the lines:
+    ```
+    # PenSSH profiles. Run "penssh --help" to learn more.
+    Include "~/AppData/Local/penssh/ssh_config"
+    ```
+  - the hint "Then the ssh, scp and sftp of Windows know every PenSSH profile by its name (cmd,
+    PowerShell, Windows Terminal). Git Bash runs its own ssh, which cannot use PenSSH: use
+    penssh ssh there. A profile wins over a host of the same name further down. Delete the two
+    lines to undo.";
+  - buttons Cancel and Add (primary).
+- Add, in core off the UI thread: reads the file; when the Include is there already, nothing is
+  written. Else the two lines, each ending with the file's own line end (`\r\n` when the file
+  uses it, else `\n`), go before its first byte (after a UTF-8 BOM if there is one), and the
+  file is written in place (not renamed), so its ACL stays. A missing file (and a missing
+  `~/.ssh` folder) is created with an ACL for the current user, SYSTEM and Administrators. The
+  hosts list reads the file again by itself (M4); PenSSH does not follow its own Include there,
+  so no host shows twice.
+- Errors show in red above the dialog's buttons: "~/.ssh/config could not be changed:
+  <reason>." The dialog stays open.
+
+### penssh and penssh-askpass
+
+Two console programs from `crates/cli` (`penssh`, built as `penssh-cli.exe`, uses
+`penssh-core` for profiles, aliases and ssh arguments; `penssh-askpass` only needs
+windows-sys). They read the same files as PenSSH
+and talk to it through the **control pipe** `\\.\pipe\penssh-control-<user>`: made by PenSSH at
+start with the agent pipe's security (current user only, remote clients refused, first
+instance, `AgentPipe::create` and `create_instance`, `pipe.rs:60`-`:101`), one request and one
+answer per connection, length-prefixed JSON, at most 64 KiB, 5 s to answer except while a prompt
+waits for the user.
+
+**`penssh --help`** (also `help`, and no arguments) prints the text below. It is built from
+the command list in `crates/cli` (each command's usage line and description live next to its
+code), so a new command shows up in the help by itself; a unit test compares the output with
+this text. Like all `penssh` output it is ASCII.
+
+```
+penssh: use PenSSH profiles from the command line.
+
+PenSSH (penssh.exe) keeps SSH profiles, keys and passwords for this Windows user. Other
+programs connect through it: keys never leave PenSSH, and PenSSH asks the user before a
+program uses a profile for the first time.
+
+Commands:
+  penssh list [--json]
+      The profiles: host name for ssh, login (key or password), user@host:port.
+  penssh status [<host>] [--json]
+      Whether PenSSH runs, which keys are unlocked, which programs are allowed.
+      With a host: whether this program can use it now, or what the user must do.
+      It never asks the user.
+  penssh request <host> [--json]
+      Asks the user in PenSSH to allow this program to use the host (and to unlock
+      its key, or type its password, when needed). Waits up to 60 s for the answer.
+      Connects to nothing.
+  penssh ssh [ssh options...] <host> [command...]
+      Runs the ssh of Windows for a profile, like ssh: options before the host,
+      the remote command after it. Works for key and password profiles, also when
+      ~/.ssh/config does not include PenSSH's hosts. Starts PenSSH when needed.
+  penssh open
+      Starts the PenSSH app, or brings it to the front.
+  penssh --version
+      The version: "penssh 0.2.0".
+
+Used by ssh, not by people:
+  penssh host-key <reason> <host> <port> [<type> <key>]
+
+For AI agents and scripts:
+  Use "penssh ssh", not plain ssh: Git Bash and other Unix-like shells run their
+  own ssh, which cannot use PenSSH.
+  1. Run "penssh status <host>". Exit 0: connect with "penssh ssh <host> ...".
+  2. Exit 12: run "penssh request <host>" and tell the user in the chat to
+     confirm in PenSSH. Exit 0: connect. Exit 11: the user has not answered yet;
+     ask them, then run "penssh request <host>" again.
+  3. Exit 3: PenSSH is not running; run "penssh open" or ask the user to start it.
+  4. Exit 8, 9 or 11 from "penssh ssh": tell the user what the message says and
+     wait for them. Do not retry in a loop.
+  5. Exit 10: the host key was not trusted. Ask the user to check it in PenSSH.
+  An exit code is PenSSH's only when the last line on stderr starts with
+  "penssh: ". Otherwise it is the remote command's (or ssh's 255).
+
+Plain ssh, scp and sftp:
+  When ~/.ssh/config includes PenSSH's hosts (PenSSH: Settings, Other programs),
+  "ssh <host>", "scp file <host>:path" and "sftp <host>" work for key profiles
+  with the ssh of Windows (cmd, PowerShell, Windows Terminal), not in Git Bash.
+  The hosts are in <path of the generated ssh config>.
+
+When ssh waits:
+  The first time a program uses a profile, PenSSH shows a prompt, flashes its
+  taskbar button and shows a Windows notification; "penssh ssh" prints
+  "Waiting for approval in PenSSH..." and ssh waits up to 60 s. A locked key asks
+  for its passphrase in that prompt. The prompt stays open 10 more minutes, so an
+  answer given late still counts for the next try. An unknown or changed host key
+  is shown in PenSSH for the user to check; it is never accepted in the terminal.
+
+JSON:
+  --json prints one object that starts with "format": 1. Fields are only added
+  later; a change that breaks readers raises "format".
+
+Exit codes (each comes with a "penssh: " line on stderr):
+  0  done; for "ssh", the exit code is ssh's (the remote command's, or 255)
+  2  wrong arguments, or an ssh option PenSSH sets itself
+  3  PenSSH is not running (status, request), or could not be started (ssh)
+  4  no profile with that name
+  5  the ssh of Windows not found (install the OpenSSH Client of Windows)
+  6  the profile cannot log in (no key, or its key cannot be read)
+  7  profiles.toml cannot be read
+  8  ssh, request: the key is still locked; the user has to unlock it in PenSSH
+  9  ssh, request: the user denied this program access to the profile
+ 10  ssh: the host key was not trusted in PenSSH
+ 11  ssh, request: the user has not answered the prompt yet
+ 12  status <host>: the user must approve or unlock in PenSSH first
+```
+
+**`penssh list [--json]`** reads `profiles.toml` and the key index; PenSSH need not run.
+Text: a header `HOST  LOGIN  ADDRESS  KEY` and one line per profile (alias, `key` or
+`password`, the address as `Profile::address` writes it, `profiles/mod.rs:70`, the key's name
+or `none`). JSON: `{"format": 1, "profiles": [...]}`, each profile an object with `host`
+(alias), `name`, `hostname`, `port`, `user`, `login`, `proxy_jump`, `key` (`null`, or `name`,
+`type`, `fingerprint`, `stored` true or false). No secrets and no paths of private key files.
+Until step 6 (the key store) `stored` is always false.
+
+**`penssh status [--json]`** asks the control pipe. Text, for example:
+
+```
+PenSSH 0.2.0 is running (process 4812).
+Keys unlocked: servers_ed25519 (locks in 47 min).
+Programs allowed: claude.exe for web-01 until 13:41.
+ssh config: ~/AppData/Local/penssh/ssh_config (included in ~/.ssh/config)
+```
+
+When PenSSH does not answer: "penssh: PenSSH is not running. Run "penssh open" or ask the user
+to start it." and exit 3. JSON: `format`, `running`, `version`, `pid`, `keys` (`name`,
+`fingerprint`, `locks_in_minutes` or `null`), `allowed` (`program`, `profile`, `until` or
+`null`), `ssh_config`, `included`.
+
+**`penssh status <host> [--json]`** answers for one profile and for the program that runs the
+command (found as "Access control" finds it, from the `penssh` process up). Text:
+- "web-01: ready." (exit 0): allowed, and the key is unlocked or opens without typing (or a
+  password is saved);
+- otherwise one line per need, then the advice, and exit 12, for example:
+  ```
+  web-01: claude.exe is not allowed yet.
+  web-01: key servers_ed25519 is locked.
+  penssh: Run "penssh request web-01" and ask the user to confirm in PenSSH.
+  ```
+  The need lines are "<host>: <program> is not allowed yet.", "<host>: key <key name> is
+  locked." and "<host>: no saved password; the user types it in PenSSH.".
+It never opens a prompt. JSON: `format`, `running`, `host`, `ready` (true or false), `needs` (a
+list of `"approval"`, `"unlock"`, `"password"`).
+
+**`penssh request <host> [--json]`** (recommended, open) asks the control pipe to open, for the
+program that runs it (found as for `status <host>`) and that profile, exactly the prompt a
+connection would open: 1.8 when not allowed, 1.8b when not allowed and the key is locked, 1.8d
+when allowed and locked, 1.8c or 1.8f for a password profile without a saved password, with
+the same toast and taskbar flash. When nothing is needed it returns at once.
+- It prints "penssh: Waiting for approval in PenSSH..." to stderr when a prompt opens, then
+  waits up to 60 s, like a connection.
+- Allow once here covers the next connection of that program and profile within 10 minutes.
+  A password typed in 1.8c or 1.8f is kept in PenSSH's memory for that next connection only
+  (or saved, when Remember is ticked); it never goes to `penssh request`.
+- Results: "penssh: web-01 is ready. Connect with "penssh ssh web-01"." to stderr, exit 0;
+  denied (9), not answered yet (11: the card stays 10 minutes, as "Waiting" says), key still
+  locked (8), PenSSH not running (3), with the messages of "What `penssh ssh` says". `penssh
+  request` never starts PenSSH: it is a question for the user, who must be there.
+- JSON (stdout): `format`, `host`, `ready`, `result` (`"ready"`, `"denied"`, `"no_answer"`,
+  `"locked"`).
+
+**`penssh ssh [ssh options…] <host> [command…]`**
+- The syntax is ssh's own, so AI agents need nothing new: options before the host (the option
+  letters that take a value, `BbcDEeFIiJLlmOoPpQRSWw`, take the next word; `--` ends the
+  options), the first word that is not an option is the host, and every word after it, `--`
+  included, is the remote command, passed on untouched. The host is matched to a profile's
+  alias, then its name, ignoring case. Errors go to stderr, starting with `penssh: `, with the
+  exit codes of `--help`:
+  - no host: "penssh: name a host. Run "penssh list" to see them." (2);
+  - unknown host: "penssh: no profile called <host>. Run "penssh list" to see them." (4);
+  - a key profile without a key, or a key that cannot be read: "penssh: <profile> cannot
+    log in: <reason>. Fix it in PenSSH (Edit profile)." (6);
+  - an option PenSSH sets itself (below): "penssh: <option> is set by PenSSH for this profile
+    and cannot be given." (2).
+- **Refused options**, because they would change who is trusted or how ssh logs in: `-F`,
+  `-i`, `-A`, `-J`, `-o ProxyJump`, and `-o` (also `-oKey=value` and `-o "Key value"`, any case)
+  with `StrictHostKeyChecking`, `KnownHostsCommand`, `UserKnownHostsFile`,
+  `GlobalKnownHostsFile`, `CheckHostIP`, `UpdateHostKeys`, `IdentityAgent`, `IdentityFile`,
+  `IdentitiesOnly`, `CertificateFile`, `PreferredAuthentications`, `PubkeyAuthentication`,
+  `PasswordAuthentication`, `KbdInteractiveAuthentication`, `BatchMode`,
+  `NumberOfPasswordPrompts`, `ForwardAgent`, `PKCS11Provider`, `SecurityKeyProvider`,
+  `ProxyCommand`, `ProxyUseFdpass`; also `-l`, `-p` and `-o` with `User`, `Port` or `HostName`,
+  which the profile sets. Everything else (`-L`, `-R`, `-D`, `-v`, `-t`, `-T`, `-N`, other `-o`)
+  goes through.
+- When the control pipe does not answer it starts `penssh.exe` from the folder above `cli`,
+  minimized, prints "penssh: starting PenSSH..." to stderr and waits up to 15 s for the pipe;
+  then "penssh: PenSSH could not be started. Ask the user to start it." (3).
+- It runs `<System32>\OpenSSH\ssh.exe` by its full path (see Decisions; missing: "penssh: the
+  ssh of Windows was not found. Install the OpenSSH Client of Windows (Settings, System,
+  Optional features)." and exit 5) with, in this order: PenSSH's options (`-o
+  StrictHostKeyChecking=yes`, `-o KnownHostsCommand=…` as in the generated config, from step
+  3; for key profiles `-o PreferredAuthentications=publickey` and `-o BatchMode=yes`), then the
+  profile's arguments as `ssh_args_for_profile` builds them with the pipe for other programs and
+  the key's public file (for today's path keys, their M10 public file), then the caller's
+  options, then the host and the command. OpenSSH keeps the first value of each option, so the
+  caller cannot change PenSSH's. Password profiles also get, in ssh's environment only:
+  `SSH_ASKPASS=<folder>\penssh-askpass.exe`, `SSH_ASKPASS_REQUIRE=force` and
+  `PENSSH_PROFILE=<profile id>` (none of them secret). Standard input, output and error are
+  ssh's; the exit code is ssh's, except as "What `penssh ssh` says".
+
+**`penssh open`** starts `penssh.exe` from the folder above `cli` (or its own folder in a
+build from source), or, when the control pipe answers, asks the app to come to the front.
+
+**`penssh scp`** is planned for later (owner, 2026-12-10); until then the help points to plain
+`scp` through the Include.
+
+**`penssh-askpass <prompt>`**, run by ssh only:
+- Refuses every prompt that is not a password prompt (the text, trimmed, must end in
+  "password:", ignoring case), so host key questions and passphrase prompts fail at once:
+  stderr "penssh-askpass: PenSSH answers only password prompts.", exit 1.
+- Asks the control pipe for the password of `PENSSH_PROFILE`, waits for the answer (the user
+  may be asked, see "Access control"), writes the password and a line end to standard output,
+  wipes its buffer and exits 0. Otherwise exit 1 with "penssh-askpass: PenSSH is not
+  running.", "penssh-askpass: access denied in PenSSH." or "penssh-askpass: no password for
+  <profile>.".
+- The password passes only through the control pipe and ssh's standard output pipe of the
+  helper: never an argument, a variable or a file.
+
+### Add to PATH (screens 1.7, 1.7c, 1.7e)
+
+- "Other programs" in Settings shows whether the `cli` folder next to the running
+  `penssh.exe` (the folder of the `penssh` command) is in the user's `Path`
+  (`HKCU\Environment`). In a build from source there is no `cli` folder: the row says "Not
+  available in this build" and has no button (screen 1.7f).
+- "Add to PATH…" opens the confirmation (screen 1.7e, over Settings), title "Add the penssh
+  command to PATH?":
+  "PenSSH adds this folder to your user PATH (HKCU\Environment):", the folder in a code block,
+  the hint "Terminals and programs started after this find the penssh command. Nothing else
+  changes.",
+  buttons Cancel and "Add to PATH" (primary). Add appends `;<folder>`, keeping the value and its
+  registry type (`REG_EXPAND_SZ` when missing), then broadcasts `WM_SETTINGCHANGE` with
+  "Environment".
+- When the folder is on PATH the row offers "Remove from PATH", which takes out exactly that
+  entry, without a confirmation.
+- Errors in red above the dialog's buttons: "PATH could not be changed: <reason>."
+
+### Access control (screens 1.8, 1.8b, 1.8c, 1.8d, 1.8e, 1.8f, 1.8g, 1.9)
+
+The prompt's shape was agreed with the owner on 2026-12-10.
+
+**Not a security boundary.** The program's name, path, signer and parent chain are there so the
+user recognises who is asking. They are not proof: a program running as the same Windows user
+can start `ssh.exe` through another program, copy a signed program's name, or read PenSSH's
+memory. The prompt stops programs from using a profile without the user knowing; it does not
+stop a hostile program of the same user. The guide says this in these words.
+
+**Who asks.** For a connection on the pipe for other programs, or a request on the control pipe
+(askpass, `penssh ssh`), PenSSH takes the client's process id (`GetNamedPipeClientProcessId`,
+feature `Win32_System_Pipes`) and walks its parents (Toolhelp snapshot,
+`Win32_System_Diagnostics_ToolHelp`; at most 16 steps; a parent id whose process started after
+its child is a reused id and ends the walk; a parent that no longer runs ends the walk and is
+shown as "(ended)" alone: Windows keeps no name for an ended process). The **program** is the first process up the chain that is not
+one of `ssh.exe`, `scp.exe`, `sftp.exe`, the `penssh` command, `penssh-askpass.exe`,
+`cmd.exe`, `powershell.exe`, `pwsh.exe`, `bash.exe`, `sh.exe`, `zsh.exe`, `git.exe`,
+`conhost.exe`, `OpenConsole.exe`; when the walk ends first, the last process found. It is known
+by its full image path (`QueryFullProcessImageNameW`), ignoring case. Its Authenticode signer
+(`WinVerifyTrust`, then the signer certificate's name; feature `Win32_Security_WinTrust`) is
+read off the UI thread and kept per path while PenSSH runs; an unsigned or badly signed file
+shows "Not signed". A chain that reaches the process of this running app is PenSSH's own and
+never asks.
+
+**Which profile.** A grant is for (program path, profile). The profile of a request is:
+1. for `penssh ssh` and askpass: the profile it names (`penssh ssh` tells the control pipe the
+   id of the `ssh.exe` it started and the profile, right after starting it; a request from that
+   `ssh.exe` waits up to 1 s for this message);
+2. for plain ssh: the host argument of the `ssh.exe` command line (read with
+   `NtQueryInformationProcess`, `Wdk_System_Threading`, and ssh's option letters), matched to a
+   profile's alias;
+3. else the only profile that uses the requested key. When several do and neither 1 nor 2
+   tells which, the Profile row lists them ("web-01 or shop-staging · deploy@…") and the grant
+   covers each of them.
+
+**The prompt: one Access requests dialog** (screens 1.8, 1.8b, 1.8c, 1.8e; owner, 2026-12-10).
+Every waiting request of another program is a **card** in one dialog in the main window, in the
+order the requests came (oldest on top). Two AI sessions connecting to two profiles at once
+give two cards; nothing is answered for both at once (there is no "Allow all").
+- The dialog comes to the front (restored and focused as for 1.6, M10); when Windows keeps it
+  behind another window, or PenSSH is minimized, its taskbar button also flashes until no card
+  is left (`FlashWindowEx` with `FLASHW_ALL | FLASHW_TIMERNOFG`). Shield icon, 600 px wide, as
+  tall as its cards need up to the window's height; more cards scroll.
+- Title: with one card "Allow access to <profile> (<user>)", for example "Allow access to
+  web-01 (deploy)" (screen 1.8); with more "Access requests" and the subtitle "<N> requests
+  are waiting. Answer each one; nothing here answers for the others." (screen 1.8e).
+- Each card (with two or more cards its first line is the card's own title "Allow access to
+  <profile> (<user>)" in bold) has a grey box with rows, label left (muted, 12 px), value
+  right (mono for paths):
+  - **Program**: the exe name in bold, its full path under it, then the signer ("Signed by
+    Anthropic, PBC") or, in the warning colour, "Not signed";
+  - **Process**: "PID <id> · started <HH:MM:SS>" of the program's process, and under it, muted
+    and elided to one line, that process's own command line (`NtQueryInformationProcess` with
+    `ProcessCommandLineInformation`, `Wdk_System_Threading`; left out when Windows refuses).
+    This is what tells two sessions apart: two `claude.exe` processes have different ids and
+    start times, often different command lines;
+  - **Started by**: the chain from the pipe client up, "ssh.exe ← bash.exe ← claude.exe", ending
+    in "(ended)" for a parent that no longer runs ("ssh.exe ← bash.exe ← (ended)");
+  - **Command**: the remote command, only when the request came through `penssh ssh` (PenSSH
+    knows it from the CLI);
+  - **Profile**: "<name> · <user@host:port>" (as `Profile::address`, `profiles/mod.rs:70`); for
+    the user `root` a warning icon and "logs in as root" in the warning colour.
+  - Then, for a key: "It wants to log in with the key <key name>." For a password (askpass):
+    "It wants the password of this profile."
+  - A passphrase or password field when its key is locked or no password is saved (see below).
+  - Its own buttons: Deny on the left; "Allow once", "Allow for 1 hour" and "Allow until
+    PenSSH closes" on the right. The primary one is "Allow for 1 hour", or "Allow once" when the
+    profile's user is `root`. No button takes Enter by itself.
+- **Escape and the close button hide the dialog without answering** (recommended, open; a card scrolled out of
+  view may never have been seen, so nothing is denied for it). The cards keep waiting and time
+  out as below; the status bar shows "<N> access request(s) waiting" with Open (screen 1.8g),
+  and a new card, the toast or Open shows the dialog again. Only a card's Deny denies.
+- Under the subtitle, muted, once, when two or more cards come from the same program path:
+  "Two requests come from <program>. If you cannot tell which session one is, deny it and ask
+  the program to try again." (screen 1.8e). The footer of the dialog with two or more cards says,
+  muted, "Escape hides this dialog; the requests keep waiting."
+- **Telling sessions apart has a limit.** PenSSH shows the process id, start time and command
+  line because they are cheap and reliable to read. It does not read another process's working
+  folder (that needs reading its memory, which breaks between Windows and program versions).
+  Two conversations inside one process, or two processes started the same way at nearly the
+  same time, cannot be told apart reliably; the dialog (line above) and the guide say so.
+- **Grants are per (program path, profile).** Allowing profile A never covers profile B, even
+  for the same `claude.exe`. Allow once answers that card's requests and remembers nothing;
+  Allow for 1 hour lasts an hour from the click; Allow until PenSSH closes until PenSSH quits.
+  Lock all (status bar) wipes the keys and ends every grant.
+- **Requests that share a card**: a new request for the same (program path, profile) while a
+  card waits joins that card ("2 requests" chip next to the title) and gets the same answer.
+  A request for another profile, or from another program, gets its own card.
+- **One unlock serves every request on that key**: when a passphrase typed in one card unlocks
+  a key, every other card waiting on the same key loses its passphrase field and keeps only
+  its access buttons (or, when that program is allowed already, is answered at once).
+- **Waiting** (recommended): each request waits at most **60 s** for the user, counted from
+  its own arrival. That is under sshd's default LoginGraceTime (120 s) with room for the key
+  exchange and jump hosts, and under the 2-minute default command limit of AI coding tools, so
+  the tool sees the message below instead of being killed. The request then fails
+  (`SSH_AGENT_FAILURE`, or askpass exit 1), but its card stays, with the grey note "The program
+  stopped waiting. Your answer counts for its next try." (screen 1.8g), for 10 more minutes; the
+  same goes for 1.8d, the password prompt and the host key dialogs. Allow then makes the
+  grant (Allow once covers the next request of that program and profile within those 10
+  minutes), and a typed passphrase unlocks the key. After the 10 minutes the card goes as "no
+  answer". More than 16 waiting requests are refused at once. A card's Deny also refuses the
+  same (program, profile) for 60 s without a card, so a program that retries cannot flood the
+  screen; hiding the dialog never does.
+
+**Keys on the pipe for other programs.**
+- The key list answers with the public keys of every profile's key, locked or not (stored keys
+  from the index, key files from their public part), each once. The terminal pipe answers as
+  today (`server::respond`, `crates/core/src/agent/server.rs:108`): unlocked keys only.
+- A sign request finds its key and profile, then (owner, 2026-12-10):
+  - **not allowed yet, key unlocked**, or a key without a passphrase, or a locked key whose
+    saved passphrase works (it unlocks silently): the prompt of screen 1.8;
+  - **not allowed yet and the key locked** with no saved passphrase that works: one combined
+    prompt (screen 1.8b): the same box, the line "It wants to log in with the key <key name>,
+    which is locked.", then M10's Passphrase field, "Remember in Windows
+    Credential Manager" and its hint, above the same buttons. The Allow buttons unlock first
+    (wrong: the field is emptied and marked "Wrong passphrase. Try again.", the prompt stays)
+    and are off while the field is empty. Never two dialogs in a row;
+  - **allowed already and the key locked**: only the unlock prompt (screen 1.8d), drawn like
+    1.6: title "Unlock <key name>", under it "Kept by PenSSH · <type>" for a stored key (the
+    path and type for a key file, as 1.6), the line "<program> wants to use this key for
+    <profile>.", Passphrase, Remember, buttons Cancel and Unlock. Escape is Cancel;
+  - **allowed and unlocked**: signs at once.
+- A request that ends without a signature (Deny, Cancel, no answer, a key that stayed locked)
+  gets `SSH_AGENT_FAILURE`; plain ssh then fails its login as it would with any agent.
+
+**Passwords through penssh-askpass** (screen 1.8c): the same prompt for (program, profile),
+with "It wants the password of this profile.":
+- with a saved password (Credential Manager, `penssh/<profile id>`): only the buttons;
+- without one: a Password field and "Remember in Windows Credential Manager" (off) with the
+  hint "Saved at once: PenSSH cannot see whether the login works. Forget it in Edit profile.";
+  the Allow buttons are off while the field is empty;
+- allowed already and no saved password: the 1.8d shape (screen 1.8f) with a lock icon, title
+  "Password for <profile>", the line "<program> wants to log in to <user@host>.", Password,
+  Remember (off) and its hint as above, Cancel and "Log in" (primary).
+A second request from the same `ssh.exe` process means the server refused the password: the
+password prompt opens again (even with a grant) with the red line "The server did not accept
+the password. Type it again." under its first line (screen 1.8f); Remember then replaces the
+saved one.
+
+**What `penssh ssh` says.** While its `ssh.exe` runs, `penssh ssh` keeps a request open on the
+control pipe that returns when PenSSH opens a prompt for that `ssh.exe`; it then prints
+"penssh: Waiting for approval in PenSSH..." to stderr at once (AI tools often show output only
+when the command ends, so PenSSH also tells the user itself, see "Telling the user"). After
+`ssh.exe` ends with 255, it asks what happened to that `ssh.exe`'s requests and, instead of
+255, prints and returns:
+- no answer to the access prompt yet: "penssh: PenSSH is waiting for the user to approve
+  access to <profile>. Ask the user to confirm in PenSSH, then retry." (11);
+- the key stayed locked (no answer, or Cancel, in 1.8b or 1.8d): "penssh: PenSSH is waiting
+  for the user to unlock key <key name>. Ask the user to unlock it in PenSSH, then retry." (8);
+- denied: "penssh: The user denied <program> access to <profile> in PenSSH. Ask the user
+  before trying again." (9);
+- the host key was not trusted (see "Host keys of other programs"): "penssh: The host key of
+  <host> was not trusted in PenSSH. Ask the user to check it in PenSSH, then retry." (10);
+- PenSSH not running and not started: exit 3, as above.
+Otherwise ssh's own exit code and messages stand. Every exit of PenSSH's own (2 to 12) ends
+with a line on stderr that starts with `penssh: `; without one, the code is the remote
+command's or ssh's (a remote command may exit with 8 too). All `penssh` output is ASCII
+("..." not "…"), so any console code page shows it.
+
+**Telling the user** (owner, 2026-12-10). When a prompt opens for another program, PenSSH:
+- brings the main window to the front and flashes its taskbar button (see "The prompt");
+- shows a **Windows toast** with the default sound: title "PenSSH", text "<program> wants to
+  log in to <profile> (<user>) — confirm in PenSSH" (for a host key: "<program> is connecting
+  to <host>, whose host key PenSSH does not know — check it in PenSSH").
+
+The toast (owner, 2026-12-10, with the planner's recommendation for its content):
+- **Only opens the dialog.** It has no Allow or Deny buttons and never a passphrase or password
+  field: it shows too little to judge by, and secrets are typed only in PenSSH's own window.
+  Clicking it brings the main window and its prompt to the front. It holds no secret: program
+  name, profile name and user name only.
+- **One toast for the dialog.** The first card shows the toast above. Every toast has the same
+  tag and group (`access`, `penssh`), so a later one replaces it: while two or more cards wait
+  the text becomes "<N> access requests waiting — confirm in PenSSH", shown again (with sound)
+  only when a new card arrives, not for requests that join a card. When the last card goes,
+  the toast is taken out of the notification centre.
+- **How it is sent.** PenSSH is a portable, unpackaged exe, so Windows needs an app id for it:
+  `PenSSH.PenSSH`. Before the first toast of a run PenSSH writes (or corrects)
+  `HKCU\Software\Classes\AppUserModelId\PenSSH.PenSSH` with `DisplayName` = `PenSSH` and
+  `IconUri` = `%LOCALAPPDATA%\penssh\penssh-64.png` (the window icon of
+  `crates/app/assets/penssh-64.png`, `crates/app/src/main.rs:28`, written there when missing
+  or different). The toast goes through WinRT `ToastNotificationManager::CreateToastNotifier`
+  with that id (the `windows` crate with `UI_Notifications` and `Data_Xml_Dom`; a new
+  dependency, its version read from the cargo registry, listed in `deny.toml`'s checks). The
+  click comes through the toast's `Activated` event while PenSSH runs; no COM activator and no
+  Start menu shortcut are needed. A click after PenSSH closed does nothing.
+- **Removed**: the key and the icon file are left when PenSSH closes (two values, no secrets;
+  Windows lists PenSSH in Settings › System › Notifications by them, where the user can turn it
+  off). The guide shows the one `reg delete` line that removes the key; the next run writes it
+  again only when a toast is needed.
+- **Turned off or hidden**: when the user turned notifications off for PenSSH or for Windows,
+  or Focus Assist / Do not disturb is on, Windows hides the toast (`ToastNotifier.Setting`
+  tells PenSSH, which then shows none). Nothing else changes: the prompt still comes to the
+  front, the taskbar button still flashes, and `penssh ssh` still prints its waiting line. A
+  failure to register or show the toast is never shown as an error; it goes to the Program
+  access log once per run ("Windows notifications are off for PenSSH").
+- No mockup: Windows draws the toast.
+
+**Program access log** (screen 1.9): File › Program access… and the status bar's Activity
+button open a 760 px dialog, title "Program access", subtitle "Since PenSSH started. Nothing
+here is saved.", with a list, newest first: `HH:MM:SS`, program, profile, what ("key
+servers_ed25519", "password", "host key of web-01.example.com:22"), and the result. Every grant, denial and use goes
+there: "allowed once", "allowed for 1 hour", "allowed until PenSSH closes", "used, allowed until
+13:41", "denied", "denied, asked 12 s ago", "no answer", "key locked", "unlocked", "trusted",
+"replaced", "cancelled". Buttons Clear and Close. Memory only, the last 500 lines; never a
+passphrase or a password.
+
+**Status bar** (M10, `draw_status_bar`, `crates/app/src/main_window/mod.rs:1097`): after the
+keys part, muted "· 1 program allowed" / "· <N> programs allowed", and a small Activity button.
+While requests wait and the dialog is hidden: "1 access request waiting" / "<N> access requests
+waiting" in the warning text colour and a small Open button (screen 1.8g). While a grant is
+active or a request waits and no key is unlocked, the bar shows with a green dot and "No key
+unlocked".
+
+### Host keys of other programs (screens 1.11, 1.11b)
+
+- ssh runs `penssh host-key <reason> <host> <port> [<type> <base64 key>]` (`KnownHostsCommand`
+  with the tokens `%I %H %p %t %K`) for each host it meets, jump hosts included. ssh calls it
+  twice: first with the reason `ORDER` and no key (`%t` and `%K` are empty, so the command gets
+  three arguments), to learn which key types to prefer; `penssh host-key` then prints nothing
+  and exits 0 at once, without asking PenSSH. Any other call without a type and key does the
+  same. With a key (`HOSTNAME` or `ADDRESS`) the command asks the control pipe; PenSSH checks
+  the key against `~/.ssh/known_hosts` (`host_keys::check`,
+  `crates/core/src/ssh/host_keys.rs:30`):
+  - it matches: nothing is printed (ssh found it in the file already), exit 0;
+  - unknown: the main window comes to the front with screen 1.11: 2.3's dialog word for word
+    (title, texts, the ticked box "Save it in ~/.ssh/known_hosts (also used by ssh.exe)",
+    Cancel and "Trust and connect"; `crates/app/src/sftp/window.rs`) with, first, the muted line
+    "<program> is connecting (ssh.exe ← bash.exe ← claude.exe)."; changed: screen 1.11b, 2.3b
+    word for word ("The server's key has changed", "Replace the saved key", Cancel the default)
+    with the same first line. Trust and connect prints the `known_hosts` line, so ssh goes on at
+    once, and with the box ticked also saves it with `host_keys::learn` (`host_keys.rs:58`);
+    Replace the saved key saves it with `host_keys::replace` (`host_keys.rs:71`) and prints it.
+  - Cancel, 60 s without an answer, or PenSSH not running: nothing printed, exit 0, and ssh
+    stops as `StrictHostKeyChecking` says (`penssh ssh` sets `yes`; plain ssh in a terminal
+    asks there as usual when PenSSH is not running). After 60 s the dialog stays 10 more
+    minutes with the "stopped waiting" note; a Trust then saves the key (box ticked or not) so
+    the next try passes.
+  - The same host asked by several ssh processes at once shares one dialog. It goes to the
+    Program access log ("host key of web-01.example.com:22": "trusted", "replaced",
+    "cancelled").
+- These dialogs need no access grant: they write only public data, and the user decides.
+- OpenSSH added `KnownHostsCommand` in 8.5. Step 1 checks the `ssh.exe` of Windows (`ssh -V`);
+  with an older one the generated config leaves the line out and `penssh ssh` checks the host
+  key itself before starting ssh (a connection made by PenSSH, key exchange only, as M6's host
+  key check, `crates/core/src/ssh/connect.rs:73`).
+
+### Settings dialog (screens 1.7, 1.7c, 1.7f)
+
+M10's dialog (`MainWindow::settings_dialog`, `crates/app/src/main_window/settings.rs:196`),
+now 560 px wide (460 today) so it fits 600 px, gets, under Default terminal, a section titled "Other programs" with two rows, each with an
+icon, a bold line, a state under it and a button at the right:
+- terminal icon, "ssh <host> with the ssh of Windows"; state "Not set up" (muted) or
+  "~/.ssh/config includes PenSSH's hosts" (green); button "Add to ~/.ssh/config…", left out
+  when set up;
+- file icon, "The penssh command on PATH"; state "Not on PATH" (muted) or "On PATH" (green);
+  button "Add to PATH…" or "Remove from PATH"; in a build from source "Not available in this
+  build" and no button (screen 1.7f);
+- the hint "Programs ask before they use a profile's key or password. Run penssh --help in
+  a terminal to see the commands."
+The grey note becomes "Unlocked keys stay in PenSSH's memory only. Terminals PenSSH opens use a
+pipe of their own; other programs use \\.\pipe\penssh-agent-<user>, open to your Windows account
+only, and ask first." The two buttons act at once (after their confirmation), not on Save.
+
+### Terminals
+
+- Key profiles (M10 "Using a key") are unchanged, except that `-o IdentityAgent=` names the
+  terminal pipe and a stored key is read from the store. Config hosts' terminals
+  (`ssh_args_for_config_host`, `terminal.rs:159`) also get the terminal pipe.
+- When the agent does not run, a stored key cannot be handed to `ssh.exe` (there is no file):
+  the error banner "Could not open a terminal for <profile>." with "The key agent is not
+  running, and PenSSH keeps this key itself. Close the other PenSSH and try again."
+
+### SFTP windows
+
+`LoginPlan::KeyFile` (`crates/core/src/ssh/plan.rs:141`) gets a stored-key sibling; login
+(`ssh::auth::login`, `crates/core/src/ssh/auth.rs:36`) unlocks it from the store exactly as a
+file today (saved passphrase, else the 2.4 prompt, then the key goes to the agent,
+`auth.rs:91`). SFTP windows never use the pipes, so they never see the access prompts.
+
+### Secrets
+
+- Private keys rest only in DPAPI blobs in `%APPDATA%\penssh\keys\`; decrypted bytes and keys
+  only in memory, wiped after use. Exported files are written only where the user chose.
+- Passwords go from Credential Manager to `penssh-askpass` only through the control pipe
+  (current user only) and on to ssh only through the helper's standard output pipe.
+  `PENSSH_PROFILE`, `SSH_ASKPASS` and `SSH_ASKPASS_REQUIRE` hold no secret. A password typed
+  for `penssh request` stays in PenSSH's memory (wiped after use) until the next connection of
+  that program and profile, or 10 minutes; `penssh request` never sees it.
+- The toast holds program, profile and user names only; `PENSSH_TEST_PIPE_SUFFIX` is not a
+  secret and works only in debug builds.
+- The generated ssh config, `index.toml`, the public files, the Include lines, the Program
+  access log and `penssh` output hold no secret. Command lines shown in the prompts and the
+  log are other programs' own command lines: shown, never written to a file.
+
+### Tests
+
+**Test pipes.** Debug builds only (`cfg(debug_assertions)`), PenSSH, `penssh` and
+`penssh-askpass` read `PENSSH_TEST_PIPE_SUFFIX` (letters and digits, at most 16; not a secret)
+and add `-<suffix>` to the names of the control pipe and both agent pipes, and to the generated
+config's `IdentityAgent`. Release builds ignore it. Real and integration tests set it for the
+processes they start, so they never talk to a PenSSH the user runs.
+
+- Unit (core and cli): the store (import and read back the same bytes; a second import of the
+  same key writes nothing; wrong entropy fails with its message; a missing `.key`); the
+  encrypted PEM import asks and drops the key; Import keys of several profiles (one write,
+  backup once, a failing file stays); unused keys kept, deleted only with the box; aliases (the
+  examples, clashes, empty names, non-ASCII names); the generated config text for key, stored
+  key, password, no-key and ProxyJump profiles (`%` and spaces in paths, the full path of
+  `KnownHostsCommand`, `PreferredAuthentications publickey` for keys); the Include edit
+  (missing file, empty file, BOM, `\r\n`, already included in another spelling, nothing else
+  changes); PATH add and remove on strings; `penssh ssh` arguments (ssh's option letters with
+  values, `--` before the host, `--` and options inside the remote command left alone, no
+  host, unknown host, each refused option in each spelling: `-oX=y`, `-o X=y`, `-o "X y"`, any
+  case) and the order of the built arguments (PenSSH's options first); that it runs the System32
+  `ssh.exe` even when another `ssh.exe` is first on PATH; each exit code with its `penssh: `
+  line and ASCII-only output; the control pipe's framing limits and the test pipe suffix; the
+  askpass prompt filter; the process chain walk on a fake process table (skip list, reused id,
+  depth, an ended parent shown as "(ended)" without a name, PenSSH itself); grants per (program
+  path, profile): profile A never covers B (once, 1 hour, until close, Lock all ends them, a
+  card's Deny holds 60 s, hiding the dialog does not); cards: per-request timeouts, joining,
+  one unlock for every card on a key; which profile a request is for (from `penssh ssh`, from
+  the ssh command line, from the only profile with the key, several profiles); the combined
+  prompt when not allowed and locked, the unlock-only prompt when allowed; the prompt queue, the
+  60 s wait and the prompt kept 10 minutes (a late Allow or unlock counts for the next try, for
+  access cards, 1.8d, the password prompt and the host key dialogs); the exit codes 8 to 11 of
+  `penssh ssh` and its "Waiting for approval" line; `penssh status <host>` in each state (exit
+  0 and 12, the advice line); `penssh request <host>` in each state (ready at once, Allow,
+  Allow once used by the next connection within 10 minutes, Deny, no answer, still locked, not
+  running, never starting PenSSH); one toast per prompt, replaced and removed, none when Windows
+  turned them off; the second askpass request from one ssh process; `penssh host-key` with
+  `ORDER` and three arguments (nothing printed, PenSSH not asked), and for a known, unknown and
+  changed key (the printed line; nothing printed on Cancel); the help text against the spec and
+  the `format` of every JSON output.
+- UI (`egui_kittest`, fixtures): the stored key box (Kept by PenSSH, Export…, the delete line
+  after an import); the Name hint (empty name, typing); 1.2g's Import into PenSSH; 1.1i Later
+  and Import keys; Export's two texts; Delete profile with and without the checkbox; the Other
+  programs rows in each state (1.7, 1.7c, 1.7f) and their confirmations over Settings; 1.8,
+  1.8b, 1.8c, 1.8d and 1.8f answers send the right commands; Allow once is the primary button
+  for root; 1.8e: each card answers only its own requests, a second request for the same profile
+  joins its card, one unlock clears the passphrase field of every card on that key, the
+  same-program line; Escape hides the dialog and denies nothing, Open in the status bar brings
+  it back; "Not signed" and "(ended)"; the "stopped waiting" note (1.8g); the "server did not
+  accept" line (1.8f); the status bar's programs and waiting parts and Activity; 1.9 lines;
+  1.11 and 1.11b with 2.3's and 2.3b's texts; previews of 1.1i, 1.2, 1.2b, 1.2e, 1.2f, 1.2g,
+  1.2h, 1.6, 1.6c, 1.7, 1.7c, 1.7d, 1.7e, 1.7f, 1.8, 1.8b, 1.8c, 1.8d, 1.8e, 1.8f, 1.8g, 1.9,
+  1.10, 1.11 and 1.11b against the mockups.
+- Real (`--ignored`, `cayhost-buondua` only, nothing changes on the server; temp folders for
+  every file PenSSH writes, `PENSSH_TEST_PIPE_SUFFIX` set): `~/.ssh/servers_rsa` imported into a
+  temp store and unlocked from it; a generated config in a temp folder; `ssh -G <alias>` through
+  a temp config that Includes it shows the right HostName, User, IdentityFile, IdentityAgent and
+  PreferredAuthentications; `ssh -F <temp config> -o BatchMode=yes <alias> true` succeeds when a
+  test hook answers Allow and fails at once when it answers Deny; with an empty temp
+  `known_hosts`, the host-key hook answering Trust lets it connect and writes the line, and
+  Cancel stops it; `penssh ssh <alias> true` (with `APPDATA` and `LOCALAPPDATA` pointing at the
+  temp folders for that child only) returns 0, `penssh ssh <alias> false` returns 1, and with
+  the hook answering Deny it returns 9 without hanging. Password login cannot be tested there
+  (key only): askpass is tested against a test control pipe. Not run while another agent runs
+  real tests.
+
+### Agreed with the owner
+
+The owner chose the first option of each on 2026-12-10 (the planner's recommendation), and
+added: for a root profile, Allow once is the primary button.
+1. The `penssh` command: a console `cli\penssh.exe` next to the app (built as
+   `penssh-cli.exe`) / the app `penssh.exe` itself with a console attached (no output in `cmd`,
+   lost exit codes in PowerShell) / a console `penssh.com` next to `penssh.exe` (cmd and
+   PowerShell pick `.com` first; Git Bash may not).
+2. Pipes: a pipe of their own for PenSSH's terminals, the old pipe for other programs / one
+   pipe, and every Windows Terminal tab asks once an hour.
+3. `penssh ssh`: builds the ssh arguments (the user's `~/.ssh/config` still applies) /
+   `ssh -F <generated config>` (as first proposed; drops `~/.ssh/config`).
+4. `penssh ssh` when PenSSH is closed: start it minimized / exit 3.
+5. Terminals of password profiles: unchanged (ssh asks in the console) / log in through
+   askpass (the terminal runs `penssh ssh`, and Windows Terminal asks once an hour).
+6. Include: two lines (a comment naming `penssh --help`, then `Include`) at the top / only
+   the `Include` line / at the bottom (then `~/.ssh/config` hosts win).
+7. Unused stored keys: kept, deleted only from Delete profile's checkbox / deleted with the last
+   profile that uses them / a list in Settings.
+8. Lock all also ends grants: yes / no (grants end only by time or closing).
+9. Wait for the user: 60 s per request, the prompt kept 10 more minutes so a late answer
+   counts for the next try / 90 s and the prompt closes (ssh's 120 s LoginGraceTime allows it,
+   but many AI tools kill a command after 2 minutes).
+10. Several requests: one toast replaced by "<N> access requests waiting" / one toast per card.
+
+### Questions for the owner
+
+Answered 2026-12-10: the owner approved the mockups and the first (recommended) option of every
+question, both the ten earlier ones and the four below.
+
+New after the review of 2026-12-10; the spec follows the first option of each.
+1. How an AI asks before connecting: `penssh request <host>` (a command of its own; `status`
+   stays a pure question) / `penssh ssh --prepare <host>` / no such command (the AI connects and
+   the first try fails with 11).
+2. Escape on the access dialog: hides it, answers nothing (cards keep waiting, Open in the
+   status bar) / denies only the card that has the focus.
+3. Caller ssh options: PenSSH's options first and the listed security options refused (exit 2)
+   / PenSSH's options first only (a refused option would then be ignored silently by ssh).
+4. `penssh ssh` uses only `<System32>\OpenSSH\ssh.exe` / also an `ssh.exe` on PATH when it is
+   Windows OpenSSH (harder to tell apart, and Git's comes first in Git Bash).
+
+### Steps
+
+A vertical slice first (owner, 2026-12-10): programs can use today's path-key profiles after
+step 2, and the key store comes last. One after another: they share the agent, the control
+pipe, the profiles code and the main window.
+1. Core plumbing (penssh-coder): the control pipe in core (status, profile lookup, approval and
+   host-key requests as messages, no prompts yet), the test pipe suffix, aliases, the generated
+   ssh config (without `KnownHostsCommand` until step 3) and its writer thread, the terminal
+   pipe for PenSSH's terminals; the `ssh -V` check of the System32 ssh; the real `ssh -G` test.
+2. CLI skeleton (penssh-coder): `crates/cli`, `penssh --help` from the command list,
+   `--version`, `list [--json]`, `open`, `ssh [ssh options] <host> [command]` for key profiles
+   through the agent (path keys) with the System32 ssh, PenSSH's options first, the refused
+   options, `PreferredAuthentications=publickey` and `BatchMode=yes`, starting PenSSH when it is
+   not running, exit codes. No `KnownHostsCommand` yet: `StrictHostKeyChecking=yes` alone, so a
+   host must already be in `known_hosts` (ssh's own message, exit 255) until step 3.
+   `scripts/package.ps1` and `scripts/check-package.ps1` ship and check `cli\penssh.exe` (today
+   only `penssh.exe`, `package.ps1:85`, `check-package.ps1:79`).
+3. Access control and host keys: core first (penssh-coder: the pipe for other programs with its
+   key list and waiting sign requests, the process chain, grants, queue and timeouts, hiding
+   without answering, the access log, the profile of a request, the signer check, the taskbar
+   flash and the toast (app id, tag, removal, Windows settings), `penssh host-key` with `ORDER`,
+   `KnownHostsCommand` added to the config and to `penssh ssh`, `penssh request`, the exit codes
+   8 to 11), then the UI (penssh-coder-sonnet, reviewed: 1.8, 1.8b, 1.8d, 1.8e, 1.8g, 1.11,
+   1.11b, 1.9, the status bar, the 1.6 and Settings text changes); the real Allow, Deny and Trust
+   tests.
+4. `status [<host>] [--json]` and `penssh-askpass` (penssh-coder: password requests on the
+   control pipe, the second-request rule, `request` for password profiles; then
+   penssh-coder-sonnet for 1.8c and 1.8f).
+5. Add to ~/.ssh/config and Add to PATH (penssh-coder for the file and registry edits with their
+   ACLs and the broadcast; penssh-coder-sonnet for Settings 1.7, 1.7c, 1.7d, 1.7e, 1.7f and the
+   tooltip change).
+6. Key store (penssh-coder: DPAPI store, index, `key` in profiles, import with 1.6c, Import
+   keys with the backup, Export, deleting a stored key, and the agent, SFTP, config, CLI and the
+   terminal banner reading stored keys; then penssh-coder-sonnet, reviewed: 1.1i, 1.2, 1.2b,
+   1.2e, 1.2f, 1.2g, 1.2h, 1.6c, 1.10, the name hint).
+7. Docs (penssh-docs): a guide for other programs and AI agents (`penssh ssh` not plain ssh in
+   Git Bash, `status` then `request`, the honest limits of the prompt and of DPAPI, the `reg
+   delete` line for the toast's app id), the keys guide, README and changelog.

@@ -564,8 +564,19 @@ function mainWindow(o) {
   if (o.keys === 'down') {
     status = '<div class="status"><span class="dot" style="background:#C2372B"></span><b style="font-weight:600;color:#A3301F">Agent not running.</b>' +
       '<span class="muted">Another PenSSH already uses the agent pipe; terminals ask for passphrases.</span></div>';
+  } else if (o.keys === 'waiting') {
+    // Milestone 11: a request of another program waits; Open brings the Access requests dialog back.
+    status = '<div class="status"><span class="dot" style="background:#267A4A"></span>1 key unlocked<span class="muted">· locks in 47 min ·</span>' +
+      '<span style="color:#7A5200">1 access request waiting</span><span class="btn btn-t" style="height:20px">Open</span>' +
+      '<span class="btn btn-t" style="height:20px">' + icon('shield', 12) + 'Activity</span>' +
+      '<span class="btn btn-t" style="height:20px">' + icon('lock', 12) + 'Lock all</span></div>';
+  } else if (o.keys === 'allowed') {
+    // Milestone 11: a program was allowed to use a key; Activity opens the Program access log.
+    status = '<div class="status"><span class="dot" style="background:#267A4A"></span>1 key unlocked<span class="muted">· locks in 47 min · 1 program allowed</span>' +
+      '<span class="btn btn-t" style="height:20px">' + icon('shield', 12) + 'Activity</span>' +
+      '<span class="btn btn-t" style="height:20px">' + icon('lock', 12) + 'Lock all</span></div>';
   } else if (o.keys !== 'none') {
-    status = '<div class="status"><span class="dot" style="background:#267A4A"></span>2 keys unlocked<span class="muted">· the first locks in 12 min</span>' +
+    status ='<div class="status"><span class="dot" style="background:#267A4A"></span>2 keys unlocked<span class="muted">· the first locks in 12 min</span>' +
       '<span class="btn btn-t" style="height:20px">' + icon('lock', 12) + 'Lock all</span></div>';
   }
   return '<div class="window">' + menubar + '<main>' + hostsPage(o.search, o.banner || '') + '</main>' + status + (o.overlay || '') + '</div>';
@@ -607,14 +618,49 @@ function hostsPage(search, banner) {
  * @param {boolean} open - true while the lock time list is open (focus frame).
  * @returns {string} HTML of the body.
  */
-function settingsBody(open) {
+function settingsBody(open, setUp, noCli) {
+  return settingsKeysAndTerminal(open) + otherPrograms(setUp, noCli) +
+    '<div class="note note-info" style="font-size:12px">' + icon('info', 16, '#6B6B66') + '<div>Unlocked keys stay in PenSSH\'s memory only. Terminals PenSSH opens use a pipe of their own; other programs use <span class="mono">\\\\.\\pipe\\penssh-agent-dev</span>, open to your Windows account only, and ask first.</div></div>';
+}
+
+/**
+ * Builds the "Other programs" section of the Settings dialog (milestone 11).
+ * @param {boolean} setUp - true when ~/.ssh/config includes PenSSH's hosts and the penssh
+ *   command is on PATH.
+ * @returns {string} HTML of the section.
+ */
+function otherPrograms(setUp, noCli) {
+  function row(iconName, title, state, ok, button) {
+    return '<div style="display:flex;align-items:center;gap:10px;padding:6px 10px;border:1px solid #E7E6E0;border-radius:8px">' +
+      icon(iconName, 16, '#6B6B66') + '<div style="flex:1;min-width:0"><div style="font-weight:600">' + title + '</div>' +
+      '<div class="small" style="color:' + (ok ? '#267A4A' : '#6B6B66') + '">' + state + '</div></div>' + button + '</div>';
+  }
+  var ssh = setUp
+    ? row('terminal', 'ssh &lt;host&gt; with the ssh of Windows', '~/.ssh/config includes PenSSH\'s hosts', true, '')
+    : row('terminal', 'ssh &lt;host&gt; with the ssh of Windows', 'Not set up', false, '<span class="btn btn-s">Add to ~/.ssh/config…</span>');
+  var path = setUp
+    ? row('file', 'The penssh command on PATH', 'On PATH', true, '<span class="btn btn-s">Remove from PATH</span>')
+    : row('file', 'The penssh command on PATH', 'Not on PATH', false, '<span class="btn btn-s">Add to PATH…</span>');
+  if (noCli) {
+    // A build from source has no cli folder next to penssh.exe.
+    path = row('file', 'The penssh command on PATH', 'Not available in this build', false, '');
+  }
+  return '<div class="field"><label>Other programs</label>' + ssh + path +
+    '<div class="hint">Programs ask before they use a profile\'s key or password. Run <span class="mono">penssh --help</span> in a terminal to see the commands.</div></div>';
+}
+
+/**
+ * Builds the lock time and default terminal fields of the Settings dialog (milestone 10).
+ * @param {boolean} open - true while the lock time list is open (focus frame).
+ * @returns {string} HTML of the two fields.
+ */
+function settingsKeysAndTerminal(open) {
   return field('Lock unlocked keys after',
       '<span class="input' + (open ? ' focus' : '') + '" style="justify-content:space-between">1 hour' + icon('chevron', 14, '#6B6B66') + '</span>',
-      'PenSSH asks for a key\'s passphrase the first time a terminal or SFTP window uses it, then keeps the key in memory for this long. Closing PenSSH always locks every key.') +
+      'PenSSH asks for a key\'s passphrase the first time a terminal, SFTP window or other program uses it, then keeps the key in memory for this long. Closing PenSSH always locks every key.') +
     field('Default terminal',
       '<span class="input" style="justify-content:space-between">Windows Terminal' + icon('chevron', 14, '#6B6B66') + '</span>',
-      'For ~/.ssh/config hosts and profiles that do not choose a terminal.') +
-    '<div class="note note-info" style="font-size:12px">' + icon('info', 16, '#6B6B66') + '<div>Unlocked keys stay in PenSSH\'s memory only. Terminals reach them through the pipe <span class="mono">\\\\.\\pipe\\penssh-agent-dev</span>, open to your Windows account only.</div></div>';
+      'For ~/.ssh/config hosts and profiles that do not choose a terminal.');
 }
 
 // ---------------------------------------------------------------- screens
@@ -718,11 +764,20 @@ function keyField(k) {
     var state = k.state === 'unlocked'
       ? '<span class="chip chip-ok" style="height:20px">' + icon('unlock', 12) + 'Unlocked</span>'
       : '<span class="chip" style="height:20px">' + icon('lock', 12) + 'Locked</span>';
-    box = '<div style="display:flex;align-items:center;gap:10px;padding:7px 8px 7px 12px;border-radius:7px;border:1px solid #B5B5AF;background:#FFFFFF">' +
-      icon('key', 16, '#6B6B66') + '<div style="flex:1;min-width:0"><div style="display:flex;align-items:center;gap:8px;font-weight:600">' + k.name +
-      ' <span class="chip" style="height:20px">' + k.type + '</span>' + state + '</div>' +
-      '<div class="small muted mono" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + k.path + '</div></div>' +
-      '<span class="btn btn-s">Change…</span></div>';
+    // Milestone 11: a key kept in PenSSH's store shows where it came from and has Export….
+    var kept = '';
+    var second = k.stored
+      ? '<div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:4px">' +
+        '<span style="color:#267A4A;display:inline-flex;align-items:center;gap:4px">' + icon('shield', 12, '#267A4A') + 'Kept by PenSSH</span>' +
+        ' · from <span class="mono" style="overflow:hidden;text-overflow:ellipsis">' + k.path + '</span></div>'
+      : '<div class="small muted mono" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + k.path + '</div>';
+    // A stored key has two buttons, stacked so the name, chips and path keep their room.
+    var buttons = k.stored
+      ? '<div style="display:flex;flex-direction:column;gap:4px;flex:none"><span class="btn btn-s">Export…</span><span class="btn btn-s">Change…</span></div>'
+      : '<span class="btn btn-s">Change…</span>';
+    box = '<div style="display:flex;align-items:center;gap:8px;padding:7px 8px 7px 12px;border-radius:7px;border:1px solid #B5B5AF;background:#FFFFFF">' +
+      icon('key', 16, '#6B6B66') + '<div style="flex:1;min-width:0"><div style="display:flex;align-items:center;gap:6px;font-weight:600">' + k.name +
+      ' <span class="chip" style="height:20px">' + k.type + '</span>' + state + kept + '</div>' + second + '</div>' + buttons + '</div>';
   }
   var extra = '';
   (k.warnings || []).forEach(function (text) {
@@ -732,10 +787,16 @@ function keyField(k) {
     extra += '<div class="small" style="display:flex;align-items:center;gap:6px">' + icon('lock', 12, '#267A4A') +
       'Passphrase saved in Windows Credential Manager<span class="btn btn-t" style="margin-left:4px">Forget</span></div>';
   }
+  if (k.offer) {
+    // Milestone 11: a key file outside PenSSH's store.
+    extra += '<div class="small" style="color:#7A5200;display:flex;align-items:center;gap:6px">' + icon('warn', 12, '#E3AE34') +
+      'PenSSH reads this file each time.<span style="flex:1"></span>' +
+      '<span class="btn btn-t btn-p">' + icon('import', 12) + 'Import into PenSSH</span></div>';
+  }
   if (k.error) {
     extra += '<div class="hint err">' + k.error + '</div>';
   } else if (!k.name) {
-    extra += '<div class="hint">The private key file this server accepts. PenSSH keeps only its path.</div>';
+    extra += '<div class="hint">The private key file this server accepts. PenSSH keeps its own copy, protected for your Windows account.</div>';
   }
   return box + (extra ? '<div style="display:flex;flex-direction:column;gap:4px;margin-top:2px">' + extra + '</div>' : '');
 }
@@ -759,8 +820,13 @@ function profileForm(f) {
   var portInput = '<span class="input mono small' + (f.portError ? ' err' : '') + '">' + f.port + '</span>';
   var errors = [f.hostError, f.portError].filter(function (error) { return error; });
   var hostErrors = errors.length ? '<div class="hint err" style="margin-top:-7px">' + errors.join(' ') + '</div>' : '';
-  return '<div style="display:grid;grid-template-columns:1fr;gap:12px">' +
-    field('Name', '<span class="input' + (errors.length ? '' : ' focus') + '">' + f.name + '</span>', '') +
+  // Milestone 11: the name the profile has for ssh in other programs.
+  // It sits at the right of the Name label, so the dialog keeps its height.
+  var nameLabel = f.alias
+    ? '<span style="display:flex;align-items:baseline"><span>Name</span><span style="flex:1"></span><span class="small muted" style="font-weight:400">Other programs: ssh <span class="mono">' + f.alias + '</span></span></span>'
+    : 'Name';
+  return '<div style="display:grid;grid-template-columns:minmax(0,1fr);gap:10px">' +
+    field(nameLabel, '<span class="input' + (errors.length ? '' : ' focus') + '">' + f.name + '</span>', '') +
     '<div style="display:grid;grid-template-columns:1fr 80px;gap:10px">' + field('Host', hostInput, '') + field('Port', portInput, '') + '</div>' + hostErrors +
     '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' + field('User', '<span class="input">' + f.user + '</span>', '') +
     field('Login with', loginSeg, '') + '</div>' +
@@ -770,21 +836,31 @@ function profileForm(f) {
     field('Remote folder', '<span class="input mono small">/var/www/shop</span>', '') + '</div></div>';
 }
 
-/** The key of the fixture profiles web-01 and shop-staging, with the loose-ACL warning. */
+/** The key of web-01 and shop-staging before it was imported, with the loose-ACL warning (screen 1.2g). */
 var SERVERS_KEY_LOOSE = {
   name: 'servers_ed25519', type: 'ED25519', path: '~/.ssh/servers_ed25519', state: 'unlocked',
-  warnings: ['Other Windows accounts can read this file']
+  warnings: ['Other Windows accounts can read this file'], offer: true
+};
+
+/** The same key file with no loose ACL, as screen 1.2g shows it (milestone 11). */
+var SERVERS_KEY_FILE = {
+  name: 'servers_ed25519', type: 'ED25519', path: '~/.ssh/servers_ed25519', state: 'unlocked', offer: true
+};
+
+/** The same key kept by PenSSH (milestone 11). */
+var SERVERS_KEY_STORED = {
+  name: 'servers_ed25519', type: 'ED25519', path: '~/.ssh/servers_ed25519', imported: '2026-12-10', stored: true, state: 'unlocked'
 };
 
 screens.push({
   number: '1.2', file: '1.2-profile-edit.html', title: 'Edit profile', size: [900, 600],
-  description: 'Edit profile dialog over the main window. Login with Key: the profile\'s own key file with Change…, its state and a warning under it (milestone 10).',
+  description: 'Edit profile dialog over the main window. Login with Key: the profile\'s key, kept by PenSSH, with Export… and Change…, its state and where it was imported from; the hint under Name gives the host name for other programs (milestone 11).',
   css: MAIN_CSS,
   body: mainWindow({
     search: '',
     overlay: dialog({
       title: 'Edit profile', subtitle: 'Saved in %APPDATA%\\penssh\\profiles.toml, with no passwords.',
-      body: profileForm({ name: 'shop-staging', host: 'staging.shop.example.com', port: '2222', user: 'deploy', hostError: '', portError: '', key: SERVERS_KEY_LOOSE }), width: 500,
+      body: profileForm({ name: 'shop-staging', alias: 'shop-staging', host: 'staging.shop.example.com', port: '2222', user: 'deploy', hostError: '', portError: '', key: SERVERS_KEY_STORED }), width: 500,
       foot: '<span class="btn btn-d">' + icon('trash', 14) + 'Delete profile</span><span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Save</span>'
     })
   })
@@ -798,7 +874,7 @@ screens.push({
     search: '',
     overlay: dialog({
       title: 'New profile', subtitle: 'Saved in %APPDATA%\\penssh\\profiles.toml, with no passwords.',
-      body: profileForm({ name: 'web-03', host: '', port: '22x', user: 'deploy', hostError: 'Enter a host name or address.', portError: 'The port is a number from 1 to 65535.', key: { error: 'Import the key file this server accepts.' } }), width: 500,
+      body: profileForm({ name: 'web-03', alias: 'web-03', host: '', port: '22x', user: 'deploy', hostError: 'Enter a host name or address.', portError: 'The port is a number from 1 to 65535.', key: { error: 'Import the key file this server accepts.' } }), width: 500,
       foot: '<span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Save</span>'
     })
   })
@@ -826,7 +902,7 @@ screens.push({
     search: '', keys: 'none',
     overlay: dialog({
       title: 'New profile', subtitle: 'Saved in %APPDATA%\\penssh\\profiles.toml, with no passwords.',
-      body: profileForm({ name: 'web-02', host: 'web-02.example.com', port: '22', user: 'deploy', hostError: '', portError: '', key: {} }), width: 500,
+      body: profileForm({ name: 'web-02', alias: 'web-02', host: 'web-02.example.com', port: '22', user: 'deploy', hostError: '', portError: '', key: {} }), width: 500,
       foot: '<span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Save</span>'
     })
   })
@@ -834,14 +910,14 @@ screens.push({
 
 screens.push({
   number: '1.2f', file: '1.2f-profile-key-saved.html', title: 'Edit profile, passphrase saved', size: [900, 600],
-  description: 'Edit profile with a .ppk key that is locked and whose passphrase is saved in Credential Manager: Forget deletes the saved passphrase (milestone 10).',
+  description: 'Edit profile with a .ppk key kept by PenSSH, locked, whose passphrase is saved in Credential Manager: Forget deletes the saved passphrase (milestones 10 and 11).',
   css: MAIN_CSS,
   body: mainWindow({
     search: '',
     overlay: dialog({
       title: 'Edit profile', subtitle: 'Saved in %APPDATA%\\penssh\\profiles.toml, with no passwords.',
-      body: profileForm({ name: 'storage', host: 'storage.example.net', port: '22', user: 'files', hostError: '', portError: '',
-        key: { name: 'storage.ppk', type: 'RSA 4096 · PPK v3', path: 'D:\\keys\\storage.ppk', state: 'locked', saved: true } }), width: 500,
+      body: profileForm({ name: 'storage', alias: 'storage', host: 'storage.example.net', port: '22', user: 'files', hostError: '', portError: '',
+        key: { name: 'storage.ppk', type: 'RSA 4096 · PPK v3', path: 'D:\\keys\\storage.ppk', imported: '2026-12-10', stored: true, state: 'locked', saved: true } }), width: 500,
       foot: '<span class="btn btn-d">' + icon('trash', 14) + 'Delete profile</span><span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Save</span>'
     })
   })
@@ -887,7 +963,7 @@ function unlockBody(error) {
 }
 
 /** The line of the passphrase prompt that says why it is asked (milestone 10). */
-var UNLOCK_REASON = '<div>web-01 logs in with this key. PenSSH asks once; until the key locks, terminals and SFTP windows of every profile with this key log in without asking.</div>';
+var UNLOCK_REASON = '<div>web-01 logs in with this key. PenSSH asks once; until the key locks, terminals, SFTP windows and allowed programs of every profile with this key log in without asking.</div>';
 
 screens.push({
   number: '1.6', file: '1.6-unlock-for-terminal.html', title: 'Passphrase before a terminal', size: [900, 600],
@@ -921,13 +997,13 @@ screens.push({
 
 screens.push({
   number: '1.7', file: '1.7-settings.html', title: 'Settings', size: [900, 600],
-  description: 'Settings dialog (milestone 10), opened by the gear button next to the search box or File > Settings…: the lock time of unlocked keys and the default terminal.',
+  description: 'Settings dialog, opened by the gear button next to the search box or File > Settings…: the lock time of unlocked keys and the default terminal (milestone 10), and Other programs, not set up yet (milestone 11).',
   css: MAIN_CSS,
   body: mainWindow({
     search: '',
     overlay: dialog({
-      title: 'Settings', icon: icon('settings', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 460,
-      body: settingsBody(false),
+      title: 'Settings', icon: icon('settings', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 560,
+      body: settingsBody(false, false),
       foot: '<span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Save</span>'
     })
   })
@@ -1550,6 +1626,395 @@ screens.push({
       '<span>Transfers did not finish last time: web-01 (3), storage (1).</span><span style="flex:1"></span>' +
       '<span class="btn btn-t">Open web-01</span><span class="btn btn-t">Open storage</span>' +
       '<span class="btn btn-t btn-i" style="width:24px" aria-label="Close">' + icon('x', 12) + '</span></div>'
+  })
+});
+
+// ---------------------------------------------------------------- milestone 11
+
+screens.push({
+  number: '1.1i', file: '1.1i-main-import-keys.html', title: 'Main window · Hosts, keys to import', size: [900, 600],
+  description: 'At start, when profiles still name key files outside PenSSH (milestone 11): Import keys copies them into PenSSH\'s store and the profiles then name the stored keys; Later hides the note until the next start.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    search: '',
+    banner: '<div class="banner note-info" style="border:1px solid #E7E6E0">' + icon('key', 16, '#4E4E4A') +
+      '<span><b style="font-weight:600">2 profiles use key files outside PenSSH.</b> Import the keys so PenSSH keeps its own copies; the files can then be deleted.</span><span style="flex:1"></span>' +
+      '<span class="btn btn-t">Later</span><span class="btn btn-t btn-p">' + icon('import', 12) + 'Import keys</span></div>'
+  })
+});
+
+screens.push({
+  number: '1.2g', file: '1.2g-profile-key-file.html', title: 'Edit profile, key file outside PenSSH', size: [900, 600],
+  description: 'Edit profile of a profile that still names a key file (milestone 11): PenSSH reads the file each time; Import into PenSSH copies it into the store.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    search: '',
+    overlay: dialog({
+      title: 'Edit profile', subtitle: 'Saved in %APPDATA%\\penssh\\profiles.toml, with no passwords.',
+      body: profileForm({ name: 'web-01', alias: 'web-01', host: 'web-01.example.com', port: '22', user: 'deploy', hostError: '', portError: '', key: SERVERS_KEY_FILE }), width: 500,
+      foot: '<span class="btn btn-d">' + icon('trash', 14) + 'Delete profile</span><span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Save</span>'
+    })
+  })
+});
+
+screens.push({
+  number: '1.2h', file: '1.2h-profile-delete-key.html', title: 'Delete profile with its stored key', size: [900, 600],
+  description: 'Delete profile when no other profile uses its stored key (milestone 11): the box, off by default, also deletes PenSSH\'s copy of the key. Cancel is the default.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    search: '',
+    overlay: dialog({
+      title: 'Delete profile storage?', icon: icon('trash', 20, '#C2372B'), iconBg: '#FBEAE7', width: 440,
+      body: '<div>The profile is removed from profiles.toml.</div>' +
+        '<div class="check"><span class="box"></span>Also delete PenSSH\'s copy of the key storage.ppk</div>' +
+        '<div class="hint" style="margin-top:-6px;padding-left:24px">Export it first if you have no other copy. Without it, the key is gone.</div>' +
+        '<div class="hint">Key files and ~/.ssh/config are not changed.</div>',
+      foot: '<span class="btn btn-dp">Delete</span><span style="flex:1"></span><span class="btn btn-p">Cancel</span>'
+    })
+  })
+});
+
+screens.push({
+  number: '1.6c', file: '1.6c-import-passphrase.html', title: 'Passphrase to import a PEM key', size: [900, 600],
+  description: 'Import key… on an encrypted PEM key without a .pub file (milestone 11): its public part shows only when it is unlocked, so PenSSH asks for the passphrase once. The passphrase is not saved.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    search: '', keys: 'none',
+    overlay: dialog({
+      title: 'Import old_rsa', icon: icon('import', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 440,
+      subtitle: '<span class="mono small">D:\\keys\\old_rsa</span> · PEM',
+      body: '<div>This key shows its public part only when it is unlocked. Type its passphrase once so PenSSH can import it.</div>' +
+        field('Passphrase', '<span class="input focus" style="letter-spacing:2px">••••••••••<span style="width:1px;height:16px;background:#2B2B28;margin-left:1px"></span></span>', ''),
+      foot: '<span class="btn">Cancel</span><span style="flex:1"></span><span class="btn btn-p">' + icon('import', 14) + 'Import</span>'
+    })
+  })
+});
+
+screens.push({
+  number: '1.7c', file: '1.7c-settings-set-up.html', title: 'Settings, other programs set up', size: [900, 600],
+  description: 'Settings after Add to ~/.ssh/config and Add to PATH (milestone 11): both rows are green; the PATH row offers Remove from PATH.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    search: '',
+    overlay: dialog({
+      title: 'Settings', icon: icon('settings', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 560,
+      body: settingsBody(false, true),
+      foot: '<span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Save</span>'
+    })
+  })
+});
+
+/** The Settings dialog under a confirmation it opened (milestone 11). */
+var SETTINGS_UNDER = dialog({
+  title: 'Settings', icon: icon('settings', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 560,
+  body: settingsBody(false, false),
+  foot: '<span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Save</span>'
+});
+
+screens.push({
+  number: '1.7f', file: '1.7f-settings-no-cli.html', title: 'Settings, build from source', size: [900, 600],
+  description: 'Settings in a build from source, which has no cli folder next to penssh.exe (milestone 11): the PATH row says "Not available in this build" and has no button.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    search: '',
+    overlay: dialog({
+      title: 'Settings', icon: icon('settings', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 560,
+      body: settingsBody(false, false, true),
+      foot: '<span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Save</span>'
+    })
+  })
+});
+
+screens.push({
+  number: '1.7d', file: '1.7d-add-include.html', title: 'Add PenSSH\'s hosts to ~/.ssh/config', size: [900, 600],
+  description: 'Confirmation before PenSSH writes ~/.ssh/config (milestone 11): the exact two lines and where they go. Nothing else in the file changes.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    search: '',
+    overlay: SETTINGS_UNDER + dialog({
+      title: 'Add PenSSH\'s hosts to ~/.ssh/config?', icon: icon('settings', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 500,
+      body: '<div>PenSSH adds these two lines at the top of <span class="mono small">C:\\Users\\dev\\.ssh\\config</span> and changes nothing else:</div>' +
+        '<div class="code"># PenSSH profiles. Run "penssh --help" to learn more.<br>Include "~/AppData/Local/penssh/ssh_config"</div>' +
+        '<div class="hint">Then the ssh, scp and sftp of Windows know every PenSSH profile by its name (cmd, PowerShell, Windows Terminal). Git Bash runs its own ssh, which cannot use PenSSH: use <span class="mono">penssh ssh</span> there. A profile wins over a host of the same name further down. Delete the two lines to undo.</div>',
+      foot: '<span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Add</span>'
+    })
+  })
+});
+
+screens.push({
+  number: '1.7e', file: '1.7e-add-path.html', title: 'Add the penssh command to PATH', size: [900, 600],
+  description: 'Confirmation before PenSSH adds the folder of the penssh command to the user PATH (milestone 11).',
+  css: MAIN_CSS,
+  body: mainWindow({
+    search: '',
+    overlay: SETTINGS_UNDER + dialog({
+      title: 'Add the penssh command to PATH?', icon: icon('settings', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 460,
+      body: '<div>PenSSH adds this folder to your user PATH (HKCU\\Environment):</div>' +
+        '<div class="code">C:\\Users\\dev\\Apps\\PenSSH\\cli</div>' +
+        '<div class="hint">Terminals and programs started after this find the penssh command. Nothing else changes.</div>',
+      foot: '<span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Add to PATH</span>'
+    })
+  })
+});
+
+/**
+ * Builds the grey box of an access prompt (milestone 11, shape agreed by the owner): Program
+ * (name, path, signer), Started by (the parent chain), Command (only through penssh ssh) and
+ * Profile (a warning for root).
+ * @param {object} a - command ('' when the request did not come through penssh ssh), profile,
+ *   address, root (true for a root login), signed (false for "Not signed"), ended (true to mark
+ *   an ended parent).
+ * @returns {string} HTML of the box.
+ */
+function callerBox(a) {
+  var signer = a.signed === false
+    ? '<span style="color:#7A5200;display:inline-flex;align-items:center;gap:4px">' + icon('warn', 12, '#E3AE34') + 'Not signed</span>'
+    : '<span class="muted">Signed by Anthropic, PBC</span>';
+  var chain = a.ended
+    ? 'ssh.exe ← bash.exe ← <span class="muted">(ended)</span>'
+    : 'ssh.exe ← bash.exe ← claude.exe';
+  var program = a.ended ? 'bash.exe' : 'claude.exe';
+  var path = a.ended ? 'C:\\Program Files\\Git\\usr\\bin\\bash.exe' : 'C:\\Users\\dev\\.local\\bin\\claude.exe';
+  var profile = '<span>' + a.profile + ' · <span class="mono">' + a.address + '</span></span>' +
+    (a.root ? '<span style="color:#7A5200;display:inline-flex;align-items:center;gap:4px;margin-left:6px">' + icon('warn', 12, '#E3AE34') + 'logs in as root</span>' : '');
+  // The process row tells two sessions of one program apart: id, start time, own command line.
+  var process = 'PID ' + (a.pid || '4812') + ' · started ' + (a.started || '12:31:05') +
+    '<span class="muted" style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + (a.cmdline || (a.ended ? 'bash -c "ssh storage df -h"' : 'claude --resume')) + '</span>';
+  return '<div style="display:grid;grid-template-columns:80px minmax(0,1fr);gap:6px 10px;font-size:12px;background:#F5F4EF;border-radius:8px;padding:9px 12px;align-items:start">' +
+    '<span class="muted">Program</span><span><b style="font-weight:600;font-size:13px">' + program + '</b><br><span class="mono" style="word-break:break-all">' + path + '</span><br>' + signer + '</span>' +
+    '<span class="muted">Process</span><span class="mono">' + process + '</span>' +
+    '<span class="muted">Started by</span><span class="mono">' + chain + '</span>' +
+    (a.command ? '<span class="muted">Command</span><span class="mono" style="word-break:break-all">' + a.command + '</span>' : '') +
+    '<span class="muted">Profile</span><span style="display:flex;align-items:center;flex-wrap:wrap">' + profile + '</span></div>';
+}
+
+/** The buttons of an access prompt: no button takes Enter by itself; Escape hides the dialog without answering. */
+var ACCESS_FOOT = '<span class="btn btn-d">Deny</span><span style="flex:1"></span><span class="btn">Allow once</span><span class="btn btn-p">Allow for 1 hour</span><span class="btn">Allow until PenSSH closes</span>';
+
+/** The same for a profile that logs in as root: Allow once is the primary button. */
+var ACCESS_FOOT_ROOT = '<span class="btn btn-d">Deny</span><span style="flex:1"></span><span class="btn btn-p">Allow once</span><span class="btn">Allow for 1 hour</span><span class="btn">Allow until PenSSH closes</span>';
+
+screens.push({
+  number: '1.8', file: '1.8-access-key.html', title: 'A program asks to use a profile', size: [900, 600],
+  description: 'ssh started by another program (here Claude Code) asks the agent to sign for a profile it is not allowed to use yet (milestone 11). The main window comes to the front, its taskbar button flashes and a Windows toast tells the user. ssh waits up to 60 s; the prompt then stays 10 more minutes and a late Allow counts for the next try. Escape hides the dialog without answering.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    search: '',
+    overlay: dialog({
+      title: 'Allow access to web-01 (deploy)', icon: icon('shield', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 600,
+      body: callerBox({ command: 'uptime', profile: 'web-01', address: 'deploy@web-01.example.com' }) +
+        '<div>It wants to log in with the key servers_ed25519.</div>',
+      foot: ACCESS_FOOT
+    })
+  })
+});
+
+screens.push({
+  number: '1.8b', file: '1.8b-access-key-locked.html', title: 'A program asks to use a profile whose key is locked', size: [900, 600],
+  description: 'Not allowed yet and the key is locked (milestone 11): one combined prompt with the passphrase field; the Allow buttons unlock first and are off while the field is empty. Here the program is not signed, its parent has ended (Windows no longer names it) and the profile logs in as root, so Allow once is the primary button.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    search: '', keys: 'none',
+    overlay: dialog({
+      title: 'Allow access to storage (root)', icon: icon('shield', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 600,
+      body: callerBox({ command: '', profile: 'storage', address: 'root@storage.example.net', root: true, signed: false, ended: true }) +
+        '<div>It wants to log in with the key storage.ppk, which is locked.</div>' + unlockBody(''),
+      foot: ACCESS_FOOT_ROOT
+    })
+  })
+});
+
+screens.push({
+  number: '1.8c', file: '1.8c-access-password.html', title: 'A program asks for a password', size: [900, 600],
+  description: 'penssh-askpass asks for the password of a password profile with no saved password (milestone 11). With a saved password only the buttons show.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    search: '',
+    overlay: dialog({
+      title: 'Allow access to db-backup (backup)', icon: icon('shield', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 600,
+      body: callerBox({ command: 'ls /backups', profile: 'db-backup', address: 'backup@10.0.4.17' }) +
+        '<div>It wants the password of this profile.</div>' +
+        field('Password', '<span class="input focus" style="letter-spacing:2px">••••••••<span style="width:1px;height:16px;background:#2B2B28;margin-left:1px"></span></span>', '') +
+        '<div class="check"><span class="box"></span>Remember in Windows Credential Manager</div>' +
+        '<div class="hint" style="margin-top:-6px;padding-left:24px">Saved at once: PenSSH cannot see whether the login works. Forget it in Edit profile.</div>',
+      foot: ACCESS_FOOT
+    })
+  })
+});
+
+screens.push({
+  number: '1.8d', file: '1.8d-unlock-for-program.html', title: 'Passphrase for an allowed program', size: [900, 600],
+  description: 'The program is allowed already but the key is locked (milestone 11): only the unlock prompt, naming the program and the profile. A stored key shows "Kept by PenSSH" where M10 shows the path. After 60 s the request fails (penssh ssh exits with 8); the prompt stays 10 more minutes and a late unlock counts for the next try.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    search: '', keys: 'none',
+    overlay: dialog({
+      title: 'Unlock servers_ed25519', icon: icon('unlock', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 440,
+      subtitle: 'Kept by PenSSH · ED25519',
+      body: '<div>claude.exe wants to use this key for web-01.</div>' + unlockBody(''),
+      foot: '<span class="btn">Cancel</span><span style="flex:1"></span><span class="btn btn-p">' + icon('unlock', 14) + 'Unlock</span>'
+    })
+  })
+});
+
+/**
+ * Builds one card of the Access requests dialog (milestone 11): its own title, details, line
+ * and buttons, so each request is answered on its own.
+ * @param {string} title - the card's title.
+ * @param {string} chip - extra chip HTML next to the title, or ''.
+ * @param {string} box - the details box (callerBox).
+ * @param {string} line - what it wants.
+ * @param {string} note - a muted line under the box, or ''.
+ * @returns {string} HTML of the card.
+ */
+function requestCard(title, chip, box, line, note) {
+  return '<div style="border:1px solid #E7E6E0;border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:8px">' +
+    '<div style="display:flex;align-items:center;gap:8px;font-weight:600">' + title + chip + '</div>' + box +
+    '<div class="small">' + line + (note ? ' <span class="muted">' + note + '</span>' : '') + '</div>' +
+    '<div style="display:flex;gap:6px"><span class="btn btn-s btn-d">Deny</span><span style="flex:1"></span><span class="btn btn-s">Allow once</span><span class="btn btn-s btn-p">Allow for 1 hour</span><span class="btn btn-s">Allow until PenSSH closes</span></div></div>';
+}
+
+screens.push({
+  number: '1.8e', file: '1.8e-access-requests.html', title: 'Two access requests at once', size: [900, 600],
+  description: 'Two AI sessions connect to two profiles at once (milestone 11): one Access requests dialog, one card per request in arrival order, each answered on its own; no Allow all. Grants are per (program, profile). Process id, start time and command line tell the sessions apart where they can, and one line says so when two cards come from the same program; more cards scroll. Escape hides the dialog; the requests keep waiting.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    search: '',
+    overlay: dialog({
+      title: 'Access requests', icon: icon('shield', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 600,
+      subtitle: '2 requests are waiting. Answer each one; nothing here answers for the others.',
+      body: '<div class="small muted" style="margin-top:-6px">Two requests come from claude.exe. If you cannot tell which session one is, deny it and ask the program to try again.</div>' +
+        requestCard('Allow access to web-01 (deploy)', '<span class="chip" style="height:20px;font-weight:400">2 requests</span>',
+          callerBox({ command: 'uptime', profile: 'web-01', address: 'deploy@web-01.example.com', pid: '4812', started: '12:31:05', cmdline: 'claude --resume' }),
+          'It wants to log in with the key servers_ed25519.', '') +
+        requestCard('Allow access to shop-staging (deploy)', '',
+          callerBox({ command: '', profile: 'shop-staging', address: 'deploy@staging.shop.example.com:2222', pid: '9316', started: '12:40:52', cmdline: 'claude' }),
+          'It wants to log in with the key servers_ed25519.', ''),
+      foot: '<span class="small muted">Escape hides this dialog; the requests keep waiting.</span>'
+    })
+  })
+});
+
+screens.push({
+  number: '1.8f', file: '1.8f-password-for-program.html', title: 'Password for an allowed program, refused', size: [900, 600],
+  description: 'An allowed program\'s ssh asks for a password through penssh-askpass and none is saved (milestone 11): the password prompt names the program and the address. Shown here after the server refused the first password: the red line asks again, and Remember then replaces the saved one.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    search: '',
+    overlay: dialog({
+      title: 'Password for db-backup', icon: icon('lock', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 440,
+      body: '<div>claude.exe wants to log in to <span class="mono small">backup@10.0.4.17</span>.</div>' +
+        '<div class="hint err" style="margin-top:-4px">The server did not accept the password. Type it again.</div>' +
+        field('Password', '<span class="input focus" style="letter-spacing:2px"><span style="width:1px;height:16px;background:#2B2B28;margin-left:1px"></span></span>', '') +
+        '<div class="check"><span class="box"></span>Remember in Windows Credential Manager</div>' +
+        '<div class="hint" style="margin-top:-6px;padding-left:24px">Saved at once: PenSSH cannot see whether the login works. Forget it in Edit profile.</div>',
+      foot: '<span class="btn">Cancel</span><span style="flex:1"></span><span class="btn btn-p">Log in</span>'
+    })
+  })
+});
+
+screens.push({
+  number: '1.8g', file: '1.8g-access-stopped-waiting.html', title: 'Access prompt after the program stopped waiting', size: [900, 600],
+  description: 'The program\'s ssh stopped waiting after 60 s (milestone 11): the prompt stays 10 more minutes with a line saying so, and an Allow now counts for the program\'s next try. The status bar shows the waiting request; its Open button brings the dialog back after Escape hid it.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    search: '', keys: 'waiting',
+    overlay: dialog({
+      title: 'Allow access to web-01 (deploy)', icon: icon('shield', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 600,
+      body: callerBox({ command: 'uptime', profile: 'web-01', address: 'deploy@web-01.example.com' }) +
+        '<div>It wants to log in with the key servers_ed25519.</div>' +
+        '<div class="note note-info">' + icon('info', 16, '#6B6B66') + '<div>The program stopped waiting. Your answer counts for its next try.</div></div>',
+      foot: ACCESS_FOOT
+    })
+  })
+});
+
+/**
+ * Builds one line of the Program access log.
+ * @param {Array} l - [time, program, profile, what, result].
+ * @returns {string} HTML of the line.
+ */
+function accessLine(l) {
+  return '<div style="display:grid;grid-template-columns:64px 90px 90px minmax(0,1fr) 170px;gap:10px;align-items:center;height:28px;padding:0 10px;border-top:1px solid #EFEEE8;font-size:12px">' +
+    '<span class="mono muted">' + l[0] + '</span><span>' + l[1] + '</span><span>' + l[2] + '</span>' +
+    '<span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + l[3] + '</span>' +
+    '<span style="color:' + (l[4] === 'denied' || l[4] === 'no answer' ? '#A3301F' : '#2B2B28') + '">' + l[4] + '</span></div>';
+}
+
+screens.push({
+  number: '1.9', file: '1.9-program-access.html', title: 'Program access log', size: [900, 600],
+  description: 'Program access, opened by Activity in the status bar or File > Program access… (milestone 11): every grant, denial and use of a key, a password or a host key dialog by another program, newest first, kept in memory only.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    search: '', keys: 'allowed',
+    overlay: dialog({
+      title: 'Program access', icon: icon('shield', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 760,
+      subtitle: 'Since PenSSH started. Nothing here is saved.',
+      body: '<div style="border:1px solid #E7E6E0;border-radius:8px;overflow:hidden">' +
+        '<div style="display:grid;grid-template-columns:64px 90px 90px minmax(0,1fr) 170px;gap:10px;align-items:center;height:28px;padding:0 10px;background:#F5F4EF;font-size:12px;color:#6B6B66;font-weight:500"><span>Time</span><span>Program</span><span>Profile</span><span>What</span><span>Result</span></div>' +
+        [
+          ['12:44:31', 'claude.exe', 'web-01', 'key servers_ed25519', 'used, allowed until 13:41'],
+          ['12:42:10', 'codex.exe', 'db-backup', 'password', 'denied'],
+          ['12:41:55', 'claude.exe', 'web-01', 'key servers_ed25519', 'allowed for 1 hour'],
+          ['12:41:40', 'claude.exe', 'web-01', 'host key of web-01.example.com:22', 'trusted'],
+          ['12:30:02', 'node.exe', 'storage', 'key storage.ppk', 'no answer']
+        ].map(accessLine).join('') + '</div>',
+      foot: '<span class="btn">Clear</span><span style="flex:1"></span><span class="btn btn-p">Close</span>'
+    })
+  })
+});
+
+screens.push({
+  number: '1.10', file: '1.10-export-key.html', title: 'Export a key', size: [900, 600],
+  description: 'Export… in a stored key box (milestone 11), for a key without a passphrase: the warning, then where to keep the copy. An encrypted key says it stays protected by its passphrase instead.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    search: '',
+    overlay: dialog({
+      title: 'Export deploy_ed25519', icon: icon('download', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 460,
+      body: '<div class="note note-err">' + icon('warn', 16, '#C2372B') + '<div>This key has no passphrase: anyone who gets the exported file can log in with it.</div></div>' +
+        '<div>Keep the copy outside this PC, for example on a USB stick or in your password manager. PenSSH\'s own copy opens only for your Windows account on this PC: if the account or the PC is lost, so is the key.</div>',
+      foot: '<span class="btn">Cancel</span><span style="flex:1"></span><span class="btn btn-p">' + icon('download', 14) + 'Choose where to save…</span>'
+    })
+  })
+});
+
+/**
+ * Builds the body of the host key dialog shown for another program (milestone 11), like 2.3 and
+ * 2.3b with the line naming the program.
+ * @param {boolean} changed - true for a changed key.
+ * @returns {string} HTML of the body.
+ */
+function programHostKeyBody(changed) {
+  var who = '<div class="small muted">claude.exe is connecting (<span class="mono">ssh.exe ← bash.exe ← claude.exe</span>).</div>';
+  return who + (changed ? hostKeyChangedBody : hostKeyBody);
+}
+
+screens.push({
+  number: '1.11', file: '1.11-program-host-key.html', title: 'Unknown host key for another program', size: [900, 600],
+  description: 'ssh started by another program meets an unknown host key; PenSSH asks in its own dialog, the texts of 2.3 plus the line naming the program (milestone 11). ssh waits up to 60 s; the dialog then stays 10 more minutes and a late Trust counts for the next try. Cancel stops it.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    search: '',
+    overlay: dialog({
+      title: 'Trust this server?', icon: icon('shield', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 500,
+      body: programHostKeyBody(false),
+      foot: '<span class="btn">Cancel</span><span style="flex:1"></span><span class="btn btn-p">Trust and connect</span>'
+    })
+  })
+});
+
+screens.push({
+  number: '1.11b', file: '1.11b-program-host-key-changed.html', title: 'Changed host key for another program', size: [900, 600],
+  description: 'The same for a changed host key, the texts of 2.3b plus the line naming the program (milestone 11). Cancel is the default.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    search: '',
+    overlay: dialog({
+      title: 'The server\'s key has changed', icon: icon('warn', 20, '#C2372B'), iconBg: '#FBEAE7', width: 500,
+      body: programHostKeyBody(true),
+      foot: '<span class="btn btn-d">Replace the saved key</span><span style="flex:1"></span><span class="btn btn-p">Cancel</span>'
+    })
   })
 });
 
