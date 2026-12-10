@@ -197,20 +197,20 @@ impl MainWindow {
     }
 
     /// Opens `ssh` for a profile in its terminal (docs/spec.md, Milestone 10, "Using a key").
-    /// While the agent runs, a key profile's key is made ready first: a profile without a key
-    /// file opens Edit profile instead; otherwise the agent unlocks the key (asking in the
-    /// passphrase dialog, 1.6, when it must) and the terminal starts when it says the key is
-    /// ready.
+    /// A key profile without a key file opens Edit profile instead. While the agent runs, a key
+    /// profile's key is made ready first: the agent unlocks it (asking in the passphrase dialog,
+    /// 1.6, when it must) and the terminal starts when it says the key is ready.
     ///
     /// @param index the profile's place in the list.
     fn profile_terminal(&mut self, index: usize) {
         let Some(profile) = self.store.profiles().get(index).cloned() else {
             return;
         };
+        // A key profile without a key file cannot log in, agent or not: Edit profile instead.
+        if self.open_edit_without_key(index) {
+            return;
+        }
         if profile.login == Login::Key && self.agent_view.serving_pipe().is_some() {
-            if self.open_edit_without_key(index) {
-                return;
-            }
             let home = penssh_core::paths::home_dir();
             self.next_terminal_request += 1;
             let id = self.next_terminal_request;
@@ -280,7 +280,9 @@ impl MainWindow {
                 continue;
             };
             match outcome {
-                TerminalOutcome::Ready { public_file } => {
+                TerminalOutcome::Ready {
+                    identity_file: public_file,
+                } => {
                     self.launch_profile_terminal(&profile, Some(&public_file));
                 }
                 TerminalOutcome::Failed(reason) => {

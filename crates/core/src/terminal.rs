@@ -109,13 +109,14 @@ pub struct TerminalCommand {
 /// @param profile the profile.
 /// @param home the user folder, to expand `~` in the key file.
 /// @param agent_pipe the built-in agent's pipe while it runs, for `-o IdentityAgent=`.
-/// @param public_file the key's public file written for the agent's key, or None.
+/// @param identity_file the file the agent made ready for this key (its public key file), or
+///   None.
 /// @return the arguments after `ssh`.
 pub fn ssh_args_for_profile(
     profile: &Profile,
     home: Option<&Path>,
     agent_pipe: Option<&str>,
-    public_file: Option<&Path>,
+    identity_file: Option<&Path>,
 ) -> Vec<String> {
     let mut args = identity_agent_args(agent_pipe);
     if profile.port != 22 {
@@ -124,8 +125,8 @@ pub fn ssh_args_for_profile(
     }
     match profile.login {
         Login::Key => {
-            let key = match (agent_pipe, public_file) {
-                (Some(_), Some(public_file)) => public_file.to_path_buf(),
+            let key = match (agent_pipe, identity_file) {
+                (Some(_), Some(identity_file)) => identity_file.to_path_buf(),
                 _ => crate::paths::expand_tilde(&profile.key_file, home),
             };
             args.push("-i".to_owned());

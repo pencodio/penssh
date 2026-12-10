@@ -155,6 +155,8 @@ pub struct MainWindow {
     passphrase_id: egui::Id,
     pub remember_passphrase: bool,
     focus_passphrase: bool,
+    /// The main window was restored for a terminal's passphrase dialog; focus it next frame.
+    focus_main_window: bool,
     /// The dialog seen last frame (key and wrong), to notice it opening and closing.
     prompt_seen: Option<(String, bool)>,
     /// The terminal of config hosts and new profiles.
@@ -295,6 +297,7 @@ impl MainWindow {
             passphrase_id: egui::Id::NULL,
             remember_passphrase: false,
             focus_passphrase: false,
+            focus_main_window: false,
             prompt_seen: None,
             default_terminal,
             selected,

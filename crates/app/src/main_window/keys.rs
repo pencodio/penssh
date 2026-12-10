@@ -424,10 +424,21 @@ impl MainWindow {
             .prompt
             .as_ref()
             .is_some_and(|prompt| prompt.profile.is_some());
-        if new_key && for_terminal {
-            // A terminal asked from an SFTP window: the dialog shows in the main window, so it
-            // comes to the front.
+        if std::mem::take(&mut self.focus_main_window) {
+            // Restored last frame; winit only focuses a window that is not minimized.
             ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+        }
+        if new_key && for_terminal {
+            // A terminal asked from an SFTP window, or with the main window minimized: the
+            // dialog shows in the main window, so it is restored now and focused next frame
+            // (winit restores it on its own thread, and ignores Focus while it is minimized).
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd_to(
+                egui::ViewportId::ROOT,
+                egui::ViewportCommand::Minimized(false),
+            );
+            self.focus_main_window = true;
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
         match (&before, &now) {
             (Some(_), None) => {

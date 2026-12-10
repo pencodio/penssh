@@ -126,7 +126,9 @@ fn ssh_logs_in_with_the_public_key_file_of_a_terminal_request() {
         if let Some((id, outcome)) = agent.take_terminal_outcomes().into_iter().next() {
             assert_eq!(id, 1);
             match outcome {
-                TerminalOutcome::Ready { public_file } => break public_file,
+                TerminalOutcome::Ready {
+                    identity_file: public_file,
+                } => break public_file,
                 other => panic!("the key was not made ready: {other:?}"),
             }
         }

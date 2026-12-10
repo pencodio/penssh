@@ -134,8 +134,10 @@ pub struct TerminalRequest {
 /// How a terminal request ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalOutcome {
-    /// The key is unlocked in the agent: start the terminal with this public key file.
-    Ready { public_file: PathBuf },
+    /// The key is unlocked in the agent: start the terminal with `-i <identity_file>`. That is
+    /// the key's public key file, or the private key file when no public file could be written
+    /// (then `ssh.exe` reads the public part from it, or from its `.pub`).
+    Ready { identity_file: PathBuf },
     /// The key file is gone or cannot be read: the reason ("File not found").
     Failed(String),
     /// Cancel or Escape in the passphrase dialog: no terminal.

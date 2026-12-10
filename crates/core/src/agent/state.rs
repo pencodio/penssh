@@ -26,6 +26,10 @@ use crate::secrets::{self, Secret};
 /// How often the lock timer runs.
 const TICK: Duration = Duration::from_secs(1);
 
+/// A key a terminal is about to use that would lock sooner than this starts its lock time
+/// again, so `ssh.exe` still finds it in the agent when it signs.
+const TERMINAL_MARGIN: Duration = Duration::from_secs(60);
+
 /// One key file on the list.
 struct Entry {
     /// The path as stored and shown: `~/.ssh/id_ed25519`.
@@ -225,7 +229,7 @@ impl AgentCore {
                 let key = self.add(&path);
                 self.unlock(&key)
             }
-            AgentCommand::UnlockForTerminal(request) => self.request_terminal(request),
+            AgentCommand::UnlockForTerminal(request) => self.request_terminal(request, now),
             AgentCommand::Unlock(key) => self.unlock(&key),
             AgentCommand::SubmitPassphrase {
                 key,
@@ -263,7 +267,9 @@ impl AgentCore {
             }
             AgentCommand::Remove(key) => {
                 self.remove(&key);
-                None
+                // Terminals waiting for a removed key start nothing; the next key is asked for.
+                self.end_requests(&key, &TerminalOutcome::Cancelled);
+                self.next_unlock()
             }
             AgentCommand::SetLockAfter(lock_after) => {
                 self.lock_after = lock_after;
@@ -287,7 +293,7 @@ impl AgentCore {
                     self.rebuild_ring();
                 }
                 // A terminal waiting for this key can start now.
-                self.resolve_requests();
+                self.resolve_requests(now);
                 self.next_unlock()
             }
         }
@@ -299,8 +305,9 @@ impl AgentCore {
     /// passphrase dialog opens (after any dialog that is open now).
     ///
     /// @param request the terminal request.
+    /// @param now the current time.
     /// @return a decryption to run, if one is needed now.
-    fn request_terminal(&mut self, request: TerminalRequest) -> Option<UnlockJob> {
+    fn request_terminal(&mut self, request: TerminalRequest, now: Instant) -> Option<UnlockJob> {
         let id = self.add(&request.key_file);
         let unreadable = self.entry_mut(&id).and_then(|entry| {
             entry.refresh();
@@ -317,19 +324,23 @@ impl AgentCore {
             prompt.profile = Some(request.profile.clone());
         }
         self.pending.push((id, request));
-        self.resolve_requests();
+        self.resolve_requests(now);
         self.next_unlock()
     }
 
     /// Ends every waiting terminal request whose key is unlocked now: its public key file is
-    /// written and the terminal may start. Closes a passphrase dialog whose key got unlocked
-    /// elsewhere.
-    fn resolve_requests(&mut self) {
+    /// written and the terminal may start. A key that would lock within [`TERMINAL_MARGIN`] stays
+    /// unlocked for a whole lock time from now, so `ssh.exe` still finds it in the agent. Closes
+    /// a passphrase dialog whose key got unlocked elsewhere.
+    ///
+    /// @param now the current time.
+    fn resolve_requests(&mut self, now: Instant) {
         let mut waiting = Vec::new();
         for (key, request) in std::mem::take(&mut self.pending) {
             match self.held_key(&key) {
-                Some((private, name)) => {
-                    let outcome = self.public_file_outcome(&private, &name);
+                Some((private, name, full)) => {
+                    self.keep_unlocked_for_terminal(&key, now);
+                    let outcome = self.identity_outcome(&private, &name, &full);
                     self.push_outcome(request.id, outcome);
                 }
                 None => waiting.push((key, request)),
@@ -345,21 +356,66 @@ impl AgentCore {
         }
     }
 
-    /// Writes the public key file of an unlocked key.
+    /// Starts the lock time again from now for a key a terminal is about to use, when it would
+    /// lock within [`TERMINAL_MARGIN`].
+    ///
+    /// @param key the key id.
+    /// @param now the current time.
+    fn keep_unlocked_for_terminal(&mut self, key: &str, now: Instant) {
+        let Some(limit) = self.lock_after.duration() else {
+            return;
+        };
+        let fingerprint = self
+            .entries
+            .iter()
+            .find(|entry| entry.stored == key)
+            .and_then(Entry::fingerprint);
+        for entry in &mut self.entries {
+            let same_key = entry.stored == key
+                || (fingerprint.is_some() && entry.fingerprint() == fingerprint);
+            if !same_key {
+                continue;
+            }
+            if let Some((_, at)) = entry.unlocked.as_mut()
+                && now.saturating_duration_since(*at) + TERMINAL_MARGIN >= limit
+            {
+                *at = now;
+            }
+        }
+    }
+
+    /// Writes the public key file of an unlocked key for a terminal. When it cannot be written,
+    /// the terminal names the private key file instead, which works as well for most keys; the
+    /// reason shows on the Keys page.
     ///
     /// @param private the unlocked key.
     /// @param name the key file's name, for the file's comment.
-    /// @return Ready with the file, or Failed with why it could not be written.
-    fn public_file_outcome(&self, private: &PrivateKey, name: &str) -> TerminalOutcome {
-        let Some(folder) = self.public_dir.as_deref() else {
-            return TerminalOutcome::Failed(
-                "PenSSH has no folder for the public key file (LOCALAPPDATA is not set)."
-                    .to_owned(),
-            );
+    /// @param full the private key file, the fallback.
+    /// @return Ready with the file to pass to `-i`.
+    fn identity_outcome(
+        &mut self,
+        private: &PrivateKey,
+        name: &str,
+        full: &Path,
+    ) -> TerminalOutcome {
+        let written = match self.public_dir.as_deref() {
+            Some(folder) => public_keys::write_public_file(folder, private.public_key(), name),
+            None => Err(
+                "PenSSH has no folder for public key files (LOCALAPPDATA is not set).".to_owned(),
+            ),
         };
-        match public_keys::write_public_file(folder, private.public_key(), name) {
-            Ok(public_file) => TerminalOutcome::Ready { public_file },
-            Err(message) => TerminalOutcome::Failed(message),
+        match written {
+            Ok(public_file) => TerminalOutcome::Ready {
+                identity_file: public_file,
+            },
+            Err(message) => {
+                self.message = Some(format!(
+                    "{message} Terminals use the private key file instead."
+                ));
+                TerminalOutcome::Ready {
+                    identity_file: full.to_path_buf(),
+                }
+            }
         }
     }
 
@@ -419,17 +475,17 @@ impl AgentCore {
     /// The unlocked key of a key file: its own, or that of another file with the same key.
     ///
     /// @param key the key id.
-    /// @return the decrypted key and the file's name, or None while it is locked.
-    fn held_key(&self, key: &str) -> Option<(Arc<PrivateKey>, String)> {
+    /// @return the decrypted key, the file's name and its full path, or None while it is locked.
+    fn held_key(&self, key: &str) -> Option<(Arc<PrivateKey>, String, PathBuf)> {
         let entry = self.entries.iter().find(|entry| entry.stored == key)?;
         if let Some((private, _)) = entry.unlocked.as_ref() {
-            return Some((private.clone(), entry.name()));
+            return Some((private.clone(), entry.name(), entry.full.clone()));
         }
         let fingerprint = entry.fingerprint()?;
         self.entries.iter().find_map(|other| {
             let (private, _) = other.unlocked.as_ref()?;
             (other.fingerprint().as_deref() == Some(fingerprint.as_str()))
-                .then(|| (private.clone(), entry.name()))
+                .then(|| (private.clone(), entry.name(), entry.full.clone()))
         })
     }
 
@@ -604,6 +660,17 @@ impl AgentCore {
                         && entry.unlocked.is_some()
                         && entry.fingerprint().as_deref() == Some(fingerprint.as_str())
                 });
+                // Another copy of the same file (a second path to that key, also without a
+                // `.pub`) learns it too, so it is not asked for again.
+                for entry in &mut self.entries {
+                    if entry.stored != job.key
+                        && entry.fingerprint().is_none()
+                        && keys::read_key_text(&entry.full)
+                            .is_ok_and(|text| text.as_str() == job.text.as_str())
+                    {
+                        entry.learned = Some(fingerprint.clone());
+                    }
+                }
                 if let Some(entry) = self.entry_mut(&job.key) {
                     entry.learned = Some(fingerprint);
                     if !held_elsewhere {
@@ -623,7 +690,7 @@ impl AgentCore {
             }
         }
         // Terminals waiting for this key start now; the next waiting key is asked for.
-        self.resolve_requests();
+        self.resolve_requests(now);
         self.next_unlock()
     }
 
@@ -1196,7 +1263,10 @@ mod tests {
 
     /// The public file of a Ready outcome, checked to hold one public key line.
     fn ready_file(outcome: &TerminalOutcome) -> PathBuf {
-        let TerminalOutcome::Ready { public_file } = outcome else {
+        let TerminalOutcome::Ready {
+            identity_file: public_file,
+        } = outcome
+        else {
             panic!("not ready: {outcome:?}");
         };
         let text = std::fs::read_to_string(public_file).unwrap();
@@ -1380,6 +1450,117 @@ mod tests {
                 .prompt
                 .is_none()
         );
+    }
+
+    #[test]
+    fn removing_a_waiting_key_cancels_its_terminals_and_asks_for_the_next() {
+        let folder = Folder::new();
+        std::fs::write(folder.0.join("other-locked"), RSA_PEM_ENCRYPTED).unwrap();
+        let mut core = terminal_core(&folder);
+        let now = Instant::now();
+        run(&mut core, request(&folder, 1, "locked", "web-01"), now);
+        run(
+            &mut core,
+            request(&folder, 2, "other-locked", "storage"),
+            now,
+        );
+        let prompt = core.snapshot("pipe", &AgentStatus::Running).prompt.unwrap();
+        run(&mut core, AgentCommand::Remove(prompt.key), now);
+        assert_eq!(outcomes(&core), [(1, TerminalOutcome::Cancelled)]);
+        let next = core.snapshot("pipe", &AgentStatus::Running).prompt.unwrap();
+        assert_eq!(next.profile.as_deref(), Some("storage"));
+    }
+
+    #[test]
+    fn without_a_public_key_folder_the_terminal_uses_the_private_file() {
+        let folder = Folder::new();
+        let mut core = AgentCore::new(LockAfter::Hour1, Some(folder.0.clone()), false);
+        run(
+            &mut core,
+            request(&folder, 4, "plain", "web-01"),
+            Instant::now(),
+        );
+        assert_eq!(
+            outcomes(&core),
+            [(
+                4,
+                TerminalOutcome::Ready {
+                    identity_file: folder.0.join("plain")
+                }
+            )]
+        );
+        let message = core
+            .snapshot("pipe", &AgentStatus::Running)
+            .message
+            .unwrap();
+        assert!(message.contains("private key file instead"), "{message}");
+    }
+
+    #[test]
+    fn two_copies_of_a_pem_key_without_a_pub_file_ask_once() {
+        let folder = Folder::new();
+        std::fs::write(folder.0.join("pem-a"), RSA_PEM_ENCRYPTED).unwrap();
+        std::fs::write(folder.0.join("pem-b"), RSA_PEM_ENCRYPTED).unwrap();
+        let mut core = terminal_core(&folder);
+        let now = Instant::now();
+        run(&mut core, request(&folder, 1, "pem-a", "web-01"), now);
+        run(&mut core, request(&folder, 2, "pem-b", "shop-staging"), now);
+        let prompt = core.snapshot("pipe", &AgentStatus::Running).prompt.unwrap();
+        assert_eq!(prompt.name, "pem-a");
+        run(
+            &mut core,
+            AgentCommand::SubmitPassphrase {
+                key: prompt.key,
+                passphrase: Secret::from("correct horse"),
+                remember: false,
+            },
+            now,
+        );
+        let done = outcomes(&core);
+        let ids: Vec<u64> = done.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, [1, 2], "{done:?}");
+        assert!(
+            core.snapshot("pipe", &AgentStatus::Running)
+                .prompt
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_key_about_to_lock_stays_unlocked_for_its_terminal() {
+        let folder = Folder::new();
+        let mut core = terminal_core(&folder);
+        let start = Instant::now();
+        let hour = Duration::from_secs(3600);
+        run(&mut core, request(&folder, 1, "plain", "web-01"), start);
+        outcomes(&core);
+
+        // With plenty of time left the lock time does not change.
+        run(
+            &mut core,
+            request(&folder, 2, "plain", "web-01"),
+            start + hour / 2,
+        );
+        outcomes(&core);
+        assert!(core.tick(start + hour));
+        assert_eq!(core.ring().read().unwrap().len(), 0);
+
+        run(
+            &mut core,
+            request(&folder, 3, "plain", "web-01"),
+            start + hour,
+        );
+        outcomes(&core);
+        // Thirty seconds before it locks a terminal uses it: a whole hour starts again.
+        let late = start + hour + hour - Duration::from_secs(30);
+        run(&mut core, request(&folder, 4, "plain", "web-01"), late);
+        assert!(matches!(
+            outcomes(&core).as_slice(),
+            [(4, TerminalOutcome::Ready { .. })]
+        ));
+        assert!(!core.tick(start + hour * 2 + Duration::from_secs(60)));
+        assert_eq!(core.ring().read().unwrap().len(), 1);
+        assert!(core.tick(late + hour));
     }
 
     #[test]

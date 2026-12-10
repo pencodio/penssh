@@ -2,7 +2,7 @@
 
 use eframe::egui::{
     DroppedFile, DroppedFileHandle, Event, HoveredFile, Key, Modifiers, PointerButton, Pos2, Rect,
-    Vec2, ViewportId,
+    Vec2, ViewportCommand, ViewportId,
 };
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -1402,7 +1402,7 @@ fn import_and_terminal_buttons() {
     harness.state().agent.end_fixed_request(
         id,
         TerminalOutcome::Ready {
-            public_file: public_file.clone(),
+            identity_file: public_file.clone(),
         },
     );
     run_until(&mut harness, |window| !window.launched.is_empty());
@@ -1554,6 +1554,57 @@ fn a_profile_without_a_key_file_opens_edit_profile() {
     harness.get_all_by_label("SFTP").next().unwrap().click();
     harness.run_steps(STEPS);
     assert_eq!(harness.state().dialog, Some(MainDialog::Profile));
+
+    // With the agent down too: no terminal with an empty `-i`.
+    let mut harness = main_window();
+    harness.state_mut().show_screen("1.3d");
+    harness.state_mut().page = Page::Hosts;
+    let mut no_key = harness.state().store.profiles()[0].clone();
+    no_key.key_file.clear();
+    harness.state_mut().store.save_profile(no_key).unwrap();
+    harness.run_steps(STEPS);
+    harness.get_all_by_label("Terminal").next().unwrap().click();
+    harness.run_steps(STEPS);
+    std::thread::sleep(Duration::from_millis(100));
+    harness.run_steps(STEPS);
+    assert!(harness.state().launched.is_empty());
+    assert_eq!(harness.state().dialog, Some(MainDialog::Profile));
+}
+
+#[test]
+fn a_terminal_passphrase_dialog_restores_and_focuses_the_main_window() {
+    let mut harness = main_window();
+    harness.run_steps(STEPS);
+    harness.state().agent.edit_fixed(|snapshot| {
+        snapshot.prompt = Some(fixtures::terminal_unlock_prompt(false));
+    });
+    harness.run_steps(1);
+    let first = harness.output().viewport_output[&ViewportId::ROOT]
+        .commands
+        .clone();
+    assert!(
+        first.contains(&ViewportCommand::Minimized(false)),
+        "{first:?}"
+    );
+    assert!(!first.contains(&ViewportCommand::Focus), "{first:?}");
+    harness.run_steps(1);
+    let second = harness.output().viewport_output[&ViewportId::ROOT]
+        .commands
+        .clone();
+    assert!(second.contains(&ViewportCommand::Focus), "{second:?}");
+
+    // The Keys page's own Unlock dialog (1.3b) leaves the window as it is.
+    let mut harness = main_window();
+    harness.run_steps(STEPS);
+    harness.state().agent.edit_fixed(|snapshot| {
+        snapshot.prompt = Some(fixtures::unlock_prompt(false));
+    });
+    harness.run_steps(1);
+    let commands = &harness.output().viewport_output[&ViewportId::ROOT].commands;
+    assert!(
+        !commands.contains(&ViewportCommand::Minimized(false)),
+        "{commands:?}"
+    );
 }
 
 #[test]
@@ -2647,7 +2698,7 @@ fn a_terminal_without_ssh_opens_nothing_and_shows_the_banner() {
     harness.state().agent.end_fixed_request(
         id,
         TerminalOutcome::Ready {
-            public_file: PathBuf::from(r"C:\penssh\public\k.pub"),
+            identity_file: PathBuf::from(r"C:\penssh\public\k.pub"),
         },
     );
     run_until(&mut harness, |window| window.ssh_banner().is_some());
