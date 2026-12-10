@@ -143,6 +143,16 @@ pub fn list(folder: &Path) -> Result<Vec<Entry>, String> {
     Ok(entries)
 }
 
+/// Counts the folders among local paths, such as files dragged in from Explorer, so the window
+/// can say "3 files", "1 folder" or "4 items". A link or junction to a folder counts as a folder,
+/// as it uploads as one.
+///
+/// @param paths the paths.
+/// @return how many of them are folders.
+pub fn count_folders(paths: &[PathBuf]) -> usize {
+    paths.iter().filter(|path| path.is_dir()).count()
+}
+
 /// Creates a folder.
 ///
 /// @param path the new folder.
@@ -531,7 +541,7 @@ fn hresult_text(result: HRESULT) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{create_folder, drives, list, open_with_app, recycle, rename};
+    use super::{count_folders, create_folder, drives, list, open_with_app, recycle, rename};
     use crate::entry::EntryKind;
     use std::os::windows::fs::OpenOptionsExt;
     use std::path::PathBuf;
@@ -652,5 +662,21 @@ mod tests {
         recycle(&[folder.0.join("link")]).unwrap();
         assert!(!folder.0.join("link").exists());
         assert!(folder.0.join("target").join("keep.txt").is_file());
+    }
+
+    #[test]
+    fn counts_the_folders_among_dropped_paths() {
+        let folder = Folder::new();
+        std::fs::create_dir(folder.0.join("Holiday")).unwrap();
+        std::fs::write(folder.0.join("a.txt"), b"a").unwrap();
+        std::fs::write(folder.0.join("b.txt"), b"b").unwrap();
+        let files = [folder.0.join("a.txt"), folder.0.join("b.txt")];
+        assert_eq!(count_folders(&files), 0);
+        let mixed = [
+            folder.0.join("a.txt"),
+            folder.0.join("Holiday"),
+            folder.0.join("gone.txt"),
+        ];
+        assert_eq!(count_folders(&mixed), 1, "a missing path is not a folder");
     }
 }

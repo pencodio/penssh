@@ -32,6 +32,7 @@ use penssh_core::transfer::conflict::ClashAnswer;
 use penssh_core::transfer::queue::{self, QueueRow, QueueSummary};
 
 use crate::main_window::quit::BusyWindow;
+use crate::sftp::explorer_drop;
 use crate::sftp::pane::{KeyOutcome, Opened, Pane, group_thousands};
 use crate::sftp::pane_view::{self, PaneEvent, PaneLook, PaneView};
 use crate::sftp::queue_view;
@@ -145,6 +146,14 @@ struct Drag {
     pos: Option<Pos2>,
 }
 
+/// Files dragged in from Explorer that hover the window.
+#[derive(Debug, Clone)]
+struct ExplorerHover {
+    paths: Vec<PathBuf>,
+    /// "3 files", "1 folder" or "4 items".
+    what: String,
+}
+
 /// Everything one SFTP window shows.
 pub struct SftpWindow {
     pub title: String,
@@ -171,6 +180,13 @@ pub struct SftpWindow {
     /// 0 Queue, 1 Log.
     pub bottom_tab: usize,
     drag: Option<Drag>,
+    /// Files from Explorer hovering the window, looked at once when they come in.
+    explorer: Option<ExplorerHover>,
+    /// The drop target text drawn for files from Explorer this frame (tests).
+    #[cfg(test)]
+    explorer_hint: Option<String>,
+    /// A pointer position in physical screen pixels used instead of `GetCursorPos` (tests).
+    fixed_screen_pointer: Option<(i32, i32)>,
     /// The prompt the open host key or password dialog answers.
     prompt: Option<OpenPrompt>,
     save_host_key: bool,
@@ -233,6 +249,10 @@ impl SftpWindow {
             name: None,
             bottom_tab: 0,
             drag: None,
+            explorer: None,
+            #[cfg(test)]
+            explorer_hint: None,
+            fixed_screen_pointer: None,
             prompt: None,
             save_host_key: true,
             asked_serial: None,
@@ -516,6 +536,7 @@ impl SftpWindow {
         // A dialog that opens now (a file-exists question) ends a drag before it can drop.
         self.follow_file_exists();
         self.drag_and_drop(ui);
+        self.explorer_drop(ui);
         self.show_dialog(ui.ctx());
         self.show_menu(ui.ctx());
         if let ConnectionState::Reconnecting {
@@ -1569,6 +1590,109 @@ impl SftpWindow {
                 self.start_transfer(drag.from_local, None);
             }
         }
+    }
+
+    /// Handles files dragged in from Explorer: while they hover the remote pane it shows the
+    /// drop target with their count (screen 2.9), and dropping them there uploads them to the
+    /// remote folder. The local pane shows no target and ignores drops. winit gives no pointer
+    /// position while files hover, so the pane under the pointer is found with `GetCursorPos`
+    /// against this window's own position and scale (docs/brief.md, "Known egui limits").
+    ///
+    /// @param ui the window.
+    fn explorer_drop(&mut self, ui: &mut Ui) {
+        #[cfg(test)]
+        {
+            self.explorer_hint = None;
+        }
+        let ctx = ui.ctx().clone();
+        let (hovered, dropped, inner, pixels_per_point) = ctx.input(|input| {
+            let hovered: Vec<PathBuf> = input
+                .raw
+                .hovered_files
+                .iter()
+                .filter_map(|file| file.path.clone())
+                .collect();
+            let dropped: Vec<PathBuf> = input
+                .raw
+                .dropped_files
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .collect();
+            (
+                hovered,
+                dropped,
+                input.viewport().inner_rect,
+                input.pixels_per_point,
+            )
+        });
+        if hovered.is_empty() && dropped.is_empty() {
+            self.explorer = None;
+            return;
+        }
+        let screen = self
+            .fixed_screen_pointer
+            .or_else(crate::win::cursor_position);
+        let remote = self.remote_view.rect;
+        let over_remote = explorer_drop::pointer_over(screen, inner, pixels_per_point, remote);
+        if !dropped.is_empty() {
+            self.explorer = None;
+            if over_remote && self.dialog.is_none() {
+                self.upload_dropped(dropped);
+            }
+            return;
+        }
+        // No pointer events come while files hover, so look at the pointer again soon.
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        let what = match &self.explorer {
+            Some(hover) if hover.paths == hovered => hover.what.clone(),
+            _ => {
+                let what = describe_paths(&hovered);
+                self.explorer = Some(ExplorerHover {
+                    paths: hovered,
+                    what: what.clone(),
+                });
+                what
+            }
+        };
+        if over_remote && self.dialog.is_none() && self.explorer_blocker().is_none() {
+            let hint = format!("Drop to upload {what} to {}", self.remote.path_text());
+            drop_target(ui, remote, Icon::Upload, &hint);
+            #[cfg(test)]
+            {
+                self.explorer_hint = Some(hint);
+            }
+        }
+    }
+
+    /// Tells why files from Explorer cannot be uploaded now.
+    ///
+    /// @return the reason, or None when they can.
+    fn explorer_blocker(&self) -> Option<&'static str> {
+        if !self.connected() {
+            return Some("Not connected.");
+        }
+        if !self.remote.loaded {
+            return Some("The server folder is still loading.");
+        }
+        None
+    }
+
+    /// Uploads files and folders dropped from Explorer on the remote pane to its folder and
+    /// shows the Queue tab, or shows the error banner when that cannot be done now.
+    ///
+    /// @param paths the dropped files and folders.
+    fn upload_dropped(&mut self, paths: Vec<PathBuf>) {
+        if let Some(reason) = self.explorer_blocker() {
+            let what = describe_paths(&paths);
+            self.handle.send(SftpCommand::ReportError {
+                title: format!("Could not upload {what}."),
+                reason: reason.to_owned(),
+            });
+            return;
+        }
+        let to = self.remote.folder();
+        self.handle.send(SftpCommand::Upload { paths, to });
+        self.bottom_tab = 0;
     }
 
     // ------------------------------------------------------------------ starting transfers
@@ -2653,6 +2777,23 @@ impl SftpWindow {
         (self.conflict_choice, self.conflict_same)
     }
 
+    /// Puts the pointer at a fixed screen point instead of reading it with `GetCursorPos`, as
+    /// files dragged in from Explorer would have it (tests).
+    ///
+    /// @param pointer the point in physical screen pixels, or None for none.
+    #[cfg(test)]
+    pub fn set_screen_pointer(&mut self, pointer: Option<(i32, i32)>) {
+        self.fixed_screen_pointer = pointer;
+    }
+
+    /// Gives the drop target text drawn last frame for files from Explorer (tests).
+    ///
+    /// @return the text, or None when no target was drawn.
+    #[cfg(test)]
+    pub fn explorer_hint(&self) -> Option<&str> {
+        self.explorer_hint.as_deref()
+    }
+
     /// Tells whether rows are being dragged (tests).
     ///
     /// @return true during a drag.
@@ -2880,6 +3021,15 @@ fn describe(entries: &[&Entry]) -> String {
         .filter(|entry| entry.kind != EntryKind::File)
         .count();
     describe_counts(entries.len(), folders)
+}
+
+/// Describes local paths, such as files dragged in from Explorer: "3 files", "1 folder",
+/// "4 items". It looks at the disk once (core's `count_folders`).
+///
+/// @param paths the paths.
+/// @return the text.
+fn describe_paths(paths: &[PathBuf]) -> String {
+    describe_counts(paths.len(), penssh_core::local::count_folders(paths))
 }
 
 /// Writes "3 files", "1 folder" or "4 items".

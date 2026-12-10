@@ -7,10 +7,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 /// from Explorer, because winit's drop events carry no position.
 ///
 /// @return x and y, or None when Windows does not say.
-#[expect(
-    dead_code,
-    reason = "dropping files from Explorer comes back with transfers (milestone 7)"
-)]
 pub fn cursor_position() -> Option<(i32, i32)> {
     let mut point = POINT { x: 0, y: 0 };
     // SAFETY: GetCursorPos only writes to the POINT we pass, which lives for the whole call.
