@@ -596,10 +596,14 @@ page and one connection shared by windows of the same host stay for later (brief
 
 Both approved by the owner on 2026-12-09.
 
-- **Natural name order** in both panes (`crates/core/src/entry.rs`): folders first, then files;
-  names compare case-insensitively with runs of digits compared as numbers, so `IMG_2` comes
-  before `IMG_10` and `file9` before `file010` (equal numbers: fewer leading zeros first, then
-  plain text order as the last tie-break, so the order is total and stable). Sort keys are
+- **Natural name order** in both panes (`crates/core/src/entry.rs`): folders first, then links,
+  then files; names compare case-insensitively character by character in plain text order,
+  except that where both names have a run of digits at the same position the runs compare as
+  numbers. A digit run against a non-digit character compares as its first digit would, so
+  punctuation comes before digits and digits before letters: `2024` before `archive`, `x1`
+  before `xa`, `file-1` before `file9`, `IMG_2` before `IMG_10`, `file9` before `file010`
+  (equal numbers: fewer leading zeros first, then plain text order as the last tie-break, so the
+  order is total and stable). Sort keys are
   computed once per entry (`sort_by_cached_key`), not per comparison. A test sorts 10 000
   entries and checks the time stays well under one frame (a generous bound, so slow CI passes).
   Where M6 wording or code says "sorted by name", it means this order.
