@@ -1897,6 +1897,8 @@ Every point below was approved by the owner on 2026-12-10.
 - **Lock timer** (owner, 2026-12-10): 15 minutes, 1 hour (the default, as today), 4 hours or
   "Until PenSSH closes" (today "Never", `LockAfter::label`, `crates/core/src/agent/list.rs:43`;
   only the label changes, the stored value stays `never`). Closing PenSSH always wipes every key.
+  When a terminal starts with a key that would lock within 60 seconds, that key's lock timer
+  starts again from now for a full lock period, so ssh can still sign (cd013d5).
 - **Settings is a dialog** (owner, 2026-12-10), opened by a gear button next to the search box
   and by File › Settings…. It holds the lock time and the default terminal (today the first
   terminal found on `PATH`, `terminal::default_terminal`, `terminal.rs:60`; M4 said "a Settings
