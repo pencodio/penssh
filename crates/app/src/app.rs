@@ -62,9 +62,10 @@ impl PensshApp {
     /// @return the app.
     pub fn load(ctx: &egui::Context) -> PensshApp {
         let (engine, agent) = match Engine::start() {
-            Ok(engine) => {
+            Ok(mut engine) => {
+                // Without its folder, opening a remote file says why.
                 if let Some(temp) = penssh_core::paths::edit_temp_dir() {
-                    engine.empty_edit_temp(temp);
+                    let _ = engine.open_edit_temp(temp);
                 }
                 let repaint = ctx.clone();
                 let notify = Arc::new(move || repaint.request_repaint());

@@ -277,7 +277,7 @@ impl SftpWindow {
     pub fn connect(engine: &Engine, plan: Plan, agent: AgentKeys, notify: Notify) -> SftpWindow {
         let title = plan.title.clone();
         let target = plan.target.clone();
-        let handle = SftpHandle::start(engine, plan, agent, Settings::for_user(), notify);
+        let handle = SftpHandle::start(engine, plan, agent, Settings::for_user(engine), notify);
         SftpWindow::around(&title, Some(target), handle, true)
     }
 

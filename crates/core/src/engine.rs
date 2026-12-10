@@ -16,6 +16,8 @@ use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
+use crate::transfer::edit::{InstanceFolder, clean_temp_root};
+
 /// How long a stopping engine waits for its kept tasks (a closing window waits at most 5 s for
 /// its transfers and 1 s for the goodbye).
 pub const QUIT_WAIT: Duration = Duration::from_secs(8);
@@ -40,6 +42,9 @@ pub struct Engine {
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
     kept: Kept,
+    /// This process's folder of opened remote files' copies; dropped (deleted) after the
+    /// thread, so the windows' clean-up has ended.
+    edit_temp: Option<InstanceFolder>,
 }
 
 impl Engine {
@@ -84,6 +89,7 @@ impl Engine {
             stop: Some(stop),
             thread: Some(thread),
             kept,
+            edit_temp: None,
         })
     }
 
@@ -109,14 +115,30 @@ impl Engine {
         kept.push(running);
     }
 
-    /// Empties the temp folder of opened remote files on a blocking thread of the engine:
-    /// copies a closed window could not delete (their app still held them) go at start.
+    /// Makes and locks this process's folder of opened remote files' copies under the temp
+    /// root, then cleans the root on a blocking thread of the engine: folders of PenSSH
+    /// processes that no longer run and stray entries go, running instances' folders stay.
+    /// The own folder is locked before the clean-up starts, so it is never touched.
     ///
-    /// @param root the temp folder (`%LOCALAPPDATA%\penssh\temp`); it is kept.
-    pub fn empty_edit_temp(&self, root: PathBuf) {
+    /// @param root the temp root (`%LOCALAPPDATA%\penssh\temp`); it is kept.
+    /// @return why the own folder could not be made (opening remote files then says so).
+    pub fn open_edit_temp(&mut self, root: PathBuf) -> std::io::Result<()> {
+        let own = InstanceFolder::claim(&root)?;
+        let name = own.name();
+        self.edit_temp = Some(own);
         self.handle.spawn_blocking(move || {
-            crate::transfer::edit::empty_temp_root(&root);
+            clean_temp_root(&root, &name);
         });
+        Ok(())
+    }
+
+    /// This process's folder of opened remote files' copies, for the SFTP windows' settings.
+    ///
+    /// @return the folder, or None when it was not made.
+    pub fn edit_temp(&self) -> Option<PathBuf> {
+        self.edit_temp
+            .as_ref()
+            .map(|instance| instance.folder().to_path_buf())
     }
 }
 
@@ -144,22 +166,28 @@ mod tests {
     use super::Engine;
 
     #[test]
-    fn the_temp_folder_of_opened_files_is_emptied_off_the_caller_thread() {
+    fn the_engine_owns_its_copies_folder_and_cleans_old_ones_off_the_caller_thread() {
         let root = std::env::temp_dir().join(format!(
             "penssh-engine-test-{}",
             crate::profiles::new_id(&[])
         ));
-        let copy_folder = root.join("0123456789abcdef");
-        std::fs::create_dir_all(&copy_folder).unwrap();
-        std::fs::write(copy_folder.join("config.php"), b"<?php").unwrap();
-        let engine = Engine::start().unwrap();
-        engine.empty_edit_temp(root.clone());
+        let old_copy = root.join("0123456789abcdef");
+        std::fs::create_dir_all(&old_copy).unwrap();
+        std::fs::write(old_copy.join("config.php"), b"<?php").unwrap();
+        let mut engine = Engine::start().unwrap();
+        assert!(engine.edit_temp().is_none());
+        engine.open_edit_temp(root.clone()).unwrap();
+        let own = engine.edit_temp().unwrap();
+        assert!(own.is_dir() && own.starts_with(&root));
         let deadline = Instant::now() + Duration::from_secs(5);
-        while copy_folder.exists() && Instant::now() < deadline {
+        while old_copy.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(!copy_folder.exists(), "the old copy is deleted");
-        assert!(root.is_dir(), "the temp folder itself stays");
+        assert!(!old_copy.exists(), "the old copy is deleted");
+        assert!(own.is_dir(), "the own folder stays");
+        drop(engine);
+        assert!(!own.exists(), "a normal exit deletes the own folder");
+        assert!(root.is_dir(), "the temp root itself stays");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

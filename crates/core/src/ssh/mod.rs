@@ -186,8 +186,9 @@ pub struct Settings {
     /// Send many small files of an upload in tar batches when the server has tar (off only in
     /// tests that time the one-by-one way).
     pub tar_stream: bool,
-    /// The folder of opened remote files' copies (`%LOCALAPPDATA%\penssh\temp`; a temporary
-    /// folder in tests); None when it is not known (opening a remote file then fails).
+    /// The folder of opened remote files' copies: this process's own folder under
+    /// `%LOCALAPPDATA%\penssh\temp` (a temporary folder in tests); None when it could not be
+    /// made (opening a remote file then fails).
     pub edit_temp: Option<PathBuf>,
     /// Open the copies of opened remote files with their Windows app (off in tests, which
     /// change the copy themselves).
@@ -197,8 +198,9 @@ pub struct Settings {
 impl Settings {
     /// The settings of the app: the user's `known_hosts` and Credential Manager.
     ///
+    /// @param engine the engine, which holds this process's folder of opened files' copies.
     /// @return the settings.
-    pub fn for_user() -> Settings {
+    pub fn for_user(engine: &crate::engine::Engine) -> Settings {
         let home = crate::paths::home_dir();
         let known_hosts = crate::paths::ssh_dir()
             .unwrap_or_else(|| PathBuf::from(".ssh"))
@@ -209,7 +211,7 @@ impl Settings {
             home,
             settings_file: crate::paths::settings_file(),
             tar_stream: true,
-            edit_temp: crate::paths::edit_temp_dir(),
+            edit_temp: engine.edit_temp(),
             open_copies: true,
         }
     }

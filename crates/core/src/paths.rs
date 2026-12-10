@@ -35,8 +35,8 @@ pub fn app_data_dir() -> Option<PathBuf> {
         .map(|value| PathBuf::from(value).join(crate::APP_NAME))
 }
 
-/// The folder of opened remote files' copies: `%LOCALAPPDATA%\penssh\temp`. Emptied when
-/// PenSSH starts.
+/// The root of opened remote files' copies: `%LOCALAPPDATA%\penssh\temp`. Each running PenSSH
+/// has its own folder in it; the folders of PenSSH processes that no longer run go at start.
 ///
 /// @return the folder, or None when `LOCALAPPDATA` is not set.
 pub fn edit_temp_dir() -> Option<PathBuf> {

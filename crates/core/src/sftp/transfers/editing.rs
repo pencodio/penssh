@@ -1,6 +1,6 @@
 //! Remote files opened for editing in a window's task (docs/spec.md, Milestone 7, "Opening
-//! files"): the copy is downloaded to `%LOCALAPPDATA%\penssh\temp\<16 random hex>\<name>` with
-//! the remote time and opened with its Windows app; once a second the copies are looked at
+//! files"): the copy is downloaded to
+//! `%LOCALAPPDATA%\penssh\temp\<instance>\<16 random hex>\<name>` with the remote time and opened with its Windows app; once a second the copies are looked at
 //! (`transfer::edit::Watch`), and each save is uploaded to the original path (part file and
 //! rename, the copy's time kept) after the server's file was compared with the one this row
 //! last downloaded or uploaded. When they differ, the 2.2b question asks first.
@@ -127,7 +127,7 @@ impl Transfers {
         let Some(root) = self.edit_temp.clone() else {
             self.banners.push((
                 title,
-                "The temp folder for opened files is not known (LOCALAPPDATA is not set)."
+                "The temp folder for opened files could not be made in %LOCALAPPDATA%\\penssh\\temp."
                     .to_owned(),
             ));
             return;
