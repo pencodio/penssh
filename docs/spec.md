@@ -655,7 +655,9 @@ Both approved by the owner on 2026-12-09.
   (`ShellExecuteExW`, verb "open"); with no app for the type, the Windows "Open with" dialog
   (`SHOpenWithDialog`). A failure shows the error banner "Could not open <name>." with the
   reason. Nothing goes to the queue.
-- **Remote file**: Open downloads it to `%LOCALAPPDATA%\penssh\temp\<16 random hex>\<name>`
+- **Remote file**: Open downloads it to
+  `%LOCALAPPDATA%\penssh\temp\<instance>\<16 random hex>\<name>`, where `<instance>` is the
+  running PenSSH's own folder (see Stop)
   (an Editing row shows the download progress), keeps the remote time, then opens the copy like
   a local file. Opening the same remote path again in the window opens the existing copy without
   a new download. The Log says "Opened <path> for editing".
@@ -675,8 +677,12 @@ Both approved by the owner on 2026-12-09.
 - Saves made while disconnected wait (status "Paused") and upload after reconnecting.
 - **Stop** ends the watch, removes the row and deletes the temp folder; it is its own core
   command (step 3 sends `CancelRow` for it until step 5 adds that command). Closing the window does
-  the same for all its opened files. A copy still locked by its app stays until PenSSH next
-  starts: at start PenSSH empties `%LOCALAPPDATA%\penssh\temp`.
+  the same for all its opened files. Several PenSSH processes may run at once, so each one has
+  its own folder under `%LOCALAPPDATA%\penssh\temp` (owner decision, 2026-12-10), marked as in
+  use for as long as that process runs (for example a lock file it holds open). At start, off
+  the UI thread, PenSSH deletes only the folders of PenSSH processes that no longer run (and
+  stray entries that are not such folders); it never touches a running instance's folder. A copy
+  still locked by its app stays until a later start finds it free.
 - Opened copies exist only in that temp folder; the Log has their paths, never their content.
 
 ### Closing with work left (screens 2.10, 1.5)
