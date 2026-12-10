@@ -111,7 +111,10 @@ impl PensshApp {
             .into_iter()
             .collect();
         PensshApp {
-            main: MainWindow::load(agent, settings.default_terminal),
+            main: MainWindow::load(agent, settings.default_terminal, {
+                let repaint = ctx.clone();
+                Arc::new(move || repaint.request_repaint())
+            }),
             sftp_windows: Vec::new(),
             places: WindowPlaces::new(layout.layout, layout.path),
             main_place: Some(PlacedWindow::new(layout.main)),

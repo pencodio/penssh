@@ -23,6 +23,7 @@ use penssh_core::openssh::OpenSshTools;
 use penssh_core::profiles::ssh_config::SshConfig;
 use penssh_core::profiles::store::{KeySources, ProfileStore};
 use penssh_core::profiles::{FieldErrors, ProfileFields};
+use penssh_core::settings::{SettingsChange, SettingsWriter};
 use penssh_core::ssh::plan::HostRef;
 use penssh_core::terminal::{TerminalCommand, TerminalKind};
 
@@ -179,6 +180,8 @@ pub struct MainWindow {
     pub launched: Vec<TerminalCommand>,
     /// The About dialog's links: the note under them and, for fixtures, what they opened.
     pub about: about::AboutLinks,
+    /// Saves `settings.toml` off the UI thread; None for fixtures, which write nothing.
+    settings: Option<SettingsWriter>,
 }
 
 impl MainWindow {
@@ -216,8 +219,13 @@ impl MainWindow {
     ///
     /// @param agent the built-in agent, started on the engine thread.
     /// @param saved_terminal the default terminal saved in `settings.toml`, if any.
+    /// @param notify redraws the window, after a settings save.
     /// @return the window state; problems reading the files show in the banner.
-    pub fn load(agent: KeyAgent, saved_terminal: Option<TerminalKind>) -> MainWindow {
+    pub fn load(
+        agent: KeyAgent,
+        saved_terminal: Option<TerminalKind>,
+        notify: std::sync::Arc<dyn Fn() + Send + Sync>,
+    ) -> MainWindow {
         let home = penssh_core::paths::home_dir();
         let ssh_dir = penssh_core::paths::ssh_dir().unwrap_or_default();
         let config_file = penssh_core::paths::ssh_config_file();
@@ -244,6 +252,8 @@ impl MainWindow {
             OpenSshTools::real(),
         );
         window.ssh.start_check();
+        window.settings =
+            penssh_core::paths::settings_file().map(|path| SettingsWriter::start(path, notify));
         window.show_file_errors();
         window
     }
@@ -295,6 +305,7 @@ impl MainWindow {
             last_file_check: 0.0,
             launched: Vec::new(),
             about: about::AboutLinks::new(record_links),
+            settings: None,
         }
     }
 
@@ -467,6 +478,12 @@ impl MainWindow {
         self.check_files(ui.ctx());
         self.poll_ssh(ui.ctx());
         self.agent_view = self.agent.snapshot();
+        if let Some(message) = self.settings.as_ref().and_then(SettingsWriter::take_error) {
+            self.banner = Some(Banner {
+                title: "The lock time could not be saved.".to_owned(),
+                detail: message,
+            });
+        }
         self.follow_prompt(ui.ctx());
 
         if self.dialog.is_none() && self.menu.is_none() {
@@ -585,22 +602,16 @@ impl MainWindow {
         self.config = config;
     }
 
-    /// Saves a lock time chosen on the Keys page to `settings.toml`, keeping the saved default
+    /// Sends a lock time chosen on the Keys page to be saved in `settings.toml` off the UI
+    /// thread, keeping the saved default
     /// terminal. Fixtures write nothing.
     ///
     /// @param lock_after the chosen time.
     fn save_lock_after(&mut self, lock_after: LockAfter) {
-        if !matches!(self.source, Source::Files { .. }) {
-            return;
-        }
-        let Some(path) = penssh_core::paths::settings_file() else {
-            return;
-        };
-        let saved_terminal = penssh_core::settings::read(Some(&path)).default_terminal;
-        if let Err(message) = penssh_core::settings::save(&path, lock_after, saved_terminal) {
-            self.banner = Some(Banner {
-                title: "The lock time could not be saved.".to_owned(),
-                detail: message,
+        if let Some(writer) = self.settings.as_ref() {
+            writer.save(SettingsChange {
+                lock_after: Some(lock_after),
+                default_terminal: None,
             });
         }
     }

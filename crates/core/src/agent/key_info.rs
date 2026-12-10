@@ -7,8 +7,6 @@
 
 use std::path::Path;
 
-use zeroize::Zeroizing;
-
 use super::keys::{self, KeyFileInfo, LOOSE_ACL_WARNING, NO_PASSPHRASE_WARNING, NOT_PRIVATE_KEY};
 use crate::secrets;
 
@@ -39,8 +37,11 @@ pub struct KeyInfo {
 ///   "<name> could not be read: <reason>."
 pub fn check_key_file(path: &Path) -> Result<KeyFileInfo, String> {
     let name = file_name(path);
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => Zeroizing::new(bytes),
+    let not_a_key = || format!("{name} is not a private key file PenSSH can read.");
+    let bytes = match keys::read_key_bytes(path) {
+        Ok(Some(bytes)) => bytes,
+        // Larger than any key: not read into memory.
+        Ok(None) => return Err(not_a_key()),
         Err(error) => {
             let reason = crate::errors::io_text(&error);
             return Err(format!(
@@ -49,7 +50,6 @@ pub fn check_key_file(path: &Path) -> Result<KeyFileInfo, String> {
             ));
         }
     };
-    let not_a_key = || format!("{name} is not a private key file PenSSH can read.");
     let Ok(text) = std::str::from_utf8(&bytes) else {
         return Err(not_a_key());
     };
@@ -217,6 +217,25 @@ mod tests {
         assert_eq!(
             check_key_file(&binary).unwrap_err(),
             "photo.jpg is not a private key file PenSSH can read."
+        );
+        // A file larger than any key is not read in.
+        let huge = folder.file("backup.zip", &"a".repeat(1024 * 1024 + 1));
+        assert_eq!(
+            check_key_file(&huge).unwrap_err(),
+            "backup.zip is not a private key file PenSSH can read."
+        );
+        assert_eq!(
+            crate::agent::keys::read_key_text(&huge).unwrap_err(),
+            crate::agent::keys::TOO_BIG
+        );
+        // Exactly the limit is still read (and refused as text).
+        let at_limit = folder.file("limit", &"a".repeat(1024 * 1024));
+        assert_eq!(
+            crate::agent::keys::read_key_bytes(&at_limit)
+                .unwrap()
+                .unwrap()
+                .len(),
+            1024 * 1024
         );
         let broken = folder.file(
             "broken",

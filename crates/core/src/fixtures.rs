@@ -301,6 +301,7 @@ pub fn agent_snapshot() -> AgentSnapshot {
             type_label: Some(key_type.to_owned()),
             fingerprint: Some(fingerprint.to_owned()),
             sha256: None,
+            file: std::path::PathBuf::from(path),
             state: match minutes {
                 Some(minutes) => KeyState::Unlocked {
                     locks_at: Some(now + Duration::from_secs(minutes * 60)),

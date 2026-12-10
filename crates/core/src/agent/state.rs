@@ -32,6 +32,9 @@ struct Entry {
     info: Result<KeyFileInfo, String>,
     /// The warnings under the key.
     warnings: Vec<String>,
+    /// The fingerprint learned when the key was unlocked: an encrypted PEM key without a `.pub`
+    /// shows it only then.
+    learned: Option<String>,
     /// The decrypted key and when it was unlocked.
     unlocked: Option<(Arc<PrivateKey>, Instant)>,
 }
@@ -49,6 +52,7 @@ impl Entry {
             full,
             info: Err(String::new()),
             warnings: Vec::new(),
+            learned: None,
             unlocked: None,
         };
         entry.refresh();
@@ -93,7 +97,11 @@ impl Entry {
         if let Some((key, _)) = self.unlocked.as_ref() {
             return Some(key.public_key().fingerprint(HashAlg::Sha256).to_string());
         }
-        self.info.as_ref().ok().and_then(KeyFileInfo::fingerprint)
+        self.info
+            .as_ref()
+            .ok()
+            .and_then(KeyFileInfo::fingerprint)
+            .or_else(|| self.learned.clone())
     }
 
     /// The file name: `servers_ed25519`.
@@ -199,8 +207,17 @@ impl AgentCore {
                 None
             }
             AgentCommand::Lock(key) => {
-                if let Some(entry) = self.entry_mut(&key) {
-                    entry.unlocked = None;
+                // Every file with this key shows it unlocked, so each of them locks it.
+                let fingerprint = self
+                    .entries
+                    .iter()
+                    .find(|entry| entry.stored == key)
+                    .and_then(Entry::fingerprint);
+                for entry in &mut self.entries {
+                    let same_key = fingerprint.is_some() && entry.fingerprint() == fingerprint;
+                    if entry.stored == key || same_key {
+                        entry.unlocked = None;
+                    }
                 }
                 self.rebuild_ring();
                 None
@@ -228,9 +245,12 @@ impl AgentCore {
                     None => self.add(&path),
                 };
                 // A key that is already unlocked keeps its own lock time.
-                if let Some(entry) = self.entry_mut(&id)
-                    && entry.unlocked.is_none()
-                {
+                let held = self
+                    .entries
+                    .iter()
+                    .find(|entry| entry.stored == id)
+                    .is_some_and(|entry| self.unlocked_at(entry).is_some());
+                if !held && let Some(entry) = self.entry_mut(&id) {
                     entry.unlocked = Some((key.0, now));
                     self.rebuild_ring();
                 }
@@ -264,6 +284,21 @@ impl AgentCore {
         stored
     }
 
+    /// When a key file's key was unlocked: by this file, or by another file with the same key.
+    ///
+    /// @param entry the key file.
+    /// @return the time of the unlock, or None while the key is locked.
+    fn unlocked_at(&self, entry: &Entry) -> Option<Instant> {
+        if let Some((_, at)) = entry.unlocked.as_ref() {
+            return Some(*at);
+        }
+        let fingerprint = entry.fingerprint()?;
+        self.entries.iter().find_map(|other| {
+            let (_, at) = other.unlocked.as_ref()?;
+            (other.fingerprint().as_deref() == Some(fingerprint.as_str())).then_some(*at)
+        })
+    }
+
     /// Finds the key file with a fingerprint.
     ///
     /// @param fingerprint the SHA256 fingerprint: `SHA256:…`.
@@ -282,11 +317,17 @@ impl AgentCore {
     /// @return the decryption to run.
     fn unlock(&mut self, key: &str) -> Option<UnlockJob> {
         let credentials = self.credentials;
-        let entry = self.entry_mut(key)?;
-        // One unlock per key: an unlocked key is used as it is, with its own lock time.
-        if entry.unlocked.is_some() {
+        // One unlock per key: an unlocked key (from this file or another file with the same key)
+        // is used as it is, with its own lock time.
+        let held = self
+            .entries
+            .iter()
+            .find(|entry| entry.stored == key)
+            .is_some_and(|entry| self.unlocked_at(entry).is_some());
+        if held {
             return None;
         }
+        let entry = self.entry_mut(key)?;
         let text = entry.refresh()?;
         let encrypted = entry.info.as_ref().is_ok_and(|info| info.encrypted);
         if !encrypted {
@@ -381,24 +422,17 @@ impl AgentCore {
                 {
                     self.prompt = None;
                 }
-                // An encrypted PEM key without a `.pub` shows its fingerprint only now: when
-                // another file with the same key is known, that one holds it.
-                let same_key = self.entries.iter().position(|entry| {
+                // An encrypted PEM key without a `.pub` shows its fingerprint only now. When
+                // another file with the same key holds it unlocked already, that one is used.
+                let held_elsewhere = self.entries.iter().any(|entry| {
                     entry.stored != job.key
+                        && entry.unlocked.is_some()
                         && entry.fingerprint().as_deref() == Some(fingerprint.as_str())
                 });
-                let unlocked = Some((Arc::new(key), now));
-                match same_key.and_then(|index| self.entries.get_mut(index)) {
-                    Some(other) => {
-                        if other.unlocked.is_none() {
-                            other.unlocked = unlocked;
-                        }
-                        self.entries.retain(|entry| entry.stored != job.key);
-                    }
-                    None => {
-                        if let Some(entry) = self.entry_mut(&job.key) {
-                            entry.unlocked = unlocked;
-                        }
+                if let Some(entry) = self.entry_mut(&job.key) {
+                    entry.learned = Some(fingerprint);
+                    if !held_elsewhere {
+                        entry.unlocked = Some((Arc::new(key), now));
                     }
                 }
                 self.rebuild_ring();
@@ -520,9 +554,10 @@ impl AgentCore {
                     .fingerprint()
                     .map(|full| keys::short_fingerprint(&full)),
                 sha256: entry.fingerprint(),
-                state: match entry.unlocked.as_ref() {
-                    Some((_, at)) => KeyState::Unlocked {
-                        locks_at: limit.map(|limit| *at + limit),
+                file: entry.full.clone(),
+                state: match self.unlocked_at(entry) {
+                    Some(at) => KeyState::Unlocked {
+                        locks_at: limit.map(|limit| at + limit),
                     },
                     None => KeyState::Locked,
                 },
@@ -621,7 +656,7 @@ fn pipe_error_text(error: &std::io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::AgentCore;
-    use crate::agent::keys::tests::{ED25519_ENCRYPTED, ED25519_PLAIN};
+    use crate::agent::keys::tests::{ED25519_ENCRYPTED, ED25519_PLAIN, RSA_PEM_ENCRYPTED};
     use crate::agent::keys::{LOOSE_ACL_WARNING, NO_PASSPHRASE_WARNING};
     use crate::agent::list::LockAfter;
     use crate::agent::{AgentCommand, AgentStatus, KeyState, UnlockedKey};
@@ -776,8 +811,8 @@ mod tests {
         assert_eq!(snapshot.unlocked_count(), 1);
         let fingerprint = snapshot.keys[0].sha256.clone().unwrap();
         assert!(fingerprint.starts_with("SHA256:"));
-        assert!(snapshot.is_unlocked(&fingerprint));
-        assert!(!snapshot.is_unlocked("SHA256:other"));
+        assert!(snapshot.is_unlocked(Some(&fingerprint), &folder.0.join("other")));
+        assert!(!snapshot.is_unlocked(Some("SHA256:other"), &folder.0.join("locked")));
 
         // The second profile's file is the same key: no decryption, no dialog, no second key.
         let later = now + Duration::from_secs(60);
@@ -887,6 +922,67 @@ mod tests {
             core.snapshot("pipe", &AgentStatus::Running)
                 .unlocked_count(),
             1
+        );
+    }
+
+    #[test]
+    fn a_pem_key_without_a_pub_file_shows_unlocked_after_its_unlock() {
+        let folder = Folder::new();
+        std::fs::write(folder.0.join("pem"), RSA_PEM_ENCRYPTED).unwrap();
+        std::fs::write(folder.0.join("pem-copy"), RSA_PEM_ENCRYPTED).unwrap();
+        let mut core = AgentCore::new(LockAfter::Hour1, Some(folder.0.clone()), false);
+        let now = Instant::now();
+        let file = folder.0.join("pem");
+
+        run(&mut core, AgentCommand::AddAndUnlock(file.clone()), now);
+        let snapshot = core.snapshot("pipe", &AgentStatus::Running);
+        // The fingerprint is unknown before the unlock.
+        assert_eq!(snapshot.keys[0].sha256, None);
+        assert!(!snapshot.is_unlocked(None, &file));
+        let prompt = snapshot.prompt.unwrap();
+        run(
+            &mut core,
+            AgentCommand::SubmitPassphrase {
+                key: prompt.key,
+                passphrase: Secret::from("correct horse"),
+                remember: false,
+            },
+            now,
+        );
+        let snapshot = core.snapshot("pipe", &AgentStatus::Running);
+        // The dialog finds it by its file (its key info has no fingerprint).
+        assert!(snapshot.is_unlocked(None, &file));
+        let fingerprint = snapshot.keys[0].sha256.clone().unwrap();
+        assert!(snapshot.is_unlocked(Some(&fingerprint), &file));
+
+        // A copy of the same file needs its passphrase once to show its key; after that it is
+        // the same unlocked key, not a second one.
+        run(
+            &mut core,
+            AgentCommand::AddAndUnlock(folder.0.join("pem-copy")),
+            now,
+        );
+        let prompt = core.snapshot("pipe", &AgentStatus::Running).prompt.unwrap();
+        run(
+            &mut core,
+            AgentCommand::SubmitPassphrase {
+                key: prompt.key,
+                passphrase: Secret::from("correct horse"),
+                remember: false,
+            },
+            now,
+        );
+        let snapshot = core.snapshot("pipe", &AgentStatus::Running);
+        assert_eq!(snapshot.unlocked_count(), 1);
+        assert!(snapshot.is_unlocked(None, &folder.0.join("pem-copy")));
+        assert_eq!(core.ring().read().unwrap().len(), 1);
+        // Locked, it keeps its fingerprint, and both files lock together.
+        run(&mut core, AgentCommand::Lock("~/pem-copy".to_owned()), now);
+        let snapshot = core.snapshot("pipe", &AgentStatus::Running);
+        assert_eq!(snapshot.unlocked_count(), 0);
+        assert_eq!(
+            snapshot.keys[0].sha256.as_deref(),
+            Some(fingerprint.as_str())
         );
     }
 

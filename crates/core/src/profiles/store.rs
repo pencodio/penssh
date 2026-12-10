@@ -157,22 +157,32 @@ pub fn backup_path(path: &Path) -> PathBuf {
     PathBuf::from(backup)
 }
 
-/// Copies the file as it is to its backup, unless a backup exists already. The copy goes to a
-/// `.tmp` file first, so a crash never leaves half a backup.
+/// Writes the file's text as it was read to the backup, unless a backup exists already. The
+/// backup is created new and never replaced, so two PenSSH starting at once cannot swap a
+/// backup for an already migrated file: the second one finds it and leaves it.
 ///
-/// @param path the profile file.
-/// @return the error when the copy could not be made.
-fn make_backup(path: &Path) -> std::io::Result<()> {
-    let backup = backup_path(path);
-    if backup.exists() {
-        return Ok(());
-    }
-    let mut temporary = backup.as_os_str().to_owned();
-    temporary.push(".tmp");
-    let temporary = PathBuf::from(temporary);
-    std::fs::copy(path, &temporary)?;
-    if let Err(error) = std::fs::rename(&temporary, &backup) {
-        let _ = std::fs::remove_file(&temporary);
+/// @param backup the backup file: `profiles.toml.before-keys`.
+/// @param original the profile file's text as it was read, before the migration.
+/// @return the error when the backup could not be written.
+fn make_backup(backup: &Path, original: &str) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let mut file = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(backup)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let written = file
+        .write_all(original.as_bytes())
+        .and_then(|()| file.sync_all());
+    if let Err(error) = written {
+        // Half a backup must not count as one at the next start.
+        drop(file);
+        let _ = std::fs::remove_file(backup);
         return Err(error);
     }
     Ok(())
@@ -217,9 +227,11 @@ pub struct ProfileStore {
     seen: Option<SystemTime>,
     /// Where migrated profiles find their key file.
     sources: KeySources,
-    /// True while the file on disk still has `login = "agent"` profiles that were migrated in
-    /// memory only: the next write makes the backup first.
-    migrated_unsaved: bool,
+    /// The file's text as read, while it still has `login = "agent"` profiles that were
+    /// migrated in memory only: the next write makes the backup from it first.
+    unsaved_original: Option<String>,
+    /// The backup of the file before the migration, or None for a store in memory.
+    backup: Option<PathBuf>,
 }
 
 impl ProfileStore {
@@ -229,13 +241,26 @@ impl ProfileStore {
     /// @param sources where profiles with `login = "agent"` find their key file.
     /// @return the store; check `load_error` for a file that could not be read.
     pub fn open(path: PathBuf, sources: KeySources) -> ProfileStore {
+        let backup = backup_path(&path);
+        ProfileStore::open_with_backup(path, sources, backup)
+    }
+
+    /// Opens the store file with the backup at a given place (tests use one that cannot be
+    /// written).
+    ///
+    /// @param path the profile file.
+    /// @param sources where profiles with `login = "agent"` find their key file.
+    /// @param backup the backup of the file before the migration.
+    /// @return the store.
+    fn open_with_backup(path: PathBuf, sources: KeySources, backup: PathBuf) -> ProfileStore {
         let mut store = ProfileStore {
             path: Some(path),
             profiles: Vec::new(),
             load_error: None,
             seen: None,
             sources,
-            migrated_unsaved: false,
+            unsaved_original: None,
+            backup: Some(backup),
         };
         store.read();
         store
@@ -252,7 +277,8 @@ impl ProfileStore {
             load_error: None,
             seen: None,
             sources: KeySources::default(),
-            migrated_unsaved: false,
+            unsaved_original: None,
+            backup: None,
         }
     }
 
@@ -316,7 +342,7 @@ impl ProfileStore {
         let Some(path) = self.path.clone() else {
             return;
         };
-        self.migrated_unsaved = false;
+        self.unsaved_original = None;
         self.seen = modified_time(&path);
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
@@ -342,11 +368,11 @@ impl ProfileStore {
                                 choose_key_file(profile, &hosts, &old_keys, home.as_deref());
                         }
                     }
-                    self.migrated_unsaved = true;
+                    self.unsaved_original = Some(text.clone());
                 }
                 self.profiles = file.profiles;
                 self.load_error = None;
-                if self.migrated_unsaved {
+                if self.unsaved_original.is_some() {
                     // A failed save keeps the migration in memory; the next save tries again.
                     let _ = self.write(self.profiles.clone());
                 }
@@ -399,11 +425,12 @@ impl ProfileStore {
         };
         let file = ProfileFile { profiles };
         let body = toml::to_string(&file).map_err(|error| write_error(error.to_string()))?;
-        if self.migrated_unsaved {
-            make_backup(&path).map_err(|error| {
+        if let Some(original) = self.unsaved_original.as_deref() {
+            let backup = self.backup.clone().unwrap_or_else(|| backup_path(&path));
+            make_backup(&backup, original).map_err(|error| {
                 write_error(format!(
                     "the copy {} could not be made first: {error}",
-                    backup_path(&path).display()
+                    backup.display()
                 ))
             })?;
         }
@@ -411,7 +438,7 @@ impl ProfileStore {
             .map_err(|error| write_error(error.to_string()))?;
         self.profiles = file.profiles;
         self.seen = modified_time(&path);
-        self.migrated_unsaved = false;
+        self.unsaved_original = None;
         Ok(())
     }
 }
@@ -428,7 +455,7 @@ pub(crate) fn modified_time(path: &Path) -> Option<SystemTime> {
 
 #[cfg(test)]
 mod tests {
-    use super::{KeySources, ProfileStore, StoreError, backup_path};
+    use super::{KeySources, ProfileStore, StoreError, backup_path, make_backup};
     use crate::profiles::{Login, Profile};
     use crate::terminal::TerminalKind;
     use std::path::PathBuf;
@@ -702,12 +729,15 @@ mod tests {
     #[test]
     fn a_failed_backup_keeps_the_file_as_it_was() {
         let files = MigrationFiles::new("migrate-no-backup", "", "", &["id_rsa"]);
-        // A backup that cannot be made: its temporary file's name is taken by a folder.
-        let mut temporary = backup_path(&files.profiles).into_os_string();
-        temporary.push(".tmp");
-        std::fs::create_dir_all(PathBuf::from(temporary)).unwrap();
+        // A backup that cannot be made: its folder does not exist.
+        let backup = files
+            .profiles
+            .with_file_name("missing")
+            .join("profiles.toml.before-keys");
         let text = table("old", "x.example.com", Some("agent"), None);
-        let mut store = files.open(&text);
+        std::fs::write(&files.profiles, &text).unwrap();
+        let mut store =
+            ProfileStore::open_with_backup(files.profiles.clone(), files.sources(), backup);
         assert_eq!(store.profiles()[0].key_file, "~/.ssh/id_rsa");
         assert_eq!(std::fs::read_to_string(&files.profiles).unwrap(), text);
 
@@ -715,6 +745,42 @@ mod tests {
         let error = store.save_profile(profile("new", "web-03")).unwrap_err();
         assert!(error.to_string().contains("before-keys"), "{error}");
         assert_eq!(std::fs::read_to_string(&files.profiles).unwrap(), text);
+    }
+
+    #[test]
+    fn the_backup_holds_the_text_as_read_and_is_never_replaced() {
+        let folder = TempFolder::new("backup");
+        let backup = folder.0.join("profiles.toml.before-keys");
+        make_backup(&backup, "original").unwrap();
+        // A second PenSSH that started at the same time finds the backup and leaves it.
+        make_backup(&backup, "already migrated").unwrap();
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "original");
+
+        // Two stores that read the same old file: the backup is the old text, not what the
+        // first one saved in the meantime.
+        let files = MigrationFiles::new("migrate-race", "", "", &["id_rsa"]);
+        let text = table("old", "x.example.com", Some("agent"), None);
+        std::fs::write(&files.profiles, &text).unwrap();
+        // The late store could not save yet: its backup folder does not exist.
+        let mut late = ProfileStore::open_with_backup(
+            files.profiles.clone(),
+            files.sources(),
+            folder.0.join("missing").join("backup"),
+        );
+        assert_eq!(late.unsaved_original.as_deref(), Some(text.as_str()));
+        let first = ProfileStore::open(files.profiles.clone(), files.sources());
+        assert_eq!(
+            std::fs::read_to_string(backup_path(&files.profiles)).unwrap(),
+            text
+        );
+        late.unsaved_original = Some(text.clone());
+        late.backup = Some(backup_path(&files.profiles));
+        late.save_profile(profile("new", "web-03")).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(backup_path(&files.profiles)).unwrap(),
+            text
+        );
+        assert_eq!(first.profiles().len(), 1);
     }
 
     #[test]

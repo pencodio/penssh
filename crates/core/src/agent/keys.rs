@@ -14,6 +14,12 @@ use crate::secrets::Secret;
 /// The warning for a key file without a passphrase.
 pub const NO_PASSPHRASE_WARNING: &str = "No passphrase: anyone who copies this file can log in";
 
+/// The largest key file PenSSH reads: real keys are a few KiB at most.
+pub const MAX_KEY_FILE: u64 = 1024 * 1024;
+
+/// The message for a file larger than [`MAX_KEY_FILE`].
+pub const TOO_BIG: &str = "This file is too big to be a key";
+
 /// What `inspect` says about a file that holds no private key (a public key, a text file).
 pub const NOT_PRIVATE_KEY: &str = "Not a private key file";
 
@@ -73,19 +79,34 @@ pub enum UnlockError {
 /// @param path the key file.
 /// @return the text, or the message for the Keys page ("File not found" or the read error).
 pub fn read_key_text(path: &Path) -> Result<Zeroizing<String>, String> {
-    match std::fs::read(path) {
-        Ok(bytes) => {
-            let bytes = Zeroizing::new(bytes);
-            match std::str::from_utf8(&bytes) {
-                Ok(text) => Ok(Zeroizing::new(text.to_owned())),
-                Err(_) => Err("Not a key file PenSSH can read".to_owned()),
-            }
-        }
+    match read_key_bytes(path) {
+        Ok(Some(bytes)) => match std::str::from_utf8(&bytes) {
+            Ok(text) => Ok(Zeroizing::new(text.to_owned())),
+            Err(_) => Err("Not a key file PenSSH can read".to_owned()),
+        },
+        Ok(None) => Err(TOO_BIG.to_owned()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             Err("File not found".to_owned())
         }
         Err(error) => Err(format!("Cannot read the file: {error}")),
     }
+}
+
+/// Reads at most [`MAX_KEY_FILE`] bytes of a key file, so a huge file picked by mistake is not
+/// read into memory. The bytes hold the private key, so they are wiped after use.
+///
+/// @param path the key file.
+/// @return the bytes, None for a file larger than any key, or the read error.
+pub fn read_key_bytes(path: &Path) -> std::io::Result<Option<Zeroizing<Vec<u8>>>> {
+    use std::io::Read;
+
+    let file = std::fs::File::open(path)?;
+    let mut bytes = Zeroizing::new(Vec::new());
+    file.take(MAX_KEY_FILE + 1).read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_KEY_FILE {
+        return Ok(None);
+    }
+    Ok(Some(bytes))
 }
 
 /// Reads the public part of a key file without its passphrase.
@@ -268,6 +289,9 @@ pub(crate) mod tests {
     pub const RSA_PEM: &str = include_str!("test_keys/rsa_pem");
     /// A test-only ED25519 key with the passphrase "correct horse".
     pub const ED25519_ENCRYPTED: &str = include_str!("test_keys/ed25519_encrypted");
+    /// A test-only RSA 2048 key in the old encrypted PEM form, passphrase "correct horse", with
+    /// no `.pub` next to it: its public part is unknown until it is unlocked.
+    pub const RSA_PEM_ENCRYPTED: &str = include_str!("test_keys/rsa_pem_encrypted");
 
     #[test]
     fn reads_the_public_part_without_a_passphrase() {

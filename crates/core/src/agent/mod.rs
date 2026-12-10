@@ -15,7 +15,7 @@ pub mod security;
 pub mod server;
 mod state;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -67,6 +67,8 @@ pub struct KeyView {
     pub fingerprint: Option<String>,
     /// The whole SHA256 fingerprint (`SHA256:…`) that identifies the key; None when unknown.
     pub sha256: Option<String>,
+    /// The key file's full path.
+    pub file: PathBuf,
     pub state: KeyState,
     /// The warnings under the key, in order.
     pub warnings: Vec<String>,
@@ -149,10 +151,18 @@ impl AgentSnapshot {
     ///
     /// @return the count.
     pub fn unlocked_count(&self) -> usize {
-        self.keys
-            .iter()
-            .filter(|key| matches!(key.state, KeyState::Unlocked { .. }))
-            .count()
+        // Two files with the same key are one unlocked key.
+        let mut seen: Vec<&str> = Vec::new();
+        for key in &self.keys {
+            if !matches!(key.state, KeyState::Unlocked { .. }) {
+                continue;
+            }
+            let name = key.sha256.as_deref().unwrap_or(&key.id);
+            if !seen.contains(&name) {
+                seen.push(name);
+            }
+        }
+        seen.len()
     }
 
     /// The pipe for ssh's `IdentityAgent`, while the agent runs.
@@ -165,15 +175,21 @@ impl AgentSnapshot {
         }
     }
 
-    /// Tells whether the key with a fingerprint is unlocked: the state chip of the profile
-    /// dialog's key.
+    /// Tells whether a profile's key is unlocked: the state chip of the profile dialog's key.
+    /// The key is found by its fingerprint, or by its file when the fingerprint is not known
+    /// before unlocking (an encrypted PEM key without a `.pub`).
     ///
-    /// @param fingerprint the SHA256 fingerprint: `SHA256:…`.
-    /// @return true when a key with that fingerprint is unlocked.
-    pub fn is_unlocked(&self, fingerprint: &str) -> bool {
+    /// @param fingerprint the SHA256 fingerprint (`SHA256:…`) from the key info, if known.
+    /// @param file the key file's full path.
+    /// @return true when that key is unlocked.
+    pub fn is_unlocked(&self, fingerprint: Option<&str>, file: &Path) -> bool {
+        let wanted_file = file.display().to_string().to_lowercase();
         self.keys.iter().any(|key| {
-            key.sha256.as_deref() == Some(fingerprint)
-                && matches!(key.state, KeyState::Unlocked { .. })
+            let same_key = match fingerprint {
+                Some(fingerprint) => key.sha256.as_deref() == Some(fingerprint),
+                None => key.file.display().to_string().to_lowercase() == wanted_file,
+            };
+            same_key && matches!(key.state, KeyState::Unlocked { .. })
         })
     }
 }
@@ -428,6 +444,7 @@ mod tests {
             type_label: None,
             fingerprint: None,
             sha256: None,
+            file: std::path::PathBuf::from("k"),
             state,
             warnings: Vec::new(),
             can_unlock: true,
@@ -440,7 +457,16 @@ mod tests {
             }),
             key(KeyState::Unlocked { locks_at: None }),
         ];
+        for (index, key) in snapshot.keys.iter_mut().enumerate() {
+            key.id = format!("k{index}");
+        }
         assert_eq!(snapshot.unlocked_count(), 2);
+        // Two files with the same key count once.
+        let mut twins = snapshot.clone();
+        for key in &mut twins.keys {
+            key.sha256 = Some("SHA256:same".to_owned());
+        }
+        assert_eq!(twins.unlocked_count(), 1);
         assert_eq!(snapshot.keys[0].minutes_left(now), None);
         assert_eq!(snapshot.keys[1].minutes_left(now), Some(12));
         assert_eq!(snapshot.keys[2].minutes_left(now), None);

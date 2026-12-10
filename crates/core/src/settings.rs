@@ -17,7 +17,8 @@
 //! and once at start to take `lock_after` over from the old `keys.toml`: the other values stay,
 //! comments do not. A file that cannot be read is never overwritten.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -200,10 +201,87 @@ pub fn save(
     lock_after: LockAfter,
     default_terminal: Option<TerminalKind>,
 ) -> Result<(), String> {
+    save_change(
+        path,
+        &SettingsChange {
+            lock_after: Some(lock_after),
+            default_terminal: Some(default_terminal),
+        },
+    )
+}
+
+/// What to change in `settings.toml`; None leaves a value as it is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SettingsChange {
+    /// The new lock time.
+    pub lock_after: Option<LockAfter>,
+    /// The new default terminal; `Some(None)` takes the saved one out.
+    pub default_terminal: Option<Option<TerminalKind>>,
+}
+
+/// Changes some values of `settings.toml`, keeping the others (comments are not kept).
+///
+/// @param path the file.
+/// @param change what to change.
+/// @return the message when the file could not be read or written.
+pub fn save_change(path: &Path, change: &SettingsChange) -> Result<(), String> {
     let mut table = read_for_writing(path)?;
-    set_value(&mut table, "keys", "lock_after", Some(lock_after))?;
-    set_value(&mut table, "terminal", "default", default_terminal)?;
+    if let Some(lock_after) = change.lock_after {
+        set_value(&mut table, "keys", "lock_after", Some(lock_after))?;
+    }
+    if let Some(default_terminal) = change.default_terminal {
+        set_value(&mut table, "terminal", "default", default_terminal)?;
+    }
     write_table(path, &table)
+}
+
+/// Saves settings on a thread of its own, one change after the other in the order they were
+/// sent, so the UI never waits for the disk.
+pub struct SettingsWriter {
+    changes: std::sync::mpsc::Sender<SettingsChange>,
+    results: std::sync::mpsc::Receiver<Result<(), String>>,
+}
+
+impl SettingsWriter {
+    /// Starts the writer. Its thread ends when the writer is dropped.
+    ///
+    /// @param path the file: `%APPDATA%\penssh\settings.toml`.
+    /// @param notify called after each save, so the UI looks at the result.
+    /// @return the writer.
+    pub fn start(path: PathBuf, notify: Arc<dyn Fn() + Send + Sync>) -> SettingsWriter {
+        let (changes, change_receiver) = std::sync::mpsc::channel::<SettingsChange>();
+        let (result_sender, results) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while let Ok(change) = change_receiver.recv() {
+                if result_sender.send(save_change(&path, &change)).is_err() {
+                    return;
+                }
+                notify();
+            }
+        });
+        SettingsWriter { changes, results }
+    }
+
+    /// Sends a change to be saved.
+    ///
+    /// @param change what to change.
+    pub fn save(&self, change: SettingsChange) {
+        // The thread only stops when the writer is dropped, so a failed send changes nothing.
+        let _ = self.changes.send(change);
+    }
+
+    /// Takes the results of the saves done since the last call.
+    ///
+    /// @return the message of the last failed save, or None when all of them worked.
+    pub fn take_error(&self) -> Option<String> {
+        let mut error = None;
+        while let Ok(result) = self.results.try_recv() {
+            if let Err(message) = result {
+                error = Some(message);
+            }
+        }
+        error
+    }
 }
 
 /// Reads the settings at the start of PenSSH. When the file has no `[keys] lock_after` and the
@@ -306,7 +384,10 @@ fn write_table(path: &Path, table: &toml::Table) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_PARALLEL, LockAfter, parse, read, read_at_start, save};
+    use super::{
+        DEFAULT_PARALLEL, LockAfter, SettingsChange, SettingsWriter, parse, read, read_at_start,
+        save,
+    };
     use crate::terminal::TerminalKind;
     use std::path::PathBuf;
 
@@ -511,6 +592,49 @@ mod tests {
         let broken = read_at_start(Some(&path), Some(&keys));
         assert_eq!(broken.lock_after, None);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "[keys");
+    }
+
+    #[test]
+    fn the_writer_saves_changes_in_order_off_the_calling_thread() {
+        let folder = Folder::new();
+        let path = folder.0.join("settings.toml");
+        std::fs::write(&path, "[terminal]\ndefault = \"pwsh\"\n").unwrap();
+        let (done, saves) = std::sync::mpsc::channel();
+        let notify = std::sync::Arc::new(move || {
+            let _ = done.send(());
+        });
+        let writer = SettingsWriter::start(path.clone(), notify);
+        writer.save(SettingsChange {
+            lock_after: Some(LockAfter::Minutes15),
+            default_terminal: None,
+        });
+        writer.save(SettingsChange {
+            lock_after: Some(LockAfter::Hours4),
+            default_terminal: None,
+        });
+        for _ in 0..2 {
+            saves
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+        }
+        assert_eq!(writer.take_error(), None);
+        let saved = read(Some(&path));
+        assert_eq!(saved.lock_after, Some(LockAfter::Hours4));
+        // A change without a terminal keeps the saved one.
+        assert_eq!(saved.default_terminal, Some(TerminalKind::Pwsh));
+
+        // A failed save is reported once.
+        std::fs::write(&path, "[keys").unwrap();
+        writer.save(SettingsChange {
+            lock_after: Some(LockAfter::Hour1),
+            default_terminal: Some(None),
+        });
+        saves
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        let error = writer.take_error().unwrap();
+        assert!(error.contains("does not overwrite it"), "{error}");
+        assert_eq!(writer.take_error(), None);
     }
 
     #[test]
