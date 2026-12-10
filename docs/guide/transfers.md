@@ -22,7 +22,12 @@ other pane, never the folder under the mouse pointer. The `..` row is never sent
   nothing.
 - **Dropping from Explorer.** Drag files or folders from Windows Explorer onto the right pane.
   The pane shows the same drop target with the number of files. The left pane ignores such drops.
-  Dragging files out of the window into Explorer is not possible; use **Download** instead.
+- **Dragging out to Explorer.** Drag files or folders from the right pane out of the window and
+  drop them on an Explorer window, a folder icon in it, the desktop or a folder on the desktop.
+  PenSSH downloads them there through the queue, as **Download** does. Dropped anywhere else (a
+  file, a zip, the folder tree, This PC, a phone, another app), the "Download to…" folder picker
+  opens instead. Escape, or dropping back on PenSSH, does nothing. The PenSSH window does not
+  redraw while you drag.
 
 ![Dragging three files onto the server pane](images/sftp-2.9.png)
 

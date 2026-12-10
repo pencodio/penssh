@@ -90,7 +90,11 @@ big).
   position while files hover. The pane under the pointer is found with Win32 `GetCursorPos`
   (`crates/app/src/win.rs`), turned into each window's own points with its rect and scale
   (`crates/app/src/sftp/explorer_drop.rs`), and checked against the panes' rects.
-- Dragging files out to Explorer is not possible: use Download with a folder picker instead.
+- Dragging files out to Explorer: egui cannot start an outgoing drag, so the app runs a Win32 OLE
+  drag itself and always cancels the drop; PenSSH finds the Explorer or desktop folder under the
+  pointer and downloads through its queue, otherwise the folder picker opens (spec "Dragging to
+  Explorer"; tried and accepted by the owner on 2026-12-10). The window does not repaint during
+  the drag (Windows' modal drag loop).
 - Lists have no built-in multi-select: the selection lives in the pane state (`sftp/pane.rs`).
   Pressing an already selected row must not clear the selection until release, or dragging a
   selection carries only one row.
