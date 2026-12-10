@@ -21,3 +21,6 @@ Milestones in order. Details for each are in `docs/brief.md`; the full behaviour
    resuming interrupted uploads and downloads (also after a restart), Permissions and Owner
    columns and chmod in the remote pane, the last folders and bookmarks per host, one SSH
    connection shared by the SFTP windows of the same host.
+10. **Keys made simple**: each profile owns its key (Import key… / Change…), no Keys page and no
+    sidebar, one passphrase prompt in PenSSH for terminals and SFTP, a status bar with the unlocked
+    keys and Lock all, a Settings dialog, and Open ~/.ssh/config in the user's editor.
