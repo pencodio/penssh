@@ -883,6 +883,35 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_window_logs_a_places_file_that_could_not_be_read() {
+        let folder = std::env::temp_dir().join(format!(
+            "penssh-fake-broken-{}",
+            crate::profiles::new_id(&[])
+        ));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("places.toml");
+        std::fs::write(&file, "not toml [").unwrap();
+        let places = crate::places::Places::open(Some(file));
+        let (sender, woken) = std::sync::mpsc::channel();
+        let sender = std::sync::Mutex::new(sender);
+        let notify: crate::agent::Notify = Arc::new(move || {
+            let _ = sender.lock().unwrap().send(());
+        });
+        let handle = SftpHandle::failed("web-01", "No such host.", Some(places), Some(notify));
+        woken
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the window is woken after the read");
+        let log = handle.snapshot().log;
+        assert!(
+            log.iter().any(|line| line
+                .text
+                .starts_with("Bookmarks and last folders could not be read: ")),
+            "{log:?}"
+        );
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
     fn the_fixture_window_answers_the_queue_commands_in_memory() {
         let mut handle = SftpHandle::fixtures("web-01");
         assert!(handle.snapshot().queue.is_empty());

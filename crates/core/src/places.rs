@@ -243,6 +243,9 @@ struct State {
     /// Why the file could not be read at start; it is then never written in this run.
     problem: Option<String>,
     data: PlacesData,
+    /// Hosts whose profile was deleted in this run: their windows that are still open save
+    /// nothing for them any more.
+    forgotten: std::collections::HashSet<String>,
 }
 
 /// The store's shared parts.
@@ -295,7 +298,7 @@ impl Places {
         let reader = places.clone();
         let started = std::thread::Builder::new()
             .name(format!("{}-places", crate::APP_NAME))
-            .spawn(move || reader.finish_load(read_file(&path)));
+            .spawn(move || reader.finish_load(read_locked(&path)));
         if let Err(error) = started {
             places.finish_load(Err(format!("the reading thread did not start: {error}.")));
         }
@@ -375,13 +378,18 @@ impl Places {
     /// @param host the host key.
     /// @return the folders, or none when the file holds none (or could not be read).
     pub fn last_folders(&self, host: &str) -> LastFolders {
-        if let Some(path) = self.inner.path.as_deref()
-            && self.read_problem().is_none()
-            && let Ok(fresh) = read_file(path)
         {
-            let mut state = self.loaded_state();
-            state.data.take_entry(&fresh, &Entry::Host(host.to_owned()));
-            state.data.take_entry(&fresh, &Entry::Local);
+            // Changes of this process wait meanwhile, so the copy from the file never undoes
+            // one that is being saved.
+            let _writing = lock(&self.inner.writing);
+            if let Some(path) = self.inner.path.as_deref()
+                && self.read_problem().is_none()
+                && let Ok(fresh) = read_file(path)
+            {
+                let mut state = self.loaded_state();
+                state.data.take_entry(&fresh, &Entry::Host(host.to_owned()));
+                state.data.take_entry(&fresh, &Entry::Local);
+            }
         }
         let state = self.loaded_state();
         let entry = state.data.hosts.get(host);
@@ -399,6 +407,11 @@ impl Places {
     pub fn add_bookmark(&self, list: &BookmarkList, path: &str) -> Result<bool, PlacesError> {
         if path.chars().count() > MAX_PATH_CHARS {
             return Err(PlacesError::TooLong);
+        }
+        if let BookmarkList::Host(host) = list
+            && self.is_forgotten(host)
+        {
+            return Ok(false);
         }
         self.change(&list.entry(), |data| {
             let bookmarks = data.bookmarks_mut(list);
@@ -444,7 +457,8 @@ impl Places {
     ) -> Result<(), PlacesError> {
         let remote = remote.filter(|path| path.chars().count() <= MAX_PATH_CHARS);
         let local = local.filter(|path| path.chars().count() <= MAX_PATH_CHARS);
-        if remote.is_none() && local.is_none() {
+        // A window of a deleted profile does not bring its entry back.
+        if (remote.is_none() && local.is_none()) || self.is_forgotten(host) {
             return Ok(());
         }
         self.change(&Entry::Host(host.to_owned()), |data| {
@@ -472,10 +486,19 @@ impl Places {
     /// @param host the host key.
     /// @return why it was not saved.
     pub fn forget_host(&self, host: &str) -> Result<(), PlacesError> {
+        lock(&self.inner.state).forgotten.insert(host.to_owned());
         self.change(&Entry::Host(host.to_owned()), |data| {
             Ok(data.hosts.remove(host).is_some())
         })
         .map(|_| ())
+    }
+
+    /// Tells whether a host's profile was deleted in this run.
+    ///
+    /// @param host the host key.
+    /// @return true after [`Places::forget_host`] for it.
+    fn is_forgotten(&self, host: &str) -> bool {
+        lock(&self.inner.state).forgotten.contains(host)
     }
 
     /// Removes a host's entry on a thread of its own (a profile is deleted from the UI). A
@@ -483,6 +506,8 @@ impl Places {
     ///
     /// @param host the host key.
     pub fn forget_host_in_background(&self, host: String) {
+        // At once, so a window of the host that closes before the thread runs saves nothing.
+        lock(&self.inner.state).forgotten.insert(host.clone());
         if !self.writes_file() {
             let _ = self.forget_host(&host);
             return;
@@ -557,20 +582,48 @@ impl FileLock {
     }
 }
 
-/// Reads the file. A missing file is empty, not an error.
+/// How often a read that the system refused is tried before it counts as failed.
+const READ_TRIES: u32 = 10;
+/// The wait between two tries.
+const READ_RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Reads the file. A missing file is empty, not an error. A read the system refuses (another
+/// program has the file open for a moment) is tried again for half a second; a file that does
+/// not parse is not.
 ///
 /// @param path the file.
 /// @return its content, or why it could not be read.
 fn read_file(path: &Path) -> Result<PlacesData, String> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => from_text(&text).map_err(|reason| format!("{}: {reason}", path.display())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(PlacesData::default()),
-        Err(error) => Err(format!(
-            "{}: {}",
-            path.display(),
-            crate::errors::io_text(&error)
-        )),
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        match std::fs::read_to_string(path) {
+            Ok(text) => {
+                return from_text(&text).map_err(|reason| format!("{}: {reason}", path.display()));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(PlacesData::default());
+            }
+            Err(_) if tries < READ_TRIES => std::thread::sleep(READ_RETRY_WAIT),
+            Err(error) => {
+                return Err(format!(
+                    "{}: {}",
+                    path.display(),
+                    crate::errors::io_text(&error)
+                ));
+            }
+        }
     }
+}
+
+/// Reads the file at start, holding the lock file so a write of another PenSSH is not met half
+/// way. Without the lock (a folder that cannot be written) it reads anyway.
+///
+/// @param path the file.
+/// @return its content, or why it could not be read.
+fn read_locked(path: &Path) -> Result<PlacesData, String> {
+    let _file_lock = FileLock::take(path).ok();
+    read_file(path)
 }
 
 /// Reads the file's text.
@@ -933,6 +986,89 @@ bookmarks = ["/var/www/shop", "/var/log/nginx"]
             .unwrap();
         assert_eq!(
             first.last_folders("profile/a").remote.as_deref(),
+            Some("/srv")
+        );
+    }
+
+    #[test]
+    fn reading_last_folders_never_undoes_a_bookmark_being_saved() {
+        let folder = Folder::new();
+        let places = Places::open(Some(folder.file()));
+        let list = host("profile/a");
+        let reader = places.clone();
+        let reading = std::thread::spawn(move || {
+            for _ in 0..200 {
+                let _ = reader.last_folders("profile/a");
+            }
+        });
+        for index in 0..40 {
+            assert_eq!(places.add_bookmark(&list, &format!("/f{index}")), Ok(true));
+            // What a change saved is in memory right after it, whatever the reader does.
+            assert_eq!(places.bookmarks(&list).len(), index + 1);
+        }
+        reading.join().unwrap();
+        assert_eq!(places.bookmarks(&list).len(), 40);
+    }
+
+    #[test]
+    fn a_file_held_open_for_a_moment_at_start_is_read_after_all() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let folder = Folder::new();
+        std::fs::write(folder.file(), EXAMPLE).unwrap();
+        // Another program has the file open without sharing, as during a rename.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(folder.file())
+            .unwrap();
+        let places = Places::open(Some(folder.file()));
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        drop(held);
+        assert_eq!(places.read_problem(), None);
+        assert_eq!(
+            places.bookmarks(&BookmarkList::Local),
+            vec![r"D:\Photos\2026".to_owned()]
+        );
+        // It can be written, too.
+        assert_eq!(places.add_bookmark(&BookmarkList::Local, r"E:\x"), Ok(true));
+    }
+
+    #[test]
+    fn a_window_of_a_deleted_profile_does_not_bring_its_entry_back() {
+        let folder = Folder::new();
+        std::fs::write(folder.file(), EXAMPLE).unwrap();
+        let places = Places::open(Some(folder.file()));
+        places.forget_host("profile/3f2a9c1e").unwrap();
+        // The window still open closes, or a bookmark is added in it.
+        places
+            .save_last_folders("profile/3f2a9c1e", Some("/srv"), Some(r"C:\x"))
+            .unwrap();
+        assert_eq!(
+            places.add_bookmark(&host("profile/3f2a9c1e"), "/srv"),
+            Ok(false)
+        );
+        let data = from_text(&std::fs::read_to_string(folder.file()).unwrap()).unwrap();
+        assert!(data.hosts.is_empty(), "{:?}", data.hosts);
+        assert_eq!(
+            places.last_folders("profile/3f2a9c1e"),
+            LastFolders::default()
+        );
+        // The same from the UI, which forgets on a thread of its own: at once.
+        let memory = Places::in_memory(PlacesData::default());
+        memory
+            .save_last_folders("profile/b", Some("/a"), None)
+            .unwrap();
+        memory.forget_host_in_background("profile/b".to_owned());
+        memory
+            .save_last_folders("profile/b", Some("/b"), None)
+            .unwrap();
+        assert_eq!(memory.last_folders("profile/b"), LastFolders::default());
+        // Other hosts still save.
+        places
+            .save_last_folders("config/web", Some("/srv"), None)
+            .unwrap();
+        assert_eq!(
+            places.last_folders("config/web").remote.as_deref(),
             Some("/srv")
         );
     }

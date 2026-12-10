@@ -141,6 +141,8 @@ const QUIET_PUBLISH: Duration = Duration::from_millis(500);
 pub(crate) const CLOSE_JOBS_WAIT: Duration = Duration::from_secs(5);
 /// Saying goodbye to the servers of a closing window may take this long.
 const GOODBYE_WAIT: Duration = Duration::from_secs(1);
+/// Saving the last folders of a closing window may take this long.
+const LAST_FOLDERS_WAIT: Duration = Duration::from_secs(1);
 
 /// Runs a window until its handle is dropped.
 ///
@@ -340,8 +342,6 @@ impl Core {
         if let Some(chmod) = self.chmod.take() {
             chmod.job.abort();
         }
-        // First, so a quitting PenSSH keeps them even when the transfers take long to stop.
-        self.save_last_folders().await;
         if let Ok(mut answers) = self.answers.lock() {
             *answers = Answers::default();
         }
@@ -360,6 +360,9 @@ impl Core {
         if let Some(writer) = self.transfers.finish_journal() {
             let _ = writer.await;
         }
+        // After the journal, and only for a short while: a slow places file never costs the
+        // resume data the time to be written.
+        self.save_last_folders().await;
         let _ = tokio::task::spawn_blocking(move || {
             for folder in edit_folders {
                 let _ = std::fs::remove_dir_all(folder);
@@ -1141,15 +1144,10 @@ impl Core {
             .as_ref()
             .map(|listing| listing.folder.text());
         let store = self.places.store.clone();
-        let saved = tokio::task::spawn_blocking(move || {
-            store.save_last_folders(&host, remote.as_deref(), local.as_deref())
-        })
-        .await;
-        if let Ok(Err(error)) = saved {
-            self.log(
-                LogLevel::Warning,
-                &format!("Could not save the last folders: {}", error.reason()),
-            );
+        if let Some(line) =
+            save_last_folders_within(store, host, remote, local, LAST_FOLDERS_WAIT).await
+        {
+            self.log(LogLevel::Warning, &line);
         }
     }
 
@@ -1372,6 +1370,38 @@ fn real_case(folder: Folder) -> Folder {
         real.parts.push(found.unwrap_or(part));
     }
     real
+}
+
+/// Saves a host's last folders off the async loop, waiting at most `wait` (the file may sit on
+/// a slow network folder, or another PenSSH may hold its lock).
+///
+/// @param store the places store.
+/// @param host the host key.
+/// @param remote the remote folder, or None.
+/// @param local the local folder, or None.
+/// @param wait how long to wait.
+/// @return the Log line when it was not saved in time or failed, else None.
+pub(crate) async fn save_last_folders_within(
+    store: crate::places::Places,
+    host: String,
+    remote: Option<String>,
+    local: Option<String>,
+    wait: Duration,
+) -> Option<String> {
+    let saving = tokio::task::spawn_blocking(move || {
+        store.save_last_folders(&host, remote.as_deref(), local.as_deref())
+    });
+    match tokio::time::timeout(wait, saving).await {
+        Ok(Ok(Ok(()))) => None,
+        Ok(Ok(Err(error))) => Some(format!(
+            "Could not save the last folders: {}",
+            error.reason()
+        )),
+        Ok(Err(_)) => Some("Could not save the last folders: the save stopped.".to_owned()),
+        Err(_) => {
+            Some("Could not save the last folders: the file did not answer in time.".to_owned())
+        }
+    }
 }
 
 /// One folder a pane tries when the window opens or reconnects.
@@ -1648,6 +1678,55 @@ mod tests {
         let outcome = run_tries(tries, &[]);
         assert!(outcome.listing.is_err());
         assert!(outcome.banner.is_none());
+    }
+
+    #[test]
+    fn saving_last_folders_gives_up_after_a_short_wait() {
+        let folder = std::env::temp_dir().join(format!(
+            "penssh-task-places-{}",
+            crate::profiles::new_id(&[])
+        ));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("places.toml");
+        let places = crate::places::Places::open(Some(file));
+        assert_eq!(places.read_problem(), None);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        // Saved in time: no Log line.
+        let saved = runtime.block_on(super::save_last_folders_within(
+            places.clone(),
+            "profile/a".to_owned(),
+            Some("/srv".to_owned()),
+            None,
+            std::time::Duration::from_secs(10),
+        ));
+        assert_eq!(saved, None);
+        // Another PenSSH holds the lock: the window does not wait for it.
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(folder.join("places.toml.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let started = std::time::Instant::now();
+        let stalled = runtime.block_on(super::save_last_folders_within(
+            places,
+            "profile/a".to_owned(),
+            Some("/var".to_owned()),
+            None,
+            std::time::Duration::from_millis(200),
+        ));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(
+            stalled.as_deref(),
+            Some("Could not save the last folders: the file did not answer in time.")
+        );
+        runtime.shutdown_background();
+        drop(lock);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

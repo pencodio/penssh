@@ -572,7 +572,7 @@ impl SftpHandle {
             reason: reason.to_owned(),
         };
         snapshot.add_log(LogLevel::Error, reason);
-        SftpHandle {
+        let handle = SftpHandle {
             shared: Arc::new(Mutex::new(Shared {
                 version: 1,
                 snapshot,
@@ -581,7 +581,46 @@ impl SftpHandle {
             fake: Some(fake::Fake::real_disk()),
             places: places.map(|store| WindowPlaces { store, host: None }),
             notify,
+        };
+        handle.log_places_problem();
+        handle
+    }
+
+    /// Logs a places file that could not be read, as every window that opens does: at once for
+    /// a store in memory, else once its first read ends, on a thread of its own.
+    fn log_places_problem(&self) {
+        let Some(places) = self.places.as_ref() else {
+            return;
+        };
+        let store = places.store.clone();
+        let shared = self.shared.clone();
+        let notify = self.notify.clone();
+        let work = move || {
+            let Some(problem) = store.read_problem() else {
+                return;
+            };
+            {
+                let mut shared = match shared.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                shared.snapshot.add_log(
+                    LogLevel::Warning,
+                    &crate::places::read_problem_text(&problem),
+                );
+                shared.version += 1;
+            }
+            if let Some(notify) = notify {
+                notify();
+            }
+        };
+        if !places.store.writes_file() {
+            work();
+            return;
         }
+        let _ = std::thread::Builder::new()
+            .name(format!("{}-places-problem", crate::APP_NAME))
+            .spawn(work);
     }
 
     /// A window filled with the fixture data of screen 2.1, connected, with the bookmarks of
