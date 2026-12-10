@@ -11,6 +11,7 @@ pub mod key_info;
 pub mod keys;
 pub mod list;
 pub mod pipe;
+pub mod public_keys;
 pub mod security;
 pub mod server;
 mod state;
@@ -100,7 +101,7 @@ pub fn minutes_rounded_up(time: Duration) -> u64 {
     seconds.div_ceil(60)
 }
 
-/// The open Unlock key dialog (screens 1.3b and 1.3c).
+/// The open Unlock key dialog (screens 1.3b and 1.3c, and 1.6 and 1.6b before a terminal).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnlockPrompt {
     /// The key id.
@@ -111,10 +112,34 @@ pub struct UnlockPrompt {
     pub path: String,
     /// The type chip text, when known.
     pub type_label: Option<String>,
-    /// The last passphrase was wrong (screen 1.3c).
+    /// The last passphrase was wrong (screens 1.3c, 1.6b).
     pub wrong: bool,
     /// A passphrase is being checked.
     pub checking: bool,
+    /// The profile whose terminal waits for this key (screen 1.6), or None for the Keys page.
+    pub profile: Option<String>,
+}
+
+/// A terminal that waits for its profile's key (docs/spec.md, Milestone 10, "Using a key").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalRequest {
+    /// Picked by the UI, to match the outcome with its terminal.
+    pub id: u64,
+    /// The profile's key file, full path.
+    pub key_file: PathBuf,
+    /// The profile's name, for the passphrase dialog.
+    pub profile: String,
+}
+
+/// How a terminal request ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalOutcome {
+    /// The key is unlocked in the agent: start the terminal with this public key file.
+    Ready { public_file: PathBuf },
+    /// The key file is gone or cannot be read: the reason ("File not found").
+    Failed(String),
+    /// Cancel or Escape in the passphrase dialog: no terminal.
+    Cancelled,
 }
 
 /// Everything the Keys page and the agent card show.
@@ -200,6 +225,10 @@ pub enum AgentCommand {
     /// Add a key file (once; a file with the same key as one already added counts as that one)
     /// and unlock it, unless that key is unlocked already.
     AddAndUnlock(PathBuf),
+    /// Make a profile's key ready for a terminal: unlocked already, or unlocked without a
+    /// dialog (no passphrase, or the saved one works), or by the passphrase dialog (1.6). The
+    /// outcome comes back through [`KeyAgent::take_terminal_outcomes`].
+    UnlockForTerminal(TerminalRequest),
     /// Unlock a key on the list: at once without a passphrase, else with the stored passphrase,
     /// else by opening the Unlock key dialog.
     Unlock(String),
@@ -296,11 +325,16 @@ impl AgentKeys {
     }
 }
 
+/// The outcomes of terminal requests, shared by the engine and the UI.
+pub type TerminalOutcomes = Arc<Mutex<Vec<(u64, TerminalOutcome)>>>;
+
 /// The UI's handle on the agent.
 pub struct KeyAgent {
     shared: Arc<Mutex<AgentSnapshot>>,
     /// The unlocked keys, shared with the engine.
     ring: KeyRing,
+    /// How terminal requests ended, not yet taken by the UI.
+    outcomes: TerminalOutcomes,
     /// None for a fixed snapshot (fixtures and tests).
     commands: Option<mpsc::UnboundedSender<AgentCommand>>,
     /// Commands sent to a fixed snapshot, for tests.
@@ -315,20 +349,28 @@ impl KeyAgent {
     /// @param notify called after each change of the snapshot.
     /// @return the handle.
     pub fn start(engine: &Engine, lock_after: LockAfter, notify: Notify) -> KeyAgent {
-        KeyAgent::start_with_pipe(engine, lock_after, &pipe::pipe_name(), notify)
+        KeyAgent::start_with_pipe(
+            engine,
+            lock_after,
+            &pipe::pipe_name(),
+            crate::paths::public_keys_dir(),
+            notify,
+        )
     }
 
-    /// Starts the agent with a given pipe name (tests use their own).
+    /// Starts the agent with a given pipe name and public key folder (tests use their own).
     ///
     /// @param engine the engine thread.
     /// @param lock_after how long a key stays unlocked.
     /// @param pipe_name the pipe name.
+    /// @param public_dir where public key files for terminals go, or None when unknown.
     /// @param notify called after each change of the snapshot.
     /// @return the handle.
     pub fn start_with_pipe(
         engine: &Engine,
         lock_after: LockAfter,
         pipe_name: &str,
+        public_dir: Option<PathBuf>,
         notify: Notify,
     ) -> KeyAgent {
         let shared = Arc::new(Mutex::new(AgentSnapshot::starting(pipe_name)));
@@ -336,8 +378,10 @@ impl KeyAgent {
             snapshot.lock_after = lock_after;
         }
         let (sender, receiver) = mpsc::unbounded_channel();
-        let core = state::AgentCore::new(lock_after, crate::paths::home_dir(), true);
+        let core = state::AgentCore::new(lock_after, crate::paths::home_dir(), true)
+            .with_public_dir(public_dir);
         let ring = core.ring();
+        let outcomes = core.outcomes();
         engine.handle().spawn(state::run(
             core,
             receiver,
@@ -348,6 +392,7 @@ impl KeyAgent {
         KeyAgent {
             shared,
             ring,
+            outcomes,
             commands: Some(sender),
             sent: Vec::new(),
         }
@@ -361,8 +406,33 @@ impl KeyAgent {
         KeyAgent {
             shared: Arc::new(Mutex::new(snapshot)),
             ring: Arc::new(std::sync::RwLock::new(Vec::new())),
+            outcomes: Arc::new(Mutex::new(Vec::new())),
             commands: None,
             sent: Vec::new(),
+        }
+    }
+
+    /// Takes the outcomes of terminal requests that ended since the last call.
+    ///
+    /// @return the request ids and their outcomes, in order.
+    pub fn take_terminal_outcomes(&self) -> Vec<(u64, TerminalOutcome)> {
+        match self.outcomes.lock() {
+            Ok(mut outcomes) => std::mem::take(&mut *outcomes),
+            Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+        }
+    }
+
+    /// Ends a terminal request of a fixed snapshot, as the engine would (design preview and
+    /// tests).
+    ///
+    /// @param id the request id.
+    /// @param outcome how it ended.
+    pub fn end_fixed_request(&self, id: u64, outcome: TerminalOutcome) {
+        if self.commands.is_some() {
+            return;
+        }
+        if let Ok(mut outcomes) = self.outcomes.lock() {
+            outcomes.push((id, outcome));
         }
     }
 

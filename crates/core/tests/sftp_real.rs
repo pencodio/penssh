@@ -59,7 +59,7 @@ fn unlock_servers_key() -> UnlockedAgent {
         penssh_core::profiles::new_id(&[])
     );
     let mut agent =
-        KeyAgent::start_with_pipe(&engine, LockAfter::default(), &pipe, Arc::new(|| {}));
+        KeyAgent::start_with_pipe(&engine, LockAfter::default(), &pipe, None, Arc::new(|| {}));
     agent.send(AgentCommand::AddAndUnlock(ssh_dir.join("servers_rsa")));
     let deadline = Instant::now() + Duration::from_secs(20);
     while agent.snapshot().unlocked_count() != 1 {

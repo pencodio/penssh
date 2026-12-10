@@ -182,6 +182,10 @@ pub struct MainWindow {
     pub about: about::AboutLinks,
     /// Saves `settings.toml` off the UI thread; None for fixtures, which write nothing.
     settings: Option<SettingsWriter>,
+    /// Terminals waiting for their key in the agent: request id and profile id.
+    terminal_requests: Vec<(u64, String)>,
+    /// The last terminal request id used.
+    next_terminal_request: u64,
 }
 
 impl MainWindow {
@@ -306,6 +310,8 @@ impl MainWindow {
             launched: Vec::new(),
             about: about::AboutLinks::new(record_links),
             settings: None,
+            terminal_requests: Vec::new(),
+            next_terminal_request: 0,
         }
     }
 
@@ -422,6 +428,16 @@ impl MainWindow {
                     snapshot.prompt = Some(fixtures::unlock_prompt(wrong));
                 });
             }
+            "1.6" | "1.6b" => {
+                let wrong = screen == "1.6b";
+                if !wrong {
+                    // Fixture text: twelve characters typed, as the mockup shows.
+                    "fixture-text".clone_into(&mut self.passphrase);
+                }
+                self.agent.edit_fixed(|snapshot| {
+                    snapshot.prompt = Some(fixtures::terminal_unlock_prompt(wrong));
+                });
+            }
             "1.3d" => {
                 self.page = Page::Keys;
                 self.agent.edit_fixed(|snapshot| {
@@ -485,6 +501,7 @@ impl MainWindow {
             });
         }
         self.follow_prompt(ui.ctx());
+        self.take_terminal_outcomes();
 
         if self.dialog.is_none() && self.menu.is_none() {
             let (find, escape) = ui.input_mut(|input| {

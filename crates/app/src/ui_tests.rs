@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use penssh_core::agent::AgentCommand;
+use penssh_core::agent::{AgentCommand, TerminalOutcome, TerminalRequest};
 use penssh_core::fixtures;
 use penssh_core::openssh::{LaunchResult, OpenSshTools};
 use penssh_core::sftp::ConnectionState;
@@ -1307,7 +1307,7 @@ fn every_design_screen_draws() {
 fn every_main_screen_draws() {
     for screen in [
         "1.1", "1.1b", "1.1c", "1.1d", "1.1e", "1.1f", "1.1g", "1.2", "1.2b", "1.2c", "1.2d",
-        "1.3", "1.3b", "1.3c", "1.3d", "1.4", "1.4b", "1.5",
+        "1.3", "1.3b", "1.3c", "1.3d", "1.4", "1.4b", "1.5", "1.6", "1.6b",
     ] {
         let mut harness = main_window();
         assert!(harness.state_mut().show_screen(screen), "screen {screen}");
@@ -1394,6 +1394,17 @@ fn import_and_terminal_buttons() {
     assert_eq!(imported.key_file, "~/.ssh/ops_rsa");
 
     harness.get_all_by_label("Terminal").next().unwrap().click();
+    harness.run_steps(STEPS);
+    // The agent runs, so the key is made ready first and nothing starts yet.
+    assert!(harness.state().launched.is_empty());
+    let id = terminal_request(&harness, "web-01");
+    let public_file = PathBuf::from(r"C:\Users\dev\AppData\Local\penssh\public\q3Vt-R0h_N6l.pub");
+    harness.state().agent.end_fixed_request(
+        id,
+        TerminalOutcome::Ready {
+            public_file: public_file.clone(),
+        },
+    );
     run_until(&mut harness, |window| !window.launched.is_empty());
     let launched = &harness.state().launched;
     assert_eq!(launched.len(), 1);
@@ -1401,12 +1412,148 @@ fn import_and_terminal_buttons() {
     let args = &launched[0].args;
     assert_eq!(args[..4], ["new-tab", "--title", "web-01", "ssh"]);
     assert!(args.contains(&"IdentitiesOnly=yes".to_owned()));
+    // ssh.exe gets the public file, so it signs with that key in the agent.
+    assert!(args.contains(&public_file.display().to_string()));
+    assert!(!args.iter().any(|arg| arg.ends_with("servers_ed25519")));
     // The fixture agent runs, so ssh is pointed at its pipe.
     assert!(args.contains(&r"IdentityAgent=\\\\.\\pipe\\penssh-agent-dev".to_owned()));
     assert_eq!(
         args.last().map(String::as_str),
         Some("deploy@web-01.example.com")
     );
+}
+
+/// The one terminal request sent to the fixture agent.
+///
+/// @param harness the main window.
+/// @param profile the profile name it must be for.
+/// @return the request id.
+fn terminal_request(harness: &Harness<'static, MainWindow>, profile: &str) -> u64 {
+    let requests: Vec<&TerminalRequest> = harness
+        .state()
+        .agent
+        .sent()
+        .iter()
+        .filter_map(|command| match command {
+            AgentCommand::UnlockForTerminal(request) => Some(request),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(requests.len(), 1, "{:?}", harness.state().agent.sent());
+    assert_eq!(requests[0].profile, profile);
+    assert!(
+        requests[0]
+            .key_file
+            .ends_with(Path::new(".ssh").join("servers_ed25519")),
+        "{:?}",
+        requests[0].key_file
+    );
+    requests[0].id
+}
+
+#[test]
+fn the_terminal_passphrase_dialog_unlocks_and_opens_the_terminal() {
+    let mut harness = main_window();
+    harness.state_mut().show_screen("1.6");
+    harness.run_steps(STEPS);
+    harness.get_by_label("Unlock and open terminal").click();
+    harness.run_steps(STEPS);
+    match harness.state().agent.sent() {
+        [
+            AgentCommand::SubmitPassphrase {
+                key,
+                passphrase,
+                remember,
+            },
+        ] => {
+            assert_eq!(key, "~/.ssh/servers_ed25519");
+            assert_eq!(passphrase.expose(), "fixture-text");
+            assert!(!remember);
+        }
+        other => panic!("unexpected commands {other:?}"),
+    }
+    assert!(harness.state().passphrase_is_empty());
+
+    // Cancel (and Escape) end the request in the agent, which then starts no terminal.
+    let mut harness = main_window();
+    harness.state_mut().show_screen("1.6b");
+    harness.run_steps(STEPS);
+    assert!(harness.state().agent.snapshot().prompt.unwrap().wrong);
+    harness.key_press(Key::Escape);
+    harness.run_steps(STEPS);
+    assert!(matches!(
+        harness.state().agent.sent(),
+        [AgentCommand::CancelPrompt]
+    ));
+    assert!(harness.state().launched.is_empty());
+}
+
+#[test]
+fn a_cancelled_or_failed_terminal_request_starts_nothing() {
+    let mut harness = main_window();
+    harness.run_steps(STEPS);
+    harness.get_all_by_label("Terminal").next().unwrap().click();
+    harness.run_steps(STEPS);
+    let id = terminal_request(&harness, "web-01");
+    harness
+        .state()
+        .agent
+        .end_fixed_request(id, TerminalOutcome::Cancelled);
+    harness.run_steps(STEPS);
+    assert!(harness.state().launched.is_empty());
+    assert_eq!(harness.state().banner, None);
+
+    harness.get_all_by_label("Terminal").next().unwrap().click();
+    harness.run_steps(STEPS);
+    let ids: Vec<u64> = harness
+        .state()
+        .agent
+        .sent()
+        .iter()
+        .filter_map(|command| match command {
+            AgentCommand::UnlockForTerminal(request) => Some(request.id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids.len(), 2);
+    harness
+        .state()
+        .agent
+        .end_fixed_request(ids[1], TerminalOutcome::Failed("File not found".to_owned()));
+    harness.run_steps(STEPS);
+    assert!(harness.state().launched.is_empty());
+    let banner = harness.state().banner.clone().unwrap();
+    assert_eq!(banner.title, "Could not open a terminal for web-01.");
+    assert_eq!(
+        banner.detail,
+        "~/.ssh/servers_ed25519: File not found. Choose another key in Edit profile."
+    );
+}
+
+#[test]
+fn a_profile_without_a_key_file_opens_edit_profile() {
+    let mut harness = main_window();
+    let mut no_key = harness.state().store.profiles()[0].clone();
+    no_key.key_file.clear();
+    harness.state_mut().store.save_profile(no_key).unwrap();
+    harness.run_steps(STEPS);
+    harness.get_all_by_label("Terminal").next().unwrap().click();
+    harness.run_steps(STEPS);
+    assert!(harness.state().launched.is_empty());
+    assert!(harness.state().agent.sent().is_empty());
+    assert_eq!(harness.state().dialog, Some(MainDialog::Profile));
+    assert_eq!(harness.state().profile.editing.as_deref(), Some("web-01"));
+    assert_eq!(
+        harness.state().profile.errors.key_file.as_deref(),
+        Some("Import the key file this server accepts.")
+    );
+
+    // SFTP on the same profile does the same.
+    harness.state_mut().dialog = None;
+    harness.run_steps(STEPS);
+    harness.get_all_by_label("SFTP").next().unwrap().click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog, Some(MainDialog::Profile));
 }
 
 #[test]
@@ -2494,6 +2641,15 @@ fn a_terminal_without_ssh_opens_nothing_and_shows_the_banner() {
     let mut harness = ssh_window(LaunchResult::Exited(0), false, Arc::default(), None);
     harness.run_steps(STEPS);
     harness.get_all_by_label("Terminal").next().unwrap().click();
+    harness.run_steps(STEPS);
+    // The key is ready; then the terminal finds no ssh.exe.
+    let id = terminal_request(&harness, "web-01");
+    harness.state().agent.end_fixed_request(
+        id,
+        TerminalOutcome::Ready {
+            public_file: PathBuf::from(r"C:\penssh\public\k.pub"),
+        },
+    );
     run_until(&mut harness, |window| window.ssh_banner().is_some());
     assert!(harness.state().launched.is_empty());
     let (banner, _) = harness.state().ssh_banner().expect("the banner shows");

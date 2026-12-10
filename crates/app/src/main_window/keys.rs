@@ -1,8 +1,8 @@
-// Design screens: 1.3, 1.3b, 1.3c, 1.3d.
+// Design screens: 1.3, 1.3b, 1.3c, 1.3d, 1.6, 1.6b.
 
-//! The Keys page of the main window and its Unlock key dialog. The keys, their state and the
-//! dialog come from the agent's snapshot in `penssh_core::agent`; this file only draws them and
-//! sends commands.
+//! The Keys page of the main window and its Unlock key dialog, which is also asked before a
+//! terminal (1.6, 1.6b). The keys, their state and the dialog come from the agent's snapshot in
+//! `penssh_core::agent`; this file only draws them and sends commands.
 
 use std::time::Instant;
 
@@ -414,6 +414,21 @@ impl MainWindow {
             .as_ref()
             .map(|prompt| (prompt.key.clone(), prompt.wrong));
         let before = self.prompt_seen.take();
+        let new_key = match (&before, &now) {
+            (None, Some(_)) => true,
+            (Some((old_key, _)), Some((key, _))) => old_key != key,
+            _ => false,
+        };
+        let for_terminal = self
+            .agent_view
+            .prompt
+            .as_ref()
+            .is_some_and(|prompt| prompt.profile.is_some());
+        if new_key && for_terminal {
+            // A terminal asked from an SFTP window: the dialog shows in the main window, so it
+            // comes to the front.
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+        }
         match (&before, &now) {
             (Some(_), None) => {
                 self.clear_passphrase(ctx);
@@ -463,12 +478,33 @@ impl MainWindow {
         let passphrase = &mut self.passphrase;
         let remember = &mut self.remember_passphrase;
         let mut field_id = None;
+        // Before a terminal (1.6) the dialog says why it asks; on the Keys page (1.3b) it does
+        // not.
+        let reason = prompt.profile.as_ref().map(|profile| {
+            format!(
+                "{profile} logs in with this key. PenSSH asks once; until the key locks, \
+                 terminals and SFTP windows of every profile with this key log in without asking."
+            )
+        });
+        let (width, remember_hint) = match reason {
+            Some(_) => (
+                440.0,
+                "Then PenSSH unlocks it without asking. Forget it in Edit profile.",
+            ),
+            None => (
+                420.0,
+                "Then Unlock works without asking. Remove forgets it.",
+            ),
+        };
         let escape = dialog::show(
             ctx,
             pen::id("unlock-dialog"),
-            420.0,
+            width,
             &head,
             |ui| {
+                if let Some(reason) = reason.as_deref() {
+                    pen::wrapped(ui, reason, theme.body(13.0), theme.ink);
+                }
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 5.0;
                     pen::field_label(ui, "Passphrase");
@@ -515,12 +551,7 @@ impl MainWindow {
                     );
                     ui.horizontal(|ui| {
                         ui.add_space(24.0);
-                        pen::wrapped(
-                            ui,
-                            "Then Unlock works without asking. Remove forgets it.",
-                            theme.body(12.0),
-                            theme.muted,
-                        );
+                        pen::wrapped(ui, remember_hint, theme.body(12.0), theme.muted);
                     });
                 });
             },
@@ -529,11 +560,11 @@ impl MainWindow {
                     cancel = true;
                 }
                 dialog::right_side(ui, |ui| {
-                    if Button::primary("Unlock")
-                        .enabled(!prompt.checking)
-                        .show(ui)
-                        .clicked()
-                    {
+                    let button = match prompt.profile {
+                        Some(_) => Button::primary("Unlock and open terminal").icon(Icon::Terminal),
+                        None => Button::primary("Unlock"),
+                    };
+                    if button.enabled(!prompt.checking).show(ui).clicked() {
                         submit.set(true);
                     }
                 });

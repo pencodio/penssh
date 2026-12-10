@@ -358,6 +358,23 @@ pub fn unlock_prompt(wrong: bool) -> UnlockPrompt {
         type_label: Some("ED25519".to_owned()),
         wrong,
         checking: false,
+        profile: None,
+    }
+}
+
+/// The passphrase dialog before a terminal of web-01 (screens 1.6 and 1.6b).
+///
+/// @param wrong true after a wrong passphrase (screen 1.6b).
+/// @return the prompt.
+pub fn terminal_unlock_prompt(wrong: bool) -> UnlockPrompt {
+    UnlockPrompt {
+        key: "~/.ssh/servers_ed25519".to_owned(),
+        name: "servers_ed25519".to_owned(),
+        path: "~/.ssh/servers_ed25519".to_owned(),
+        type_label: Some("ED25519".to_owned()),
+        wrong,
+        checking: false,
+        profile: Some("web-01".to_owned()),
     }
 }
 /// The state of a fixture transfer.

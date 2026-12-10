@@ -15,8 +15,12 @@ use zeroize::Zeroizing;
 use super::keys::{self, KeyFileInfo, LOOSE_ACL_WARNING, NO_PASSPHRASE_WARNING, UnlockError};
 use super::list::LockAfter;
 use super::pipe::AgentPipe;
+use super::public_keys;
 use super::server::{KeyRing, ServedKey};
-use super::{AgentCommand, AgentSnapshot, AgentStatus, KeyState, KeyView, Notify, UnlockPrompt};
+use super::{
+    AgentCommand, AgentSnapshot, AgentStatus, KeyState, KeyView, Notify, TerminalOutcome,
+    TerminalOutcomes, TerminalRequest, UnlockPrompt,
+};
 use crate::secrets::{self, Secret};
 
 /// How often the lock timer runs.
@@ -153,6 +157,12 @@ pub(crate) struct AgentCore {
     /// Use Credential Manager (off in tests).
     credentials: bool,
     ring: KeyRing,
+    /// Where public key files for terminals go, or None when unknown.
+    public_dir: Option<PathBuf>,
+    /// Terminals waiting for a key, with the key id, in the order they were asked for.
+    pending: Vec<(String, TerminalRequest)>,
+    /// How terminal requests ended, for the UI.
+    outcomes: TerminalOutcomes,
 }
 
 impl AgentCore {
@@ -175,7 +185,19 @@ impl AgentCore {
             home,
             credentials,
             ring: Arc::new(RwLock::new(Vec::new())),
+            public_dir: None,
+            pending: Vec::new(),
+            outcomes: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    /// Sets where public key files for terminals go.
+    ///
+    /// @param public_dir the folder: `%LOCALAPPDATA%\penssh\public`, or None when unknown.
+    /// @return the state.
+    pub(crate) fn with_public_dir(mut self, public_dir: Option<PathBuf>) -> AgentCore {
+        self.public_dir = public_dir;
+        self
     }
 
     /// The keys the pipe serves.
@@ -183,6 +205,13 @@ impl AgentCore {
     /// @return the shared ring.
     pub(crate) fn ring(&self) -> KeyRing {
         self.ring.clone()
+    }
+
+    /// The outcomes of terminal requests, shared with the UI.
+    ///
+    /// @return the shared list.
+    pub(crate) fn outcomes(&self) -> TerminalOutcomes {
+        self.outcomes.clone()
     }
 
     /// Carries out a command.
@@ -196,6 +225,7 @@ impl AgentCore {
                 let key = self.add(&path);
                 self.unlock(&key)
             }
+            AgentCommand::UnlockForTerminal(request) => self.request_terminal(request),
             AgentCommand::Unlock(key) => self.unlock(&key),
             AgentCommand::SubmitPassphrase {
                 key,
@@ -203,8 +233,10 @@ impl AgentCore {
                 remember,
             } => self.submit(&key, passphrase, remember),
             AgentCommand::CancelPrompt => {
-                self.prompt = None;
-                None
+                if let Some(prompt) = self.prompt.take() {
+                    self.end_requests(&prompt.key, &TerminalOutcome::Cancelled);
+                }
+                self.next_unlock()
             }
             AgentCommand::Lock(key) => {
                 // Every file with this key shows it unlocked, so each of them locks it.
@@ -254,9 +286,151 @@ impl AgentCore {
                     entry.unlocked = Some((key.0, now));
                     self.rebuild_ring();
                 }
-                None
+                // A terminal waiting for this key can start now.
+                self.resolve_requests();
+                self.next_unlock()
             }
         }
+    }
+
+    /// Starts making a profile's key ready for a terminal (docs/spec.md, Milestone 10, "Using a
+    /// key"): a file that is gone or unreadable ends the request at once; an unlocked key makes
+    /// it ready at once; otherwise the key is unlocked without a dialog when it can be, else the
+    /// passphrase dialog opens (after any dialog that is open now).
+    ///
+    /// @param request the terminal request.
+    /// @return a decryption to run, if one is needed now.
+    fn request_terminal(&mut self, request: TerminalRequest) -> Option<UnlockJob> {
+        let id = self.add(&request.key_file);
+        let unreadable = self.entry_mut(&id).and_then(|entry| {
+            entry.refresh();
+            entry.info.as_ref().err().cloned()
+        });
+        if let Some(reason) = unreadable {
+            self.push_outcome(request.id, TerminalOutcome::Failed(reason));
+            return None;
+        }
+        if let Some(prompt) = self.prompt.as_mut()
+            && prompt.key == id
+            && prompt.profile.is_none()
+        {
+            prompt.profile = Some(request.profile.clone());
+        }
+        self.pending.push((id, request));
+        self.resolve_requests();
+        self.next_unlock()
+    }
+
+    /// Ends every waiting terminal request whose key is unlocked now: its public key file is
+    /// written and the terminal may start. Closes a passphrase dialog whose key got unlocked
+    /// elsewhere.
+    fn resolve_requests(&mut self) {
+        let mut waiting = Vec::new();
+        for (key, request) in std::mem::take(&mut self.pending) {
+            match self.held_key(&key) {
+                Some((private, name)) => {
+                    let outcome = self.public_file_outcome(&private, &name);
+                    self.push_outcome(request.id, outcome);
+                }
+                None => waiting.push((key, request)),
+            }
+        }
+        self.pending = waiting;
+        let prompt_done = self
+            .prompt
+            .as_ref()
+            .is_some_and(|prompt| self.held_key(&prompt.key).is_some());
+        if prompt_done {
+            self.prompt = None;
+        }
+    }
+
+    /// Writes the public key file of an unlocked key.
+    ///
+    /// @param private the unlocked key.
+    /// @param name the key file's name, for the file's comment.
+    /// @return Ready with the file, or Failed with why it could not be written.
+    fn public_file_outcome(&self, private: &PrivateKey, name: &str) -> TerminalOutcome {
+        let Some(folder) = self.public_dir.as_deref() else {
+            return TerminalOutcome::Failed(
+                "PenSSH has no folder for the public key file (LOCALAPPDATA is not set)."
+                    .to_owned(),
+            );
+        };
+        match public_keys::write_public_file(folder, private.public_key(), name) {
+            Ok(public_file) => TerminalOutcome::Ready { public_file },
+            Err(message) => TerminalOutcome::Failed(message),
+        }
+    }
+
+    /// Starts unlocking the key of the first waiting terminal, unless a passphrase dialog is
+    /// open.
+    ///
+    /// @return a decryption to run, if one is needed now.
+    fn next_unlock(&mut self) -> Option<UnlockJob> {
+        loop {
+            if self.prompt.is_some() {
+                return None;
+            }
+            let (key, _) = self.pending.first()?;
+            let key = key.clone();
+            let job = self.unlock(&key);
+            if job.is_some() || self.prompt.is_some() {
+                return job;
+            }
+            // Neither unlocked nor asked: the file could not be read after all.
+            let reason = self
+                .entries
+                .iter()
+                .find(|entry| entry.stored == key)
+                .and_then(|entry| entry.info.as_ref().err().cloned())
+                .unwrap_or_else(|| "The key could not be unlocked.".to_owned());
+            self.end_requests(&key, &TerminalOutcome::Failed(reason));
+        }
+    }
+
+    /// Ends every waiting terminal request for a key the same way.
+    ///
+    /// @param key the key id.
+    /// @param outcome how they end.
+    fn end_requests(&mut self, key: &str, outcome: &TerminalOutcome) {
+        let mut waiting = Vec::new();
+        for (pending_key, request) in std::mem::take(&mut self.pending) {
+            if pending_key == key {
+                self.push_outcome(request.id, outcome.clone());
+            } else {
+                waiting.push((pending_key, request));
+            }
+        }
+        self.pending = waiting;
+    }
+
+    /// Hands the UI the outcome of a terminal request.
+    ///
+    /// @param id the request id.
+    /// @param outcome how it ended.
+    fn push_outcome(&self, id: u64, outcome: TerminalOutcome) {
+        match self.outcomes.lock() {
+            Ok(mut outcomes) => outcomes.push((id, outcome)),
+            Err(poisoned) => poisoned.into_inner().push((id, outcome)),
+        }
+    }
+
+    /// The unlocked key of a key file: its own, or that of another file with the same key.
+    ///
+    /// @param key the key id.
+    /// @return the decrypted key and the file's name, or None while it is locked.
+    fn held_key(&self, key: &str) -> Option<(Arc<PrivateKey>, String)> {
+        let entry = self.entries.iter().find(|entry| entry.stored == key)?;
+        if let Some((private, _)) = entry.unlocked.as_ref() {
+            return Some((private.clone(), entry.name()));
+        }
+        let fingerprint = entry.fingerprint()?;
+        self.entries.iter().find_map(|other| {
+            let (private, _) = other.unlocked.as_ref()?;
+            (other.fingerprint().as_deref() == Some(fingerprint.as_str()))
+                .then(|| (private.clone(), entry.name()))
+        })
     }
 
     /// Adds a key file, once: a file already known by its path, or a file with the same key (the
@@ -396,12 +570,13 @@ impl AgentCore {
     /// @param job the job that ran.
     /// @param result its result.
     /// @param now the current time.
+    /// @return the next decryption to run, for a terminal still waiting for its key.
     pub(crate) fn finish(
         &mut self,
         job: UnlockJob,
         result: Result<PrivateKey, UnlockError>,
         now: Instant,
-    ) {
+    ) -> Option<UnlockJob> {
         match result {
             Ok(key) => {
                 let fingerprint = key.public_key().fingerprint(HashAlg::Sha256).to_string();
@@ -441,11 +616,15 @@ impl AgentCore {
             Err(UnlockError::WrongPassphrase) => self.open_prompt(&job.key, !job.from_store),
             Err(UnlockError::Unreadable(message)) => {
                 if let Some(entry) = self.entry_mut(&job.key) {
-                    entry.warnings.push(message);
+                    entry.warnings.push(message.clone());
                 }
                 self.prompt = None;
+                self.end_requests(&job.key, &TerminalOutcome::Failed(message));
             }
         }
+        // Terminals waiting for this key start now; the next waiting key is asked for.
+        self.resolve_requests();
+        self.next_unlock()
     }
 
     /// Opens (or updates) the Unlock key dialog for a key.
@@ -463,6 +642,11 @@ impl AgentCore {
             type_label: entry.type_label(),
             wrong,
             checking: false,
+            profile: self
+                .pending
+                .iter()
+                .find(|(pending_key, _)| pending_key == key)
+                .map(|(_, request)| request.profile.clone()),
         });
     }
 
@@ -612,7 +796,8 @@ pub(crate) async fn run(
                 let Some(command) = command else {
                     break;
                 };
-                if let Some(job) = core.handle(command, Instant::now()) {
+                let mut next = core.handle(command, Instant::now());
+                while let Some(job) = next {
                     // Show "checking" while the key is decrypted.
                     publish(&core);
                     let (job, result) = match tokio::task::spawn_blocking(move || {
@@ -622,9 +807,9 @@ pub(crate) async fn run(
                     .await
                     {
                         Ok(done) => done,
-                        Err(_) => continue,
+                        Err(_) => break,
                     };
-                    core.finish(job, result, Instant::now());
+                    next = core.finish(job, result, Instant::now());
                 }
                 publish(&core);
             }
@@ -659,7 +844,9 @@ mod tests {
     use crate::agent::keys::tests::{ED25519_ENCRYPTED, ED25519_PLAIN, RSA_PEM_ENCRYPTED};
     use crate::agent::keys::{LOOSE_ACL_WARNING, NO_PASSPHRASE_WARNING};
     use crate::agent::list::LockAfter;
-    use crate::agent::{AgentCommand, AgentStatus, KeyState, UnlockedKey};
+    use crate::agent::{
+        AgentCommand, AgentStatus, KeyState, TerminalOutcome, TerminalRequest, UnlockedKey,
+    };
     use crate::secrets::Secret;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
@@ -687,9 +874,10 @@ mod tests {
 
     /// Runs a command and its decryption, as the engine loop does.
     fn run(core: &mut AgentCore, command: AgentCommand, now: Instant) {
-        if let Some(job) = core.handle(command, now) {
+        let mut next = core.handle(command, now);
+        while let Some(job) = next {
             let result = job.run();
-            core.finish(job, result, now);
+            next = core.finish(job, result, now);
         }
     }
 
@@ -983,6 +1171,214 @@ mod tests {
         assert_eq!(
             snapshot.keys[0].sha256.as_deref(),
             Some(fingerprint.as_str())
+        );
+    }
+
+    /// An agent core that writes public key files into the test folder.
+    fn terminal_core(folder: &Folder) -> AgentCore {
+        AgentCore::new(LockAfter::Hour1, Some(folder.0.clone()), false)
+            .with_public_dir(Some(folder.0.join("public")))
+    }
+
+    /// A terminal request for a key file of the test folder.
+    fn request(folder: &Folder, id: u64, file: &str, profile: &str) -> AgentCommand {
+        AgentCommand::UnlockForTerminal(TerminalRequest {
+            id,
+            key_file: folder.0.join(file),
+            profile: profile.to_owned(),
+        })
+    }
+
+    /// Takes the outcomes the UI would see.
+    fn outcomes(core: &AgentCore) -> Vec<(u64, TerminalOutcome)> {
+        std::mem::take(&mut *core.outcomes().lock().unwrap())
+    }
+
+    /// The public file of a Ready outcome, checked to hold one public key line.
+    fn ready_file(outcome: &TerminalOutcome) -> PathBuf {
+        let TerminalOutcome::Ready { public_file } = outcome else {
+            panic!("not ready: {outcome:?}");
+        };
+        let text = std::fs::read_to_string(public_file).unwrap();
+        assert!(text.starts_with("ssh-ed25519 AAAA"), "{text}");
+        assert!(!text.contains("PRIVATE"), "{text}");
+        public_file.clone()
+    }
+
+    #[test]
+    fn a_key_without_a_passphrase_is_ready_at_once() {
+        let folder = Folder::new();
+        let mut core = terminal_core(&folder);
+        run(
+            &mut core,
+            request(&folder, 1, "plain", "web-01"),
+            Instant::now(),
+        );
+        let done = outcomes(&core);
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].0, 1);
+        let file = ready_file(&done[0].1);
+        assert!(file.starts_with(folder.0.join("public")));
+        assert!(file.to_string_lossy().ends_with(".pub"));
+        assert!(
+            core.snapshot("pipe", &AgentStatus::Running)
+                .prompt
+                .is_none()
+        );
+        assert_eq!(core.ring().read().unwrap().len(), 1);
+
+        // Unlocked now: the next terminal opens at once, without a decryption.
+        assert!(
+            core.handle(request(&folder, 2, "plain", "web-01"), Instant::now())
+                .is_none()
+        );
+        let done = outcomes(&core);
+        assert_eq!(ready_file(&done[0].1), file);
+    }
+
+    #[test]
+    fn a_locked_key_asks_once_for_every_profile_that_uses_it() {
+        let folder = Folder::new();
+        std::fs::write(folder.0.join("locked-copy"), ED25519_ENCRYPTED).unwrap();
+        let mut core = terminal_core(&folder);
+        let now = Instant::now();
+        run(&mut core, request(&folder, 1, "locked", "web-01"), now);
+        // A second profile with the same key (another copy of the file) waits for the same
+        // dialog.
+        run(
+            &mut core,
+            request(&folder, 2, "locked-copy", "shop-staging"),
+            now,
+        );
+        assert!(outcomes(&core).is_empty());
+        let prompt = core.snapshot("pipe", &AgentStatus::Running).prompt.unwrap();
+        assert_eq!(prompt.profile.as_deref(), Some("web-01"));
+        assert_eq!(prompt.name, "locked");
+
+        // A wrong passphrase keeps the dialog open, marked, and starts nothing.
+        run(
+            &mut core,
+            AgentCommand::SubmitPassphrase {
+                key: prompt.key.clone(),
+                passphrase: Secret::from("nope"),
+                remember: false,
+            },
+            now,
+        );
+        let again = core.snapshot("pipe", &AgentStatus::Running).prompt.unwrap();
+        assert!(again.wrong);
+        assert_eq!(again.profile.as_deref(), Some("web-01"));
+        assert!(outcomes(&core).is_empty());
+
+        run(
+            &mut core,
+            AgentCommand::SubmitPassphrase {
+                key: prompt.key,
+                passphrase: Secret::from("correct horse"),
+                remember: false,
+            },
+            now,
+        );
+        let done = outcomes(&core);
+        let ids: Vec<u64> = done.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, [1, 2]);
+        assert_eq!(ready_file(&done[0].1), ready_file(&done[1].1));
+        let snapshot = core.snapshot("pipe", &AgentStatus::Running);
+        assert!(snapshot.prompt.is_none());
+        assert_eq!(snapshot.unlocked_count(), 1);
+    }
+
+    #[test]
+    fn cancel_opens_no_terminal_and_asks_for_the_next_key() {
+        let folder = Folder::new();
+        std::fs::write(folder.0.join("other-locked"), RSA_PEM_ENCRYPTED).unwrap();
+        let mut core = terminal_core(&folder);
+        let now = Instant::now();
+        run(&mut core, request(&folder, 1, "locked", "web-01"), now);
+        run(
+            &mut core,
+            request(&folder, 2, "other-locked", "storage"),
+            now,
+        );
+        let prompt = core.snapshot("pipe", &AgentStatus::Running).prompt.unwrap();
+        assert_eq!(prompt.profile.as_deref(), Some("web-01"));
+
+        run(&mut core, AgentCommand::CancelPrompt, now);
+        assert_eq!(outcomes(&core), [(1, TerminalOutcome::Cancelled)]);
+        // The other key's dialog follows.
+        let next = core.snapshot("pipe", &AgentStatus::Running).prompt.unwrap();
+        assert_eq!(next.name, "other-locked");
+        assert_eq!(next.profile.as_deref(), Some("storage"));
+        run(&mut core, AgentCommand::CancelPrompt, now);
+        assert_eq!(outcomes(&core), [(2, TerminalOutcome::Cancelled)]);
+        assert_eq!(core.ring().read().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_missing_key_file_fails_the_terminal() {
+        let folder = Folder::new();
+        let mut core = terminal_core(&folder);
+        run(
+            &mut core,
+            request(&folder, 7, "gone", "web-01"),
+            Instant::now(),
+        );
+        assert_eq!(
+            outcomes(&core),
+            [(7, TerminalOutcome::Failed("File not found".to_owned()))]
+        );
+        assert!(
+            core.snapshot("pipe", &AgentStatus::Running)
+                .prompt
+                .is_none()
+        );
+
+        // A file that is not a key fails the same way.
+        std::fs::write(folder.0.join("notes.txt"), "hello").unwrap();
+        run(
+            &mut core,
+            request(&folder, 8, "notes.txt", "web-01"),
+            Instant::now(),
+        );
+        let done = outcomes(&core);
+        assert!(
+            matches!(&done[0], (8, TerminalOutcome::Failed(reason)) if reason == "Not a private key file"),
+            "{done:?}"
+        );
+    }
+
+    #[test]
+    fn a_key_unlocked_by_an_sftp_window_starts_a_waiting_terminal() {
+        let folder = Folder::new();
+        let mut core = terminal_core(&folder);
+        let now = Instant::now();
+        run(&mut core, request(&folder, 3, "locked", "web-01"), now);
+        assert!(
+            core.snapshot("pipe", &AgentStatus::Running)
+                .prompt
+                .is_some()
+        );
+        let key = crate::agent::keys::unlock(
+            ED25519_ENCRYPTED,
+            true,
+            Some(&Secret::from("correct horse")),
+        )
+        .unwrap();
+        run(
+            &mut core,
+            AgentCommand::AddUnlocked {
+                path: folder.0.join("locked"),
+                key: UnlockedKey(std::sync::Arc::new(key)),
+            },
+            now,
+        );
+        let done = outcomes(&core);
+        assert_eq!(done.len(), 1);
+        ready_file(&done[0].1);
+        assert!(
+            core.snapshot("pipe", &AgentStatus::Running)
+                .prompt
+                .is_none()
         );
     }
 

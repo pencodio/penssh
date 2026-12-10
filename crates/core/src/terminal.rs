@@ -102,16 +102,20 @@ pub struct TerminalCommand {
     pub args: Vec<String>,
 }
 
-/// Builds the `ssh` arguments for a profile (see `docs/spec.md`, Terminals).
+/// Builds the `ssh` arguments for a profile (see `docs/spec.md`, Milestone 10, "Terminal
+/// arguments"). A key profile names its key with `-i`: the public key file while the agent runs
+/// (`ssh.exe` then signs with that key in the agent, and only that key), else the private file.
 ///
 /// @param profile the profile.
 /// @param home the user folder, to expand `~` in the key file.
 /// @param agent_pipe the built-in agent's pipe while it runs, for `-o IdentityAgent=`.
+/// @param public_file the key's public file written for the agent's key, or None.
 /// @return the arguments after `ssh`.
 pub fn ssh_args_for_profile(
     profile: &Profile,
     home: Option<&Path>,
     agent_pipe: Option<&str>,
+    public_file: Option<&Path>,
 ) -> Vec<String> {
     let mut args = identity_agent_args(agent_pipe);
     if profile.port != 22 {
@@ -120,7 +124,10 @@ pub fn ssh_args_for_profile(
     }
     match profile.login {
         Login::Key => {
-            let key = crate::paths::expand_tilde(&profile.key_file, home);
+            let key = match (agent_pipe, public_file) {
+                (Some(_), Some(public_file)) => public_file.to_path_buf(),
+                _ => crate::paths::expand_tilde(&profile.key_file, home),
+            };
             args.push("-i".to_owned());
             args.push(key.display().to_string());
             args.push("-o".to_owned());
@@ -537,7 +544,7 @@ mod tests {
     fn ssh_args_follow_the_login() {
         let home = Path::new(r"C:\Users\dev");
         assert_eq!(
-            ssh_args_for_profile(&profile(Login::Key), Some(home), None),
+            ssh_args_for_profile(&profile(Login::Key), Some(home), None, None),
             [
                 "-p",
                 "2222",
@@ -555,14 +562,14 @@ mod tests {
         bare.user.clear();
         bare.proxy_jump.clear();
         assert_eq!(
-            ssh_args_for_profile(&bare, Some(home), None),
+            ssh_args_for_profile(&bare, Some(home), None, None),
             [
                 "-o",
                 "PreferredAuthentications=password,keyboard-interactive",
                 "staging.shop.example.com"
             ]
         );
-        let password = ssh_args_for_profile(&profile(Login::Password), Some(home), None);
+        let password = ssh_args_for_profile(&profile(Login::Password), Some(home), None, None);
         assert!(
             password.contains(&"PreferredAuthentications=password,keyboard-interactive".to_owned())
         );
@@ -575,7 +582,7 @@ mod tests {
         keyed.port = 22;
         keyed.proxy_jump.clear();
         assert_eq!(
-            ssh_args_for_profile(&keyed, None, pipe),
+            ssh_args_for_profile(&keyed, None, pipe, None),
             [
                 "-o",
                 r"IdentityAgent=\\\\.\\pipe\\penssh-agent-dev",
@@ -585,6 +592,46 @@ mod tests {
                 "IdentitiesOnly=yes",
                 "deploy@staging.shop.example.com"
             ]
+        );
+        // Agent running with the key unlocked: the public file, so ssh.exe signs in the agent.
+        let public = Path::new(r"C:\Users\dev\AppData\Local\penssh\public\q3Vt-R0h_N6l.pub");
+        let home = Path::new(r"C:\Users\dev");
+        assert_eq!(
+            ssh_args_for_profile(&profile(Login::Key), Some(home), pipe, Some(public)),
+            [
+                "-o",
+                r"IdentityAgent=\\\\.\\pipe\\penssh-agent-dev",
+                "-p",
+                "2222",
+                "-i",
+                r"C:\Users\dev\AppData\Local\penssh\public\q3Vt-R0h_N6l.pub",
+                "-o",
+                "IdentitiesOnly=yes",
+                "-J",
+                "bastion",
+                "deploy@staging.shop.example.com"
+            ]
+        );
+        // Agent down: the private file, and ssh.exe asks in the console.
+        assert_eq!(
+            ssh_args_for_profile(&profile(Login::Key), Some(home), None, Some(public)),
+            [
+                "-p",
+                "2222",
+                "-i",
+                r"C:\Users\dev\.ssh\servers_ed25519",
+                "-o",
+                "IdentitiesOnly=yes",
+                "-J",
+                "bastion",
+                "deploy@staging.shop.example.com"
+            ]
+        );
+        // A password profile does not change.
+        let password = ssh_args_for_profile(&profile(Login::Password), None, pipe, Some(public));
+        assert!(!password.iter().any(|arg| arg.ends_with(".pub")));
+        assert!(
+            password.contains(&"PreferredAuthentications=password,keyboard-interactive".to_owned())
         );
         assert_eq!(
             ssh_args_for_config_host("bastion", pipe),

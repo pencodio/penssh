@@ -61,6 +61,13 @@ pub fn edit_temp_dir() -> Option<PathBuf> {
         .map(|value| PathBuf::from(value).join(crate::APP_NAME).join("temp"))
 }
 
+/// The public key files for `ssh.exe`: `%LOCALAPPDATA%\penssh\public`.
+///
+/// @return the folder, or None when `LOCALAPPDATA` is not set.
+pub fn public_keys_dir() -> Option<PathBuf> {
+    local_data_dir().map(|dir| dir.join("public"))
+}
+
 /// The queue journals of unfinished transfers: `%LOCALAPPDATA%\penssh\queue`.
 ///
 /// @return the folder, or None when `LOCALAPPDATA` is not set.

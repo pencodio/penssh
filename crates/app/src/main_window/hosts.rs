@@ -5,7 +5,10 @@
 //! banner, and the New / Edit / Delete profile dialogs. Saving, importing and starting terminals
 //! go through `penssh_core`.
 
+use std::path::Path;
+
 use eframe::egui::{self, Color32, Key, Pos2, Rect, Sense, Ui, Vec2, text::LayoutJob};
+use penssh_core::agent::{AgentCommand, TerminalOutcome, TerminalRequest};
 use penssh_core::profiles::ssh_config::ConfigHost;
 use penssh_core::profiles::{self, Login, Profile, ProfileFields};
 use penssh_core::secrets;
@@ -193,22 +196,106 @@ impl MainWindow {
         }
     }
 
-    /// Opens `ssh` for a profile in its terminal.
+    /// Opens `ssh` for a profile in its terminal (docs/spec.md, Milestone 10, "Using a key").
+    /// While the agent runs, a key profile's key is made ready first: a profile without a key
+    /// file opens Edit profile instead; otherwise the agent unlocks the key (asking in the
+    /// passphrase dialog, 1.6, when it must) and the terminal starts when it says the key is
+    /// ready.
     ///
     /// @param index the profile's place in the list.
     fn profile_terminal(&mut self, index: usize) {
-        let Some(profile) = self.store.profiles().get(index) else {
+        let Some(profile) = self.store.profiles().get(index).cloned() else {
             return;
         };
+        if profile.login == Login::Key && self.agent_view.serving_pipe().is_some() {
+            if self.open_edit_without_key(index) {
+                return;
+            }
+            let home = penssh_core::paths::home_dir();
+            self.next_terminal_request += 1;
+            let id = self.next_terminal_request;
+            self.terminal_requests.push((id, profile.id.clone()));
+            self.agent
+                .send(AgentCommand::UnlockForTerminal(TerminalRequest {
+                    id,
+                    key_file: penssh_core::paths::expand_tilde(&profile.key_file, home.as_deref()),
+                    profile: profile.name.clone(),
+                }));
+            return;
+        }
+        self.launch_profile_terminal(&profile, None);
+    }
+
+    /// Opens Edit profile with the key marked when a key profile has no key file yet (the
+    /// "No key" row), instead of connecting.
+    ///
+    /// @param index the profile's place in the list.
+    /// @return true when Edit profile opened.
+    pub(super) fn open_edit_without_key(&mut self, index: usize) -> bool {
+        let no_key = self.store.profiles().get(index).is_some_and(|profile| {
+            profile.login == Login::Key && profile.key_file.trim().is_empty()
+        });
+        if no_key {
+            self.open_edit_profile(index);
+            self.profile.errors.key_file = Some(profiles::NO_KEY_FILE.to_owned());
+        }
+        no_key
+    }
+
+    /// Starts `ssh` for a profile in its terminal.
+    ///
+    /// @param profile the profile.
+    /// @param public_file the public file of its unlocked key, or None.
+    fn launch_profile_terminal(&mut self, profile: &Profile, public_file: Option<&Path>) {
         let home = penssh_core::paths::home_dir();
         let kind = profile.terminal.unwrap_or(self.default_terminal);
         let args = terminal::ssh_args_for_profile(
             profile,
             home.as_deref(),
             self.agent_view.serving_pipe(),
+            public_file,
         );
-        let name = profile.name.clone();
-        self.ssh.ask_terminal(&name, kind, args);
+        self.ssh.ask_terminal(&profile.name, kind, args);
+    }
+
+    /// Takes how the agent ended terminal requests: a ready key starts its terminal, a key file
+    /// that is gone or unreadable shows the error banner, Cancel starts nothing.
+    pub(super) fn take_terminal_outcomes(&mut self) {
+        for (id, outcome) in self.agent.take_terminal_outcomes() {
+            let Some(place) = self
+                .terminal_requests
+                .iter()
+                .position(|(request, _)| *request == id)
+            else {
+                continue;
+            };
+            let (_, profile_id) = self.terminal_requests.remove(place);
+            let Some(profile) = self
+                .store
+                .profiles()
+                .iter()
+                .find(|profile| profile.id == profile_id)
+                .cloned()
+            else {
+                continue;
+            };
+            match outcome {
+                TerminalOutcome::Ready { public_file } => {
+                    self.launch_profile_terminal(&profile, Some(&public_file));
+                }
+                TerminalOutcome::Failed(reason) => {
+                    self.banner = Some(Banner {
+                        title: format!("Could not open a terminal for {}.", profile.name),
+                        detail: format!(
+                            "{}: {}. Choose another key in Edit profile.",
+                            profile.key_file,
+                            reason.trim_end_matches('.')
+                        ),
+                    });
+                }
+                TerminalOutcome::Cancelled => {}
+            }
+        }
     }
 
     /// Opens `ssh <name>` for a host of `~/.ssh/config` in the default terminal.
@@ -439,6 +526,10 @@ impl MainWindow {
 
         match clicked {
             Some((from_config, RowAction::Sftp(index))) => {
+                // A key profile without a key file cannot log in: Edit profile instead.
+                if !from_config && self.open_edit_without_key(index) {
+                    return None;
+                }
                 let target = if from_config {
                     self.config
                         .hosts
