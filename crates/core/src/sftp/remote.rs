@@ -48,6 +48,7 @@ pub async fn list(sftp: &SftpSession, folder: &str) -> Result<Vec<Entry>, String
                 modified,
             )
         };
+        entry.permissions = attributes.permissions.map(|bits| bits & 0o7777);
         if entry.kind == EntryKind::Symlink {
             let path = join(folder, &name);
             entry.link_target = sftp.read_link(path.as_str()).await.ok();

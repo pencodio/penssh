@@ -22,6 +22,8 @@ pub struct DestEntry {
     pub size: u64,
     /// Seconds since 1970, or None when unknown.
     pub modified: Option<i64>,
+    /// The permission bits on the server (an upload's destination), or None when unknown.
+    pub permissions: Option<u32>,
 }
 
 /// What happens to a file or folder whose name the destination already has.
@@ -293,6 +295,7 @@ pub fn plan(
                                 folder: true,
                                 size: 0,
                                 modified: None,
+                                permissions: None,
                             });
                         }
                     }
@@ -332,6 +335,7 @@ pub fn plan(
                             folder: false,
                             size: *size,
                             modified: *modified,
+                            permissions: None,
                         },
                     );
                 }
@@ -510,6 +514,7 @@ mod tests {
             folder,
             size,
             modified,
+            permissions: None,
         }
     }
 

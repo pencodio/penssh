@@ -27,8 +27,9 @@ use penssh_core::ssh::connect::{self, Attempt, Live};
 use penssh_core::ssh::plan::{self, LoginPlan, Plan};
 use penssh_core::ssh::{Answers, Prompt, PromptAnswer, Settings, SharedAnswers, Talk};
 use penssh_core::transfer::conflict::ClashAnswer;
+use penssh_core::transfer::pipelined;
 use penssh_core::transfer::queue::RowState;
-use penssh_core::transfer::tar_stream::{self, StreamEnd, StreamFile};
+use penssh_core::transfer::tar_stream::{self, StreamFile};
 
 /// The server the tests work on.
 const HOST: &str = "cayhost-buondua";
@@ -564,6 +565,7 @@ fn a_clash_is_answered_with_each_choice() {
 #[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
 fn a_cancelled_upload_leaves_no_part_file() {
     let mut window = open_window(None, true);
+    let before = temp_leftovers();
     let big = window.local.join("big.bin");
     write_file(&big, BIG, OLD_TIME);
     let remote = window.remote.clone();
@@ -592,6 +594,7 @@ fn a_cancelled_upload_leaves_no_part_file() {
     std::thread::sleep(Duration::from_secs(2));
     let listed = list_remote(&mut window, &remote);
     assert!(listed.is_empty(), "{listed:?}");
+    assert_eq!(temp_leftovers(), before, "no part file in ~/.penssh-tmp/");
     assert!(
         window
             .handle
@@ -751,12 +754,11 @@ fn a_folder_of_500_small_files_goes_as_a_tar_stream_faster_than_one_by_one() {
     let log: Vec<&str> = snapshot.log.iter().map(|line| line.text.as_str()).collect();
     assert!(log.contains(&"tar found on the server"), "{log:#?}");
     assert!(
-        log.contains(&"Upload many/ as a tar stream (500 files, 9.8 MB)"),
+        log.contains(&"Upload many/ in 1 tar batch (500 files, 9.8 MB)"),
         "{log:#?}"
     );
     assert!(
-        log.iter()
-            .any(|line| line.starts_with("Done the tar stream of many/ in ")),
+        log.iter().any(|line| line.starts_with("Done many/ in ")),
         "{log:#?}"
     );
     let mut many = window.remote.clone();
@@ -788,10 +790,10 @@ fn a_folder_of_500_small_files_goes_as_a_tar_stream_faster_than_one_by_one() {
         snapshot
             .log
             .iter()
-            .all(|line| !line.text.contains("tar stream"))
+            .all(|line| !line.text.contains("tar batch"))
     );
     println!(
-        "500 x 20 KiB  tar stream {tar_seconds:.1} s, one by one with parallel = 1 \
+        "500 x 20 KiB  tar batch {tar_seconds:.1} s, one by one with parallel = 1 \
          {one_by_one_seconds:.1} s"
     );
     assert!(tar_seconds < one_by_one_seconds);
@@ -838,7 +840,7 @@ fn tar_keeps_a_file_that_is_already_there() {
     );
     wait_done(&window, 60);
 
-    // A newer keep.txt and a new other.txt, straight into tar.
+    // A newer keep.txt and a new other.txt, straight into a batch.
     let newer = window.local.join("newer");
     std::fs::create_dir_all(&newer).unwrap();
     std::fs::write(newer.join("keep.txt"), b"new content").unwrap();
@@ -849,12 +851,14 @@ fn tar_keeps_a_file_that_is_already_there() {
             source: newer.join("keep.txt").display().to_string(),
             size: 11,
             modified: Some(OLD_SIGNED),
+            mode: None,
         },
         StreamFile {
             relative: vec!["other.txt".to_owned()],
             source: newer.join("other.txt").display().to_string(),
             size: 5,
             modified: Some(OLD_SIGNED),
+            mode: None,
         },
     ];
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -863,19 +867,30 @@ fn tar_keeps_a_file_that_is_already_there() {
         .unwrap();
     let live = connect_live(&window, &runtime);
     let handle = live.handles.last().unwrap().clone();
-    let result = runtime.block_on(tar_stream::send(
-        &handle,
-        &remote.text(),
-        Vec::new(),
-        files,
-        Arc::new(AtomicU64::new(0)),
-        std::future::pending(),
-    ));
+    let destination = remote.text();
+    let result = runtime.block_on(async {
+        let sftp = pipelined::open_session(&handle).await.unwrap();
+        let temp = tar_stream::prepare_temp_folder(&sftp).await.unwrap();
+        let archive = tar_stream::archive_path_on_server(Some(&temp), &destination);
+        tar_stream::upload_archive(
+            &sftp,
+            &archive,
+            Vec::new(),
+            files,
+            Arc::new(AtomicU64::new(0)),
+        )
+        .await
+        .unwrap();
+        let command = tar_stream::unpack_command(&destination, &archive, false);
+        let result = tar_stream::unpack(&handle, &command).await;
+        let _ = sftp.remove_file(archive.as_str()).await;
+        result
+    });
     drop(handle);
     drop(live);
     drop(runtime);
-    let StreamEnd::Failed(reason) = result.end else {
-        panic!("tar must fail on the kept file: {:?}", result.end);
+    let Err(reason) = result else {
+        panic!("tar must fail on the kept file");
     };
     println!("tar said: {reason}");
     assert!(reason.contains("keep.txt"), "{reason}");
@@ -885,10 +900,281 @@ fn tar_keeps_a_file_that_is_already_there() {
     assert_eq!(entry(&listed, "other.txt").modified, Some(OLD_SIGNED));
 }
 
+/// The names in the server temp folder `~/.penssh-tmp/` that a transfer leaves when it goes
+/// wrong: tar archives and part files.
+///
+/// @return the names.
+fn temp_leftovers() -> Vec<String> {
+    let listed = remote_shell("ls -1A ~/.penssh-tmp 2>/dev/null || true");
+    listed
+        .lines()
+        .filter(|name| name.ends_with(".tar") || name.ends_with(".penssh-part"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Writes `count` files of `size` bytes with old times into a local folder (made if missing).
+///
+/// @param folder the folder.
+/// @param prefix the start of the file names.
+/// @param count how many files.
+/// @param size the size of each.
+fn fill_folder(folder: &Path, prefix: &str, count: usize, size: usize) {
+    std::fs::create_dir_all(folder).unwrap();
+    for index in 0..count {
+        write_file(
+            &folder.join(format!("{prefix}{index:04}.bin")),
+            size,
+            OLD_TIME + index as u64,
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
+fn a_nested_folder_of_2500_small_files_goes_in_parallel_batches() {
+    let mut window = open_window(None, true);
+    let before = temp_leftovers();
+    // nest/c (300), nest/b (700), nest/a (1200) and nest/a/deep (300): the walk takes c, b, a,
+    // then deep, so a is cut between two batches. nest/empty has no file.
+    let nest = window.local.join("nest");
+    fill_folder(&nest.join("a"), "a", 1_200, 10 * 1024);
+    fill_folder(&nest.join("a").join("deep"), "d", 300, 10 * 1024);
+    fill_folder(&nest.join("b"), "b", 700, 10 * 1024);
+    fill_folder(&nest.join("c"), "c", 300, 10 * 1024);
+    std::fs::create_dir_all(nest.join("empty")).unwrap();
+    for (folder, time) in [
+        (nest.join("a").join("deep"), OLD_TIME - 4_000),
+        (nest.join("a"), OLD_TIME - 3_000),
+        (nest.join("c"), OLD_TIME - 2_000),
+        (nest.join("empty"), OLD_TIME - 1_000),
+    ] {
+        set_time_of_folder(&folder, time);
+    }
+    // The destination already has nest/ and nest/b/.
+    let remote = window.remote.clone();
+    remote_shell(&format!("mkdir -p '{}/nest/b'", remote.text()));
+
+    // While it runs, count the archives in the server temp folder now and then.
+    let running = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let watcher = {
+        let running = running.clone();
+        let before = before.clone();
+        std::thread::spawn(move || {
+            let mut most = 0;
+            while running.load(std::sync::atomic::Ordering::Relaxed) {
+                let archives = temp_leftovers()
+                    .iter()
+                    .filter(|name| name.ends_with(".tar") && !before.contains(name))
+                    .count();
+                most = most.max(archives);
+            }
+            most
+        })
+    };
+    let seconds = upload_folder_seconds(&mut window, &nest);
+    running.store(false, std::sync::atomic::Ordering::Relaxed);
+    let most_at_once = watcher.join().unwrap();
+    println!(
+        "2500 x 10 KiB in nested folders: {seconds:.1} s, at most {most_at_once} archives at once"
+    );
+    assert!(most_at_once >= 2, "the batches run in parallel");
+
+    let snapshot = window.handle.snapshot();
+    assert_eq!(snapshot.queue[0].name, "nest/ (2500 files, tar stream)");
+    let log: Vec<&str> = snapshot.log.iter().map(|line| line.text.as_str()).collect();
+    assert!(
+        log.contains(&"Upload nest/ in 3 tar batches (2500 files, 24.4 MB)"),
+        "{log:#?}"
+    );
+    assert!(
+        log.iter().all(|line| !line.starts_with("Failed")),
+        "{log:#?}"
+    );
+
+    let mut checked = 0;
+    for (parts, prefix, count) in [
+        (vec!["nest", "a"], "a", 1_200),
+        (vec!["nest", "a", "deep"], "d", 300),
+        (vec!["nest", "b"], "b", 700),
+        (vec!["nest", "c"], "c", 300),
+    ] {
+        let mut folder = remote.clone();
+        folder
+            .parts
+            .extend(parts.iter().map(|part| (*part).to_owned()));
+        let listed = list_remote(&mut window, &folder);
+        for index in 0..count {
+            let found = entry(&listed, &format!("{prefix}{index:04}.bin"));
+            assert_eq!(found.size, 10 * 1024);
+            assert_eq!(found.modified, Some(OLD_SIGNED + i64::from(index)));
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 2_500);
+    // The new folders keep their times, set after the last batch.
+    let mut nest_folder = remote;
+    nest_folder.parts.push("nest".to_owned());
+    let listed = list_remote(&mut window, &nest_folder);
+    assert_eq!(entry(&listed, "a").modified, Some(OLD_SIGNED - 3_000));
+    assert_eq!(entry(&listed, "c").modified, Some(OLD_SIGNED - 2_000));
+    assert_eq!(entry(&listed, "empty").modified, Some(OLD_SIGNED - 1_000));
+    let mut a_folder = nest_folder.clone();
+    a_folder.parts.push("a".to_owned());
+    let listed = list_remote(&mut window, &a_folder);
+    assert_eq!(entry(&listed, "deep").modified, Some(OLD_SIGNED - 4_000));
+    assert_eq!(
+        temp_leftovers(),
+        before,
+        "nothing is left in ~/.penssh-tmp/"
+    );
+}
+
+#[test]
+#[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
+fn cancel_during_a_batch_upload_leaves_the_destination_unchanged() {
+    let mut window = open_window(None, true);
+    let before = temp_leftovers();
+    // 300 files of 200 KiB: one batch of about 59 MB.
+    let folder = window.local.join("cut");
+    fill_folder(&folder, "f", 300, 200 * 1024);
+    let remote = window.remote.clone();
+    send(
+        &mut window,
+        SftpCommand::Upload {
+            paths: vec![folder],
+            to: remote.clone(),
+        },
+    );
+    let running = wait_for(&window.handle, 120, "the batch to move", |snapshot| {
+        snapshot
+            .queue
+            .first()
+            .is_some_and(|row| row.state == RowState::Running && row.bytes_done > 2_000_000)
+    });
+    assert_eq!(running.queue[0].name, "cut/ (300 files, tar stream)");
+    send(
+        &mut window,
+        SftpCommand::CancelRow {
+            row: running.queue[0].id,
+        },
+    );
+    wait_for(&window.handle, 30, "the row to go", |snapshot| {
+        snapshot.queue.is_empty()
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    let listed = list_remote(&mut window, &remote);
+    assert!(listed.is_empty(), "{listed:?}");
+    assert_eq!(temp_leftovers(), before, "the archive is deleted");
+}
+
+#[test]
+#[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
+fn overwrite_for_all_sends_an_overwrite_batch_that_keeps_permission_bits() {
+    let mut window = open_window(None, true);
+    let folder = window.local.join("ow");
+    fill_folder(&folder, "f", 60, 1_024);
+    let remote = window.remote.clone();
+    send(
+        &mut window,
+        SftpCommand::Upload {
+            paths: vec![folder.clone()],
+            to: remote.clone(),
+        },
+    );
+    wait_done(&window, 120);
+    clear_finished(&mut window);
+    let remote_folder = format!("{}/ow", remote.text());
+    remote_shell(&format!("chmod 600 '{remote_folder}'/*"));
+
+    // New content, newer times.
+    for index in 0..60_u64 {
+        write_file(
+            &folder.join(format!("f{index:04}.bin")),
+            2_048,
+            OLD_TIME + 10_000 + index,
+        );
+    }
+    send(
+        &mut window,
+        SftpCommand::Upload {
+            paths: vec![folder],
+            to: remote.clone(),
+        },
+    );
+    let asked = wait_for(&window.handle, 60, "the file-exists question", |snapshot| {
+        snapshot.file_exists.is_some()
+    });
+    let question = asked.file_exists.unwrap();
+    assert_eq!(question.others, 59);
+    send(
+        &mut window,
+        SftpCommand::AnswerFileExists {
+            serial: question.serial,
+            answer: ClashAnswer::Overwrite,
+            same_for_others: true,
+        },
+    );
+    let done = wait_done(&window, 120);
+    let log: Vec<&str> = done.log.iter().map(|line| line.text.as_str()).collect();
+    assert!(
+        log.contains(&"Overwrite 59 files of ow/ in 1 tar batch (118 KB)"),
+        "{log:#?}"
+    );
+    let mut ow = remote;
+    ow.parts.push("ow".to_owned());
+    let listed = list_remote(&mut window, &ow);
+    assert_eq!(listed.len(), 60);
+    for index in 0..60_i64 {
+        let found = entry(&listed, &format!("f{index:04}.bin"));
+        assert_eq!(found.size, 2_048);
+        assert_eq!(found.modified, Some(OLD_SIGNED + 10_000 + index));
+    }
+    assert_eq!(
+        remote_shell(&format!("stat -c %a '{remote_folder}'/* | sort -u")),
+        "600"
+    );
+}
+
+#[test]
+#[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
+fn connecting_removes_temp_entries_older_than_an_hour() {
+    let id = penssh_core::profiles::new_id(&[]);
+    let old = format!("penssh-test-old-{id}");
+    let fresh = format!("penssh-test-fresh-{id}");
+    remote_shell(&format!(
+        "mkdir -p ~/.penssh-tmp && chmod 700 ~/.penssh-tmp && touch -d '2 hours ago' \
+         ~/.penssh-tmp/{old} && touch ~/.penssh-tmp/{fresh}"
+    ));
+    let mut window = open_window(None, true);
+    // Transfers wait for the clean-up, so a finished upload means it ran.
+    let file = window.local.join("one.txt");
+    std::fs::write(&file, b"one").unwrap();
+    let remote = window.remote.clone();
+    send(
+        &mut window,
+        SftpCommand::Upload {
+            paths: vec![file],
+            to: remote,
+        },
+    );
+    wait_done(&window, 60);
+    let listed = remote_shell("ls -1A ~/.penssh-tmp");
+    remote_shell(&format!("rm -f ~/.penssh-tmp/{fresh} ~/.penssh-tmp/{old}"));
+    assert!(!listed.lines().any(|name| name == old), "{listed}");
+    assert!(listed.lines().any(|name| name == fresh), "{listed}");
+    assert_eq!(
+        remote_shell("stat -c %a ~/.penssh-tmp"),
+        "700",
+        "the temp folder is private"
+    );
+}
+
 #[test]
 #[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
 fn quitting_during_transfers_leaves_no_part_file() {
     let mut window = open_window(None, true);
+    let before = temp_leftovers();
     let remote = window.remote.clone();
     let big = window.local.join("big.bin");
     write_file(&big, BIG, OLD_TIME);
@@ -951,4 +1237,5 @@ fn quitting_during_transfers_leaves_no_part_file() {
     let listed = list_remote(&mut window, &remote);
     let names: Vec<&str> = listed.iter().map(|entry| entry.name.as_str()).collect();
     assert_eq!(names, ["big.bin"]);
+    assert_eq!(temp_leftovers(), before, "no part file in ~/.penssh-tmp/");
 }

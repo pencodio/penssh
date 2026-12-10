@@ -4,7 +4,9 @@
 //! `limits@openssh.com` says so), instead of awaiting each write.
 //!
 //! Nothing is written under the real name until it is complete: an upload writes
-//! `.<name>.penssh-part` in the destination folder, a download `<name>.penssh-part` (hidden);
+//! `<random>.penssh-part` in the server temp folder when a rename from there into the
+//! destination folder works, otherwise `.<name>.penssh-part` in the destination folder; a
+//! download writes `<name>.penssh-part` (hidden);
 //! the part file gets its time and then its name. An agreed overwrite copies the existing
 //! file's permission bits to the part file first and replaces the file with
 //! `posix-rename@openssh.com` when the server has it (otherwise remove, then rename). Any other
@@ -92,12 +94,60 @@ pub fn download_part_name(name: &str) -> String {
     format!("{name}{PART_ENDING}")
 }
 
-/// The remote path of an upload's part file.
+/// The remote path of an upload's part file in its destination folder (when the server temp
+/// folder cannot be used).
 ///
 /// @param job the file.
 /// @return the path.
 pub fn upload_part_path(job: &FileJob) -> String {
     join(&job.folder, &upload_part_name(&job.name))
+}
+
+/// A new part file path in the server temp folder: `<random>.penssh-part`.
+///
+/// @param temp the server temp folder.
+/// @return the path.
+pub fn temp_part_path(temp: &str) -> String {
+    join(
+        temp,
+        &format!("{}{PART_ENDING}", crate::profiles::new_id(&[])),
+    )
+}
+
+/// Tells whether a file can be renamed from the server temp folder into a destination folder
+/// (not when the two are on different file systems): renames an empty file there and back
+/// out, leaving nothing behind.
+///
+/// @param sftp the session.
+/// @param temp the server temp folder.
+/// @param folder the destination folder.
+/// @return true when the rename worked.
+pub async fn rename_works(sftp: &SftpSession, temp: &str, folder: &str) -> bool {
+    let id = crate::profiles::new_id(&[]);
+    let from = join(temp, &format!("{id}{PART_ENDING}"));
+    let to = join(folder, &upload_part_name(&id));
+    let created = sftp
+        .open_with_flags(
+            from.as_str(),
+            OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
+        )
+        .await;
+    match created {
+        Ok(mut file) => {
+            let _ = file.shutdown().await;
+        }
+        Err(_) => return false,
+    }
+    match sftp.rename(from.as_str(), to.as_str()).await {
+        Ok(()) => {
+            let _ = sftp.remove_file(to.as_str()).await;
+            true
+        }
+        Err(_) => {
+            let _ = sftp.remove_file(from.as_str()).await;
+            false
+        }
+    }
 }
 
 /// Marks the steps of one file that Cancel must let finish: creating the part file (so the
@@ -160,19 +210,24 @@ fn sftp_time(modified: Option<i64>) -> Option<u32> {
 }
 
 /// Sends one file to the server. The caller handles Cancel by dropping the future (after any
-/// protected step) and calling [`remove_upload_part`].
+/// protected step) and calling [`remove_remote_part`].
 ///
 /// @param sftp the slot's session.
 /// @param job the file.
+/// @param part the part file's full path.
 /// @param protect marks the steps Cancel must let finish.
 /// @return how it ended.
-pub async fn upload(sftp: &SftpSession, job: &FileJob, protect: &Protect) -> FileOutcome {
+pub async fn upload(
+    sftp: &SftpSession,
+    job: &FileJob,
+    part: &str,
+    protect: &Protect,
+) -> FileOutcome {
     let destination = join(&job.folder, &job.name);
-    let part = upload_part_path(job);
     if job.recheck {
         // A restart after a lost connection: the stopped try's part file may still be there,
         // also when the file is not sent again (already there, or the answer is Skip).
-        let _ = sftp.remove_file(part.as_str()).await;
+        let _ = sftp.remove_file(part).await;
     }
     let mut permissions = None;
     if job.recheck || job.overwrite {
@@ -183,6 +238,7 @@ pub async fn upload(sftp: &SftpSession, job: &FileJob, protect: &Protect) -> Fil
                     folder: attributes.is_dir(),
                     size: attributes.size.unwrap_or(0),
                     modified: attributes.mtime.map(i64::from),
+                    permissions: None,
                 };
                 if entry.folder {
                     return FileOutcome::Failed(conflict::FOLDER_EXISTS.to_owned());
@@ -199,18 +255,18 @@ pub async fn upload(sftp: &SftpSession, job: &FileJob, protect: &Protect) -> Fil
             Err(error) => return FileOutcome::Failed(errors::sftp_text(&error)),
         }
     }
-    let result = send(sftp, job, &part, permissions, protect).await;
+    let result = send(sftp, job, part, permissions, protect).await;
     let result = match result {
         Ok(()) => {
             let _protected = protect.guard();
-            finish_upload(sftp, job, &part, &destination).await
+            finish_upload(sftp, job, part, &destination).await
         }
         Err(reason) => Err(reason),
     };
     match result {
         Ok(()) => FileOutcome::Done,
         Err(reason) => {
-            let _ = sftp.remove_file(part.as_str()).await;
+            let _ = sftp.remove_file(part).await;
             FileOutcome::Failed(reason)
         }
     }
@@ -323,15 +379,6 @@ async fn finish_upload(
     }
 }
 
-/// Removes the part file of an upload after Cancel or a lost connection (best effort).
-///
-/// @param sftp the session.
-/// @param job the file.
-/// @return true when the part file is gone.
-pub async fn remove_upload_part(sftp: &SftpSession, job: &FileJob) -> bool {
-    remove_remote_part(sftp, &upload_part_path(job)).await
-}
-
 /// Removes a remote part file (best effort).
 ///
 /// @param sftp the session.
@@ -370,6 +417,7 @@ fn local_entry(path: &Path, name: &str) -> Result<Option<DestEntry>, String> {
             folder: metadata.is_dir(),
             size: metadata.len(),
             modified: metadata.modified().ok().and_then(super::walk::unix_seconds),
+            permissions: None,
         })),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(errors::io_text(&error)),
@@ -615,7 +663,7 @@ pub fn set_local_folder_times(times: &[(String, i64)]) {
 mod tests {
     use std::time::Duration;
 
-    use super::{Protect, download_part_name, unprotected, upload_part_name};
+    use super::{Protect, download_part_name, temp_part_path, unprotected, upload_part_name};
 
     #[test]
     fn a_stop_waits_for_a_protected_step() {
@@ -644,5 +692,14 @@ mod tests {
     fn part_names_hide_the_unfinished_file() {
         assert_eq!(upload_part_name("IMG_1.jpg"), ".IMG_1.jpg.penssh-part");
         assert_eq!(download_part_name("IMG_1.jpg"), "IMG_1.jpg.penssh-part");
+        let first = temp_part_path("/home/a/.penssh-tmp");
+        let name = first.strip_prefix("/home/a/.penssh-tmp/").unwrap();
+        assert_eq!(name.len(), 16 + ".penssh-part".len(), "{first}");
+        assert!(name.ends_with(".penssh-part"));
+        assert_ne!(
+            first,
+            temp_part_path("/home/a/.penssh-tmp"),
+            "each part file is new"
+        );
     }
 }

@@ -9,14 +9,14 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use super::Direction;
 use super::conflict::{
     self, ClashAnswer, DestEntry, FileExistsQuestion, Planned, Resolution, same_size_and_time,
 };
-use super::tar_stream::{self, StreamEnd, StreamFile, StreamFolder};
+use super::tar_stream::{self, SentFile, StreamEnd, StreamFile, StreamFolder};
 use crate::sftp::Folder;
 use crate::ssh::LogLevel;
 
@@ -198,36 +198,49 @@ pub enum Work {
         direction: Direction,
         times: Vec<(String, i64)>,
     },
-    /// Send many files of an upload row as one tar stream (one slot).
+    /// Send small files of an upload row as one tar batch (one slot).
     Tar(TarJob),
-    /// Delete the half copies a stopped tar stream left, before the row's files go one by one.
+    /// Delete the half copies a batch left when tar was cut by a lost connection, before the
+    /// row's other work goes on.
     TarCleanup {
         job: JobId,
         row: RowId,
-        /// (full remote path, size of the source) of the stream's files.
-        files: Vec<(String, u64)>,
+        /// The batch's files.
+        files: Vec<SentFile>,
     },
 }
 
-/// Many files of an upload row as one tar stream, as the window's task runs it.
+/// Small files of an upload row as one tar batch, as the window's task runs it.
 #[derive(Debug, Clone)]
 pub struct TarJob {
     pub job: JobId,
     pub row: RowId,
     /// The remote folder the archive's paths are below.
     pub destination: String,
-    /// The row's new folders, parents first (empty ones included).
+    /// The new folders the batch's files need, parents first, plus (in the row's first batch)
+    /// the new folders no file needs, such as empty ones.
     pub folders: Vec<StreamFolder>,
     pub files: Vec<StreamFile>,
-    /// The folders of the files that existed at Checking (full paths): listed again before the
-    /// stream, so a file that appeared since then goes through the dialog instead.
+    /// The same files as they end up on the server, for the clean-up after tar failed.
+    pub sent: Vec<SentFile>,
+    /// Folders listed again before the upload (full paths): a file that appeared since
+    /// Checking goes through the dialog instead, and on a restart a file already there with the
+    /// same size and time counts as done.
     pub existing_folders: Vec<String>,
-    /// File bytes written into the channel so far; the job sets it.
+    /// An overwrite batch: unpacked with `-p` and without `-k`.
+    pub overwrite: bool,
+    /// A restart after a lost connection: files already there with the same size and time
+    /// count as done.
+    pub recheck: bool,
+    /// File bytes uploaded so far; the job sets it.
     pub progress: Arc<AtomicU64>,
+    /// Set by the job when tar starts unpacking: from then on a lost connection may have left
+    /// half copies.
+    pub unpacking: Arc<AtomicBool>,
 }
 
 impl TarJob {
-    /// The full remote path of one of the stream's files.
+    /// The full remote path of one of the batch's files.
     ///
     /// @param file the file.
     /// @return the path.
@@ -241,17 +254,21 @@ impl TarJob {
     }
 }
 
-/// How a tar stream ended, as the window's task reports it.
+/// How a tar batch ended, as the window's task reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TarOutcome {
     pub end: StreamEnd,
-    /// Files that the destination had before the stream started (index in the job's files and
+    /// Files that the destination had before the batch started (index in the job's files and
     /// what is there): they go one by one through the dialog.
     pub clashes: Vec<(usize, DestEntry)>,
+    /// Files of a restarted batch already there with the same size and time (indexes in the
+    /// job's files): done.
+    pub already: Vec<usize>,
     /// Files that could not be opened (index in the job's files, reason).
     pub unreadable: Vec<(usize, String)>,
-    /// After an early stop, the files that arrived whole (indexes in the job's files); the
-    /// others were deleted. None when the clean-up could not run (it runs again later).
+    /// When the batch failed, the files that are whole on the server (indexes in the job's
+    /// files; empty when the archive was never unpacked); the others were deleted. None when
+    /// the clean-up could not run (it runs again later).
     pub whole: Option<HashSet<usize>>,
 }
 
@@ -298,6 +315,18 @@ struct Item {
     recheck: bool,
     state: ItemState,
     progress: Option<Arc<AtomicU64>>,
+    route: Route,
+}
+
+/// How a file of a row is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    /// Alone over SFTP (pipelined).
+    OneByOne,
+    /// In a plain tar batch (unpacked with `-k`).
+    Batch,
+    /// In an overwrite tar batch (unpacked with `-p`).
+    OverwriteBatch,
 }
 
 impl Item {
@@ -339,25 +368,34 @@ enum Step {
     Done,
 }
 
-/// Whether a row goes as a tar stream.
+/// Whether a row's small files go in tar batches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TarStep {
     /// Decided when the row's files are first started.
     Undecided,
-    /// Every file goes one by one.
+    /// No plain batches: the files go one by one (an overwrite batch may still come).
     Off,
-    Running(JobId),
-    /// The stream ended; the rest goes one by one.
-    Over,
+    /// The small files without a clash go in plain batches.
+    On,
 }
 
-/// Deleting the half copies of a tar stream that stopped early.
+/// A tar batch that runs.
+#[derive(Debug, Clone)]
+struct RunningBatch {
+    job: JobId,
+    /// The item indexes of its files, in the job's order.
+    items: Vec<usize>,
+    /// The file bytes uploaded so far.
+    progress: Arc<AtomicU64>,
+    /// tar unpacks it now.
+    unpacking: Arc<AtomicBool>,
+}
+
+/// Deleting the half copies of a batch whose unpack was cut by a lost connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Cleanup {
-    Nothing,
-    /// (full remote path, size of the source) of the stream's files.
-    Todo(Vec<(String, u64)>),
-    Running(JobId, Vec<(String, u64)>),
+    Todo(Vec<SentFile>),
+    Running(JobId, Vec<SentFile>),
 }
 
 /// A row of the queue.
@@ -379,16 +417,16 @@ struct Row {
     same_answer: Option<ClashAnswer>,
     /// Known after Checking.
     file_count: Option<usize>,
-    /// Sent as a tar stream (the name says so).
+    /// Sent with tar batches (the name says "tar stream").
     tar: bool,
     tar_step: TarStep,
-    /// The item indexes of the running stream's files.
-    tar_items: Vec<usize>,
-    /// The file bytes the running stream wrote into the channel.
-    tar_progress: Option<Arc<AtomicU64>>,
-    /// When the stream started, for its end line.
-    tar_started: Option<Instant>,
-    tar_cleanup: Cleanup,
+    /// The item indexes with the files of one folder together, in folder order: the order
+    /// batches take them in.
+    tar_order: Vec<usize>,
+    batches: Vec<RunningBatch>,
+    tar_cleanups: Vec<Cleanup>,
+    /// The new folders no file needs (empty ones), made by the row's first plain batch.
+    extra_folders: Step,
     /// Bytes moved by finished jobs (for the speed; restarts count again).
     moved_finished: u64,
     samples: VecDeque<(Instant, u64)>,
@@ -443,30 +481,36 @@ impl Row {
             && self.items.iter().all(Item::finished)
             && self.folders_step == Step::Done
             && self.times_step == Step::Done
-            && self.tar_cleanup == Cleanup::Nothing
-            && !matches!(self.tar_step, TarStep::Running(_))
+            && self.tar_cleanups.is_empty()
+            && self.batches.is_empty()
     }
 
     /// Tells whether any of the row's work runs.
     ///
-    /// @return true while a file, folder, time, tar stream or clean-up job runs.
+    /// @return true while a file, folder, time, tar batch or clean-up job runs.
     fn running(&self) -> bool {
         matches!(self.folders_step, Step::Running(_))
             || matches!(self.times_step, Step::Running(_))
-            || matches!(self.tar_cleanup, Cleanup::Running(..))
+            || !self.batches.is_empty()
+            || self
+                .tar_cleanups
+                .iter()
+                .any(|cleanup| matches!(cleanup, Cleanup::Running(..)))
             || self
                 .items
                 .iter()
                 .any(|item| matches!(item.state, ItemState::Running(_)))
     }
 
-    /// The file bytes the running tar stream wrote so far.
+    /// The file bytes the running tar batches uploaded so far.
     ///
-    /// @return the bytes, 0 without a stream.
+    /// @return the bytes, 0 without a batch.
     fn stream_bytes(&self) -> u64 {
-        self.tar_progress
-            .as_ref()
-            .map_or(0, |progress| progress.load(Ordering::Relaxed))
+        saturating_sum(
+            self.batches
+                .iter()
+                .map(|batch| batch.progress.load(Ordering::Relaxed)),
+        )
     }
 
     /// Bytes moved so far, restarts included.
@@ -500,20 +544,98 @@ impl Row {
         (done.min(total), total)
     }
 
-    /// The full remote path and source size of each of the given items, for a clean-up.
+    /// The files of a batch on the server, for a clean-up.
     ///
     /// @param indexes the item indexes.
-    /// @return (path, size) per item.
-    fn stream_files(&self, indexes: &[usize]) -> Vec<(String, u64)> {
+    /// @return one per item: its full remote path, the source size and, for an overwrite, the
+    ///   replaced file's size and time.
+    fn stream_files(&self, indexes: &[usize]) -> Vec<SentFile> {
         indexes
             .iter()
             .filter_map(|index| self.items.get(*index))
-            .map(|item| {
-                (
-                    self.folder_of(&item.relative).path_of(&item.name),
-                    item.size,
-                )
+            .map(|item| SentFile {
+                path: self.folder_of(&item.relative).path_of(&item.name),
+                size: item.size,
+                original: if item.overwrite {
+                    item.existing
+                        .as_ref()
+                        .map(|existing| (existing.size, existing.modified))
+                } else {
+                    None
+                },
             })
+            .collect()
+    }
+
+    /// The new folders some files need (their parents and the parents' parents), in the row's
+    /// order, parents first.
+    ///
+    /// @param indexes the item indexes.
+    /// @return the folders.
+    fn new_folders_of(&self, indexes: &[usize]) -> Vec<StreamFolder> {
+        let mut needed: HashSet<&[String]> = HashSet::new();
+        for item in indexes.iter().filter_map(|index| self.items.get(*index)) {
+            let parent_length = item.relative.len().saturating_sub(1);
+            for length in 1..=parent_length {
+                if let Some(prefix) = item.relative.get(..length) {
+                    needed.insert(prefix);
+                }
+            }
+        }
+        self.folders
+            .iter()
+            .filter(|(relative, _, create)| *create && needed.contains(relative.as_slice()))
+            .map(|(relative, modified, _)| StreamFolder {
+                relative: relative.clone(),
+                modified: *modified,
+            })
+            .collect()
+    }
+
+    /// The new folders no file of the row needs (empty ones, and folders with only such
+    /// folders inside), parents first.
+    ///
+    /// @return the folders.
+    fn extra_new_folders(&self) -> Vec<StreamFolder> {
+        let all: Vec<usize> = (0..self.items.len()).collect();
+        let needed: HashSet<Vec<String>> = self
+            .new_folders_of(&all)
+            .into_iter()
+            .map(|folder| folder.relative)
+            .collect();
+        self.folders
+            .iter()
+            .filter(|(relative, _, create)| *create && !needed.contains(relative))
+            .map(|(relative, modified, _)| StreamFolder {
+                relative: relative.clone(),
+                modified: *modified,
+            })
+            .collect()
+    }
+
+    /// The new folders the folder step makes over SFTP: all of them for a row without plain
+    /// batches, otherwise only those the one-by-one files need (the batches make the rest).
+    ///
+    /// @return the relative paths, parents first.
+    fn one_by_one_folders(&self) -> Vec<Vec<String>> {
+        if self.tar_step != TarStep::On {
+            return self
+                .folders
+                .iter()
+                .filter(|(_, _, create)| *create)
+                .map(|(relative, _, _)| relative.clone())
+                .collect();
+        }
+        let one_by_one: Vec<usize> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.route == Route::OneByOne)
+            .map(|(item_index, _)| item_index)
+            .collect();
+        self.new_folders_of(&one_by_one)
+            .into_iter()
+            .map(|folder| folder.relative)
             .collect()
     }
 
@@ -558,17 +680,6 @@ impl Row {
     }
 }
 
-/// What a row's tar stream needs now.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum TarPlan {
-    /// The files go one by one.
-    OneByOne,
-    /// The stream runs, or the probe has not answered yet: the row's files wait.
-    Wait,
-    /// Start the stream with these items.
-    Start(Vec<usize>),
-}
-
 /// The transfer queue of one window.
 #[derive(Debug)]
 pub struct Queue {
@@ -588,8 +699,11 @@ pub struct Queue {
     logs: Vec<(LogLevel, String)>,
     /// Whether the server has tar: None until the probe answers.
     tar_found: Option<bool>,
-    /// Half copies of cancelled rows' tar streams that still need their clean-up.
-    cleanups: Vec<Vec<(String, u64)>>,
+    /// Half copies of cancelled rows' tar batches that still need their clean-up.
+    cleanups: Vec<Vec<SentFile>>,
+    /// The server is ready for transfers (its temp folder was looked at); until then only
+    /// Checking runs.
+    ready: bool,
 }
 
 impl Queue {
@@ -611,6 +725,7 @@ impl Queue {
             logs: Vec::new(),
             tar_found: None,
             cleanups: Vec::new(),
+            ready: true,
         }
     }
 
@@ -621,11 +736,19 @@ impl Queue {
         self.tar_found = found;
     }
 
-    /// Takes the half copies of cancelled rows' tar streams that the window must still delete
+    /// Holds transfers back until the server is ready (Checking still runs).
+    ///
+    /// @param ready false right after connecting, true once the server temp folder was looked
+    ///   at.
+    pub fn set_ready(&mut self, ready: bool) {
+        self.ready = ready;
+    }
+
+    /// Takes the half copies of cancelled rows' tar batches that the window must still delete
     /// (see [`tar_stream::clean_up`]).
     ///
-    /// @return (full remote path, size of the source) per stream.
-    pub fn take_cleanups(&mut self) -> Vec<Vec<(String, u64)>> {
+    /// @return the files per batch.
+    pub fn take_cleanups(&mut self) -> Vec<Vec<SentFile>> {
         std::mem::take(&mut self.cleanups)
     }
 
@@ -704,10 +827,10 @@ impl Queue {
             file_count,
             tar: false,
             tar_step: TarStep::Undecided,
-            tar_items: Vec::new(),
-            tar_progress: None,
-            tar_started: None,
-            tar_cleanup: Cleanup::Nothing,
+            tar_order: Vec::new(),
+            batches: Vec::new(),
+            tar_cleanups: Vec::new(),
+            extra_folders: Step::Done,
             moved_finished: 0,
             samples: VecDeque::new(),
             started: None,
@@ -733,37 +856,31 @@ impl Queue {
         self.jobs.clear();
         let stop_check = self.checking.take().is_some();
         for row in &mut self.rows {
-            if let TarStep::Running(_) = row.tar_step {
-                // The stream's half copies are deleted after reconnecting; then its files go
-                // one by one (the same-size-and-time rule finds the whole ones).
-                let items = std::mem::take(&mut row.tar_items);
-                let moved = row
-                    .tar_progress
-                    .take()
-                    .map_or(0, |progress| progress.load(Ordering::Relaxed));
-                row.moved_finished = row.moved_finished.saturating_add(moved);
-                row.tar_step = TarStep::Over;
-                row.tar_cleanup = Cleanup::Todo(row.stream_files(&items));
-                if row.folders_step == Step::Done {
-                    row.folders_step = Step::Todo;
-                }
-                self.logs.push((
-                    LogLevel::Warning,
-                    format!(
-                        "Stopped the tar stream of {}: the rest goes one by one after reconnecting.",
-                        row.short_label()
-                    ),
-                ));
-            }
-            if let Cleanup::Running(_, files) = &row.tar_cleanup {
-                row.tar_cleanup = Cleanup::Todo(files.clone());
+            if row.running() {
                 row.paused = true;
+            }
+            // A batch whose upload was cut changed nothing in the destination; one cut while
+            // tar unpacked may have left half copies, deleted after reconnecting. Its files go
+            // again as a batch (the same-size-and-time rule finds the whole ones).
+            for batch in std::mem::take(&mut row.batches) {
+                row.moved_finished = row
+                    .moved_finished
+                    .saturating_add(batch.progress.load(Ordering::Relaxed));
+                if batch.unpacking.load(Ordering::Relaxed) {
+                    let files = row.stream_files(&batch.items);
+                    row.tar_cleanups.push(Cleanup::Todo(files));
+                }
+            }
+            if let Step::Running(_) = row.extra_folders {
+                row.extra_folders = Step::Todo;
+            }
+            for cleanup in &mut row.tar_cleanups {
+                if let Cleanup::Running(_, files) = cleanup {
+                    *cleanup = Cleanup::Todo(std::mem::take(files));
+                }
             }
             if row.phase == Phase::Checking {
                 row.phase = Phase::NeedsCheck;
-                row.paused = true;
-            }
-            if row.running() {
                 row.paused = true;
             }
             if let Step::Running(_) = row.folders_step {
@@ -815,7 +932,11 @@ impl Queue {
                 request: row.request.clone(),
             });
         }
-        let mut free = self.parallel.saturating_sub(self.jobs.len());
+        let mut free = if self.ready {
+            self.parallel.saturating_sub(self.jobs.len())
+        } else {
+            0
+        };
         let mut index = 0;
         while index < self.rows.len() && free > 0 {
             free = self.fill_row(index, free, now, &mut work);
@@ -846,45 +967,28 @@ impl Queue {
             return free;
         }
         let row_id = row.id;
-        // A stopped stream's half copies go before anything else of the row.
-        match &row.tar_cleanup {
-            Cleanup::Running(..) => return free,
-            Cleanup::Todo(files) => {
-                let files = files.clone();
-                let job = self.new_id();
-                if let Some(row) = self.rows.get_mut(index) {
-                    row.tar_cleanup = Cleanup::Running(job, files.clone());
-                }
-                self.jobs.insert(job, row_id);
-                work.push(Work::TarCleanup {
-                    job,
-                    row: row_id,
-                    files,
-                });
-                return free - 1;
-            }
-            Cleanup::Nothing => {}
+        // The half copies of a cut unpack go before anything else of the row.
+        if !row.tar_cleanups.is_empty() {
+            return self.start_cleanups(index, free, work);
         }
-        match self.tar_plan(index) {
-            TarPlan::Wait => return free,
-            TarPlan::Start(items) => {
-                work.push(self.start_tar(index, &items, now));
-                return free - 1;
-            }
-            TarPlan::OneByOne => {}
+        if !self.decide_tar(index) {
+            return free;
+        }
+        free = self.start_batches(index, free, now, work);
+        if free == 0 {
+            return 0;
         }
         let Some(row) = self.rows.get(index) else {
             return free;
         };
         if row.folders_step == Step::Todo {
             let folders: Vec<(Vec<String>, String)> = row
-                .folders
-                .iter()
-                .filter(|(_, _, create)| *create)
-                .map(|(relative, _, _)| {
+                .one_by_one_folders()
+                .into_iter()
+                .map(|relative| {
                     let mut folder = row.request.destination.clone();
                     folder.parts.extend(relative.iter().cloned());
-                    (relative.clone(), folder.text())
+                    (relative, folder.text())
                 })
                 .collect();
             let direction = row.request.direction;
@@ -915,7 +1019,12 @@ impl Queue {
             if free == 0 {
                 return 0;
             }
-            if !self.prepare_item(index, item_index) {
+            let one_by_one = self
+                .rows
+                .get(index)
+                .and_then(|row| row.items.get(item_index))
+                .is_some_and(|item| item.route == Route::OneByOne);
+            if !one_by_one || !self.prepare_item(index, item_index) {
                 continue;
             }
             let job = self.new_id();
@@ -957,7 +1066,13 @@ impl Queue {
         let Some(row) = self.rows.get(index) else {
             return free;
         };
-        if free > 0 && row.times_step == Step::Todo && row.items.iter().all(Item::finished) {
+        // Batches change the times tar gave the folders, so every new folder gets its time at
+        // the very end, deepest first.
+        if free > 0
+            && row.times_step == Step::Todo
+            && row.batches.is_empty()
+            && row.items.iter().all(Item::finished)
+        {
             let times: Vec<(String, i64)> = row
                 .folders
                 .iter()
@@ -989,91 +1104,248 @@ impl Queue {
         free
     }
 
-    /// Decides whether a row's files go as a tar stream: an upload of a folder or of many
-    /// files, whose files without a clash are many and small enough ([`tar_stream::worth_it`]),
-    /// to a server that has tar. The clashing files go one by one after the stream.
+    /// Starts the clean-ups of a row's cut unpacks while slots are free.
     ///
     /// @param index the row's index.
-    /// @return what to do now.
-    fn tar_plan(&mut self, index: usize) -> TarPlan {
+    /// @param free the free slots.
+    /// @param work where started work goes.
+    /// @return the slots still free.
+    fn start_cleanups(&mut self, index: usize, mut free: usize, work: &mut Vec<Work>) -> usize {
+        let count = self.rows.get(index).map_or(0, |row| row.tar_cleanups.len());
+        for position in 0..count {
+            if free == 0 {
+                break;
+            }
+            let todo = self
+                .rows
+                .get(index)
+                .and_then(|row| row.tar_cleanups.get(position))
+                .is_some_and(|cleanup| matches!(cleanup, Cleanup::Todo(_)));
+            if !todo {
+                continue;
+            }
+            let job = self.new_id();
+            let Some(row) = self.rows.get_mut(index) else {
+                break;
+            };
+            let row_id = row.id;
+            let Some(cleanup) = row.tar_cleanups.get_mut(position) else {
+                break;
+            };
+            let files = match cleanup {
+                Cleanup::Todo(files) => std::mem::take(files),
+                Cleanup::Running(..) => continue,
+            };
+            *cleanup = Cleanup::Running(job, files.clone());
+            self.jobs.insert(job, row_id);
+            work.push(Work::TarCleanup {
+                job,
+                row: row_id,
+                files,
+            });
+            free -= 1;
+        }
+        free
+    }
+
+    /// Decides once (after each Checking) whether a row's small files go in plain tar batches:
+    /// an upload of a folder or of many files with at least [`tar_stream::MIN_FILES`] files of
+    /// at most 1 MiB that do not clash, to a server that has tar. A row that used tar before
+    /// (a Retry) uses it again for any number of such files. Clashing and big files go one by
+    /// one.
+    ///
+    /// @param index the row's index.
+    /// @return false while the row waits for the probe's answer.
+    fn decide_tar(&mut self, index: usize) -> bool {
         let tar_found = self.tar_found;
         let Some(row) = self.rows.get_mut(index) else {
-            return TarPlan::OneByOne;
+            return true;
         };
-        match row.tar_step {
-            TarStep::Running(_) => return TarPlan::Wait,
-            TarStep::Off | TarStep::Over => return TarPlan::OneByOne,
-            TarStep::Undecided => {}
+        if row.tar_step != TarStep::Undecided {
+            return true;
         }
         let many = matches!(
             row.request.label,
             RowLabel::One { folder: true, .. } | RowLabel::Files(_)
         );
         let candidates: Vec<usize> = row
-            .items
+            .tar_order
             .iter()
-            .enumerate()
-            .filter(|(_, item)| {
-                item.state == ItemState::Pending && item.existing.is_none() && !item.recheck
+            .copied()
+            .filter(|item_index| {
+                row.items.get(*item_index).is_some_and(|item| {
+                    item.state == ItemState::Pending
+                        && item.existing.is_none()
+                        && !item.recheck
+                        && tar_stream::is_small(item.size)
+                })
             })
-            .map(|(item_index, _)| item_index)
             .collect();
+        let enough = tar_stream::enough(candidates.len()) || (row.tar && !candidates.is_empty());
+        if row.request.direction != Direction::Upload || !many || !enough {
+            row.tar_step = TarStep::Off;
+            return true;
+        }
+        match tar_found {
+            None => return false,
+            Some(false) => {
+                row.tar_step = TarStep::Off;
+                return true;
+            }
+            Some(true) => {}
+        }
+        for item_index in &candidates {
+            if let Some(item) = row.items.get_mut(*item_index) {
+                item.route = Route::Batch;
+            }
+        }
+        row.tar = true;
+        row.tar_step = TarStep::On;
+        row.extra_folders = if row.extra_new_folders().is_empty() {
+            Step::Done
+        } else {
+            Step::Todo
+        };
         let sizes: Vec<u64> = candidates
             .iter()
             .filter_map(|item_index| row.items.get(*item_index))
             .map(|item| item.size)
             .collect();
-        if row.request.direction != Direction::Upload || !many || !tar_stream::worth_it(&sizes) {
-            row.tar_step = TarStep::Off;
-            return TarPlan::OneByOne;
-        }
-        match tar_found {
-            None => TarPlan::Wait,
-            Some(false) => {
-                row.tar_step = TarStep::Off;
-                TarPlan::OneByOne
-            }
-            Some(true) => TarPlan::Start(candidates),
-        }
+        let line = format!(
+            "Upload {} in {} ({}, {})",
+            row.short_label(),
+            batches_text(tar_stream::count_batches(&sizes)),
+            files_text(sizes.len()),
+            format_size(saturating_sum(sizes.iter().copied()))
+        );
+        self.logs.push((LogLevel::Info, line));
+        true
     }
 
-    /// Starts a row's tar stream. The stream makes the row's new folders itself.
+    /// Starts a row's tar batches while slots are free: plain ones first, then overwrite
+    /// ones, each cut from the waiting files in folder order.
     ///
     /// @param index the row's index.
-    /// @param items the item indexes of the stream's files.
+    /// @param free the free slots.
+    /// @param now the time.
+    /// @param work where started work goes.
+    /// @return the slots still free.
+    fn start_batches(
+        &mut self,
+        index: usize,
+        mut free: usize,
+        now: Instant,
+        work: &mut Vec<Work>,
+    ) -> usize {
+        while free > 0 {
+            let Some((items, overwrite)) = self.next_batch(index) else {
+                break;
+            };
+            work.push(self.start_batch(index, &items, overwrite, now));
+            free -= 1;
+        }
+        free
+    }
+
+    /// Cuts the next batch of a row: at most [`tar_stream::BATCH_FILES`] waiting files or
+    /// [`tar_stream::BATCH_BYTES`], in folder order. When no plain file waits but the empty
+    /// folders were not made yet, a batch of only folders.
+    ///
+    /// @param index the row's index.
+    /// @return the item indexes and whether it is an overwrite batch, or None.
+    fn next_batch(&self, index: usize) -> Option<(Vec<usize>, bool)> {
+        let row = self.rows.get(index)?;
+        for (route, overwrite) in [(Route::Batch, false), (Route::OverwriteBatch, true)] {
+            let mut items = Vec::new();
+            let mut bytes: u64 = 0;
+            for item_index in &row.tar_order {
+                let Some(item) = row.items.get(*item_index) else {
+                    continue;
+                };
+                if item.route != route || item.state != ItemState::Pending {
+                    continue;
+                }
+                if !tar_stream::fits(items.len(), bytes, item.size) {
+                    break;
+                }
+                items.push(*item_index);
+                bytes = bytes.saturating_add(item.size);
+            }
+            if !items.is_empty() {
+                return Some((items, overwrite));
+            }
+        }
+        if row.tar_step == TarStep::On && row.extra_folders == Step::Todo {
+            return Some((Vec::new(), false));
+        }
+        None
+    }
+
+    /// Starts one tar batch of a row. A plain batch makes the new folders its files need, and
+    /// the row's first one also the new folders no file needs.
+    ///
+    /// @param index the row's index.
+    /// @param items the item indexes of the batch's files.
+    /// @param overwrite an overwrite batch.
     /// @param now the time.
     /// @return the work.
-    fn start_tar(&mut self, index: usize, items: &[usize], now: Instant) -> Work {
+    fn start_batch(
+        &mut self,
+        index: usize,
+        items: &[usize],
+        overwrite: bool,
+        now: Instant,
+    ) -> Work {
         let job = self.new_id();
         let progress = Arc::new(AtomicU64::new(0));
+        let unpacking = Arc::new(AtomicBool::new(false));
         let mut tar_job = TarJob {
             job,
             row: 0,
             destination: String::new(),
             folders: Vec::new(),
             files: Vec::new(),
+            sent: Vec::new(),
             existing_folders: Vec::new(),
+            overwrite,
+            recheck: false,
             progress: progress.clone(),
+            unpacking: unpacking.clone(),
         };
-        let mut line = None;
         if let Some(row) = self.rows.get_mut(index) {
             tar_job.row = row.id;
             tar_job.destination = row.request.destination.text();
-            let new_folders: HashSet<&Vec<String>> = row
+            if !overwrite {
+                let mut folders = row.new_folders_of(items);
+                if row.extra_folders == Step::Todo {
+                    let extra = row.extra_new_folders();
+                    folders = row
+                        .folders
+                        .iter()
+                        .filter(|(relative, _, _)| {
+                            folders
+                                .iter()
+                                .chain(&extra)
+                                .any(|folder| folder.relative == *relative)
+                        })
+                        .map(|(relative, modified, _)| StreamFolder {
+                            relative: relative.clone(),
+                            modified: *modified,
+                        })
+                        .collect();
+                    row.extra_folders = Step::Running(job);
+                }
+                tar_job.folders = folders;
+            }
+            let new_folders: HashSet<Vec<String>> = tar_job
                 .folders
                 .iter()
-                .filter(|(_, _, create)| *create)
-                .map(|(relative, _, _)| relative)
+                .map(|folder| folder.relative.clone())
                 .collect();
-            tar_job.folders = row
-                .folders
+            tar_job.recheck = items
                 .iter()
-                .filter(|(_, _, create)| *create)
-                .map(|(relative, modified, _)| StreamFolder {
-                    relative: relative.clone(),
-                    modified: *modified,
-                })
-                .collect();
+                .filter_map(|item_index| row.items.get(*item_index))
+                .any(|item| item.recheck);
             let mut existing_folders: Vec<String> = Vec::new();
             for item in items
                 .iter()
@@ -1084,13 +1356,20 @@ impl Queue {
                     source: item.source.clone(),
                     size: item.size,
                     modified: item.modified,
+                    mode: if overwrite {
+                        item.existing.as_ref().and_then(|entry| entry.permissions)
+                    } else {
+                        None
+                    },
                 });
                 let parent: Vec<String> = item
                     .relative
                     .split_last()
                     .map(|(_, parent)| parent.to_vec())
                     .unwrap_or_default();
-                if !new_folders.contains(&parent) {
+                // A new folder needs no listing, unless a cut unpack may have filled it.
+                let list = tar_job.recheck || (!overwrite && !new_folders.contains(&parent));
+                if list {
                     let folder = row.folder_of(&item.relative).text();
                     if !existing_folders.contains(&folder) {
                         existing_folders.push(folder);
@@ -1098,31 +1377,21 @@ impl Queue {
                 }
             }
             tar_job.existing_folders = existing_folders;
+            tar_job.sent = row.stream_files(items);
             for item_index in items {
                 if let Some(item) = row.items.get_mut(*item_index) {
                     item.state = ItemState::Running(job);
                     item.progress = None;
                 }
             }
-            let bytes = saturating_sum(tar_job.files.iter().map(|file| file.size));
-            line = Some(format!(
-                "Upload {} as a tar stream ({}, {})",
-                row.short_label(),
-                files_text(tar_job.files.len()),
-                format_size(bytes)
-            ));
             row.tar = true;
-            row.tar_step = TarStep::Running(job);
-            row.tar_items = items.to_vec();
-            row.tar_progress = Some(progress);
-            row.tar_started = Some(now);
-            if row.folders_step == Step::Todo {
-                row.folders_step = Step::Done;
-            }
+            row.batches.push(RunningBatch {
+                job,
+                items: items.to_vec(),
+                progress,
+                unpacking,
+            });
             self.jobs.insert(job, row.id);
-        }
-        if let Some(line) = line {
-            self.logs.push((LogLevel::Info, line));
         }
         self.start_row(index, now);
         Work::Tar(tar_job)
@@ -1333,7 +1602,82 @@ impl Queue {
                     self.apply_answer(index, other, answer);
                 }
             }
+            if matches!(
+                answer,
+                ClashAnswer::Overwrite | ClashAnswer::OverwriteIfNewer
+            ) {
+                self.batch_overwrites(index, item_index, answer);
+            }
         }
+    }
+
+    /// After Overwrite or Overwrite if newer with "Do the same…": answers the row's other
+    /// clashes now and puts the small files the answer overwrites in overwrite batches, when
+    /// there are at least [`tar_stream::MIN_FILES`] of them and the server has tar. The asked
+    /// file itself goes one by one.
+    ///
+    /// @param index the row's index.
+    /// @param asked the item index of the file the dialog asked about.
+    /// @param answer the answer.
+    fn batch_overwrites(&mut self, index: usize, asked: usize, answer: ClashAnswer) {
+        let count = self.rows.get(index).map_or(0, |row| row.items.len());
+        for other in 0..count {
+            let unanswered = self
+                .rows
+                .get(index)
+                .and_then(|row| row.items.get(other))
+                .is_some_and(|item| {
+                    item.state == ItemState::Pending && item.existing.is_some() && !item.resolved
+                });
+            if unanswered {
+                self.apply_answer(index, other, answer);
+            }
+        }
+        let tar_found = self.tar_found;
+        let Some(row) = self.rows.get_mut(index) else {
+            return;
+        };
+        let many = matches!(
+            row.request.label,
+            RowLabel::One { folder: true, .. } | RowLabel::Files(_)
+        );
+        if row.request.direction != Direction::Upload || !many || tar_found != Some(true) {
+            return;
+        }
+        let overwritten: Vec<usize> = row
+            .tar_order
+            .iter()
+            .copied()
+            .filter(|item_index| {
+                *item_index != asked
+                    && row.items.get(*item_index).is_some_and(|item| {
+                        item.state == ItemState::Pending
+                            && item.overwrite
+                            && item.route == Route::OneByOne
+                            && !item.recheck
+                            && tar_stream::is_small(item.size)
+                    })
+            })
+            .collect();
+        if !tar_stream::enough(overwritten.len()) {
+            return;
+        }
+        let mut sizes = Vec::new();
+        for item_index in &overwritten {
+            if let Some(item) = row.items.get_mut(*item_index) {
+                item.route = Route::OverwriteBatch;
+                sizes.push(item.size);
+            }
+        }
+        row.tar = true;
+        let line = format!(
+            "Overwrite {} of {} in {} ({})",
+            files_text(sizes.len()),
+            row.short_label(),
+            batches_text(tar_stream::count_batches(&sizes)),
+            format_size(saturating_sum(sizes.iter().copied()))
+        );
+        self.logs.push((LogLevel::Info, line));
     }
 
     /// The index of a row.
@@ -1499,6 +1843,7 @@ impl Queue {
                     recheck: false,
                     state,
                     progress: None,
+                    route: Route::OneByOne,
                 }
             })
             .collect();
@@ -1506,6 +1851,9 @@ impl Queue {
         row.phase = Phase::Ready;
         row.folders_step = Step::Todo;
         row.times_step = Step::Todo;
+        row.tar_step = TarStep::Undecided;
+        row.tar_order = folder_order(&row.items);
+        row.extra_folders = Step::Done;
         let failures: Vec<String> = row
             .items
             .iter()
@@ -1650,11 +1998,12 @@ impl Queue {
         self.end_row(index, now);
     }
 
-    /// A tar stream ended. Its whole files are done; after an early stop the others fail with
-    /// the stream's reason (Retry sends them one by one), or wait for the clean-up when it could
-    /// not run. Files that appeared since Checking go through the dialog.
+    /// A tar batch ended. Its files are done when tar exited with 0; when the batch failed,
+    /// the whole files are done and the others fail with the batch's reason (Retry sends them
+    /// again as batches), or wait for the clean-up when it could not run. Files that appeared
+    /// since Checking go through the dialog.
     ///
-    /// @param job the stream's job.
+    /// @param job the batch's job.
     /// @param outcome how it ended.
     /// @param now the time.
     /// @return false when the job or its row is gone (cancelled, or stopped by a disconnect).
@@ -1668,27 +2017,35 @@ impl Queue {
         let Some(row) = self.rows.get_mut(index) else {
             return false;
         };
-        let items = std::mem::take(&mut row.tar_items);
-        let moved = row
-            .tar_progress
-            .take()
-            .map_or(0, |progress| progress.load(Ordering::Relaxed));
+        let Some(position) = row.batches.iter().position(|batch| batch.job == job) else {
+            return false;
+        };
+        let batch = row.batches.remove(position);
+        let moved = batch.progress.load(Ordering::Relaxed);
         row.moved_finished = row.moved_finished.saturating_add(moved);
-        row.tar_step = TarStep::Over;
         let clashes: HashMap<usize, DestEntry> = outcome.clashes.into_iter().collect();
+        let already: HashSet<usize> = outcome.already.into_iter().collect();
         let unreadable: HashMap<usize, String> = outcome.unreadable.into_iter().collect();
         let reason = match &outcome.end {
             StreamEnd::Finished => None,
             StreamEnd::Failed(reason) => Some(reason.clone()),
             StreamEnd::Stopped => Some(tar_stream::stopped_text("it was stopped")),
         };
+        if row.extra_folders == Step::Running(job) {
+            // Not tried again after a failure: the row fails, and Retry checks it again.
+            row.extra_folders = Step::Done;
+        }
         let mut lines = Vec::new();
         let mut not_cleaned = Vec::new();
-        for (position, item_index) in items.iter().enumerate() {
+        for (position, item_index) in batch.items.iter().enumerate() {
             let Some(item) = row.items.get_mut(*item_index) else {
                 continue;
             };
             if item.state != ItemState::Running(job) {
+                continue;
+            }
+            if already.contains(&position) {
+                item.state = ItemState::Done;
                 continue;
             }
             if let Some(entry) = clashes.get(&position) {
@@ -1698,6 +2055,9 @@ impl Queue {
                 } else {
                     item.existing = Some(entry.clone());
                     item.resolved = false;
+                    item.overwrite = false;
+                    item.recheck = false;
+                    item.route = Route::OneByOne;
                     item.state = ItemState::Pending;
                 }
                 continue;
@@ -1719,38 +2079,15 @@ impl Queue {
             };
         }
         if !not_cleaned.is_empty() {
-            row.tar_cleanup = Cleanup::Todo(row.stream_files(&not_cleaned));
+            let files = row.stream_files(&not_cleaned);
+            row.tar_cleanups.push(Cleanup::Todo(files));
         }
-        let name = row.short_label();
-        match reason {
-            None => {
-                // tar gave the new folders their times; later files would change them.
-                if row.items.iter().all(Item::finished) && row.times_step == Step::Todo {
-                    row.times_step = Step::Done;
-                }
-                let elapsed = row.tar_started.map_or(Duration::ZERO, |started| {
-                    now.saturating_duration_since(started)
-                });
-                let millis = u64::try_from(elapsed.as_millis())
-                    .unwrap_or(u64::MAX)
-                    .max(1);
-                self.logs.push((
-                    LogLevel::Info,
-                    format!(
-                        "Done the tar stream of {name} in {} ({})",
-                        format_duration(elapsed),
-                        format_speed(moved.saturating_mul(1000) / millis)
-                    ),
-                ));
-            }
-            Some(reason) => {
-                // The one-by-one files need the folders the stream may not have made.
-                row.folders_step = Step::Todo;
-                self.logs.push((
-                    LogLevel::Error,
-                    format!("Failed the tar stream of {name}: {reason}"),
-                ));
-            }
+        if let Some(reason) = reason {
+            let name = row.short_label();
+            self.logs.push((
+                LogLevel::Error,
+                format!("Failed a tar batch of {name}: {reason}"),
+            ));
         }
         for line in lines {
             self.logs.push((LogLevel::Error, line));
@@ -1759,7 +2096,7 @@ impl Queue {
         true
     }
 
-    /// The clean-up of a stopped tar stream ended.
+    /// The clean-up of a cut unpack ended.
     ///
     /// @param job the clean-up's job.
     /// @param done false when the server could not be reached (it runs again).
@@ -1774,14 +2111,18 @@ impl Queue {
         let Some(row) = self.rows.get_mut(index) else {
             return;
         };
-        if let Cleanup::Running(running, files) = &row.tar_cleanup
-            && *running == job
+        if let Some(position) = row
+            .tar_cleanups
+            .iter()
+            .position(|cleanup| matches!(cleanup, Cleanup::Running(running, _) if *running == job))
         {
-            row.tar_cleanup = if done {
-                Cleanup::Nothing
-            } else {
-                Cleanup::Todo(files.clone())
-            };
+            if done {
+                row.tar_cleanups.remove(position);
+            } else if let Some(cleanup) = row.tar_cleanups.get_mut(position)
+                && let Cleanup::Running(_, files) = cleanup
+            {
+                *cleanup = Cleanup::Todo(std::mem::take(files));
+            }
         }
         self.end_row(index, now);
     }
@@ -1794,11 +2135,14 @@ impl Queue {
     pub fn cancel(&mut self, row: RowId) -> Option<(Vec<JobId>, bool)> {
         let index = self.index_of(row)?;
         let removed = self.rows.remove(index);
-        // A running stream deletes its own half copies when it stops; a stopped one's are
-        // left to the window.
-        match &removed.tar_cleanup {
-            Cleanup::Todo(files) | Cleanup::Running(_, files) => self.cleanups.push(files.clone()),
-            Cleanup::Nothing => {}
+        // A running batch deletes its own archive (or half copies) when it stops; the half
+        // copies of a cut unpack are left to the window.
+        for cleanup in &removed.tar_cleanups {
+            match cleanup {
+                Cleanup::Todo(files) | Cleanup::Running(_, files) => {
+                    self.cleanups.push(files.clone());
+                }
+            }
         }
         let jobs: Vec<JobId> = self
             .jobs
@@ -2045,6 +2389,46 @@ pub fn files_text(count: usize) -> String {
     }
 }
 
+/// The order tar batches take a row's files in: the files of one folder together, folders in
+/// the order their first file comes.
+///
+/// @param items the row's files.
+/// @return the item indexes.
+fn folder_order(items: &[Item]) -> Vec<usize> {
+    let mut rank: HashMap<&[String], usize> = HashMap::new();
+    for item in items {
+        let parent = item
+            .relative
+            .split_last()
+            .map_or(&[][..], |(_, parent)| parent);
+        let next = rank.len();
+        rank.entry(parent).or_insert(next);
+    }
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by_key(|item_index| {
+        items.get(*item_index).map_or(usize::MAX, |item| {
+            let parent = item
+                .relative
+                .split_last()
+                .map_or(&[][..], |(_, parent)| parent);
+            rank.get(parent).copied().unwrap_or(usize::MAX)
+        })
+    });
+    order
+}
+
+/// "1 tar batch", "3 tar batches".
+///
+/// @param count the number of batches.
+/// @return the text.
+fn batches_text(count: usize) -> String {
+    if count == 1 {
+        "1 tar batch".to_owned()
+    } else {
+        format!("{count} tar batches")
+    }
+}
+
 /// The seconds left at a speed.
 ///
 /// @param remaining bytes left.
@@ -2258,7 +2642,7 @@ mod tests {
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
-    use crate::transfer::tar_stream::StreamEnd;
+    use crate::transfer::tar_stream::{StreamEnd, StreamFile};
 
     use super::{
         FileJob, FileOutcome, Queue, QueueRow, RowButton, RowLabel, RowRequest, RowState, TarJob,
@@ -2548,6 +2932,7 @@ mod tests {
             folder: false,
             size: 10,
             modified: Some(1_000),
+            permissions: None,
         });
         plan.folders[0].create = false;
         let again = check_row(&mut queue, plan, now);
@@ -2610,6 +2995,7 @@ mod tests {
                 folder: false,
                 size: 1,
                 modified: Some(modified),
+                permissions: None,
             })
         };
         let mut plan = folder_plan("Holiday", 0, 0);
@@ -2699,6 +3085,7 @@ mod tests {
                 folder: true,
                 size: 0,
                 modified: None,
+                permissions: None,
             }],
         );
         listings.insert(
@@ -2708,6 +3095,7 @@ mod tests {
                 folder: false,
                 size: 1,
                 modified: Some(1_000),
+                permissions: None,
             }],
         );
         let planned = plan(&entries, &listings, Direction::Upload);
@@ -2739,6 +3127,7 @@ mod tests {
                 folder: false,
                 size: 3,
                 modified: None,
+                permissions: None,
             }),
         )];
         check_row(&mut queue, plan, now);
@@ -2862,23 +3251,35 @@ mod tests {
         assert_eq!((busy.running, busy.waiting), (2, 1));
     }
 
-    /// The first tar stream of some work.
-    fn tar_job(work: &[Work]) -> Option<TarJob> {
-        work.iter().find_map(|work| match work {
-            Work::Tar(job) => Some(job.clone()),
-            _ => None,
-        })
+    /// The tar batches of some work.
+    fn tar_jobs(work: &[Work]) -> Vec<TarJob> {
+        work.iter()
+            .filter_map(|work| match work {
+                Work::Tar(job) => Some(job.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
-    /// A queue with tar found and one checked folder row of `count` files of `size` bytes.
-    fn tar_queue(count: usize, size: u64) -> (Queue, Instant) {
+    /// The first tar batch of some work.
+    fn tar_job(work: &[Work]) -> Option<TarJob> {
+        tar_jobs(work).into_iter().next()
+    }
+
+    /// A queue with tar found and one checked folder row.
+    fn tar_queue_of(planned: Planned) -> (Queue, Instant) {
         let now = Instant::now();
         let mut queue = Queue::new(4);
         queue.set_online(true);
         queue.set_tar_found(Some(true));
         queue.add(request("Holiday", true));
-        check_row(&mut queue, folder_plan("Holiday", count, size), now);
+        check_row(&mut queue, planned, now);
         (queue, now)
+    }
+
+    /// A queue with tar found and one checked folder row of `count` files of `size` bytes.
+    fn tar_queue(count: usize, size: u64) -> (Queue, Instant) {
+        tar_queue_of(folder_plan("Holiday", count, size))
     }
 
     /// A tar outcome.
@@ -2891,118 +3292,246 @@ mod tests {
         TarOutcome {
             end,
             clashes,
+            already: Vec::new(),
             unreadable,
             whole,
         }
     }
 
+    /// A file of the destination.
+    fn existing(name: &str, size: u64, modified: Option<i64>) -> DestEntry {
+        DestEntry {
+            name: name.to_owned(),
+            folder: false,
+            size,
+            modified,
+            permissions: Some(0o640),
+        }
+    }
+
+    /// A planned folder.
+    fn planned_folder(relative: &[&str], create: bool) -> PlannedFolder {
+        PlannedFolder {
+            relative: relative.iter().map(|part| (*part).to_owned()).collect(),
+            modified: Some(500),
+            create,
+        }
+    }
+
     #[test]
-    fn the_tar_choice_needs_fifty_files_of_at_most_one_mib_on_average() {
+    fn the_tar_choice_needs_fifty_small_files_without_a_clash() {
         let (mut queue, now) = tar_queue(49, 20_000);
         assert_eq!(start(&mut queue, now).len(), 4, "one by one, four at once");
         assert!(!row_of(&queue, now, 0).name.contains("tar stream"));
 
         let (mut queue, now) = tar_queue(50, 20_000);
         let work = queue.next_work(now);
-        let job = tar_job(&work).expect("a tar stream");
+        let job = tar_job(&work).expect("a tar batch");
         assert_eq!(job.files.len(), 50);
         assert_eq!(job.destination, "/srv");
-        assert_eq!(job.folders.len(), 1, "the stream makes the new folder");
+        assert!(!job.overwrite);
+        assert_eq!(job.folders.len(), 1, "the batch makes the new folder");
         assert!(
             job.existing_folders.is_empty(),
             "a new folder needs no listing"
         );
-        assert_eq!(work.len(), 1, "no folder job, no one-by-one file meanwhile");
-        assert_eq!(queue.running_jobs(), 1, "the stream takes one slot");
+        assert_eq!(work.len(), 1, "no folder job: the batch makes the folders");
+        assert_eq!(queue.running_jobs(), 1, "the batch takes one slot");
         let row = row_of(&queue, now, 0);
         assert_eq!(row.name, "Holiday/ (50 files, tar stream)");
         assert_eq!(row.state, RowState::Running);
         assert!(queue.take_logs().contains(&(
             LogLevel::Info,
-            "Upload Holiday/ as a tar stream (50 files, 976.6 KB)".to_owned()
+            "Upload Holiday/ in 1 tar batch (50 files, 976.6 KB)".to_owned()
         )));
 
-        // An average of exactly 1 MiB still goes as a stream; one byte more does not.
+        // A file of exactly 1 MiB is small; one byte more is not, whatever the average.
         let (mut queue, now) = tar_queue(50, 1024 * 1024);
         assert!(tar_job(&queue.next_work(now)).is_some());
-        let (mut queue, now) = tar_queue(50, 1024 * 1024 + 1);
+        let mut plan = folder_plan("Holiday", 50, 1_000);
+        plan.files[0].size = 1024 * 1024 + 1;
+        let (mut queue, now) = tar_queue_of(plan);
         assert!(tar_job(&queue.next_work(now)).is_none());
     }
 
     #[test]
-    fn clashing_files_are_taken_out_of_the_stream_and_go_after_it() {
-        let clash = DestEntry {
-            name: "f0".to_owned(),
-            folder: false,
-            size: 5,
-            modified: Some(1),
-        };
-        // 52 files, 3 clash: 49 are left, so they go one by one.
-        let mut few = folder_plan("Holiday", 52, 1_000);
-        for file in few.files.iter_mut().take(3) {
-            file.existing = Some(clash.clone());
+    fn big_files_go_one_by_one_next_to_the_batches() {
+        let mut plan = folder_plan("Holiday", 53, 1_000);
+        for file in plan.files.iter_mut().take(3) {
+            file.size = 5 * 1024 * 1024;
         }
-        let now = Instant::now();
-        let mut queue = Queue::new(4);
-        queue.set_online(true);
-        queue.set_tar_found(Some(true));
-        queue.add(request("Holiday", true));
-        check_row(&mut queue, few, now);
-        assert!(tar_job(&queue.next_work(now)).is_none());
-
-        // 53 files, 3 clash: 50 go in the stream, the 3 ask afterwards.
-        let mut many = folder_plan("Holiday", 53, 1_000);
-        for file in many.files.iter_mut().take(3) {
-            file.existing = Some(clash.clone());
-        }
-        many.folders[0].create = false;
-        let mut queue = Queue::new(4);
-        queue.set_online(true);
-        queue.set_tar_found(Some(true));
-        queue.add(request("Holiday", true));
-        check_row(&mut queue, many, now);
-        let job = tar_job(&queue.next_work(now)).expect("a tar stream");
+        let (mut queue, now) = tar_queue_of(plan);
+        let work = queue.next_work(now);
+        let job = tar_job(&work).expect("a tar batch");
         assert_eq!(job.files.len(), 50);
-        let clashing = ["f0", "f1", "f2"];
+        // The big files need their folder first: the folder step runs next to the batch.
+        let Some(Work::Folders { job: folders, .. }) = work.get(1).cloned() else {
+            panic!("the folder step: {work:?}");
+        };
+        queue.folders_made(folders, Vec::new(), now);
+        let big = files(&queue.next_work(now));
+        assert_eq!(
+            big.len(),
+            3,
+            "the batch and three big files take the four slots"
+        );
+        assert!(big.iter().all(|file| file.size == 5 * 1024 * 1024));
+    }
+
+    #[test]
+    fn batches_keep_the_files_of_a_folder_together_and_run_in_parallel() {
+        let mut taken = HashMap::new();
+        taken.insert(Vec::new(), Vec::new());
+        let mut files_planned = Vec::new();
+        // Three folders of 834, 833 and 833 files, listed mixed up.
+        for index in 0..2500 {
+            let folder = ["a", "b", "c"][index % 3];
+            files_planned.push(planned_file(
+                &["Holiday", folder, &format!("f{index}")],
+                1_000,
+                None,
+            ));
+        }
+        let planned = Planned {
+            files: files_planned,
+            folders: vec![
+                planned_folder(&["Holiday"], true),
+                planned_folder(&["Holiday", "a"], true),
+                planned_folder(&["Holiday", "b"], true),
+                planned_folder(&["Holiday", "c"], true),
+                planned_folder(&["Holiday", "empty"], true),
+            ],
+            taken,
+        };
+        let (mut queue, now) = tar_queue_of(planned);
+        let work = queue.next_work(now);
+        let jobs = tar_jobs(&work);
+        assert_eq!(jobs.len(), 3, "three batches run at once");
+        assert_eq!(
+            jobs.iter().map(|job| job.files.len()).collect::<Vec<_>>(),
+            [1000, 1000, 500]
+        );
+        let folder_of = |file: &StreamFile| file.relative[1].clone();
+        // The first batch: all of "a", then the start of "b".
         assert!(
-            job.files
+            jobs[0].files[..834]
                 .iter()
-                .all(|file| !clashing.contains(&file.relative[1].as_str()))
+                .all(|file| folder_of(file) == "a")
         );
-        assert_eq!(job.existing_folders, vec!["/srv/Holiday".to_owned()]);
         assert!(
-            queue.question().is_none(),
-            "nothing asks while the stream runs"
+            jobs[0].files[834..]
+                .iter()
+                .all(|file| folder_of(file) == "b")
         );
-        job.progress.store(25_000, Ordering::Relaxed);
-        assert_eq!(row_of(&queue, now, 0).bytes_done, 25_000);
-        assert!(queue.tar_finished(
-            job.job,
-            outcome(StreamEnd::Finished, Vec::new(), Vec::new(), None),
-            now + Duration::from_secs(2),
-        ));
+        let names = |job: &TarJob| -> Vec<String> {
+            job.folders
+                .iter()
+                .map(|folder| folder.relative.join("/"))
+                .collect()
+        };
+        assert_eq!(
+            names(&jobs[0]),
+            ["Holiday", "Holiday/a", "Holiday/b", "Holiday/empty"],
+            "the first batch also makes the empty folder"
+        );
+        assert_eq!(names(&jobs[1]), ["Holiday", "Holiday/b", "Holiday/c"]);
+        assert_eq!(names(&jobs[2]), ["Holiday", "Holiday/c"]);
         assert!(queue.take_logs().contains(&(
             LogLevel::Info,
-            "Done the tar stream of Holiday/ in 2 s (12.2 KB/s)".to_owned()
+            "Upload Holiday/ in 3 tar batches (2500 files, 2.4 MB)".to_owned()
         )));
-        let _ = queue.next_work(now);
-        let question = queue.question().expect("the clashes ask now");
-        assert_eq!(question.others, 2);
-        queue.answer(question.serial, ClashAnswer::Overwrite, true);
-        let after = start(&mut queue, now);
-        assert_eq!(after.len(), 3);
-        assert!(after.iter().all(|job| job.overwrite));
+        jobs[1].progress.store(30_000, Ordering::Relaxed);
+        jobs[2].progress.store(20_000, Ordering::Relaxed);
+        assert_eq!(row_of(&queue, now, 0).bytes_done, 50_000);
+
+        // Folder times come after the last batch, deepest first.
+        for job in &jobs[..2] {
+            queue.tar_finished(
+                job.job,
+                outcome(StreamEnd::Finished, Vec::new(), Vec::new(), None),
+                now,
+            );
+        }
+        assert!(queue.next_work(now).is_empty(), "the third batch runs");
+        queue.tar_finished(
+            jobs[2].job,
+            outcome(StreamEnd::Finished, Vec::new(), Vec::new(), None),
+            now,
+        );
+        let Some(Work::FolderTimes { job, times, .. }) = queue.next_work(now).first().cloned()
+        else {
+            panic!("the folder times");
+        };
+        assert_eq!(
+            times.last().map(|(path, _)| path.as_str()),
+            Some("/srv/Holiday")
+        );
+        assert_eq!(times.len(), 5);
+        queue.times_set(job, now);
+        assert_eq!(row_of(&queue, now, 0).state, RowState::Done);
     }
 
     #[test]
-    fn a_file_that_appeared_before_the_stream_asks_instead() {
+    fn clashing_files_ask_and_do_the_same_overwrite_makes_an_overwrite_batch() {
+        let mut plan = folder_plan("Holiday", 120, 1_000);
+        plan.folders[0].create = false;
+        for file in plan.files.iter_mut().take(55) {
+            file.existing = Some(existing(&file.relative[1], 7, Some(1)));
+        }
+        let (mut queue, now) = tar_queue_of(plan);
+        let job = tar_job(&queue.next_work(now)).expect("a plain batch");
+        assert_eq!(job.files.len(), 65, "the clashing files are left out");
+        assert_eq!(job.existing_folders, vec!["/srv/Holiday".to_owned()]);
+        let _ = queue.next_work(now);
+        let question = queue.question().expect("the clashes ask meanwhile");
+        assert_eq!(question.others, 54);
+        queue.answer(question.serial, ClashAnswer::Overwrite, true);
+        assert!(queue.take_logs().contains(&(
+            LogLevel::Info,
+            "Overwrite 54 files of Holiday/ in 1 tar batch (52.7 KB)".to_owned()
+        )));
+        let work = queue.next_work(now);
+        let overwrite = tar_job(&work).expect("an overwrite batch");
+        assert!(overwrite.overwrite);
+        assert_eq!(overwrite.files.len(), 54);
+        assert!(overwrite.folders.is_empty());
+        assert!(overwrite.existing_folders.is_empty());
+        assert!(
+            overwrite.files.iter().all(|file| file.mode == Some(0o640)),
+            "the headers keep the replaced files' permission bits"
+        );
+        assert_eq!(overwrite.sent[0].original, Some((7, Some(1))));
+        let asked = files(&work);
+        assert_eq!(asked.len(), 1, "the asked file goes one by one");
+        assert!(asked[0].overwrite);
+    }
+
+    #[test]
+    fn few_overwritten_files_go_one_by_one() {
+        let mut plan = folder_plan("Holiday", 60, 1_000);
+        plan.folders[0].create = false;
+        for file in plan.files.iter_mut().take(10) {
+            file.existing = Some(existing(&file.relative[1], 7, Some(1)));
+        }
+        let (mut queue, now) = tar_queue_of(plan);
+        let _ = queue.next_work(now);
+        let question = queue.question().expect("a clash asks");
+        queue.answer(question.serial, ClashAnswer::Overwrite, true);
+        let work = queue.next_work(now);
+        assert!(tar_job(&work).is_none());
+        assert_eq!(files(&work).len(), 3, "one by one in the free slots");
+    }
+
+    #[test]
+    fn a_file_that_appeared_before_the_batch_asks_instead() {
         let (mut queue, now) = tar_queue(50, 1_000);
-        let job = tar_job(&queue.next_work(now)).expect("a tar stream");
+        let job = tar_job(&queue.next_work(now)).expect("a tar batch");
         let appeared = DestEntry {
             name: "f7".to_owned(),
             folder: false,
             size: 3,
             modified: Some(1),
+            permissions: None,
         };
         queue.tar_finished(
             job.job,
@@ -3052,9 +3581,23 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_stream_keeps_the_whole_files_and_retry_sends_the_rest_one_by_one() {
+    fn transfers_wait_until_the_server_is_ready() {
+        let now = Instant::now();
+        let mut queue = Queue::new(4);
+        queue.set_online(true);
+        queue.set_tar_found(Some(true));
+        queue.set_ready(false);
+        queue.add(request("Holiday", true));
+        check_row(&mut queue, folder_plan("Holiday", 60, 1_000), now);
+        assert!(queue.next_work(now).is_empty(), "only Checking runs");
+        queue.set_ready(true);
+        assert!(tar_job(&queue.next_work(now)).is_some());
+    }
+
+    #[test]
+    fn a_failed_batch_keeps_the_whole_files_and_retry_sends_the_rest_as_a_batch() {
         let (mut queue, now) = tar_queue(50, 1_000);
-        let job = tar_job(&queue.next_work(now)).expect("a tar stream");
+        let job = tar_job(&queue.next_work(now)).expect("a tar batch");
         let reason = "tar: f30: Cannot write: No space left on device";
         queue.tar_finished(
             job.job,
@@ -3066,50 +3609,85 @@ mod tests {
             ),
             now,
         );
-        // The folder step runs again for the one-by-one files, then the row fails.
         let _ = start(&mut queue, now);
         let row = row_of(&queue, now, 0);
         assert_eq!(row.state, RowState::Failed);
         assert_eq!(row.note, format!("20 of 50 files failed: {reason}"));
         assert!(queue.take_logs().contains(&(
             LogLevel::Error,
-            format!("Failed the tar stream of Holiday/: {reason}")
+            format!("Failed a tar batch of Holiday/: {reason}")
         )));
 
         queue.retry(row.id);
         let mut again = folder_plan("Holiday", 50, 1_000);
         again.folders[0].create = false;
         for file in again.files.iter_mut().take(30) {
-            file.existing = Some(DestEntry {
-                name: file.relative[1].clone(),
-                folder: false,
-                size: 1_000,
-                modified: Some(1_000),
-            });
+            file.existing = Some(existing(&file.relative[1], 1_000, Some(1_000)));
         }
         check_row(&mut queue, again, now);
         let work = queue.next_work(now);
-        assert!(tar_job(&work).is_none(), "the rest goes one by one");
-        let sent = files(&work);
-        assert_eq!(sent.len(), 4);
-        assert_eq!(sent[0].name, "f30");
+        let job = tar_job(&work).expect("the rest goes as a batch again");
+        assert_eq!(job.files.len(), 20);
+        assert_eq!(job.files[0].relative[1], "f30");
         assert_eq!(row_of(&queue, now, 0).bytes_done, 30_000);
     }
 
     #[test]
-    fn a_disconnect_during_the_stream_cleans_up_first_then_goes_one_by_one() {
+    fn an_upload_that_fails_changes_nothing_and_fails_the_batch() {
         let (mut queue, now) = tar_queue(50, 1_000);
-        let job = tar_job(&queue.next_work(now)).expect("a tar stream");
+        let job = tar_job(&queue.next_work(now)).expect("a tar batch");
+        let reason = "The tar batch stopped: connection reset by the server.";
+        queue.tar_finished(
+            job.job,
+            outcome(
+                StreamEnd::Failed(reason.to_owned()),
+                Vec::new(),
+                Vec::new(),
+                Some(HashSet::new()),
+            ),
+            now,
+        );
+        let _ = start(&mut queue, now);
+        let row = row_of(&queue, now, 0);
+        assert_eq!(row.state, RowState::Failed);
+        assert_eq!(
+            row.note,
+            "50 of 50 files failed: The tar batch stopped: connection reset by the server"
+        );
+    }
+
+    #[test]
+    fn a_disconnect_during_the_upload_sends_the_batch_again() {
+        let (mut queue, now) = tar_queue(50, 1_000);
+        let job = tar_job(&queue.next_work(now)).expect("a tar batch");
         let (stopped, _) = queue.set_online(false);
         assert_eq!(stopped, vec![job.job]);
         assert_eq!(row_of(&queue, now, 0).state, RowState::Paused);
-        // The stopped stream's late answer changes nothing.
+        // The stopped batch's late answer changes nothing.
         assert!(!queue.tar_finished(
             job.job,
             outcome(StreamEnd::Stopped, Vec::new(), Vec::new(), None),
             now,
         ));
+        queue.set_online(true);
+        let work = queue.next_work(now);
+        let again = tar_job(&work).expect("no clean-up: the batch goes again");
+        assert_eq!(again.files.len(), 50);
+        assert!(again.recheck);
+        assert_eq!(
+            again.existing_folders,
+            vec!["/srv/Holiday".to_owned()],
+            "a restart lists the new folder too"
+        );
+        assert_eq!(again.folders.len(), 1);
+    }
 
+    #[test]
+    fn a_disconnect_during_the_unpack_cleans_up_first_then_sends_the_batch_again() {
+        let (mut queue, now) = tar_queue(50, 1_000);
+        let job = tar_job(&queue.next_work(now)).expect("a tar batch");
+        job.unpacking.store(true, Ordering::Relaxed);
+        let _ = queue.set_online(false);
         queue.set_online(true);
         let work = queue.next_work(now);
         let Some(Work::TarCleanup {
@@ -3121,7 +3699,8 @@ mod tests {
             panic!("the clean-up goes first: {work:?}");
         };
         assert_eq!(files.len(), 50);
-        assert_eq!(files[0], ("/srv/Holiday/f0".to_owned(), 1_000));
+        assert_eq!(files[0].path, "/srv/Holiday/f0");
+        assert_eq!(files[0].size, 1_000);
         assert_eq!(work.len(), 1);
         assert!(
             queue.next_work(now).is_empty(),
@@ -3134,27 +3713,41 @@ mod tests {
             panic!("the clean-up runs again");
         };
         queue.tar_cleaned(cleanup, true, now);
-        let restarted = start(&mut queue, now);
-        assert_eq!(restarted.len(), 4);
-        assert!(restarted.iter().all(|job| job.recheck));
+        let again = tar_job(&queue.next_work(now)).expect("the batch goes again");
+        assert!(again.recheck);
         assert_eq!(
             row_of(&queue, now, 0).name,
             "Holiday/ (50 files, tar stream)"
         );
+        // Files already there whole are done.
+        queue.tar_finished(
+            again.job,
+            TarOutcome {
+                end: StreamEnd::Finished,
+                clashes: Vec::new(),
+                already: (0..10).collect(),
+                unreadable: Vec::new(),
+                whole: None,
+            },
+            now,
+        );
+        let _ = start(&mut queue, now);
+        assert_eq!(row_of(&queue, now, 0).state, RowState::Done);
     }
 
     #[test]
     fn cancel_hands_a_pending_clean_up_to_the_window() {
         let (mut queue, now) = tar_queue(50, 1_000);
-        let job = tar_job(&queue.next_work(now)).expect("a tar stream");
+        let job = tar_job(&queue.next_work(now)).expect("a tar batch");
         let row = row_of(&queue, now, 0).id;
-        // Cancel while the stream runs: the stream cleans up itself.
+        // Cancel while the batch runs: the batch cleans up itself.
         let (stopped, _) = queue.cancel(row).expect("the row");
         assert_eq!(stopped, vec![job.job]);
         assert!(queue.take_cleanups().is_empty());
 
         let (mut queue, now) = tar_queue(50, 1_000);
-        let _ = queue.next_work(now);
+        let job = tar_job(&queue.next_work(now)).expect("a tar batch");
+        job.unpacking.store(true, Ordering::Relaxed);
         let row = row_of(&queue, now, 0).id;
         let _ = queue.set_online(false);
         let _ = queue.cancel(row).expect("the row");

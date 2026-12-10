@@ -88,7 +88,7 @@ struct Core {
 /// Without transfers moving, the timer publishes (the reconnect countdown) this often.
 const QUIET_PUBLISH: Duration = Duration::from_millis(500);
 /// When the window closes, its stopped transfers get this long to delete their part files
-/// (and a tar stream its half copies) on the server.
+/// (and a tar batch its archive or half copies) on the server.
 pub(crate) const CLOSE_JOBS_WAIT: Duration = Duration::from_secs(5);
 /// Saying goodbye to the servers of a closing window may take this long.
 const GOODBYE_WAIT: Duration = Duration::from_secs(1);

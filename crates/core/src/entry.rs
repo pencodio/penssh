@@ -30,6 +30,8 @@ pub struct Entry {
     pub link_to_folder: bool,
     /// The Windows Hidden attribute is set (local files only).
     pub hidden_attribute: bool,
+    /// The permission bits (remote entries only), or None when unknown.
+    pub permissions: Option<u32>,
 }
 
 impl Entry {
@@ -49,6 +51,7 @@ impl Entry {
             link_target: None,
             link_to_folder: false,
             hidden_attribute: false,
+            permissions: None,
         }
     }
 

@@ -1,19 +1,22 @@
-//! The tar stream (docs/spec.md, Milestone 7, "Tar stream"): many small files of one upload row
-//! go to the server as one tar archive, built here with the `tar` crate and streamed into an SSH
-//! exec channel that runs `mkdir -p -- '<dest>' && tar -xokf - -C '<dest>'`. One stream takes one
-//! slot of the queue.
+//! Tar batches (docs/spec.md, Milestone 7, "Tar batches (step 4b)"): the small files of one
+//! upload row go to the server in tar archives of at most [`BATCH_FILES`] files or
+//! [`BATCH_BYTES`] bytes. Each archive is built here with the `tar` crate, uploaded whole to a
+//! temporary file in the server temp folder (`~/.penssh-tmp/`), and only then unpacked by
+//! `tar` on an exec channel, so a stop during the upload never leaves a cut file under its real
+//! name. One batch takes one slot of the queue.
 //!
-//! - **The choice**: [`worth_it`] says whether the files that do not clash are many and small
-//!   enough; [`probe`] tells once per connection whether the server has `tar`.
-//! - **The archive** carries each file's and folder's modified time and `/` separators; tar
-//!   sets the times by itself. `-o` gives the files the server user, `-k` never replaces a file.
-//! - **An early stop** (tar's error, Cancel, a lost connection) may leave half files under their
-//!   real names: [`clean_up`] lists the destination folders once and deletes the files of the
-//!   stream whose size differs from the source.
+//! - **The choice**: [`is_small`] and [`enough`] say which files and rows go in batches;
+//!   [`probe`] tells once per connection whether the server has `tar`.
+//! - **The archive** carries each file's and folder's modified time and `/` separators. A plain
+//!   batch unpacks with `-k` (never replaces a file), an overwrite batch with `-p` (each header
+//!   carries the replaced file's permission bits).
+//! - **The server temp folder** is made and its old entries removed by
+//!   [`prepare_temp_folder`] when a window connects.
+//! - **When tar fails**, [`clean_up`] lists the destination folders once and deletes the files
+//!   of the batch that tar left half written.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::future::Future;
 use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,36 +24,46 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use russh::ChannelMsg;
 use russh::client::Handle;
-use russh::client::Msg;
 use russh_sftp::client::SftpSession;
 use russh_sftp::client::error::Error as SftpError;
+use russh_sftp::protocol::{FileAttributes, OpenFlags};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 
 use crate::errors;
+use crate::sftp::remote::join;
 use crate::ssh::connect::Client;
 
-/// A row needs at least this many files without a clash to go as a tar stream.
+/// A row needs at least this many small files without a clash to use tar batches.
 pub const MIN_FILES: usize = 50;
-/// The average size of those files may be at most this many bytes.
-pub const MAX_AVERAGE_SIZE: u64 = 1024 * 1024;
+/// A file of at most this many bytes is small.
+pub const SMALL_FILE: u64 = 1024 * 1024;
+/// A batch holds at most this many files.
+pub const BATCH_FILES: usize = 1000;
+/// A batch holds at most this many file bytes.
+pub const BATCH_BYTES: u64 = 64 * 1024 * 1024;
+/// The server temp folder's name in the user's home.
+pub const TEMP_FOLDER: &str = ".penssh-tmp";
+/// Entries of the server temp folder not modified for this many seconds are removed.
+pub const TEMP_MAX_AGE: i64 = 60 * 60;
 /// The probe gives up after this long (no tar then).
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
-/// The archive goes into the channel in pieces of this size.
+/// The archive goes to the server in pieces of this size.
 const CHUNK: usize = 256 * 1024;
-/// Pieces the builder may make ahead of the channel.
+/// Pieces the builder may make ahead of the upload.
 const CHUNKS_AHEAD: usize = 8;
 /// At most this much of tar's error output is kept.
 const ERRORS_LIMIT: usize = 16 * 1024;
-/// After the channel refuses data, tar's answer is awaited this long.
-const ANSWER_WAIT: Duration = Duration::from_secs(5);
 /// Closing the channel may take this long.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
-/// The mode of files in the archive (the server's umask applies).
+/// The mode of new files in a plain batch (the server's umask applies).
 const FILE_MODE: u32 = 0o644;
 /// The mode of folders in the archive (the server's umask applies).
 const FOLDER_MODE: u32 = 0o755;
+/// The mode of the server temp folder.
+const TEMP_FOLDER_MODE: u32 = 0o700;
 
-/// A folder that the stream creates.
+/// A folder that a batch creates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamFolder {
     /// The path parts below the destination.
@@ -59,7 +72,7 @@ pub struct StreamFolder {
     pub modified: Option<i64>,
 }
 
-/// A file that the stream sends.
+/// A file that a batch sends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamFile {
     /// The path parts below the destination.
@@ -70,39 +83,78 @@ pub struct StreamFile {
     pub size: u64,
     /// Seconds since 1970; None or a time before 1970 gives the file the time it is written.
     pub modified: Option<i64>,
+    /// The permission bits the header carries (an overwrite batch keeps the replaced file's);
+    /// None gives 0644.
+    pub mode: Option<u32>,
 }
 
-/// How a stream ended.
+/// A file of a batch on the server, for the clean-up after tar failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentFile {
+    /// The full remote path.
+    pub path: String,
+    /// The size of the source: a file of this size arrived whole.
+    pub size: u64,
+    /// The file an overwrite batch replaces (size and time from Checking): still there
+    /// unchanged when tar stopped before it, so it is not deleted.
+    pub original: Option<(u64, Option<i64>)>,
+}
+
+/// How a batch ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamEnd {
-    /// tar read the whole archive and exited with 0.
+    /// tar unpacked the whole archive and exited with 0.
     Finished,
-    /// tar failed or the stream broke: the reason for the row.
+    /// The upload or tar failed: the reason for the row.
     Failed(String),
     /// Stopped by Cancel, a lost connection or the window closing.
     Stopped,
 }
 
-/// What a stream did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StreamResult {
-    pub end: StreamEnd,
-    /// Files that could not be opened, left out of the archive: (index in the files, reason).
-    pub unreadable: Vec<(usize, String)>,
+/// Tells whether a file is small enough for a tar batch.
+///
+/// @param size the file's size.
+/// @return true for at most [`SMALL_FILE`] bytes.
+pub fn is_small(size: u64) -> bool {
+    size <= SMALL_FILE
 }
 
-/// Tells whether the files of a row that do not clash are worth a tar stream: at least
-/// [`MIN_FILES`] of them, with an average size of at most [`MAX_AVERAGE_SIZE`].
+/// Tells whether a row has enough small files without a clash for tar batches.
 ///
-/// @param sizes the sizes of the files without a clash.
-/// @return true when they should go as one stream (if the server has tar).
-pub fn worth_it(sizes: &[u64]) -> bool {
-    if sizes.len() < MIN_FILES {
-        return false;
+/// @param count the number of those files.
+/// @return true for at least [`MIN_FILES`].
+pub fn enough(count: usize) -> bool {
+    count >= MIN_FILES
+}
+
+/// Tells whether one more file fits a batch.
+///
+/// @param count the files already in the batch.
+/// @param bytes their bytes.
+/// @param size the next file's size.
+/// @return true when it fits (the first file always does).
+pub fn fits(count: usize, bytes: u64, size: u64) -> bool {
+    count == 0 || (count < BATCH_FILES && bytes.saturating_add(size) <= BATCH_BYTES)
+}
+
+/// The number of batches some files are cut into, in their order.
+///
+/// @param sizes the files' sizes.
+/// @return the count.
+pub fn count_batches(sizes: &[u64]) -> usize {
+    let mut batches = 0;
+    let mut count = 0;
+    let mut bytes: u64 = 0;
+    for size in sizes {
+        if count == 0 || !fits(count, bytes, *size) {
+            batches += 1;
+            count = 0;
+            bytes = 0;
+        }
+        count += 1;
+        bytes = bytes.saturating_add(*size);
     }
-    let total: u128 = sizes.iter().map(|size| u128::from(*size)).sum();
-    let count = u128::try_from(sizes.len()).unwrap_or(u128::MAX);
-    total <= count.saturating_mul(u128::from(MAX_AVERAGE_SIZE))
+    batches
 }
 
 /// Puts a path in single quotes for the server's shell; a `'` becomes `'\''`.
@@ -113,13 +165,33 @@ pub fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-/// The command the exec channel runs.
+/// The command that unpacks a batch's archive on the server and then removes the archive.
 ///
 /// @param destination the remote destination folder.
-/// @return `mkdir -p -- '<dest>' && tar -xokf - -C '<dest>'`.
-pub fn command(destination: &str) -> String {
-    let quoted = quote(destination);
-    format!("mkdir -p -- {quoted} && tar -xokf - -C {quoted}")
+/// @param archive the archive's full path.
+/// @param overwrite an overwrite batch: `-p` instead of `-k`.
+/// @return `mkdir -p -- '<dest>' && tar -xokf '<temp>' -C '<dest>' && rm -f -- '<temp>'`.
+pub fn unpack_command(destination: &str, archive: &str, overwrite: bool) -> String {
+    let destination = quote(destination);
+    let archive = quote(archive);
+    let flags = if overwrite { "-xopf" } else { "-xokf" };
+    format!(
+        "mkdir -p -- {destination} && tar {flags} {archive} -C {destination} && rm -f -- {archive}"
+    )
+}
+
+/// A new path for a batch's archive on the server: `<random>.tar` in the server temp folder,
+/// or `.penssh-<random>.tar` in the destination folder when the temp folder cannot be used.
+///
+/// @param temp the server temp folder, or None.
+/// @param destination the batch's destination folder.
+/// @return the full path.
+pub fn archive_path_on_server(temp: Option<&str>, destination: &str) -> String {
+    let name = format!("{}.tar", crate::profiles::new_id(&[]));
+    match temp {
+        Some(folder) => join(folder, &name),
+        None => join(destination, &format!(".penssh-{name}")),
+    }
 }
 
 /// The path of an entry in the archive.
@@ -204,7 +276,7 @@ pub fn build<W: Write>(
         };
         let mut header = tar::Header::new_gnu();
         header.set_entry_type(tar::EntryType::Regular);
-        header.set_mode(FILE_MODE);
+        header.set_mode(file.mode.unwrap_or(FILE_MODE));
         header.set_size(file.size);
         header.set_mtime(header_time(file.modified, now));
         let reader = FileReader {
@@ -223,10 +295,10 @@ pub fn build<W: Write>(
     Ok((writer, unreadable))
 }
 
-/// The reason of a stream that broke.
+/// The reason of a batch that broke.
 ///
 /// @param reason what went wrong, as a sentence.
-/// @return "The tar stream stopped: <reason>".
+/// @return "The tar batch stopped: <reason>".
 pub fn stopped_text(reason: &str) -> String {
     let reason = reason.trim();
     let reason = reason.strip_suffix('.').unwrap_or(reason);
@@ -235,7 +307,7 @@ pub fn stopped_text(reason: &str) -> String {
         Some(first) => first.to_lowercase().chain(letters).collect(),
         None => String::new(),
     };
-    format!("The tar stream stopped: {lowered}.")
+    format!("The tar batch stopped: {lowered}.")
 }
 
 /// A piece of the archive and the file bytes read up to its end.
@@ -244,7 +316,7 @@ struct Chunk {
     file_bytes: u64,
 }
 
-/// Cuts the archive into pieces for the channel.
+/// Cuts the archive into pieces for the upload.
 struct ChunkWriter<'count> {
     pending: Vec<u8>,
     sender: mpsc::Sender<Chunk>,
@@ -252,9 +324,9 @@ struct ChunkWriter<'count> {
 }
 
 impl ChunkWriter<'_> {
-    /// Hands the pending bytes to the channel side; waits while it is [`CHUNKS_AHEAD`] behind.
+    /// Hands the pending bytes to the upload; waits while it is [`CHUNKS_AHEAD`] behind.
     ///
-    /// @return an error when the stream was stopped.
+    /// @return an error when the upload was stopped.
     fn send_pending(&mut self) -> io::Result<()> {
         if self.pending.is_empty() {
             return Ok(());
@@ -265,7 +337,7 @@ impl ChunkWriter<'_> {
                 bytes,
                 file_bytes: self.counted.get(),
             })
-            .map_err(|_| io::Error::other("the stream was stopped"))
+            .map_err(|_| io::Error::other("the upload was stopped"))
     }
 }
 
@@ -283,7 +355,7 @@ impl Write for ChunkWriter<'_> {
     }
 }
 
-/// Builds the archive into the channel side's pieces. Blocks: run it in `spawn_blocking`.
+/// Builds the archive into the upload's pieces. Blocks: run it in `spawn_blocking`.
 ///
 /// @param sender where the pieces go.
 /// @param folders the folders.
@@ -304,6 +376,79 @@ fn build_into(
     writer
         .flush()
         .map_err(|error| stopped_text(&errors::io_text(&error)))?;
+    Ok(unreadable)
+}
+
+/// Writes the archive's pieces into a new file on the server.
+///
+/// @param sftp the slot's session.
+/// @param path the archive's full path.
+/// @param chunks the pieces from the builder; dropped when this ends, which stops the builder.
+/// @param progress the file bytes uploaded so far.
+/// @return the archive's size in bytes, or why the upload stopped.
+async fn write_chunks(
+    sftp: &SftpSession,
+    path: &str,
+    mut chunks: mpsc::Receiver<Chunk>,
+    progress: &AtomicU64,
+) -> Result<u64, String> {
+    let mut remote = sftp
+        .open_with_flags(
+            path,
+            OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
+        )
+        .await
+        .map_err(|error| stopped_text(&errors::sftp_text(&error)))?;
+    let mut written: u64 = 0;
+    while let Some(chunk) = chunks.recv().await {
+        remote
+            .write_all(&chunk.bytes)
+            .await
+            .map_err(|error| stopped_text(&errors::io_text(&error)))?;
+        written = written.saturating_add(u64::try_from(chunk.bytes.len()).unwrap_or(0));
+        progress.store(chunk.file_bytes, Ordering::Relaxed);
+    }
+    remote
+        .shutdown()
+        .await
+        .map_err(|error| stopped_text(&errors::io_text(&error)))?;
+    Ok(written)
+}
+
+/// Builds a batch's archive and uploads it whole to a new file on the server (pipelined, like a
+/// file), then checks its size there. Dropping the future stops the upload; the caller then
+/// deletes the archive.
+///
+/// @param sftp the slot's session.
+/// @param path the archive's full path on the server.
+/// @param folders the folders the batch creates, parents first.
+/// @param files the files.
+/// @param progress the file bytes uploaded so far.
+/// @return the files left out because they could not be opened (index, reason), or why the
+///   upload failed.
+pub async fn upload_archive(
+    sftp: &SftpSession,
+    path: &str,
+    folders: Vec<StreamFolder>,
+    files: Vec<StreamFile>,
+    progress: Arc<AtomicU64>,
+) -> Result<Vec<(usize, String)>, String> {
+    let (sender, chunks) = mpsc::channel::<Chunk>(CHUNKS_AHEAD);
+    let builder = tokio::task::spawn_blocking(move || build_into(sender, &folders, &files));
+    let written = write_chunks(sftp, path, chunks, &progress).await;
+    let built = builder
+        .await
+        .unwrap_or_else(|_| Err(stopped_text("the archive could not be built")));
+    // A broken archive on this side wins: the upload then only saw it end early.
+    let unreadable = built?;
+    let written = written?;
+    let on_server = sftp
+        .metadata(path)
+        .await
+        .map_err(|error| stopped_text(&errors::sftp_text(&error)))?;
+    if on_server.size != Some(written) {
+        return Err(stopped_text("the archive on the server has the wrong size"));
+    }
     Ok(unreadable)
 }
 
@@ -373,165 +518,161 @@ pub async fn probe(handle: &Handle<Client>) -> bool {
     )
 }
 
-/// Sends the pieces of the archive into the channel, then the end of the input.
-///
-/// @param writing the channel's write half.
-/// @param chunks the pieces from the builder.
-/// @param progress the file bytes written into the channel.
-/// @return the reason when the channel refused the data.
-async fn send_chunks(
-    writing: &russh::ChannelWriteHalf<Msg>,
-    mut chunks: mpsc::Receiver<Chunk>,
-    progress: &AtomicU64,
-) -> Result<(), String> {
-    while let Some(chunk) = chunks.recv().await {
-        writing
-            .data_bytes(chunk.bytes)
-            .await
-            .map_err(|error| errors::ssh_text(&error))?;
-        progress.store(chunk.file_bytes, Ordering::Relaxed);
-    }
-    writing
-        .eof()
-        .await
-        .map_err(|error| errors::ssh_text(&error))
-}
-
-/// Streams the files as one tar archive into `tar` on the server. Folders come first, so empty
-/// folders are made too.
+/// Runs the unpack command of a batch on an exec channel and reads tar's exit status.
 ///
 /// @param handle the destination's SSH session.
-/// @param destination the remote folder the paths are below.
-/// @param folders the folders the stream creates, parents first.
-/// @param files the files.
-/// @param progress the file bytes written into the channel so far.
-/// @param stop ends when the stream must stop (Cancel, a lost connection, closing).
-/// @return how it ended, and the files left out because they could not be opened.
-pub async fn send(
-    handle: &Handle<Client>,
-    destination: &str,
-    folders: Vec<StreamFolder>,
-    files: Vec<StreamFile>,
-    progress: Arc<AtomicU64>,
-    stop: impl Future<Output = ()>,
-) -> StreamResult {
-    let failed = |reason: String| StreamResult {
-        end: StreamEnd::Failed(reason),
-        unreadable: Vec::new(),
-    };
-    let mut stop = std::pin::pin!(stop);
-    let opened = tokio::select! {
-        opened = handle.channel_open_session() => opened,
-        () = &mut stop => {
-            return StreamResult { end: StreamEnd::Stopped, unreadable: Vec::new() };
-        }
-    };
-    let channel = match opened {
-        Ok(channel) => channel,
-        Err(error) => return failed(stopped_text(&errors::ssh_text(&error))),
-    };
-    let (mut reading, writing) = channel.split();
-    if let Err(error) = writing.exec(true, command(destination)).await {
-        return failed(stopped_text(&errors::ssh_text(&error)));
-    }
-    let (sender, chunks) = mpsc::channel::<Chunk>(CHUNKS_AHEAD);
-    let builder = tokio::task::spawn_blocking(move || build_into(sender, &folders, &files));
-    let (sent, heard) = {
-        let mut sending = std::pin::pin!(send_chunks(&writing, chunks, &progress));
-        let mut listening = std::pin::pin!(listen(&mut reading));
-        let mut sent: Option<Result<(), String>> = None;
-        let heard = loop {
-            tokio::select! {
-                result = &mut sending, if sent.is_none() => {
-                    let broken = result.is_err();
-                    sent = Some(result);
-                    if broken {
-                        // tar's error output may say why the channel stopped taking data.
-                        break tokio::time::timeout(ANSWER_WAIT, &mut listening).await.ok();
-                    }
-                }
-                heard = &mut listening => break Some(heard),
-                () = &mut stop => {
-                    // The builder stops when its pieces have nowhere to go.
-                    let _ = tokio::time::timeout(CLOSE_WAIT, writing.close()).await;
-                    return StreamResult { end: StreamEnd::Stopped, unreadable: Vec::new() };
-                }
-            }
-        };
-        (sent, heard)
-    };
-    let _ = tokio::time::timeout(CLOSE_WAIT, writing.close()).await;
-    let built = builder
+/// @param command the command from [`unpack_command`].
+/// @return Ok when it exited with 0, otherwise the first line of the error output or "The tar
+///   batch stopped: <reason>".
+pub async fn unpack(handle: &Handle<Client>, command: &str) -> Result<(), String> {
+    let channel = handle
+        .channel_open_session()
         .await
-        .unwrap_or_else(|_| Err(stopped_text("the archive could not be built")));
-    let unreadable = match &built {
-        Ok(unreadable) => unreadable.clone(),
-        Err(_) => Vec::new(),
-    };
-    let end = stream_end(built.err(), sent, heard);
-    StreamResult { end, unreadable }
+        .map_err(|error| stopped_text(&errors::ssh_text(&error)))?;
+    let (mut reading, writing) = channel.split();
+    writing
+        .exec(true, command)
+        .await
+        .map_err(|error| stopped_text(&errors::ssh_text(&error)))?;
+    let _ = writing.eof().await;
+    let heard = listen(&mut reading).await;
+    let _ = tokio::time::timeout(CLOSE_WAIT, writing.close()).await;
+    unpack_end(&heard)
 }
 
-/// Decides how a stream ended. A broken archive on this side wins over tar's answer, since tar
-/// may accept an archive that just stops.
+/// Decides how an unpack ended from what the server said.
 ///
-/// @param built why the archive could not be built, if it could not.
-/// @param sent how sending ended (None when tar ended first).
-/// @param heard what tar said (None when it did not answer).
-/// @return the end.
-fn stream_end(
-    built: Option<String>,
-    sent: Option<Result<(), String>>,
-    heard: Option<Heard>,
-) -> StreamEnd {
-    if let Some(reason) = built {
-        return StreamEnd::Failed(reason);
-    }
-    let sent_reason = match &sent {
-        Some(Err(reason)) => Some(reason.clone()),
-        _ => None,
-    };
-    let Some(heard) = heard else {
-        return StreamEnd::Failed(stopped_text(
-            sent_reason
-                .as_deref()
-                .unwrap_or("the server did not answer"),
-        ));
-    };
-    if heard.status == Some(0) && matches!(sent, Some(Ok(()))) {
-        return StreamEnd::Finished;
+/// @param heard the exit status and error output.
+/// @return Ok for exit status 0, otherwise the reason for the row.
+fn unpack_end(heard: &Heard) -> Result<(), String> {
+    if heard.status == Some(0) {
+        return Ok(());
     }
     if let Some(line) = first_line(&heard.errors) {
-        return StreamEnd::Failed(line);
+        return Err(line);
     }
     let reason = if heard.refused {
         "the server did not run tar".to_owned()
-    } else if let Some(reason) = sent_reason {
-        reason
     } else {
         match heard.status {
             Some(status) => format!("tar ended with exit status {status}"),
             None => "the server closed the channel".to_owned(),
         }
     };
-    StreamEnd::Failed(stopped_text(&reason))
+    Err(stopped_text(&reason))
 }
 
-/// After a stream stopped early: lists each destination folder of the stream once and deletes
-/// the files whose size differs from the source (half written by tar). Whole files stay.
+/// Makes the server temp folder `~/.penssh-tmp/` (mode 0700) when it is missing, and removes
+/// its entries that were not modified for [`TEMP_MAX_AGE`] (left by a crash or a killed
+/// PenSSH). Ages are measured with the server's clock.
+///
+/// @param sftp the window's first session.
+/// @return the folder's full path, or why it cannot be used.
+pub async fn prepare_temp_folder(sftp: &SftpSession) -> Result<String, String> {
+    let home = sftp
+        .canonicalize(".")
+        .await
+        .map_err(|error| errors::sftp_text(&error))?;
+    let folder = join(&home, TEMP_FOLDER);
+    match sftp.create_dir(folder.as_str()).await {
+        Ok(()) => {
+            let attributes = FileAttributes {
+                permissions: Some(TEMP_FOLDER_MODE),
+                ..FileAttributes::empty()
+            };
+            sftp.set_metadata(folder.as_str(), attributes)
+                .await
+                .map_err(|error| errors::sftp_text(&error))?;
+        }
+        Err(error) => {
+            let there = sftp
+                .metadata(folder.as_str())
+                .await
+                .is_ok_and(|attributes| attributes.is_dir());
+            if !there {
+                return Err(errors::sftp_text(&error));
+            }
+        }
+    }
+    let now = server_now(sftp, &folder).await;
+    if let Ok(entries) = sftp.read_dir(folder.as_str()).await {
+        for item in entries {
+            let name = item.file_name();
+            if name == "." || name == ".." {
+                continue;
+            }
+            let attributes = item.metadata();
+            let modified = attributes.mtime.map(i64::from);
+            if !is_old(modified, now) {
+                continue;
+            }
+            let path = join(&folder, &name);
+            if attributes.is_dir() {
+                let _ = sftp.remove_dir(path.as_str()).await;
+            } else {
+                let _ = sftp.remove_file(path.as_str()).await;
+            }
+        }
+    }
+    Ok(folder)
+}
+
+/// Tells whether an entry of the server temp folder is old enough to remove.
+///
+/// @param modified the entry's modified time (seconds since 1970).
+/// @param now the server's time.
+/// @return true when it was not modified for [`TEMP_MAX_AGE`]; an entry without a time stays.
+pub fn is_old(modified: Option<i64>, now: i64) -> bool {
+    modified.is_some_and(|time| now.saturating_sub(time) >= TEMP_MAX_AGE)
+}
+
+/// The server's time: the modified time of an empty file made for that in the temp folder (and
+/// removed), or this PC's time when that fails.
+///
+/// @param sftp the session.
+/// @param folder the server temp folder.
+/// @return seconds since 1970.
+async fn server_now(sftp: &SftpSession, folder: &str) -> i64 {
+    let local = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        });
+    let marker = join(folder, &format!("{}.now", crate::profiles::new_id(&[])));
+    let Ok(mut created) = sftp
+        .open_with_flags(
+            marker.as_str(),
+            OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
+        )
+        .await
+    else {
+        return local;
+    };
+    let _ = created.shutdown().await;
+    let time = sftp
+        .metadata(marker.as_str())
+        .await
+        .ok()
+        .and_then(|attributes| attributes.mtime)
+        .map(i64::from);
+    let _ = sftp.remove_file(marker.as_str()).await;
+    time.unwrap_or(local)
+}
+
+/// After tar failed: lists each destination folder of the batch once and deletes the files
+/// whose size differs from the source (half written by tar). Whole files stay, and so does a
+/// file an overwrite batch had not replaced yet (its size and time are still those of
+/// Checking).
 ///
 /// @param sftp a session on the window's connection.
-/// @param files (full remote path, size of the source) of the stream's files.
+/// @param files the batch's files.
 /// @return the paths of the whole files, or None when the server could not be reached.
-pub async fn clean_up(sftp: &SftpSession, files: &[(String, u64)]) -> Option<HashSet<String>> {
-    let mut by_folder: HashMap<&str, Vec<(&str, &str, u64)>> = HashMap::new();
-    for (path, size) in files {
-        if let Some((folder, name)) = path.rsplit_once('/') {
+pub async fn clean_up(sftp: &SftpSession, files: &[SentFile]) -> Option<HashSet<String>> {
+    let mut by_folder: HashMap<&str, Vec<(&SentFile, &str)>> = HashMap::new();
+    for file in files {
+        if let Some((folder, name)) = file.path.rsplit_once('/') {
             let folder = if folder.is_empty() { "/" } else { folder };
-            by_folder
-                .entry(folder)
-                .or_default()
-                .push((path.as_str(), name, *size));
+            by_folder.entry(folder).or_default().push((file, name));
         }
     }
     let mut whole = HashSet::new();
@@ -542,24 +683,33 @@ pub async fn clean_up(sftp: &SftpSession, files: &[(String, u64)]) -> Option<Has
             Err(SftpError::Status(_)) => continue,
             Err(_) => return None,
         };
-        let present: HashMap<String, (bool, u64)> = listed
+        let present: HashMap<String, (bool, u64, Option<i64>)> = listed
             .map(|item| {
                 let attributes = item.metadata();
                 (
                     item.file_name(),
-                    (attributes.is_regular(), attributes.size.unwrap_or(0)),
+                    (
+                        attributes.is_regular(),
+                        attributes.size.unwrap_or(0),
+                        attributes.mtime.map(i64::from),
+                    ),
                 )
             })
             .collect();
-        for (path, name, size) in wanted {
+        for (file, name) in wanted {
             match present.get(name) {
-                Some((true, found)) if *found == size => {
-                    whole.insert(path.to_owned());
+                Some((true, found, _)) if *found == file.size => {
+                    whole.insert(file.path.clone());
                 }
-                Some((true, _)) => match sftp.remove_file(path).await {
-                    Ok(()) | Err(SftpError::Status(_)) => {}
-                    Err(_) => return None,
-                },
+                Some((true, found, modified)) => {
+                    if file.original == Some((*found, *modified)) {
+                        continue;
+                    }
+                    match sftp.remove_file(file.path.as_str()).await {
+                        Ok(()) | Err(SftpError::Status(_)) => {}
+                        Err(_) => return None,
+                    }
+                }
                 _ => {}
             }
         }
@@ -572,40 +722,58 @@ mod tests {
     use std::cell::Cell;
 
     use super::{
-        Heard, StreamEnd, StreamFile, StreamFolder, archive_path, build, command, quote,
-        stream_end, worth_it,
+        BATCH_BYTES, BATCH_FILES, Heard, StreamFile, StreamFolder, archive_path, build,
+        count_batches, enough, fits, is_old, is_small, quote, unpack_command, unpack_end,
     };
 
     #[test]
-    fn the_choice_needs_fifty_small_files() {
-        let kib = 1024;
-        assert!(!worth_it(&[20 * kib; 49]));
-        assert!(worth_it(&[20 * kib; 50]));
-        // An average of exactly 1 MiB still goes; one byte more does not.
-        assert!(worth_it(&[1024 * kib; 50]));
-        let mut over = vec![1024 * kib; 50];
-        over[0] += 1;
-        assert!(!worth_it(&over));
-        // Big and small files average out.
-        let mut mixed = vec![0; 60];
-        mixed[0] = 60 * 1024 * kib;
-        assert!(worth_it(&mixed));
-        mixed[1] = 1;
-        assert!(!worth_it(&mixed));
+    fn small_files_and_enough_of_them() {
+        assert!(is_small(1024 * 1024));
+        assert!(!is_small(1024 * 1024 + 1));
+        assert!(!enough(49));
+        assert!(enough(50));
     }
 
     #[test]
-    fn the_command_quotes_the_destination() {
+    fn batches_hold_at_most_1000_files_or_64_mib() {
+        assert!(fits(0, 0, BATCH_BYTES * 2), "the first file always fits");
+        assert!(fits(999, 0, 1));
+        assert!(!fits(BATCH_FILES, 0, 1));
+        assert!(fits(1, BATCH_BYTES - 10, 10));
+        assert!(!fits(1, BATCH_BYTES - 10, 11));
+        assert_eq!(count_batches(&[]), 0);
+        assert_eq!(count_batches(&[20 * 1024; 1000]), 1);
+        assert_eq!(count_batches(&[20 * 1024; 1001]), 2);
+        assert_eq!(count_batches(&[20 * 1024; 2500]), 3);
+        // 65 files of 1 MiB: 64 fit the bytes, the 65th starts a second batch.
+        assert_eq!(count_batches(&[1024 * 1024; 65]), 2);
+    }
+
+    #[test]
+    fn the_unpack_command_quotes_its_paths() {
         assert_eq!(quote("/home/a/tmp"), "'/home/a/tmp'");
         assert_eq!(quote("/srv/it's here"), r"'/srv/it'\''s here'");
         assert_eq!(
-            command("/srv/Bob's photos"),
-            r"mkdir -p -- '/srv/Bob'\''s photos' && tar -xokf - -C '/srv/Bob'\''s photos'"
+            unpack_command("/srv/Bob's photos", "/home/a/.penssh-tmp/0f.tar", false),
+            r"mkdir -p -- '/srv/Bob'\''s photos' && tar -xokf '/home/a/.penssh-tmp/0f.tar' -C '/srv/Bob'\''s photos' && rm -f -- '/home/a/.penssh-tmp/0f.tar'"
+        );
+        assert_eq!(
+            unpack_command("/srv", "/t/0f.tar", true),
+            "mkdir -p -- '/srv' && tar -xopf '/t/0f.tar' -C '/srv' && rm -f -- '/t/0f.tar'"
         );
     }
 
     #[test]
-    fn headers_keep_times_and_use_slashes() {
+    fn temp_entries_older_than_an_hour_are_old() {
+        let now = 1_700_000_000;
+        assert!(is_old(Some(now - 3_600), now));
+        assert!(!is_old(Some(now - 3_599), now));
+        assert!(!is_old(Some(now + 50), now));
+        assert!(!is_old(None, now));
+    }
+
+    #[test]
+    fn headers_keep_times_modes_and_use_slashes() {
         let temp =
             std::env::temp_dir().join(format!("penssh-tar-test-{}", crate::profiles::new_id(&[])));
         std::fs::create_dir_all(temp.join("sub")).unwrap();
@@ -634,18 +802,21 @@ mod tests {
                 source: first.display().to_string(),
                 size: 5,
                 modified: Some(1_614_834_367),
+                mode: None,
             },
             StreamFile {
                 relative: parts(&["Holiday", "sub", "Ảnh 1.jpg"]),
                 source: second.display().to_string(),
                 size: 10,
                 modified: Some(1_614_834_368),
+                mode: Some(0o600),
             },
             StreamFile {
                 relative: parts(&["Holiday", "gone.txt"]),
                 source: temp.join("gone.txt").display().to_string(),
                 size: 3,
                 modified: Some(1_614_834_369),
+                mode: None,
             },
         ];
         let counted = Cell::new(0);
@@ -659,7 +830,7 @@ mod tests {
         );
 
         let mut read = tar::Archive::new(archive.as_slice());
-        let entries: Vec<(String, u64, u64, bool)> = read
+        let entries: Vec<(String, u64, u64, bool, u32)> = read
             .entries()
             .unwrap()
             .map(|entry| {
@@ -670,17 +841,24 @@ mod tests {
                     header.mtime().unwrap(),
                     header.size().unwrap(),
                     header.entry_type().is_dir(),
+                    header.mode().unwrap(),
                 )
             })
             .collect();
         assert_eq!(
             entries,
             vec![
-                ("Holiday".to_owned(), 1_600_000_000, 0, true),
-                ("Holiday/sub".to_owned(), 1_600_000_001, 0, true),
-                ("Holiday/empty".to_owned(), 1_600_000_002, 0, true),
-                ("Holiday/a.txt".to_owned(), 1_614_834_367, 5, false),
-                ("Holiday/sub/Ảnh 1.jpg".to_owned(), 1_614_834_368, 10, false),
+                ("Holiday".to_owned(), 1_600_000_000, 0, true, 0o755),
+                ("Holiday/sub".to_owned(), 1_600_000_001, 0, true, 0o755),
+                ("Holiday/empty".to_owned(), 1_600_000_002, 0, true, 0o755),
+                ("Holiday/a.txt".to_owned(), 1_614_834_367, 5, false, 0o644),
+                (
+                    "Holiday/sub/Ảnh 1.jpg".to_owned(),
+                    1_614_834_368,
+                    10,
+                    false,
+                    0o600
+                ),
             ]
         );
         assert!(!archive.contains(&b'\\'), "no backslash anywhere");
@@ -699,59 +877,45 @@ mod tests {
             source: file.display().to_string(),
             size: 10,
             modified: None,
+            mode: None,
         }];
         let result = build(Vec::new(), &[], &files, &Cell::new(0));
         let _ = std::fs::remove_dir_all(&temp);
         let reason = result.err().unwrap();
-        assert!(reason.starts_with("The tar stream stopped: "), "{reason}");
+        assert!(reason.starts_with("The tar batch stopped: "), "{reason}");
     }
 
     #[test]
-    fn the_end_comes_from_the_exit_status_and_the_error_output() {
+    fn the_unpack_ends_with_the_exit_status_and_the_error_output() {
         let heard = |status: Option<u32>, errors: &str| Heard {
             status,
             errors: errors.as_bytes().to_vec(),
             refused: false,
         };
+        assert_eq!(unpack_end(&heard(Some(0), "")), Ok(()));
         assert_eq!(
-            stream_end(None, Some(Ok(())), Some(heard(Some(0), ""))),
-            StreamEnd::Finished
+            unpack_end(&heard(
+                Some(2),
+                "\ntar: a.txt: Cannot open: File exists\ntar: Exiting with failure status\n"
+            )),
+            Err("tar: a.txt: Cannot open: File exists".to_owned())
         );
         assert_eq!(
-            stream_end(
-                None,
-                Some(Ok(())),
-                Some(heard(
-                    Some(2),
-                    "\ntar: a.txt: Cannot open: File exists\ntar: Exiting with failure status\n"
-                ))
-            ),
-            StreamEnd::Failed("tar: a.txt: Cannot open: File exists".to_owned())
+            unpack_end(&heard(Some(2), "")),
+            Err("The tar batch stopped: tar ended with exit status 2.".to_owned())
         );
         assert_eq!(
-            stream_end(None, Some(Ok(())), Some(heard(Some(2), ""))),
-            StreamEnd::Failed("The tar stream stopped: tar ended with exit status 2.".to_owned())
+            unpack_end(&heard(None, "")),
+            Err("The tar batch stopped: the server closed the channel.".to_owned())
         );
+        let refused = Heard {
+            status: None,
+            errors: Vec::new(),
+            refused: true,
+        };
         assert_eq!(
-            stream_end(None, None, Some(heard(None, ""))),
-            StreamEnd::Failed("The tar stream stopped: the server closed the channel.".to_owned())
-        );
-        assert_eq!(
-            stream_end(
-                None,
-                Some(Err("Connection reset by the server.".to_owned())),
-                None
-            ),
-            StreamEnd::Failed("The tar stream stopped: connection reset by the server.".to_owned())
-        );
-        // A broken archive fails even when tar was happy with what it got.
-        assert_eq!(
-            stream_end(
-                Some("The tar stream stopped: the file got shorter.".to_owned()),
-                Some(Ok(())),
-                Some(heard(Some(0), ""))
-            ),
-            StreamEnd::Failed("The tar stream stopped: the file got shorter.".to_owned())
+            unpack_end(&refused),
+            Err("The tar batch stopped: the server did not run tar.".to_owned())
         );
     }
 }
