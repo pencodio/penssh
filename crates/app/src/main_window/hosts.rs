@@ -992,10 +992,6 @@ impl MainWindow {
                                 label: "Password",
                                 count: "",
                             },
-                            Segment {
-                                label: "Agent",
-                                count: "",
-                            },
                         ];
                         if let Some(index) =
                             pen::segmented(ui, &segments, login_index(form.login), 32.0, Some(half))
@@ -1293,27 +1289,25 @@ fn joined_errors(ui: &mut Ui, errors: &[&Option<String>]) {
     error_text(ui, Some(&text.join(" ")));
 }
 
-/// The place of a login in the Key / Password / Agent control.
+/// The place of a login in the Key / Password control.
 ///
 /// @param login the login.
-/// @return 0, 1 or 2.
+/// @return 0 or 1.
 fn login_index(login: Login) -> usize {
     match login {
         Login::Key => 0,
         Login::Password => 1,
-        Login::Agent => 2,
     }
 }
 
-/// The login at a place of the Key / Password / Agent control.
+/// The login at a place of the Key / Password control.
 ///
-/// @param index 0, 1 or 2.
+/// @param index 0 or 1.
 /// @return the login.
 fn login_from_index(index: usize) -> Login {
     match index {
-        0 => Login::Key,
         1 => Login::Password,
-        _ => Login::Agent,
+        _ => Login::Key,
     }
 }
 
@@ -1330,7 +1324,6 @@ fn profile_row(index: usize, profile: &Profile) -> HostRow {
             ChipKind::Primary,
         ),
         Login::Password => (Some(Icon::Lock), "Password".to_owned(), ChipKind::Grey),
-        Login::Agent => (None, "Agent".to_owned(), ChipKind::Grey),
     };
     HostRow {
         index,

@@ -20,7 +20,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use penssh_core::agent::{AgentCommand, KeyAgent};
+use penssh_core::agent::{AgentCommand, KeyAgent, LockAfter};
 use penssh_core::engine::{Engine, QUIT_WAIT};
 use penssh_core::entry::Entry;
 use penssh_core::sftp::{Folder, ListKind, SftpCommand, SftpHandle, SftpSnapshot};
@@ -213,7 +213,8 @@ fn open_window(settings_file: Option<PathBuf>, tar_stream: bool) -> Window {
     let engine = Engine::start().unwrap();
     let id = penssh_core::profiles::new_id(&[]);
     let pipe = format!(r"\\.\pipe\penssh-test-transfer-{id}");
-    let mut agent = KeyAgent::start_with_pipe(&engine, None, &pipe, Arc::new(|| {}));
+    let mut agent =
+        KeyAgent::start_with_pipe(&engine, LockAfter::default(), &pipe, Arc::new(|| {}));
     agent.send(AgentCommand::AddAndUnlock(ssh_dir.join("servers_rsa")));
     let deadline = Instant::now() + Duration::from_secs(20);
     while agent.snapshot().unlocked_count() != 1 {

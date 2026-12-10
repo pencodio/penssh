@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use penssh_core::agent::pipe::identity_agent_value;
-use penssh_core::agent::{AgentCommand, KeyAgent};
+use penssh_core::agent::{AgentCommand, KeyAgent, LockAfter};
 use penssh_core::engine::Engine;
 use penssh_core::profiles::ssh_config::SshConfig;
 
@@ -32,7 +32,8 @@ fn ssh_logs_in_through_the_agent_pipe() {
         r"\\.\pipe\penssh-test-agent-{}",
         penssh_core::profiles::new_id(&[])
     );
-    let mut agent = KeyAgent::start_with_pipe(&engine, None, &pipe, Arc::new(|| {}));
+    let mut agent =
+        KeyAgent::start_with_pipe(&engine, LockAfter::default(), &pipe, Arc::new(|| {}));
     agent.send(AgentCommand::AddAndUnlock(ssh_dir.join("servers_rsa")));
 
     let deadline = Instant::now() + Duration::from_secs(20);

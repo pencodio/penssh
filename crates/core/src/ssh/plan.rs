@@ -31,8 +31,6 @@ pub enum LoginPlan {
     KeyFile(String),
     /// A profile with Login = Password.
     Password,
-    /// A profile with Login = Agent: every unlocked key.
-    Agent,
     /// A config host or a ProxyJump hop: every unlocked key, then these key files in order, then
     /// a password when the server offers one.
     Config { identity_files: Vec<String> },
@@ -142,7 +140,6 @@ pub fn for_profile(
     let login = match profile.login {
         Login::Key => LoginPlan::KeyFile(profile.key_file.clone()),
         Login::Password => LoginPlan::Password,
-        Login::Agent => LoginPlan::Agent,
     };
     let user = if profile.user.trim().is_empty() {
         default_user.to_owned()

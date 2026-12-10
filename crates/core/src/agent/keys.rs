@@ -14,6 +14,9 @@ use crate::secrets::Secret;
 /// The warning for a key file without a passphrase.
 pub const NO_PASSPHRASE_WARNING: &str = "No passphrase: anyone who copies this file can log in";
 
+/// What `inspect` says about a file that holds no private key (a public key, a text file).
+pub const NOT_PRIVATE_KEY: &str = "Not a private key file";
+
 /// The warning for a key file other Windows accounts can read.
 pub const LOOSE_ACL_WARNING: &str = "Other Windows accounts can read this file";
 
@@ -127,7 +130,7 @@ pub fn inspect(path: &Path, text: &str) -> Result<KeyFileInfo, String> {
             ppk_version: None,
         });
     }
-    Err("Not a private key file".to_owned())
+    Err(NOT_PRIVATE_KEY.to_owned())
 }
 
 /// Reads the public part of a PuTTY key file: its header and its `Public-Lines`.

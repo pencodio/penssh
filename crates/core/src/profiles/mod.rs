@@ -11,17 +11,17 @@ use serde::{Deserialize, Serialize};
 use crate::terminal::TerminalKind;
 use ssh_config::ConfigHost;
 
-/// How a profile logs in.
+/// How a profile logs in. A missing `login` means a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Login {
-    /// A key file.
-    Key,
-    /// A password typed in (later from Credential Manager).
-    Password,
-    /// Whatever the agent and ssh's defaults offer.
+    /// The profile's own key file. `agent`, written by PenSSH before milestone 10, is read as a
+    /// key; the store then chooses its key file (`store.rs`, "Migration").
     #[default]
-    Agent,
+    #[serde(alias = "agent")]
+    Key,
+    /// A password, typed or from Credential Manager.
+    Password,
 }
 
 /// One profile of `profiles.toml`. It holds no secrets.
@@ -168,6 +168,9 @@ impl FieldErrors {
 /// The longest profile name.
 const MAX_NAME_LENGTH: usize = 64;
 
+/// The message on the Key box of a key profile without a key file (screen 1.2b).
+pub const NO_KEY_FILE: &str = "Import the key file this server accepts.";
+
 /// Checks the dialog fields and builds the profile to save.
 ///
 /// @param fields the fields as typed; surrounding spaces are ignored.
@@ -226,7 +229,7 @@ pub fn validate(
 
     if fields.login == Login::Key {
         if key_file.is_empty() {
-            errors.key_file = Some("Choose a key file.".to_owned());
+            errors.key_file = Some(NO_KEY_FILE.to_owned());
         } else if key_file.contains('"') {
             errors.key_file = Some("The key file path has a \" in it.".to_owned());
         } else if !file_exists(&crate::paths::expand_tilde(key_file, home)) {
@@ -279,7 +282,8 @@ fn is_ssh_word(value: &str, allowed: &str) -> bool {
             .all(|character| character.is_ascii_alphanumeric() || allowed.contains(character))
 }
 
-/// Makes a profile from a host of `~/.ssh/config` (Import).
+/// Makes a profile from a host of `~/.ssh/config` (Import). It logs in with the host's first
+/// IdentityFile; a host without one gives a key profile with no key file yet.
 ///
 /// @param host the config host.
 /// @param id the new profile's id.
@@ -287,10 +291,8 @@ fn is_ssh_word(value: &str, allowed: &str) -> bool {
 /// @param terminal the default terminal.
 /// @return the new profile.
 pub fn import(host: &ConfigHost, id: &str, others: &[Profile], terminal: TerminalKind) -> Profile {
-    let (login, key_file) = match host.identity_files.first() {
-        Some(file) => (Login::Key, file.to_owned()),
-        None => (Login::Agent, String::new()),
-    };
+    let login = Login::Key;
+    let key_file = host.identity_files.first().cloned().unwrap_or_default();
     Profile {
         id: id.to_owned(),
         name: unique_name(&host.name, others),
@@ -368,7 +370,7 @@ mod tests {
             host: "web-01.example.com".to_owned(),
             port: 22,
             user: "deploy".to_owned(),
-            login: Login::Agent,
+            login: Login::Key,
             key_file: String::new(),
             proxy_jump: String::new(),
             terminal: None,
@@ -461,6 +463,32 @@ mod tests {
         assert_eq!(profile.login, Login::Key);
         assert_eq!(profile.key_file, "~/.ssh/ops_rsa");
         assert_eq!(unique_name("other", &existing()), "other");
+    }
+
+    #[test]
+    fn a_key_profile_needs_a_key_file() {
+        let mut no_key = fields();
+        no_key.key_file = "  ".to_owned();
+        let errors = validate(&no_key, "b", &existing(), None, &|_| true).unwrap_err();
+        assert_eq!(
+            errors.key_file.as_deref(),
+            Some("Import the key file this server accepts.")
+        );
+        // A password profile needs none.
+        no_key.login = Login::Password;
+        assert!(validate(&no_key, "b", &existing(), None, &|_| true).is_ok());
+    }
+
+    #[test]
+    fn a_config_host_without_an_identity_file_imports_as_a_key_with_no_file() {
+        let host = ConfigHost {
+            name: "pi".to_owned(),
+            ..ConfigHost::default()
+        };
+        let profile = import(&host, "n", &existing(), TerminalKind::Powershell);
+        assert_eq!(profile.login, Login::Key);
+        assert_eq!(profile.key_file, "");
+        assert_eq!(Login::default(), Login::Key);
     }
 
     #[test]

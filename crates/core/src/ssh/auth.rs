@@ -4,7 +4,7 @@
 //! works:
 //! 1. keys unlocked in the built-in agent, used in memory;
 //! 2. key files that are not unlocked: a passphrase saved in Credential Manager first, else the
-//!    window asks; the key then goes to the Keys page, unlocked;
+//!    window asks; the key then goes to the agent, unlocked, for terminals and other windows;
 //! 3. a password (or keyboard-interactive with one hidden prompt): the one typed earlier in this
 //!    window, else the saved one, else the window asks.
 
@@ -56,10 +56,7 @@ pub async fn login(
         LoginPlan::KeyFile(file) => Some(file_fingerprint(file, attempt)),
         _ => None,
     };
-    let uses_unlocked = matches!(
-        hop.login,
-        LoginPlan::KeyFile(_) | LoginPlan::Agent | LoginPlan::Config { .. }
-    );
+    let uses_unlocked = matches!(hop.login, LoginPlan::KeyFile(_) | LoginPlan::Config { .. });
     if uses_unlocked && offers(MethodKind::PublicKey) {
         for (name, key) in unlocked_keys(attempt) {
             let fingerprint = key.public_key().fingerprint(HashAlg::Sha256).to_string();
@@ -83,7 +80,7 @@ pub async fn login(
     let files = match &hop.login {
         LoginPlan::KeyFile(file) => vec![file.clone()],
         LoginPlan::Config { identity_files } => identity_files.clone(),
-        LoginPlan::Password | LoginPlan::Agent => Vec::new(),
+        LoginPlan::Password => Vec::new(),
     };
     if offers(MethodKind::PublicKey) {
         for file in files.iter().filter(|file| !file.trim().is_empty()) {
@@ -108,7 +105,7 @@ pub async fn login(
     let uses_password = match hop.login {
         LoginPlan::Password => true,
         LoginPlan::Config { .. } => offers_password || offers_keyboard,
-        LoginPlan::KeyFile(_) | LoginPlan::Agent => false,
+        LoginPlan::KeyFile(_) => false,
     };
     if uses_password {
         if password_login(handle, hop, attempt, offers_password, offers_keyboard).await? {

@@ -21,7 +21,7 @@ use penssh_core::agent::{AgentCommand, AgentSnapshot, AgentStatus, KeyAgent, Loc
 use penssh_core::fixtures;
 use penssh_core::openssh::OpenSshTools;
 use penssh_core::profiles::ssh_config::SshConfig;
-use penssh_core::profiles::store::ProfileStore;
+use penssh_core::profiles::store::{KeySources, ProfileStore};
 use penssh_core::profiles::{FieldErrors, ProfileFields};
 use penssh_core::ssh::plan::HostRef;
 use penssh_core::terminal::{TerminalCommand, TerminalKind};
@@ -215,13 +215,14 @@ impl MainWindow {
     /// The main window with the user's profiles and `~/.ssh/config`.
     ///
     /// @param agent the built-in agent, started on the engine thread.
+    /// @param saved_terminal the default terminal saved in `settings.toml`, if any.
     /// @return the window state; problems reading the files show in the banner.
-    pub fn load(agent: KeyAgent) -> MainWindow {
+    pub fn load(agent: KeyAgent, saved_terminal: Option<TerminalKind>) -> MainWindow {
         let home = penssh_core::paths::home_dir();
         let ssh_dir = penssh_core::paths::ssh_dir().unwrap_or_default();
         let config_file = penssh_core::paths::ssh_config_file();
         let store = match penssh_core::paths::profiles_file() {
-            Some(path) => ProfileStore::open(path),
+            Some(path) => ProfileStore::open(path, KeySources::from_environment()),
             None => ProfileStore::in_memory(Vec::new()),
         };
         let config = match config_file.as_deref() {
@@ -232,7 +233,7 @@ impl MainWindow {
             config_file,
             ssh_dir,
         };
-        let terminal = penssh_core::terminal::default_terminal();
+        let terminal = saved_terminal.unwrap_or_else(penssh_core::terminal::default_terminal);
         let mut window = MainWindow::new(
             source,
             store,
@@ -584,6 +585,26 @@ impl MainWindow {
         self.config = config;
     }
 
+    /// Saves a lock time chosen on the Keys page to `settings.toml`, keeping the saved default
+    /// terminal. Fixtures write nothing.
+    ///
+    /// @param lock_after the chosen time.
+    fn save_lock_after(&mut self, lock_after: LockAfter) {
+        if !matches!(self.source, Source::Files { .. }) {
+            return;
+        }
+        let Some(path) = penssh_core::paths::settings_file() else {
+            return;
+        };
+        let saved_terminal = penssh_core::settings::read(Some(&path)).default_terminal;
+        if let Err(message) = penssh_core::settings::save(&path, lock_after, saved_terminal) {
+            self.banner = Some(Banner {
+                title: "The lock time could not be saved.".to_owned(),
+                detail: message,
+            });
+        }
+    }
+
     /// Puts a read error of the profile store or `~/.ssh/config` in the banner.
     fn show_file_errors(&mut self) {
         if let Some(error) = self.store.load_error() {
@@ -923,6 +944,7 @@ impl MainWindow {
                     OpenList::LockAfter => {
                         if let Some(choice) = LockAfter::ALL.get(index) {
                             self.agent.send(AgentCommand::SetLockAfter(*choice));
+                            self.save_lock_after(*choice);
                         }
                     }
                     OpenList::Terminal => {

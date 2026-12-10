@@ -300,6 +300,7 @@ pub fn agent_snapshot() -> AgentSnapshot {
             path: path.to_owned(),
             type_label: Some(key_type.to_owned()),
             fingerprint: Some(fingerprint.to_owned()),
+            sha256: None,
             state: match minutes {
                 Some(minutes) => KeyState::Unlocked {
                     locks_at: Some(now + Duration::from_secs(minutes * 60)),

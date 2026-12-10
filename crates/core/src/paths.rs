@@ -75,14 +75,14 @@ pub fn profiles_file() -> Option<PathBuf> {
     app_data_dir().map(|dir| dir.join("profiles.toml"))
 }
 
-/// The app settings without a Settings page yet: `%APPDATA%\penssh\settings.toml`.
+/// The app settings: `%APPDATA%\penssh\settings.toml`.
 ///
 /// @return the file path, or None when `APPDATA` is not set.
 pub fn settings_file() -> Option<PathBuf> {
     app_data_dir().map(|dir| dir.join("settings.toml"))
 }
 
-/// The key list of the Keys page: `%APPDATA%\penssh\keys.toml`.
+/// The old key list of the Keys page, only read now: `%APPDATA%\penssh\keys.toml`.
 ///
 /// @return the file path, or None when `APPDATA` is not set.
 pub fn keys_file() -> Option<PathBuf> {

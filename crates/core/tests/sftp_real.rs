@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use penssh_core::agent::{AgentCommand, AgentKeys, KeyAgent};
+use penssh_core::agent::{AgentCommand, AgentKeys, KeyAgent, LockAfter};
 use penssh_core::engine::Engine;
 use penssh_core::entry::EntryKind;
 use penssh_core::profiles::ssh_config::SshConfig;
@@ -58,7 +58,8 @@ fn unlock_servers_key() -> UnlockedAgent {
         r"\\.\pipe\penssh-test-sftp-{}",
         penssh_core::profiles::new_id(&[])
     );
-    let mut agent = KeyAgent::start_with_pipe(&engine, None, &pipe, Arc::new(|| {}));
+    let mut agent =
+        KeyAgent::start_with_pipe(&engine, LockAfter::default(), &pipe, Arc::new(|| {}));
     agent.send(AgentCommand::AddAndUnlock(ssh_dir.join("servers_rsa")));
     let deadline = Instant::now() + Duration::from_secs(20);
     while agent.snapshot().unlocked_count() != 1 {

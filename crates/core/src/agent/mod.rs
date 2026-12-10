@@ -1,10 +1,13 @@
-//! The built-in SSH agent: keys unlocked on the Keys page live only in PenSSH's memory and are
-//! served to `ssh.exe` on a named pipe that only the current user can open.
+//! The built-in SSH agent: unlocked keys live only in PenSSH's memory and are served to
+//! `ssh.exe` on a named pipe that only the current user can open.
 //!
 //! The UI reads an [`AgentSnapshot`] every frame and sends [`AgentCommand`]s; the work (reading
 //! and decrypting key files, Credential Manager, the lock timer and the pipe) runs on the engine
-//! thread, so the UI never waits for it. See `docs/spec.md`, Milestone 5.
+//! thread, so the UI never waits for it. A key file is added when it is first used and is known
+//! by its SHA256 fingerprint, so profiles with the same key share one unlock; nothing is written
+//! to a file. See `docs/spec.md`, Milestones 5 and 10.
 
+pub mod key_info;
 pub mod keys;
 pub mod list;
 pub mod pipe;
@@ -16,10 +19,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use russh::keys::ssh_key::PrivateKey;
+use russh::keys::ssh_key::{HashAlg, PrivateKey};
 use tokio::sync::mpsc;
 
-pub use list::LockAfter;
+pub use crate::settings::LockAfter;
 pub use server::{KeyRing, ServedKey};
 
 use crate::engine::Engine;
@@ -52,7 +55,7 @@ pub enum KeyState {
 /// One key on the Keys page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyView {
-    /// The path as stored in `keys.toml`; it names the key in commands.
+    /// The path as first used (`~` form); it names the key in commands.
     pub id: String,
     /// The file name: `servers_ed25519`.
     pub name: String,
@@ -62,6 +65,8 @@ pub struct KeyView {
     pub type_label: Option<String>,
     /// The SHA256 fingerprint, shortened in the middle; None when unknown.
     pub fingerprint: Option<String>,
+    /// The whole SHA256 fingerprint (`SHA256:…`) that identifies the key; None when unknown.
+    pub sha256: Option<String>,
     pub state: KeyState,
     /// The warnings under the key, in order.
     pub warnings: Vec<String>,
@@ -120,7 +125,7 @@ pub struct AgentSnapshot {
     pub keys: Vec<KeyView>,
     /// The dialog asking for a passphrase, when open.
     pub prompt: Option<UnlockPrompt>,
-    /// A problem with `keys.toml` or Credential Manager, shown on the Keys page.
+    /// A problem with Credential Manager, shown on the Keys page.
     pub message: Option<String>,
 }
 
@@ -159,12 +164,25 @@ impl AgentSnapshot {
             _ => None,
         }
     }
+
+    /// Tells whether the key with a fingerprint is unlocked: the state chip of the profile
+    /// dialog's key.
+    ///
+    /// @param fingerprint the SHA256 fingerprint: `SHA256:…`.
+    /// @return true when a key with that fingerprint is unlocked.
+    pub fn is_unlocked(&self, fingerprint: &str) -> bool {
+        self.keys.iter().any(|key| {
+            key.sha256.as_deref() == Some(fingerprint)
+                && matches!(key.state, KeyState::Unlocked { .. })
+        })
+    }
 }
 
 /// What the UI asks the agent to do.
 #[derive(Debug, Clone)]
 pub enum AgentCommand {
-    /// Add a key file picked by Unlock key… (once) and unlock it.
+    /// Add a key file (once; a file with the same key as one already added counts as that one)
+    /// and unlock it, unless that key is unlocked already.
     AddAndUnlock(PathBuf),
     /// Unlock a key on the list: at once without a passphrase, else with the stored passphrase,
     /// else by opening the Unlock key dialog.
@@ -201,8 +219,8 @@ impl std::fmt::Debug for UnlockedKey {
     }
 }
 
-/// What an SFTP window may use of the agent: the unlocked keys, in memory, and a way to put a
-/// key it unlocked on the Keys page.
+/// What an SFTP window may use of the agent: the unlocked keys, in memory, and a way to hand it
+/// a key the window unlocked.
 #[derive(Clone)]
 pub struct AgentKeys {
     ring: KeyRing,
@@ -231,7 +249,23 @@ impl AgentKeys {
         }
     }
 
-    /// Adds a key file to the Keys page, unlocked with a key decrypted elsewhere.
+    /// Tells whether a key is unlocked right now.
+    ///
+    /// @param fingerprint the SHA256 fingerprint: `SHA256:…`.
+    /// @return true when the agent holds a key with that fingerprint.
+    pub fn has_fingerprint(&self, fingerprint: &str) -> bool {
+        self.unlocked().iter().any(|served| {
+            served
+                .key
+                .public_key()
+                .fingerprint(HashAlg::Sha256)
+                .to_string()
+                == fingerprint
+        })
+    }
+
+    /// Hands the agent a key decrypted elsewhere. A key the agent already holds (the same
+    /// fingerprint, under any path) is not added again.
     ///
     /// @param path the key file.
     /// @param key the decrypted key.
@@ -258,36 +292,35 @@ pub struct KeyAgent {
 }
 
 impl KeyAgent {
-    /// Starts the agent on the engine thread: reads the key list, creates the pipe and serves it.
+    /// Starts the agent on the engine thread with no keys: creates the pipe and serves it.
     ///
     /// @param engine the engine thread.
-    /// @param list_file `%APPDATA%\penssh\keys.toml`, or None to keep the list in memory.
+    /// @param lock_after how long a key stays unlocked (`settings.toml`).
     /// @param notify called after each change of the snapshot.
     /// @return the handle.
-    pub fn start(engine: &Engine, list_file: Option<PathBuf>, notify: Notify) -> KeyAgent {
-        KeyAgent::start_with_pipe(engine, list_file, &pipe::pipe_name(), notify)
+    pub fn start(engine: &Engine, lock_after: LockAfter, notify: Notify) -> KeyAgent {
+        KeyAgent::start_with_pipe(engine, lock_after, &pipe::pipe_name(), notify)
     }
 
     /// Starts the agent with a given pipe name (tests use their own).
     ///
     /// @param engine the engine thread.
-    /// @param list_file the key list file, or None to keep the list in memory.
+    /// @param lock_after how long a key stays unlocked.
     /// @param pipe_name the pipe name.
     /// @param notify called after each change of the snapshot.
     /// @return the handle.
     pub fn start_with_pipe(
         engine: &Engine,
-        list_file: Option<PathBuf>,
+        lock_after: LockAfter,
         pipe_name: &str,
         notify: Notify,
     ) -> KeyAgent {
         let shared = Arc::new(Mutex::new(AgentSnapshot::starting(pipe_name)));
+        if let Ok(mut snapshot) = shared.lock() {
+            snapshot.lock_after = lock_after;
+        }
         let (sender, receiver) = mpsc::unbounded_channel();
-        let list = match list_file {
-            Some(path) => list::KeyList::open(path),
-            None => list::KeyList::in_memory(),
-        };
-        let core = state::AgentCore::new(list, crate::paths::home_dir(), true);
+        let core = state::AgentCore::new(lock_after, crate::paths::home_dir(), true);
         let ring = core.ring();
         engine.handle().spawn(state::run(
             core,
@@ -372,7 +405,8 @@ impl KeyAgent {
 
 #[cfg(test)]
 mod tests {
-    use super::{AgentSnapshot, KeyState, KeyView, minutes_rounded_up};
+    use super::{AgentKeys, AgentSnapshot, KeyState, KeyView, ServedKey, minutes_rounded_up};
+    use russh::keys::ssh_key::HashAlg;
     use std::time::{Duration, Instant};
 
     #[test]
@@ -393,6 +427,7 @@ mod tests {
             path: "k".to_owned(),
             type_label: None,
             fingerprint: None,
+            sha256: None,
             state,
             warnings: Vec::new(),
             can_unlock: true,
@@ -410,5 +445,17 @@ mod tests {
         assert_eq!(snapshot.keys[1].minutes_left(now), Some(12));
         assert_eq!(snapshot.keys[2].minutes_left(now), None);
         assert_eq!(snapshot.serving_pipe(), None);
+    }
+
+    #[test]
+    fn unlocked_keys_are_found_by_fingerprint() {
+        let key = crate::agent::keys::unlock(crate::agent::keys::tests::ED25519_PLAIN, false, None)
+            .unwrap();
+        let fingerprint = key.public_key().fingerprint(HashAlg::Sha256).to_string();
+        let served = ServedKey::new(std::sync::Arc::new(key), "plain").unwrap();
+        let keys = AgentKeys::fixed(vec![served]);
+        assert!(keys.has_fingerprint(&fingerprint));
+        assert!(!keys.has_fingerprint("SHA256:someone-else"));
+        assert!(!AgentKeys::fixed(Vec::new()).has_fingerprint(&fingerprint));
     }
 }

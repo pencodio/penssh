@@ -1,15 +1,29 @@
-//! `%APPDATA%\penssh\settings.toml`: the app settings that have no Settings page yet
-//! (docs/spec.md, Milestone 7, "Parallel transfers"). Only `[transfers] parallel` for now.
+//! `%APPDATA%\penssh\settings.toml`: the app settings (docs/spec.md, Milestone 7, "Parallel
+//! transfers", and Milestone 10, "Settings dialog").
 //!
 //! ```toml
 //! [transfers]
-//! parallel = 4      # 1 to 8
+//! parallel = 4                   # 1 to 8
+//!
+//! [keys]
+//! lock_after = "1h"              # "15m", "1h", "4h" or "never"
+//!
+//! [terminal]
+//! default = "windows-terminal"   # or "pwsh", "powershell"
 //! ```
 //!
-//! PenSSH only reads this file. A missing file or key, or a value outside 1 to 8, means 4; a
-//! wrong value gives a warning for the window's Log.
+//! A missing file or key, or a value PenSSH does not know, means the default; a wrong `parallel`
+//! gives a warning for the window's Log. PenSSH writes the file when the Settings dialog saves,
+//! and once at start to take `lock_after` over from the old `keys.toml`: the other values stay,
+//! comments do not. A file that cannot be read is never overwritten.
 
 use std::path::Path;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::file_write::write_replacing;
+use crate::terminal::TerminalKind;
 
 /// The number of parallel transfers when the file says nothing usable.
 pub const DEFAULT_PARALLEL: usize = 4;
@@ -17,6 +31,55 @@ pub const DEFAULT_PARALLEL: usize = 4;
 pub const MIN_PARALLEL: usize = 1;
 /// The highest number of parallel transfers.
 pub const MAX_PARALLEL: usize = 8;
+
+/// How long an unlocked key stays in memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum LockAfter {
+    #[serde(rename = "15m")]
+    Minutes15,
+    #[default]
+    #[serde(rename = "1h")]
+    Hour1,
+    #[serde(rename = "4h")]
+    Hours4,
+    /// Until PenSSH closes; stored as `never`.
+    #[serde(rename = "never")]
+    Never,
+}
+
+impl LockAfter {
+    /// Every choice, in the order of the Settings dialog's list.
+    pub const ALL: [LockAfter; 4] = [
+        LockAfter::Minutes15,
+        LockAfter::Hour1,
+        LockAfter::Hours4,
+        LockAfter::Never,
+    ];
+
+    /// The text of the list in the Settings dialog.
+    ///
+    /// @return "15 minutes", "1 hour", "4 hours" or "Until PenSSH closes".
+    pub fn label(self) -> &'static str {
+        match self {
+            LockAfter::Minutes15 => "15 minutes",
+            LockAfter::Hour1 => "1 hour",
+            LockAfter::Hours4 => "4 hours",
+            LockAfter::Never => "Until PenSSH closes",
+        }
+    }
+
+    /// How long a key stays unlocked.
+    ///
+    /// @return the time, or None until PenSSH closes.
+    pub fn duration(self) -> Option<Duration> {
+        match self {
+            LockAfter::Minutes15 => Some(Duration::from_secs(15 * 60)),
+            LockAfter::Hour1 => Some(Duration::from_secs(60 * 60)),
+            LockAfter::Hours4 => Some(Duration::from_secs(4 * 60 * 60)),
+            LockAfter::Never => None,
+        }
+    }
+}
 
 /// The transfer settings a window uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,10 +97,15 @@ impl Default for TransferSettings {
 }
 
 /// The settings read from the file and what was wrong with it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReadSettings {
     pub transfers: TransferSettings,
-    /// A warning for the Log, or None when the file was fine or missing.
+    /// `[keys] lock_after`, or None when the file has no usable value (then 1 hour applies).
+    pub lock_after: Option<LockAfter>,
+    /// `[terminal] default`, or None when the file has no usable value (then the first terminal
+    /// found on `PATH` applies).
+    pub default_terminal: Option<TerminalKind>,
+    /// A warning about `parallel` for the Log, or None when the file was fine or missing.
     pub warning: Option<String>,
 }
 
@@ -47,24 +115,18 @@ pub struct ReadSettings {
 /// @return the settings and a warning when the file or a value was wrong.
 pub fn read(path: Option<&Path>) -> ReadSettings {
     let Some(path) = path else {
-        return ReadSettings {
-            transfers: TransferSettings::default(),
-            warning: None,
-        };
+        return ReadSettings::default();
     };
     match std::fs::read_to_string(path) {
         Ok(text) => parse(&text, &path.display().to_string()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => ReadSettings {
-            transfers: TransferSettings::default(),
-            warning: None,
-        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => ReadSettings::default(),
         Err(error) => ReadSettings {
-            transfers: TransferSettings::default(),
             warning: Some(format!(
                 "{} could not be read: {} Using {DEFAULT_PARALLEL} parallel transfers.",
                 path.display(),
                 crate::errors::io_text(&error)
             )),
+            ..ReadSettings::default()
         },
     }
 }
@@ -73,12 +135,9 @@ pub fn read(path: Option<&Path>) -> ReadSettings {
 ///
 /// @param text the file's text.
 /// @param name the file name for the warning.
-/// @return the settings and a warning when a value was wrong.
+/// @return the settings and a warning when `parallel` was wrong.
 pub fn parse(text: &str, name: &str) -> ReadSettings {
-    let mut result = ReadSettings {
-        transfers: TransferSettings::default(),
-        warning: None,
-    };
+    let mut result = ReadSettings::default();
     let table: toml::Table = match text.parse() {
         Ok(table) => table,
         Err(error) => {
@@ -89,11 +148,11 @@ pub fn parse(text: &str, name: &str) -> ReadSettings {
             return result;
         }
     };
-    let Some(value) = table
-        .get("transfers")
-        .and_then(toml::Value::as_table)
-        .and_then(|transfers| transfers.get("parallel"))
-    else {
+    result.lock_after = value_in(&table, "keys", "lock_after")
+        .and_then(|value| value.clone().try_into::<LockAfter>().ok());
+    result.default_terminal = value_in(&table, "terminal", "default")
+        .and_then(|value| value.clone().try_into::<TerminalKind>().ok());
+    let Some(value) = value_in(&table, "transfers", "parallel") else {
         return result;
     };
     let parallel = value
@@ -112,19 +171,173 @@ pub fn parse(text: &str, name: &str) -> ReadSettings {
     result
 }
 
+/// Finds `[section] key` in the file's table.
+///
+/// @param table the whole file.
+/// @param section the section name: "keys".
+/// @param key the key name: "lock_after".
+/// @return the value, or None when the section or key is missing.
+fn value_in<'table>(
+    table: &'table toml::Table,
+    section: &str,
+    key: &str,
+) -> Option<&'table toml::Value> {
+    table
+        .get(section)
+        .and_then(toml::Value::as_table)
+        .and_then(|values| values.get(key))
+}
+
+/// Saves the two values of the Settings dialog. The other values of the file stay; comments do
+/// not.
+///
+/// @param path the file: `%APPDATA%\penssh\settings.toml`.
+/// @param lock_after the lock time.
+/// @param default_terminal the default terminal; None takes `[terminal] default` out.
+/// @return the message for the dialog when the file could not be read or written.
+pub fn save(
+    path: &Path,
+    lock_after: LockAfter,
+    default_terminal: Option<TerminalKind>,
+) -> Result<(), String> {
+    let mut table = read_for_writing(path)?;
+    set_value(&mut table, "keys", "lock_after", Some(lock_after))?;
+    set_value(&mut table, "terminal", "default", default_terminal)?;
+    write_table(path, &table)
+}
+
+/// Reads the settings at the start of PenSSH. When the file has no `[keys] lock_after` and the
+/// old `keys.toml` names one, that value is copied to `settings.toml` (once: after that the
+/// file has it). `keys.toml` itself is never written or deleted.
+///
+/// @param path the file: `%APPDATA%\penssh\settings.toml`, or None when `APPDATA` is not set.
+/// @param old_keys the old key list: `%APPDATA%\penssh\keys.toml`, or None.
+/// @return the settings, with the copied lock time when there was one.
+pub fn read_at_start(path: Option<&Path>, old_keys: Option<&Path>) -> ReadSettings {
+    let mut settings = read(path);
+    let Some(path) = path else {
+        return settings;
+    };
+    let Ok(mut table) = read_for_writing(path) else {
+        return settings;
+    };
+    if value_in(&table, "keys", "lock_after").is_some() {
+        return settings;
+    }
+    let Some(old_lock_after) = old_keys
+        .and_then(crate::agent::list::read_old)
+        .and_then(|old| old.lock_after)
+    else {
+        return settings;
+    };
+    settings.lock_after = Some(old_lock_after);
+    // A failed copy keeps the old time for this run and is tried again at the next start.
+    if set_value(&mut table, "keys", "lock_after", Some(old_lock_after)).is_ok() {
+        let _ = write_table(path, &table);
+    }
+    settings
+}
+
+/// Reads the file as a table to change, refusing a file that exists but cannot be read.
+///
+/// @param path the file.
+/// @return the table (empty for a missing file), or the message why it must not be written.
+fn read_for_writing(path: &Path) -> Result<toml::Table, String> {
+    let refused = || {
+        format!(
+            "{} could not be read, so PenSSH does not overwrite it. Fix or move the file first.",
+            path.display()
+        )
+    };
+    match std::fs::read_to_string(path) {
+        Ok(text) => text.parse::<toml::Table>().map_err(|_| refused()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(toml::Table::new()),
+        Err(_) => Err(refused()),
+    }
+}
+
+/// Sets or takes out `[section] key`.
+///
+/// @param table the whole file.
+/// @param section the section name.
+/// @param key the key name.
+/// @param value the new value, or None to take the key out.
+/// @return the message when the value cannot be written as TOML.
+fn set_value<T: Serialize>(
+    table: &mut toml::Table,
+    section: &str,
+    key: &str,
+    value: Option<T>,
+) -> Result<(), String> {
+    let Some(value) = value else {
+        if let Some(values) = table.get_mut(section).and_then(toml::Value::as_table_mut) {
+            values.remove(key);
+        }
+        return Ok(());
+    };
+    let value = toml::Value::try_from(value).map_err(|error| error.to_string())?;
+    let entry = table
+        .entry(section.to_owned())
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    if !entry.is_table() {
+        *entry = toml::Value::Table(toml::Table::new());
+    }
+    if let Some(values) = entry.as_table_mut() {
+        values.insert(key.to_owned(), value);
+    }
+    Ok(())
+}
+
+/// Writes the table: a `.tmp` file renamed over the old one.
+///
+/// @param path the file.
+/// @param table the whole file.
+/// @return the message when it could not be written.
+fn write_table(path: &Path, table: &toml::Table) -> Result<(), String> {
+    let text = toml::to_string(table).map_err(|error| error.to_string())?;
+    write_replacing(path, &text).map_err(|error| {
+        format!(
+            "{} could not be saved: {}",
+            path.display(),
+            crate::errors::io_text(&error)
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_PARALLEL, parse, read};
+    use super::{DEFAULT_PARALLEL, LockAfter, parse, read, read_at_start, save};
+    use crate::terminal::TerminalKind;
+    use std::path::PathBuf;
+
+    /// A fresh folder under the system temp folder, removed when dropped.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new() -> Folder {
+            let path = std::env::temp_dir().join(format!(
+                "penssh-settings-test-{}",
+                crate::profiles::new_id(&[])
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            Folder(path)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn a_missing_file_or_key_means_four() {
-        let folder = std::env::temp_dir().join(format!(
-            "penssh-settings-test-{}",
-            crate::profiles::new_id(&[])
-        ));
-        let missing = read(Some(&folder.join("settings.toml")));
+        let folder = Folder::new();
+        let missing = read(Some(&folder.0.join("settings.toml")));
         assert_eq!(missing.transfers.parallel, DEFAULT_PARALLEL);
         assert_eq!(missing.warning, None);
+        assert_eq!(missing.lock_after, None);
+        assert_eq!(missing.default_terminal, None);
         assert_eq!(read(None).transfers.parallel, DEFAULT_PARALLEL);
 
         let empty = parse("", "settings.toml");
@@ -167,15 +380,148 @@ mod tests {
 
     #[test]
     fn a_file_on_disk_is_read() {
-        let folder = std::env::temp_dir().join(format!(
-            "penssh-settings-test-{}",
-            crate::profiles::new_id(&[])
-        ));
-        std::fs::create_dir_all(&folder).unwrap();
-        let path = folder.join("settings.toml");
+        let folder = Folder::new();
+        let path = folder.0.join("settings.toml");
         std::fs::write(&path, "[transfers]\nparallel = 2\n").unwrap();
         let read = read(Some(&path));
-        let _ = std::fs::remove_dir_all(&folder);
         assert_eq!(read.transfers.parallel, 2);
+    }
+
+    #[test]
+    fn the_lock_time_and_the_default_terminal_are_read() {
+        let read = parse(
+            "[keys]\nlock_after = \"never\"\n\n[terminal]\ndefault = \"pwsh\"\n",
+            "settings.toml",
+        );
+        assert_eq!(read.lock_after, Some(LockAfter::Never));
+        assert_eq!(read.default_terminal, Some(TerminalKind::Pwsh));
+        assert_eq!(read.warning, None);
+
+        // Values PenSSH does not know fall back to the defaults.
+        let unknown = parse(
+            "[keys]\nlock_after = \"2h\"\n\n[terminal]\ndefault = \"cmd\"\n",
+            "settings.toml",
+        );
+        assert_eq!(unknown.lock_after, None);
+        assert_eq!(unknown.default_terminal, None);
+    }
+
+    #[test]
+    fn saving_writes_the_three_values_and_keeps_the_others() {
+        let folder = Folder::new();
+        let path = folder.0.join("sub").join("settings.toml");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "# my notes\n[transfers]\nparallel = 6  # faster\nother = \"kept\"\n\n[later]\nx = 1\n",
+        )
+        .unwrap();
+        save(&path, LockAfter::Minutes15, Some(TerminalKind::Powershell)).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("# my notes"), "{text}");
+        let again = read(Some(&path));
+        assert_eq!(again.transfers.parallel, 6);
+        assert_eq!(again.lock_after, Some(LockAfter::Minutes15));
+        assert_eq!(again.default_terminal, Some(TerminalKind::Powershell));
+        assert!(text.contains("other = \"kept\""), "{text}");
+        assert!(text.contains("[later]"), "{text}");
+        assert!(text.contains("lock_after = \"15m\""), "{text}");
+        assert!(text.contains("default = \"powershell\""), "{text}");
+
+        // "Until PenSSH closes" is stored as `never`; no default terminal takes the key out.
+        save(&path, LockAfter::Never, None).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("lock_after = \"never\""), "{text}");
+        assert_eq!(read(Some(&path)).default_terminal, None);
+
+        // A missing file is made, folder and all.
+        let fresh = folder.0.join("new").join("settings.toml");
+        save(
+            &fresh,
+            LockAfter::Hours4,
+            Some(TerminalKind::WindowsTerminal),
+        )
+        .unwrap();
+        let read_fresh = read(Some(&fresh));
+        assert_eq!(read_fresh.lock_after, Some(LockAfter::Hours4));
+        assert_eq!(
+            read_fresh.default_terminal,
+            Some(TerminalKind::WindowsTerminal)
+        );
+        assert_eq!(read_fresh.transfers.parallel, DEFAULT_PARALLEL);
+    }
+
+    #[test]
+    fn a_broken_file_is_never_overwritten() {
+        let folder = Folder::new();
+        let path = folder.0.join("settings.toml");
+        std::fs::write(&path, "[keys\nlock_after = ").unwrap();
+        let error = save(&path, LockAfter::Hour1, None).unwrap_err();
+        assert!(error.contains("does not overwrite it"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[keys\nlock_after = "
+        );
+    }
+
+    #[test]
+    fn the_lock_time_is_taken_from_keys_toml_once() {
+        let folder = Folder::new();
+        let path = folder.0.join("settings.toml");
+        let keys = folder.0.join("keys.toml");
+        let keys_text = "lock_after = \"4h\"\n\n[[key]]\npath = \"~/.ssh/a\"\n";
+        std::fs::write(&keys, keys_text).unwrap();
+        std::fs::write(&path, "[transfers]\nparallel = 3\n").unwrap();
+
+        let first = read_at_start(Some(&path), Some(&keys));
+        assert_eq!(first.lock_after, Some(LockAfter::Hours4));
+        assert_eq!(first.transfers.parallel, 3);
+        let written = read(Some(&path));
+        assert_eq!(written.lock_after, Some(LockAfter::Hours4));
+        assert_eq!(written.transfers.parallel, 3);
+        // keys.toml is left as it is.
+        assert_eq!(std::fs::read_to_string(&keys).unwrap(), keys_text);
+
+        // Once settings.toml has a value, keys.toml no longer counts.
+        save(&path, LockAfter::Minutes15, None).unwrap();
+        let later = read_at_start(Some(&path), Some(&keys));
+        assert_eq!(later.lock_after, Some(LockAfter::Minutes15));
+        assert_eq!(read(Some(&path)).lock_after, Some(LockAfter::Minutes15));
+    }
+
+    #[test]
+    fn nothing_is_copied_without_a_lock_time_in_keys_toml() {
+        let folder = Folder::new();
+        let path = folder.0.join("settings.toml");
+        let keys = folder.0.join("keys.toml");
+
+        // No keys.toml: no settings.toml is made.
+        let none = read_at_start(Some(&path), Some(&keys));
+        assert_eq!(none.lock_after, None);
+        assert!(!path.exists());
+
+        // keys.toml without lock_after: nothing to copy.
+        std::fs::write(&keys, "[[key]]\npath = \"~/.ssh/a\"\n").unwrap();
+        assert_eq!(read_at_start(Some(&path), Some(&keys)).lock_after, None);
+        assert!(!path.exists());
+
+        // A broken settings.toml is not overwritten by the copy.
+        std::fs::write(&keys, "lock_after = \"15m\"\n").unwrap();
+        std::fs::write(&path, "[keys").unwrap();
+        let broken = read_at_start(Some(&path), Some(&keys));
+        assert_eq!(broken.lock_after, None);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[keys");
+    }
+
+    #[test]
+    fn lock_times_have_labels_and_durations() {
+        assert_eq!(LockAfter::Hour1.label(), "1 hour");
+        assert_eq!(LockAfter::Never.label(), "Until PenSSH closes");
+        assert_eq!(LockAfter::default(), LockAfter::Hour1);
+        assert_eq!(LockAfter::Never.duration(), None);
+        assert_eq!(
+            LockAfter::Minutes15.duration(),
+            Some(std::time::Duration::from_secs(900))
+        );
     }
 }

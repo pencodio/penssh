@@ -130,7 +130,6 @@ pub fn ssh_args_for_profile(
             args.push("-o".to_owned());
             args.push("PreferredAuthentications=password,keyboard-interactive".to_owned());
         }
-        Login::Agent => {}
     }
     if !profile.proxy_jump.is_empty() {
         args.push("-J".to_owned());
@@ -551,13 +550,17 @@ mod tests {
                 "deploy@staging.shop.example.com"
             ]
         );
-        let mut agent = profile(Login::Agent);
-        agent.port = 22;
-        agent.user.clear();
-        agent.proxy_jump.clear();
+        let mut bare = profile(Login::Password);
+        bare.port = 22;
+        bare.user.clear();
+        bare.proxy_jump.clear();
         assert_eq!(
-            ssh_args_for_profile(&agent, Some(home), None),
-            ["staging.shop.example.com"]
+            ssh_args_for_profile(&bare, Some(home), None),
+            [
+                "-o",
+                "PreferredAuthentications=password,keyboard-interactive",
+                "staging.shop.example.com"
+            ]
         );
         let password = ssh_args_for_profile(&profile(Login::Password), Some(home), None);
         assert!(
@@ -568,14 +571,18 @@ mod tests {
     #[test]
     fn the_agent_pipe_goes_first() {
         let pipe = Some(r"\\.\pipe\penssh-agent-dev");
-        let mut agent = profile(Login::Agent);
-        agent.port = 22;
-        agent.proxy_jump.clear();
+        let mut keyed = profile(Login::Key);
+        keyed.port = 22;
+        keyed.proxy_jump.clear();
         assert_eq!(
-            ssh_args_for_profile(&agent, None, pipe),
+            ssh_args_for_profile(&keyed, None, pipe),
             [
                 "-o",
                 r"IdentityAgent=\\\\.\\pipe\\penssh-agent-dev",
+                "-i",
+                "~/.ssh/servers_ed25519",
+                "-o",
+                "IdentitiesOnly=yes",
                 "deploy@staging.shop.example.com"
             ]
         );

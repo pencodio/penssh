@@ -80,6 +80,11 @@ impl PensshApp {
     /// @param layout the window positions `main()` read, and where the main window was placed.
     /// @return the app.
     pub fn load(ctx: &egui::Context, layout: LayoutStart) -> PensshApp {
+        // The lock time and the default terminal; the old keys.toml gives its lock time once.
+        let settings = penssh_core::settings::read_at_start(
+            penssh_core::paths::settings_file().as_deref(),
+            penssh_core::paths::keys_file().as_deref(),
+        );
         let (engine, agent) = match Engine::start() {
             Ok(mut engine) => {
                 // Without its folder, opening a remote file says why.
@@ -88,7 +93,8 @@ impl PensshApp {
                 }
                 let repaint = ctx.clone();
                 let notify = Arc::new(move || repaint.request_repaint());
-                let agent = KeyAgent::start(&engine, penssh_core::paths::keys_file(), notify);
+                let agent =
+                    KeyAgent::start(&engine, settings.lock_after.unwrap_or_default(), notify);
                 (Some(engine), agent)
             }
             Err(error) => {
@@ -105,7 +111,7 @@ impl PensshApp {
             .into_iter()
             .collect();
         PensshApp {
-            main: MainWindow::load(agent),
+            main: MainWindow::load(agent, settings.default_terminal),
             sftp_windows: Vec::new(),
             places: WindowPlaces::new(layout.layout, layout.path),
             main_place: Some(PlacedWindow::new(layout.main)),

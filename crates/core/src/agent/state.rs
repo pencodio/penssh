@@ -1,5 +1,8 @@
-//! The agent's state on the engine thread: the key list, the unlocked keys, the Unlock key dialog
-//! and the lock timer. Commands from the UI change it; each change is published as a snapshot.
+//! The agent's state on the engine thread: the key files used since PenSSH started, the unlocked
+//! keys, the Unlock key dialog and the lock timer. Commands from the UI change it; each change is
+//! published as a snapshot. Nothing is written to a file: the keys a profile uses come from the
+//! profile, and a key file is known by its SHA256 fingerprint, so several profiles with the same
+//! key share one unlock.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -10,7 +13,7 @@ use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
 use super::keys::{self, KeyFileInfo, LOOSE_ACL_WARNING, NO_PASSPHRASE_WARNING, UnlockError};
-use super::list::KeyList;
+use super::list::LockAfter;
 use super::pipe::AgentPipe;
 use super::server::{KeyRing, ServedKey};
 use super::{AgentCommand, AgentSnapshot, AgentStatus, KeyState, KeyView, Notify, UnlockPrompt};
@@ -134,7 +137,7 @@ impl UnlockJob {
 
 /// The agent's state.
 pub(crate) struct AgentCore {
-    list: KeyList,
+    lock_after: LockAfter,
     entries: Vec<Entry>,
     prompt: Option<UnlockPrompt>,
     message: Option<String>,
@@ -145,24 +148,22 @@ pub(crate) struct AgentCore {
 }
 
 impl AgentCore {
-    /// Builds the state from the key list.
+    /// Builds the state with no keys.
     ///
-    /// @param list the key list.
+    /// @param lock_after how long a key stays unlocked (from `settings.toml`).
     /// @param home the user folder, for `~`.
     /// @param credentials true to read and write Credential Manager.
-    /// @return the state, every key locked.
-    pub(crate) fn new(list: KeyList, home: Option<PathBuf>, credentials: bool) -> AgentCore {
-        let entries = list
-            .paths
-            .iter()
-            .map(|stored| Entry::read(stored, home.as_deref()))
-            .collect();
-        let message = list.load_error.clone();
+    /// @return the state.
+    pub(crate) fn new(
+        lock_after: LockAfter,
+        home: Option<PathBuf>,
+        credentials: bool,
+    ) -> AgentCore {
         AgentCore {
-            list,
-            entries,
+            lock_after,
+            entries: Vec::new(),
             prompt: None,
-            message,
+            message: None,
             home,
             credentials,
             ring: Arc::new(RwLock::new(Vec::new())),
@@ -185,7 +186,7 @@ impl AgentCore {
         match command {
             AgentCommand::AddAndUnlock(path) => {
                 let key = self.add(&path);
-                key.and_then(|key| self.unlock(&key))
+                self.unlock(&key)
             }
             AgentCommand::Unlock(key) => self.unlock(&key),
             AgentCommand::SubmitPassphrase {
@@ -216,14 +217,19 @@ impl AgentCore {
                 None
             }
             AgentCommand::SetLockAfter(lock_after) => {
-                self.list.lock_after = lock_after;
-                self.save_list();
+                self.lock_after = lock_after;
                 self.tick(now);
                 None
             }
             AgentCommand::AddUnlocked { path, key } => {
-                if let Some(id) = self.add(&path)
-                    && let Some(entry) = self.entry_mut(&id)
+                let fingerprint = key.0.public_key().fingerprint(HashAlg::Sha256).to_string();
+                let id = match self.find_fingerprint(&fingerprint) {
+                    Some(id) => id,
+                    None => self.add(&path),
+                };
+                // A key that is already unlocked keeps its own lock time.
+                if let Some(entry) = self.entry_mut(&id)
+                    && entry.unlocked.is_none()
                 {
                     entry.unlocked = Some((key.0, now));
                     self.rebuild_ring();
@@ -233,28 +239,40 @@ impl AgentCore {
         }
     }
 
-    /// Adds a key file to the list, once.
+    /// Adds a key file, once: a file already known by its path, or a file with the same key (the
+    /// same SHA256 fingerprint) under another path, gives the key it was first added as.
     ///
-    /// @param path the picked file.
-    /// @return the key id, or None when the list could not be saved.
-    fn add(&mut self, path: &Path) -> Option<String> {
+    /// @param path the key file.
+    /// @return the key id.
+    fn add(&mut self, path: &Path) -> String {
         let wanted = path.display().to_string().to_lowercase();
         if let Some(entry) = self
             .entries
             .iter()
             .find(|entry| entry.full.display().to_string().to_lowercase() == wanted)
         {
-            return Some(entry.stored.clone());
+            return entry.stored.clone();
         }
         let stored = crate::paths::contract_tilde(path, self.home.as_deref());
-        self.list.paths.push(stored.clone());
-        if !self.save_list() {
-            self.list.paths.pop();
-            return None;
+        let entry = Entry::read(&stored, self.home.as_deref());
+        if let Some(fingerprint) = entry.fingerprint()
+            && let Some(id) = self.find_fingerprint(&fingerprint)
+        {
+            return id;
         }
+        self.entries.push(entry);
+        stored
+    }
+
+    /// Finds the key file with a fingerprint.
+    ///
+    /// @param fingerprint the SHA256 fingerprint: `SHA256:…`.
+    /// @return the key id, or None when no key file used so far has it.
+    fn find_fingerprint(&self, fingerprint: &str) -> Option<String> {
         self.entries
-            .push(Entry::read(&stored, self.home.as_deref()));
-        Some(stored)
+            .iter()
+            .find(|entry| entry.fingerprint().as_deref() == Some(fingerprint))
+            .map(|entry| entry.stored.clone())
     }
 
     /// Starts unlocking a key: at once without a passphrase, else with the stored passphrase,
@@ -265,6 +283,10 @@ impl AgentCore {
     fn unlock(&mut self, key: &str) -> Option<UnlockJob> {
         let credentials = self.credentials;
         let entry = self.entry_mut(key)?;
+        // One unlock per key: an unlocked key is used as it is, with its own lock time.
+        if entry.unlocked.is_some() {
+            return None;
+        }
         let text = entry.refresh()?;
         let encrypted = entry.info.as_ref().is_ok_and(|info| info.encrypted);
         if !encrypted {
@@ -352,15 +374,32 @@ impl AgentCore {
                         "The key is unlocked, but its passphrase could not be remembered: {error}"
                     ));
                 }
-                if let Some(entry) = self.entry_mut(&job.key) {
-                    entry.unlocked = Some((Arc::new(key), now));
-                }
                 if self
                     .prompt
                     .as_ref()
                     .is_some_and(|prompt| prompt.key == job.key)
                 {
                     self.prompt = None;
+                }
+                // An encrypted PEM key without a `.pub` shows its fingerprint only now: when
+                // another file with the same key is known, that one holds it.
+                let same_key = self.entries.iter().position(|entry| {
+                    entry.stored != job.key
+                        && entry.fingerprint().as_deref() == Some(fingerprint.as_str())
+                });
+                let unlocked = Some((Arc::new(key), now));
+                match same_key.and_then(|index| self.entries.get_mut(index)) {
+                    Some(other) => {
+                        if other.unlocked.is_none() {
+                            other.unlocked = unlocked;
+                        }
+                        self.entries.retain(|entry| entry.stored != job.key);
+                    }
+                    None => {
+                        if let Some(entry) = self.entry_mut(&job.key) {
+                            entry.unlocked = unlocked;
+                        }
+                    }
                 }
                 self.rebuild_ring();
             }
@@ -401,12 +440,6 @@ impl AgentCore {
             return;
         };
         let fingerprint = self.entries.get(index).and_then(Entry::fingerprint);
-        let old_paths = self.list.paths.clone();
-        self.list.paths.retain(|path| path != key);
-        if !self.save_list() {
-            self.list.paths = old_paths;
-            return;
-        }
         self.entries.remove(index);
         if self.prompt.as_ref().is_some_and(|prompt| prompt.key == key) {
             self.prompt = None;
@@ -427,7 +460,7 @@ impl AgentCore {
     /// @param now the current time.
     /// @return true when a key was locked.
     pub(crate) fn tick(&mut self, now: Instant) -> bool {
-        let Some(limit) = self.list.lock_after.duration() else {
+        let Some(limit) = self.lock_after.duration() else {
             return false;
         };
         let mut locked = false;
@@ -443,19 +476,6 @@ impl AgentCore {
             self.rebuild_ring();
         }
         locked
-    }
-
-    /// Saves the key list; a failure goes to the message.
-    ///
-    /// @return true when it was saved.
-    fn save_list(&mut self) -> bool {
-        match self.list.save() {
-            Ok(()) => true,
-            Err(message) => {
-                self.message = Some(message);
-                false
-            }
-        }
     }
 
     /// Finds a key.
@@ -487,7 +507,7 @@ impl AgentCore {
     /// @param status the pipe's state.
     /// @return the snapshot.
     pub(crate) fn snapshot(&self, pipe_name: &str, status: &AgentStatus) -> AgentSnapshot {
-        let limit = self.list.lock_after.duration();
+        let limit = self.lock_after.duration();
         let keys = self
             .entries
             .iter()
@@ -499,6 +519,7 @@ impl AgentCore {
                 fingerprint: entry
                     .fingerprint()
                     .map(|full| keys::short_fingerprint(&full)),
+                sha256: entry.fingerprint(),
                 state: match entry.unlocked.as_ref() {
                     Some((_, at)) => KeyState::Unlocked {
                         locks_at: limit.map(|limit| *at + limit),
@@ -512,7 +533,7 @@ impl AgentCore {
         AgentSnapshot {
             pipe_name: pipe_name.to_owned(),
             status: status.clone(),
-            lock_after: self.list.lock_after,
+            lock_after: self.lock_after,
             keys,
             prompt: self.prompt.clone(),
             message: self.message.clone(),
@@ -602,8 +623,8 @@ mod tests {
     use super::AgentCore;
     use crate::agent::keys::tests::{ED25519_ENCRYPTED, ED25519_PLAIN};
     use crate::agent::keys::{LOOSE_ACL_WARNING, NO_PASSPHRASE_WARNING};
-    use crate::agent::list::{KeyList, LockAfter};
-    use crate::agent::{AgentCommand, AgentStatus, KeyState};
+    use crate::agent::list::LockAfter;
+    use crate::agent::{AgentCommand, AgentStatus, KeyState, UnlockedKey};
     use crate::secrets::Secret;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
@@ -640,8 +661,7 @@ mod tests {
     #[test]
     fn unlocks_locks_and_removes() {
         let folder = Folder::new();
-        let list = KeyList::open(folder.0.join("keys.toml"));
-        let mut core = AgentCore::new(list, Some(folder.0.clone()), false);
+        let mut core = AgentCore::new(LockAfter::Hour1, Some(folder.0.clone()), false);
         let now = Instant::now();
 
         // A key without a passphrase unlocks at once and is added once.
@@ -716,26 +736,130 @@ mod tests {
         run(&mut core, AgentCommand::LockAll, now);
         assert!(core.ring().read().unwrap().is_empty());
         run(&mut core, AgentCommand::Remove(prompt.key), now);
-        let again = KeyList::open(folder.0.join("keys.toml"));
-        assert_eq!(again.paths, ["~/plain"]);
+        let snapshot = core.snapshot("pipe", &AgentStatus::Running);
+        let paths: Vec<&str> = snapshot.keys.iter().map(|key| key.path.as_str()).collect();
+        assert_eq!(paths, ["~/plain"]);
+
+        // The agent writes no key list.
+        let files: Vec<String> = std::fs::read_dir(&folder.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(!files.contains(&"keys.toml".to_owned()), "{files:?}");
+        assert_eq!(files.len(), 2, "{files:?}");
+    }
+
+    #[test]
+    fn one_unlock_serves_every_file_with_the_same_key() {
+        let folder = Folder::new();
+        // Two profiles with the same key: one names the file, the other a copy of it.
+        std::fs::write(folder.0.join("locked-copy"), ED25519_ENCRYPTED).unwrap();
+        let mut core = AgentCore::new(LockAfter::Hour1, Some(folder.0.clone()), false);
+        let now = Instant::now();
+
+        run(
+            &mut core,
+            AgentCommand::AddAndUnlock(folder.0.join("locked")),
+            now,
+        );
+        let prompt = core.snapshot("pipe", &AgentStatus::Running).prompt.unwrap();
+        run(
+            &mut core,
+            AgentCommand::SubmitPassphrase {
+                key: prompt.key,
+                passphrase: Secret::from("correct horse"),
+                remember: false,
+            },
+            now,
+        );
+        let snapshot = core.snapshot("pipe", &AgentStatus::Running);
+        assert_eq!(snapshot.unlocked_count(), 1);
+        let fingerprint = snapshot.keys[0].sha256.clone().unwrap();
+        assert!(fingerprint.starts_with("SHA256:"));
+        assert!(snapshot.is_unlocked(&fingerprint));
+        assert!(!snapshot.is_unlocked("SHA256:other"));
+
+        // The second profile's file is the same key: no decryption, no dialog, no second key.
+        let later = now + Duration::from_secs(60);
+        for path in [
+            folder.0.join("locked-copy"),
+            folder.0.join("LOCKED"),
+            folder.0.join("locked"),
+        ] {
+            assert!(
+                core.handle(AgentCommand::AddAndUnlock(path), later)
+                    .is_none()
+            );
+        }
+        let snapshot = core.snapshot("pipe", &AgentStatus::Running);
+        assert!(snapshot.prompt.is_none());
+        assert_eq!(snapshot.keys.len(), 1);
+        assert_eq!(snapshot.keys[0].path, "~/locked");
+        // It keeps the lock time of its first unlock.
+        assert_eq!(
+            snapshot.keys[0].state,
+            KeyState::Unlocked {
+                locks_at: Some(now + Duration::from_secs(3600))
+            }
+        );
+        assert_eq!(core.ring().read().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_key_unlocked_by_an_sftp_window_is_found_by_its_fingerprint() {
+        let folder = Folder::new();
+        std::fs::write(folder.0.join("plain-copy"), ED25519_PLAIN).unwrap();
+        let mut core = AgentCore::new(LockAfter::Hour1, Some(folder.0.clone()), false);
+        let now = Instant::now();
+        let key = crate::agent::keys::unlock(ED25519_PLAIN, false, None).unwrap();
+        let key = std::sync::Arc::new(key);
+
+        run(
+            &mut core,
+            AgentCommand::AddUnlocked {
+                path: folder.0.join("plain"),
+                key: UnlockedKey(key.clone()),
+            },
+            now,
+        );
+        // The same key from another file, as another window unlocked it.
+        run(
+            &mut core,
+            AgentCommand::AddUnlocked {
+                path: folder.0.join("plain-copy"),
+                key: UnlockedKey(key),
+            },
+            now + Duration::from_secs(30),
+        );
+        let snapshot = core.snapshot("pipe", &AgentStatus::Running);
+        assert_eq!(snapshot.keys.len(), 1);
+        assert_eq!(snapshot.keys[0].path, "~/plain");
+        assert_eq!(
+            snapshot.keys[0].state,
+            KeyState::Unlocked {
+                locks_at: Some(now + Duration::from_secs(3600))
+            }
+        );
+        // A profile naming the copy then needs no unlock.
+        assert!(
+            core.handle(AgentCommand::AddAndUnlock(folder.0.join("plain-copy")), now)
+                .is_none()
+        );
+        assert_eq!(core.ring().read().unwrap().len(), 1);
     }
 
     #[test]
     fn keys_lock_when_their_time_is_up() {
         let folder = Folder::new();
-        let mut core = AgentCore::new(KeyList::in_memory(), Some(folder.0.clone()), false);
+        let mut core = AgentCore::new(LockAfter::Minutes15, Some(folder.0.clone()), false);
         let start = Instant::now();
-        run(
-            &mut core,
-            AgentCommand::SetLockAfter(LockAfter::Minutes15),
-            start,
-        );
         run(
             &mut core,
             AgentCommand::AddAndUnlock(folder.0.join("plain")),
             start,
         );
         let snapshot = core.snapshot("pipe", &AgentStatus::Running);
+        assert_eq!(snapshot.lock_after, LockAfter::Minutes15);
         assert_eq!(
             snapshot.keys[0].state,
             KeyState::Unlocked {
@@ -751,7 +875,7 @@ mod tests {
             0
         );
 
-        // Never keeps it unlocked.
+        // Until PenSSH closes keeps it unlocked.
         run(
             &mut core,
             AgentCommand::SetLockAfter(LockAfter::Never),
@@ -769,12 +893,10 @@ mod tests {
     #[test]
     fn a_missing_file_cannot_be_unlocked() {
         let folder = Folder::new();
-        let mut list = KeyList::in_memory();
-        list.paths.push("~/gone".to_owned());
-        let mut core = AgentCore::new(list, Some(folder.0.clone()), false);
+        let mut core = AgentCore::new(LockAfter::Hour1, Some(folder.0.clone()), false);
         run(
             &mut core,
-            AgentCommand::Unlock("~/gone".to_owned()),
+            AgentCommand::AddAndUnlock(folder.0.join("gone")),
             Instant::now(),
         );
         let snapshot = core.snapshot("pipe", &AgentStatus::Running);
