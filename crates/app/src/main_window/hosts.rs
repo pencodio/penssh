@@ -198,6 +198,35 @@ impl MainWindow {
         self.apply_save_answer(work.run());
     }
 
+    /// Makes the dialog look as if its Save never answers (tests).
+    #[cfg(test)]
+    pub fn hold_profile_save(&mut self) {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        // Keep the sender alive for the rest of the test run so the receiver never disconnects.
+        Box::leak(Box::new(sender));
+        self.profile_save = Some(receiver);
+    }
+
+    /// Gives up the held save (tests).
+    #[cfg(test)]
+    pub fn release_profile_save(&mut self) {
+        self.profile_save = None;
+    }
+
+    /// Imports a config host as the Import button does (tests).
+    ///
+    /// @param index the host's place in the config list.
+    #[cfg(test)]
+    pub fn import_host_now(&mut self, index: usize) {
+        self.import_host(index);
+    }
+
+    /// Deletes the open dialog's profile as Delete does (tests).
+    #[cfg(test)]
+    pub fn delete_profile_now(&mut self) {
+        self.delete_profile();
+    }
+
     /// Takes the answer of the save thread: a saved profile closes the dialog, messages stay in
     /// it.
     ///
@@ -248,6 +277,9 @@ impl MainWindow {
 
     /// Deletes the profile of the open dialog (Delete in screen 1.2c), with its queue journals.
     fn delete_profile(&mut self) {
+        if self.profile_save.is_some() {
+            return;
+        }
         let Some(id) = self.profile.editing.clone() else {
             return;
         };
@@ -291,6 +323,10 @@ impl MainWindow {
     ///
     /// @param index the host's place in the config list.
     fn import_host(&mut self, index: usize) {
+        // The store belongs to a running save until it answers.
+        if self.profile_save.is_some() {
+            return;
+        }
         let Some(host) = self.config.hosts.get(index) else {
             return;
         };
@@ -1178,6 +1214,7 @@ impl MainWindow {
         let focus = std::mem::take(&mut self.focus_dialog);
         let default_terminal = self.default_terminal;
         let editing = self.profile.editing.is_some();
+        let saving = self.profile_save.is_some();
         let key_info = self.key_box.info.clone();
         let key_message = self.key_box.message.clone();
         let key_unlocked = self.dialog_key_unlocked();
@@ -1202,181 +1239,188 @@ impl MainWindow {
             500.0,
             &head,
             |ui| {
-                let form = &mut dialog_state.fields;
-                let errors = &dialog_state.errors;
-                let full = ui.available_width();
-                let half = (full - 10.0) / 2.0;
-                let mono = InputStyle {
-                    mono: true,
-                    ..InputStyle::default()
-                };
-                let marked = |style: InputStyle, error: &Option<String>| InputStyle {
-                    error: error.is_some(),
-                    ..style
-                };
-                field(ui, "Name", |ui| {
-                    let response = pen::text_input(
-                        ui,
-                        "name",
-                        &mut form.name,
-                        "",
-                        full,
-                        marked(InputStyle::default(), &errors.name),
-                    );
-                    if focus {
-                        response.request_focus();
-                    }
-                    error_text(ui, errors.name.as_deref());
-                });
-                ui.horizontal_top(|ui| {
-                    field_width(ui, full - 90.0, "Host", |ui| {
-                        pen::text_input(
+                // While Save runs the fields are read-only: what was saved is what shows.
+                ui.add_enabled_ui(!saving, |ui| {
+                    let form = &mut dialog_state.fields;
+                    let errors = &dialog_state.errors;
+                    let full = ui.available_width();
+                    let half = (full - 10.0) / 2.0;
+                    let mono = InputStyle {
+                        mono: true,
+                        ..InputStyle::default()
+                    };
+                    let marked = |style: InputStyle, error: &Option<String>| InputStyle {
+                        error: error.is_some(),
+                        ..style
+                    };
+                    field(ui, "Name", |ui| {
+                        let response = pen::text_input(
                             ui,
-                            "host",
-                            &mut form.host,
+                            "name",
+                            &mut form.name,
                             "",
-                            full - 90.0,
-                            marked(mono, &errors.host),
+                            full,
+                            marked(InputStyle::default(), &errors.name),
                         );
-                    });
-                    field_width(ui, 80.0, "Port", |ui| {
-                        pen::text_input(
-                            ui,
-                            "port",
-                            &mut form.port,
-                            "",
-                            80.0,
-                            marked(mono, &errors.port),
-                        );
-                    });
-                });
-                joined_errors(ui, &[&errors.host, &errors.port]);
-                ui.horizontal_top(|ui| {
-                    field_width(ui, half, "User", |ui| {
-                        pen::text_input(
-                            ui,
-                            "user",
-                            &mut form.user,
-                            "",
-                            half,
-                            marked(InputStyle::default(), &errors.user),
-                        );
-                    });
-                    field_width(ui, half, "Login with", |ui| {
-                        let segments = [
-                            Segment {
-                                label: "Key",
-                                count: "",
-                            },
-                            Segment {
-                                label: "Password",
-                                count: "",
-                            },
-                        ];
-                        if let Some(index) =
-                            pen::segmented(ui, &segments, login_index(form.login), 32.0, Some(half))
-                        {
-                            form.login = login_from_index(index);
+                        if focus {
+                            response.request_focus();
                         }
+                        error_text(ui, errors.name.as_deref());
                     });
-                });
-                joined_errors(ui, &[&errors.user]);
-                if form.login == Login::Key {
-                    field(ui, "Key", |ui| {
-                        let view = KeyFieldView {
-                            key_file: &form.key_file,
-                            info: key_info.as_ref(),
-                            unlocked: key_unlocked,
-                            message: key_message.as_deref(),
-                            error: errors.key_file.as_deref(),
-                        };
-                        let events = key_field::show(ui, &view);
-                        pick_key |= events.pick;
-                        forget_key |= events.forget;
-                    });
-                }
-                if form.login == Login::Password {
-                    let saved = dialog_state.password_saved;
-                    field(ui, "Password", |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 7.0;
-                            let width = if saved { full - 73.0 } else { full };
-                            let (rect, _) =
-                                ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::hover());
-                            pen::paint_input_frame(ui, rect, false);
-                            let text_left = if saved {
-                                Icon::Lock.paint(
-                                    ui,
-                                    Rect::from_center_size(
-                                        Pos2::new(rect.left() + 17.0, rect.center().y),
-                                        Vec2::splat(14.0),
-                                    ),
-                                    theme.ok,
-                                );
-                                rect.left() + 30.0
-                            } else {
-                                rect.left() + 10.0
-                            };
-                            let (text, color) = if saved {
-                                ("Saved in Windows Credential Manager", theme.ink)
-                            } else {
-                                ("Asked when connecting", theme.muted)
-                            };
-                            pen::paint_text(
+                    ui.horizontal_top(|ui| {
+                        field_width(ui, full - 90.0, "Host", |ui| {
+                            pen::text_input(
                                 ui,
-                                Pos2::new(text_left, rect.center().y),
-                                text,
-                                theme.body(13.0),
-                                color,
+                                "host",
+                                &mut form.host,
+                                "",
+                                full - 90.0,
+                                marked(mono, &errors.host),
                             );
-                            if saved && Button::new("Forget").show(ui).clicked() {
-                                forget = true;
+                        });
+                        field_width(ui, 80.0, "Port", |ui| {
+                            pen::text_input(
+                                ui,
+                                "port",
+                                &mut form.port,
+                                "",
+                                80.0,
+                                marked(mono, &errors.port),
+                            );
+                        });
+                    });
+                    joined_errors(ui, &[&errors.host, &errors.port]);
+                    ui.horizontal_top(|ui| {
+                        field_width(ui, half, "User", |ui| {
+                            pen::text_input(
+                                ui,
+                                "user",
+                                &mut form.user,
+                                "",
+                                half,
+                                marked(InputStyle::default(), &errors.user),
+                            );
+                        });
+                        field_width(ui, half, "Login with", |ui| {
+                            let segments = [
+                                Segment {
+                                    label: "Key",
+                                    count: "",
+                                },
+                                Segment {
+                                    label: "Password",
+                                    count: "",
+                                },
+                            ];
+                            if let Some(index) = pen::segmented(
+                                ui,
+                                &segments,
+                                login_index(form.login),
+                                32.0,
+                                Some(half),
+                            ) {
+                                form.login = login_from_index(index);
                             }
                         });
-                        if saved {
-                            pen::text(
-                                ui,
-                                "Forget deletes it there; the next connection asks for it.",
-                                theme.body(12.0),
-                                theme.muted,
-                            );
-                        }
                     });
-                }
-                field(ui, "ProxyJump", |ui| {
-                    pen::text_input(
-                        ui,
-                        "proxy-jump",
-                        &mut form.proxy_jump,
-                        "none",
-                        full,
-                        marked(InputStyle::default(), &errors.proxy_jump),
-                    );
-                    error_text(ui, errors.proxy_jump.as_deref());
-                });
-                ui.horizontal_top(|ui| {
-                    field_width(ui, half, "Terminal", |ui| {
-                        let label = form.terminal.unwrap_or(default_terminal).label();
-                        let response = dropdown_box(ui, half, 32.0, label, false);
-                        if response.clicked() {
-                            terminal_box = Some(response.rect);
-                        }
-                    });
-                    field_width(ui, half, "Remote folder", |ui| {
+                    joined_errors(ui, &[&errors.user]);
+                    if form.login == Login::Key {
+                        field(ui, "Key", |ui| {
+                            let view = KeyFieldView {
+                                key_file: &form.key_file,
+                                info: key_info.as_ref(),
+                                unlocked: key_unlocked,
+                                message: key_message.as_deref(),
+                                error: errors.key_file.as_deref(),
+                            };
+                            let events = key_field::show(ui, &view);
+                            pick_key |= events.pick;
+                            forget_key |= events.forget;
+                        });
+                    }
+                    if form.login == Login::Password {
+                        let saved = dialog_state.password_saved;
+                        field(ui, "Password", |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 7.0;
+                                let width = if saved { full - 73.0 } else { full };
+                                let (rect, _) =
+                                    ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::hover());
+                                pen::paint_input_frame(ui, rect, false);
+                                let text_left = if saved {
+                                    Icon::Lock.paint(
+                                        ui,
+                                        Rect::from_center_size(
+                                            Pos2::new(rect.left() + 17.0, rect.center().y),
+                                            Vec2::splat(14.0),
+                                        ),
+                                        theme.ok,
+                                    );
+                                    rect.left() + 30.0
+                                } else {
+                                    rect.left() + 10.0
+                                };
+                                let (text, color) = if saved {
+                                    ("Saved in Windows Credential Manager", theme.ink)
+                                } else {
+                                    ("Asked when connecting", theme.muted)
+                                };
+                                pen::paint_text(
+                                    ui,
+                                    Pos2::new(text_left, rect.center().y),
+                                    text,
+                                    theme.body(13.0),
+                                    color,
+                                );
+                                if saved && Button::new("Forget").show(ui).clicked() {
+                                    forget = true;
+                                }
+                            });
+                            if saved {
+                                pen::text(
+                                    ui,
+                                    "Forget deletes it there; the next connection asks for it.",
+                                    theme.body(12.0),
+                                    theme.muted,
+                                );
+                            }
+                        });
+                    }
+                    field(ui, "ProxyJump", |ui| {
                         pen::text_input(
                             ui,
-                            "remote-folder",
-                            &mut form.remote_folder,
-                            "",
-                            half,
-                            marked(mono, &errors.remote_folder),
+                            "proxy-jump",
+                            &mut form.proxy_jump,
+                            "none",
+                            full,
+                            marked(InputStyle::default(), &errors.proxy_jump),
                         );
+                        error_text(ui, errors.proxy_jump.as_deref());
                     });
+                    ui.horizontal_top(|ui| {
+                        field_width(ui, half, "Terminal", |ui| {
+                            let label = form.terminal.unwrap_or(default_terminal).label();
+                            let response = dropdown_box(ui, half, 32.0, label, false);
+                            if response.clicked() {
+                                terminal_box = Some(response.rect);
+                            }
+                        });
+                        field_width(ui, half, "Remote folder", |ui| {
+                            pen::text_input(
+                                ui,
+                                "remote-folder",
+                                &mut form.remote_folder,
+                                "",
+                                half,
+                                marked(mono, &errors.remote_folder),
+                            );
+                        });
+                    });
+                    joined_errors(ui, &[&errors.remote_folder]);
+                    if let Some(error) = dialog_state.save_error.as_deref() {
+                        pen::wrapped(ui, error, theme.body(12.0), theme.error_text);
+                    }
                 });
-                joined_errors(ui, &[&errors.remote_folder]);
-                if let Some(error) = dialog_state.save_error.as_deref() {
-                    pen::wrapped(ui, error, theme.body(12.0), theme.error_text);
-                }
             },
             |ui| {
                 if editing
@@ -1384,16 +1428,23 @@ impl MainWindow {
                         .icon(Icon::Trash)
                         .icon_size(14.0)
                         .kind(ButtonKind::Danger)
+                        .enabled(!saving)
                         .show(ui)
                         .clicked()
                 {
                     delete = true;
                 }
                 dialog::right_side(ui, |ui| {
-                    if Button::primary("Save").show(ui).clicked() {
+                    let save_label = if saving { "Saving…" } else { "Save" };
+                    if Button::primary(save_label)
+                        .enabled(!saving)
+                        .show(ui)
+                        .clicked()
+                    {
                         save = true;
                     }
-                    if Button::new("Cancel").show(ui).clicked() {
+                    // Cancel means "not saved": it waits until a running save has answered.
+                    if Button::new("Cancel").enabled(!saving).show(ui).clicked() {
                         close = true;
                     }
                 });
@@ -1426,7 +1477,7 @@ impl MainWindow {
             self.open_dialog(MainDialog::DeleteProfile);
             return;
         }
-        if close || (escape && self.menu.is_none()) {
+        if !saving && (close || (escape && self.menu.is_none())) {
             self.dialog = None;
         }
     }

@@ -3622,3 +3622,30 @@ fn the_host_cards_scroll_below_the_banner_instead_of_running_under_the_status_ba
         .y;
     assert!(after < before, "{before} -> {after}");
 }
+
+#[test]
+fn while_a_save_runs_the_dialog_cannot_be_closed_deleted_or_raced_by_an_import() {
+    let mut harness = main_window();
+    harness.state_mut().show_screen("1.2f");
+    harness.run_steps(STEPS);
+    harness.state_mut().hold_profile_save();
+    harness.run_steps(STEPS);
+    // Save shows its busy state; Cancel, Save and Delete are off.
+    assert!(is_main_off(&harness, "Saving…"));
+    assert!(is_main_off(&harness, "Cancel"));
+    assert!(is_main_off(&harness, "Delete profile"));
+    harness.get_by_label("Cancel").click();
+    harness.key_press(Key::Escape);
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog, Some(MainDialog::Profile));
+    // The store is not written by anything else meanwhile.
+    let before = harness.state().store.profiles().len();
+    harness.state_mut().import_host_now(0);
+    harness.state_mut().delete_profile_now();
+    assert_eq!(harness.state().store.profiles().len(), before);
+    // After the answer the controls come back.
+    harness.state_mut().release_profile_save();
+    harness.run_steps(STEPS);
+    assert!(!is_main_off(&harness, "Cancel"));
+    assert!(!is_main_off(&harness, "Save"));
+}
