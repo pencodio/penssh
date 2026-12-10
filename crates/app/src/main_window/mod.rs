@@ -179,6 +179,10 @@ pub struct MainWindow {
     pub search: String,
     pub profile: ProfileDialog,
     pub banner: Option<Banner>,
+    /// The last agent message that went to the banner, so it shows once.
+    agent_message_seen: Option<String>,
+    /// The answer of the thread saving the profile dialog, while it runs.
+    profile_save: Option<std::sync::mpsc::Receiver<hosts::SaveAnswer>>,
     /// `ssh.exe` missing: its banner, the install button and the note after the install.
     ssh: SshSetup,
     /// The open list or menu, and where.
@@ -329,6 +333,8 @@ impl MainWindow {
             search: String::new(),
             profile: ProfileDialog::default(),
             banner: None,
+            agent_message_seen: None,
+            profile_save: None,
             ssh: SshSetup::new(ssh_tools),
             menu: None,
             focus_search: false,
@@ -402,6 +408,19 @@ impl MainWindow {
         self.key_box.message.as_deref()
     }
 
+    /// The fingerprints whose saved passphrase Forget asked to delete (tests; fixtures only note
+    /// the call).
+    ///
+    /// @return the fingerprints in order.
+    #[cfg(test)]
+    pub fn forgotten_passphrases(&self) -> Vec<String> {
+        self.key_box
+            .forgotten
+            .lock()
+            .map(|calls| calls.clone())
+            .unwrap_or_default()
+    }
+
     /// How often the picker of Import key… and Change… was asked for (tests).
     ///
     /// @return the count; fixtures never open it.
@@ -424,6 +443,13 @@ impl MainWindow {
     #[cfg(test)]
     pub fn settings_values(&self) -> &SettingsDialog {
         &self.settings_dialog
+    }
+
+    /// Shows the Settings dialog as if a Save were still waiting for its answer (tests).
+    #[cfg(test)]
+    pub fn mark_settings_saving(&mut self) {
+        self.settings.pretend_pending();
+        self.settings_dialog.saving = true;
     }
 
     /// Makes the window write `settings.toml` at a path, as a real start does (tests).
@@ -495,10 +521,10 @@ impl MainWindow {
             "1.2b" => {
                 self.open_new_profile();
                 let fields = &mut self.profile.fields;
-                "web-02".clone_into(&mut fields.name);
+                "web-03".clone_into(&mut fields.name);
                 "22x".clone_into(&mut fields.port);
                 "deploy".clone_into(&mut fields.user);
-                self.save_profile();
+                self.save_profile_now();
             }
             "1.2d" => {
                 // db-backup logs in with a password that is saved.
@@ -599,6 +625,8 @@ impl MainWindow {
         self.follow_prompt(ui.ctx());
         self.follow_key_box(ui.ctx());
         self.follow_config_open(ui.ctx());
+        self.follow_profile_save(ui.ctx());
+        self.follow_agent_message();
         self.take_terminal_outcomes();
 
         if self.dialog.is_none() && self.menu.is_none() {
@@ -693,6 +721,23 @@ impl MainWindow {
         if let Some(path) = path {
             self.config_open.open(path);
         }
+    }
+
+    /// Shows a new message of the agent (a Credential Manager or public key file problem) in the
+    /// error banner. The same message is shown once; a message that goes away and comes back shows
+    /// again.
+    fn follow_agent_message(&mut self) {
+        let message = self.agent_view.message.clone();
+        if message == self.agent_message_seen {
+            return;
+        }
+        if let Some(text) = message.as_ref() {
+            self.banner = Some(Banner {
+                title: "The key agent reported a problem.".to_owned(),
+                detail: text.clone(),
+            });
+        }
+        self.agent_message_seen = message;
     }
 
     /// Takes the answer of the open call: a failure shows in the error banner.
@@ -1046,10 +1091,6 @@ fn draw_status_bar(ui: &mut Ui, rect: Rect, state: &StatusBar) -> bool {
     ui.painter().rect_filled(rect, 0.0, theme.surface);
     pen::hline(ui, rect.left(), rect.right(), rect.top(), theme.line);
     let mut lock_all = false;
-    let dot = |ui: &Ui, x: f32, color: egui::Color32| {
-        ui.painter()
-            .circle_filled(Pos2::new(x + 4.0, rect.center().y), 4.0, color);
-    };
     let left = rect.left() + 12.0;
     match state {
         StatusBar::Hidden => {}
@@ -1057,7 +1098,7 @@ fn draw_status_bar(ui: &mut Ui, rect: Rect, state: &StatusBar) -> bool {
             count,
             first_locks_in,
         } => {
-            dot(ui, left, theme.ok);
+            draw_status_dot(ui, rect, left, theme.ok);
             let text = if *count == 1 {
                 "1 key unlocked".to_owned()
             } else {
@@ -1095,7 +1136,7 @@ fn draw_status_bar(ui: &mut Ui, rect: Rect, state: &StatusBar) -> bool {
             });
         }
         StatusBar::AgentDown { reason } => {
-            dot(ui, left, theme.error_dot);
+            draw_status_dot(ui, rect, left, theme.error_dot);
             let title = pen::paint_text(
                 ui,
                 Pos2::new(left + 16.0, rect.center().y),
@@ -1149,4 +1190,15 @@ fn field_width(ui: &mut Ui, width: f32, label: &str, control: impl FnOnce(&mut U
             control(ui);
         },
     );
+}
+
+/// Draws the round dot at the left of the status bar.
+///
+/// @param ui the window.
+/// @param bar the status bar.
+/// @param x the left edge of the dot's box.
+/// @param color the dot's colour.
+fn draw_status_dot(ui: &Ui, bar: Rect, x: f32, color: egui::Color32) {
+    ui.painter()
+        .circle_filled(Pos2::new(x + 4.0, bar.center().y), 4.0, color);
 }

@@ -89,14 +89,14 @@ pub fn settings_file() -> Option<PathBuf> {
     app_data_dir().map(|dir| dir.join("settings.toml"))
 }
 
-/// The old key list of the Keys page, only read now: `%APPDATA%\penssh\keys.toml`.
+/// The old key list of the former Keys page, only read now: `%APPDATA%\penssh\keys.toml`.
 ///
 /// @return the file path, or None when `APPDATA` is not set.
 pub fn keys_file() -> Option<PathBuf> {
     app_data_dir().map(|dir| dir.join("keys.toml"))
 }
 
-/// Writes a path under the user folder with `~`, the way the Keys page and `keys.toml` show it.
+/// Writes a path under the user folder with `~`, the way the key box and `keys.toml` show it.
 ///
 /// @param path a full path: `C:\Users\dev\.ssh\id_ed25519`.
 /// @param home the user folder, or None when it is unknown.

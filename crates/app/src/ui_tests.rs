@@ -1332,16 +1332,24 @@ fn save_with_errors_keeps_the_new_profile_dialog_open() {
     assert!(harness.query_by_label("Delete profile").is_none());
 
     // The fixture list has a web-02 already: names are unique.
+    assert_eq!(harness.state().profile.errors.name, None);
+    "web-02".clone_into(&mut harness.state_mut().profile.fields.name);
+    "web-02.example.com".clone_into(&mut harness.state_mut().profile.fields.host);
+    "22".clone_into(&mut harness.state_mut().profile.fields.port);
+    "~/.ssh/servers_ed25519".clone_into(&mut harness.state_mut().profile.fields.key_file);
+    harness.get_by_label("Save").click();
+    run_until(&mut harness, |window| window.profile.errors.name.is_some());
     assert_eq!(
         harness.state().profile.errors.name.as_deref(),
         Some("Another profile is called web-02.")
     );
+    assert_eq!(harness.state().dialog, Some(MainDialog::Profile));
     "web-03".clone_into(&mut harness.state_mut().profile.fields.name);
     "web-02.example.com".clone_into(&mut harness.state_mut().profile.fields.host);
     "22".clone_into(&mut harness.state_mut().profile.fields.port);
     "~/.ssh/servers_ed25519".clone_into(&mut harness.state_mut().profile.fields.key_file);
     harness.get_by_label("Save").click();
-    harness.run_steps(STEPS);
+    run_until(&mut harness, |window| window.dialog.is_none());
     assert_eq!(harness.state().dialog, None);
     let profiles = harness.state().store.profiles();
     assert_eq!(profiles.len(), 6);
@@ -3138,7 +3146,14 @@ fn forget_deletes_the_saved_passphrase_of_the_key() {
     assert!(harness.state().key_details().unwrap().passphrase_saved);
     assert!(!harness.state().dialog_key_unlocked());
     harness.get_by_label("Forget").click();
-    harness.run_steps(STEPS);
+    run_until(&mut harness, |window| {
+        !window.forgotten_passphrases().is_empty()
+    });
+    // The call that deletes the saved passphrase was made for this key's fingerprint.
+    assert_eq!(
+        harness.state().forgotten_passphrases(),
+        ["SHA256:7bK2mWcE9aQh…Lr41dQ"]
+    );
     assert!(!harness.state().key_details().unwrap().passphrase_saved);
     assert!(harness.query_by_label("Forget").is_none());
     // The key itself stays chosen.
@@ -3507,4 +3522,103 @@ fn no_note_shows_without_unfinished_transfers() {
     let mut harness = main_run();
     harness.run_steps(STEPS);
     assert!(harness.query_by_label_contains("Open web-01").is_none());
+}
+
+#[test]
+fn a_message_of_the_agent_shows_once_in_the_banner_and_can_be_dismissed() {
+    let mut harness = main_window();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().banner, None);
+    harness.state().agent.edit_fixed(|snapshot| {
+        snapshot.message = Some("Credential Manager refused the passphrase.".to_owned());
+    });
+    harness.run_steps(STEPS);
+    let banner = harness.state().banner.clone().unwrap();
+    assert_eq!(banner.detail, "Credential Manager refused the passphrase.");
+    // Dismissed, the same message does not come back.
+    harness.state_mut().banner = None;
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().banner, None);
+    // A different message shows.
+    harness.state().agent.edit_fixed(|snapshot| {
+        snapshot.message = Some("The public key file could not be written.".to_owned());
+    });
+    harness.run_steps(STEPS);
+    assert_eq!(
+        harness.state().banner.clone().unwrap().detail,
+        "The public key file could not be written."
+    );
+}
+
+#[test]
+fn cancel_in_settings_is_off_while_a_save_is_pending() {
+    let folder = KeyFolder::new("settings-pending");
+    let mut harness = main_window();
+    harness
+        .state_mut()
+        .save_settings_at(folder.0.join("settings.toml"));
+    harness.state_mut().show_screen("1.7");
+    harness.run_steps(STEPS);
+    assert!(!is_main_off(&harness, "Cancel"));
+    harness.state_mut().mark_settings_saving();
+    harness.run_steps(STEPS);
+    assert!(is_main_off(&harness, "Cancel"));
+    assert!(is_main_off(&harness, "Save"));
+}
+
+/// Tells whether a button of the main window is greyed out.
+///
+/// @param harness the main window.
+/// @param label the button's text.
+/// @return true when it is greyed out.
+fn is_main_off(harness: &Harness<'_, MainWindow>, label: &str) -> bool {
+    harness.get_by_label(label).accesskit_node().is_disabled()
+}
+
+#[test]
+fn open_in_the_unfinished_note_for_a_profile_without_a_key_opens_edit_profile() {
+    let mut harness = main_run();
+    let hosts = vec![penssh_core::transfer::journal::LeftOver {
+        host: "profile/web-02".to_owned(),
+        title: "web-02".to_owned(),
+        rows: 2,
+    }];
+    harness.state_mut().window.show_unfinished_hosts(hosts);
+    harness.run_steps(STEPS);
+    harness.get_by_label("Open web-02").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().action, None);
+    assert_eq!(harness.state().window.dialog, Some(MainDialog::Profile));
+    assert_eq!(
+        harness.state().window.profile.errors.key_file.as_deref(),
+        Some("Import the key file this server accepts.")
+    );
+}
+
+#[test]
+fn the_host_cards_scroll_below_the_banner_instead_of_running_under_the_status_bar() {
+    let mut harness = main_window();
+    harness.state_mut().show_screen("1.1c");
+    harness.run_steps(STEPS);
+    // The last host row stays reachable: scrolling brings it above the status bar.
+    let row = harness.get_all_by_label("Import").last().unwrap().rect();
+    let before = row.min.y;
+    harness.event(Event::PointerMoved(Pos2::new(450.0, 300.0)));
+    harness.run_steps(1);
+    harness.event(Event::MouseWheel {
+        unit: eframe::egui::MouseWheelUnit::Point,
+        phase: eframe::egui::TouchPhase::Move,
+        source: eframe::egui::MouseWheelSource::Wheel,
+        delta: eframe::egui::Vec2::new(0.0, -200.0),
+        modifiers: Modifiers::NONE,
+    });
+    harness.run_steps(STEPS);
+    let after = harness
+        .get_all_by_label("Import")
+        .last()
+        .unwrap()
+        .rect()
+        .min
+        .y;
+    assert!(after < before, "{before} -> {after}");
 }

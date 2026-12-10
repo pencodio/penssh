@@ -53,7 +53,7 @@ pub enum KeyState {
     },
 }
 
-/// One key on the Keys page.
+/// One key of the agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyView {
     /// The path as first used (`~` form); it names the key in commands.
@@ -116,7 +116,7 @@ pub struct UnlockPrompt {
     pub wrong: bool,
     /// A passphrase is being checked.
     pub checking: bool,
-    /// The profile whose terminal waits for this key (screen 1.6), or None for the Keys page.
+    /// The profile whose terminal waits for this key (screen 1.6), or None for a request without a terminal.
     pub profile: Option<String>,
 }
 
@@ -144,7 +144,7 @@ pub enum TerminalOutcome {
     Cancelled,
 }
 
-/// Everything the Keys page and the agent card show.
+/// Everything the status bar, the profile dialog and the passphrase dialog show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentSnapshot {
     /// `\\.\pipe\penssh-agent-<user>`.
@@ -154,7 +154,7 @@ pub struct AgentSnapshot {
     pub keys: Vec<KeyView>,
     /// The dialog asking for a passphrase, when open.
     pub prompt: Option<UnlockPrompt>,
-    /// A problem with Credential Manager, shown on the Keys page.
+    /// A problem with Credential Manager, shown in the main window banner.
     pub message: Option<String>,
 }
 
@@ -255,7 +255,7 @@ pub enum AgentCommand {
     AddUnlocked { path: PathBuf, key: UnlockedKey },
 }
 
-/// A key decrypted outside the Keys page (by an SFTP window), handed to the agent. It never
+/// A key decrypted outside the main window (by an SFTP window), handed to the agent. It never
 /// prints its secret part.
 #[derive(Clone)]
 pub struct UnlockedKey(pub Arc<PrivateKey>);

@@ -387,23 +387,33 @@ pub fn terminal_unlock_prompt(wrong: bool) -> UnlockPrompt {
     }
 }
 
-/// What the profile dialog shows about a fixture profile's key file (screens 1.2 and 1.2f).
+/// A fixture key's details without warnings or a saved passphrase.
 ///
-/// @param key_file the profile's key file as stored: `~/.ssh/servers_ed25519`.
-/// @return the key's details, or None for a file the fixtures do not know.
-pub fn key_info(key_file: &str) -> Option<KeyInfo> {
-    let info = |name: &str, type_label: &str, fingerprint: &str, encrypted: bool| KeyInfo {
+/// @param name the file name.
+/// @param type_label the type chip.
+/// @param fingerprint the fingerprint.
+/// @param encrypted true for a key with a passphrase.
+/// @return the details.
+fn fixture_key_info(name: &str, type_label: &str, fingerprint: &str, encrypted: bool) -> KeyInfo {
+    KeyInfo {
         name: name.to_owned(),
         type_label: Some(type_label.to_owned()),
         fingerprint: Some(fingerprint.to_owned()),
         encrypted,
         warnings: Vec::new(),
         passphrase_saved: false,
-    };
+    }
+}
+
+/// What the profile dialog shows about a fixture profile's key file (screens 1.2 and 1.2f).
+///
+/// @param key_file the profile's key file as stored: `~/.ssh/servers_ed25519`.
+/// @return the key's details, or None for a file the fixtures do not know.
+pub fn key_info(key_file: &str) -> Option<KeyInfo> {
     match key_file {
         "~/.ssh/servers_ed25519" => Some(KeyInfo {
             warnings: vec![crate::agent::keys::LOOSE_ACL_WARNING.to_owned()],
-            ..info(
+            ..fixture_key_info(
                 "servers_ed25519",
                 "ED25519",
                 "SHA256:q3VtR0hN6l1y…Pz8X9w",
@@ -412,7 +422,7 @@ pub fn key_info(key_file: &str) -> Option<KeyInfo> {
         }),
         r"D:\keys\storage.ppk" => Some(KeyInfo {
             passphrase_saved: true,
-            ..info(
+            ..fixture_key_info(
                 "storage.ppk",
                 "RSA 4096 · PPK v3",
                 "SHA256:7bK2mWcE9aQh…Lr41dQ",
@@ -421,7 +431,7 @@ pub fn key_info(key_file: &str) -> Option<KeyInfo> {
         }),
         "~/.ssh/ops_rsa" => Some(KeyInfo {
             warnings: vec![crate::agent::keys::NO_PASSPHRASE_WARNING.to_owned()],
-            ..info("ops_rsa", "RSA 3072", "SHA256:Zx0pYv5uTnQ8…a7HcE2", false)
+            ..fixture_key_info("ops_rsa", "RSA 3072", "SHA256:Zx0pYv5uTnQ8…a7HcE2", false)
         }),
         _ => None,
     }

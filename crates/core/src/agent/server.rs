@@ -1,6 +1,6 @@
 //! The SSH agent protocol, as far as PenSSH serves it: list keys and sign. Everything else
 //! (adding, removing or locking keys, extensions) gets `SSH_AGENT_FAILURE`, so programs on the
-//! pipe cannot change the key list; only the Keys page can.
+//! pipe cannot change the key list; only PenSSH itself can.
 //!
 //! See draft-miller-ssh-agent: every message is a 4-byte big-endian length and that many bytes,
 //! the first of which is the message type.

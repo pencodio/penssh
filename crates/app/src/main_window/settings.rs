@@ -116,6 +116,12 @@ impl SettingsSaver {
         }
     }
 
+    /// Counts a save that never finishes, to show the waiting state (tests).
+    #[cfg(test)]
+    pub fn pretend_pending(&mut self) {
+        self.sent += 1;
+    }
+
     /// Looks at the saves sent so far. Call it once a frame while waiting: a failure is
     /// reported once.
     ///
@@ -274,7 +280,11 @@ impl MainWindow {
                     {
                         save = true;
                     }
-                    if Button::new("Cancel").show(ui).clicked() {
+                    if Button::new("Cancel")
+                        .enabled(!state.saving)
+                        .show(ui)
+                        .clicked()
+                    {
                         close = true;
                     }
                 });

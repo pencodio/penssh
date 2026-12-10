@@ -190,15 +190,9 @@ impl MainWindow {
             ),
             theme.ink2,
         );
-        pen::paint_text(
-            ui,
-            Pos2::new(rect.left() + 12.0 + 16.0 + 10.0, rect.center().y),
-            &text,
-            theme.body(13.0),
-            theme.ink2,
-        );
         let mut opened = None;
         let mut closed = false;
+        let mut buttons_left = rect.right();
         pen::place(
             ui,
             Rect::from_min_max(
@@ -224,7 +218,16 @@ impl MainWindow {
                         opened = host.clone();
                     }
                 }
+                buttons_left = ui.min_rect().left();
             },
+        );
+        // The sentence is cut short before it runs under the buttons.
+        let text_left = rect.left() + 12.0 + 16.0 + 10.0;
+        let galley = pen::elided(ui, &text, theme.body(13.0), buttons_left - 10.0 - text_left);
+        ui.painter().galley(
+            Pos2::new(text_left, rect.center().y - galley.size().y / 2.0),
+            galley,
+            theme.ink2,
         );
         if closed {
             self.unfinished.hide();

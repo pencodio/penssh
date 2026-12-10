@@ -1,5 +1,5 @@
 //! Key files: the public part (type and fingerprint, read without a passphrase), unlocking with a
-//! passphrase, and the warnings of the Keys page.
+//! passphrase, and the warnings of the key box.
 //!
 //! PenSSH never copies, converts or writes key files. OpenSSH keys, PEM keys (PKCS#1, PKCS#8) and
 //! PuTTY keys (PPK v2 and v3) are read where they are.
@@ -38,7 +38,7 @@ pub struct KeyFileInfo {
 }
 
 impl KeyFileInfo {
-    /// The type chip of the Keys page: "ED25519", "RSA 3072", "RSA 4096 · PPK v3", "ECDSA P-256".
+    /// The type chip of the key box: "ED25519", "RSA 3072", "RSA 4096 · PPK v3", "ECDSA P-256".
     ///
     /// @return the label, or None when the public part is unknown.
     pub fn type_label(&self) -> Option<String> {
@@ -77,7 +77,7 @@ pub enum UnlockError {
 /// Reads a key file. The text holds the private key, so it is wiped after use.
 ///
 /// @param path the key file.
-/// @return the text, or the message for the Keys page ("File not found" or the read error).
+/// @return the text, or the message for the key box ("File not found" or the read error).
 pub fn read_key_text(path: &Path) -> Result<Zeroizing<String>, String> {
     match read_key_bytes(path) {
         Ok(Some(bytes)) => match std::str::from_utf8(&bytes) {
@@ -113,7 +113,7 @@ pub fn read_key_bytes(path: &Path) -> std::io::Result<Option<Zeroizing<Vec<u8>>>
 ///
 /// @param path the key file, for the `.pub` file of an encrypted PEM key.
 /// @param text the file's text.
-/// @return what is known about the key, or the message for the Keys page.
+/// @return what is known about the key, or the message for the key box.
 pub fn inspect(path: &Path, text: &str) -> Result<KeyFileInfo, String> {
     let trimmed = text.trim_start();
     if trimmed.starts_with("PuTTY-User-Key-File-") {
@@ -157,7 +157,7 @@ pub fn inspect(path: &Path, text: &str) -> Result<KeyFileInfo, String> {
 /// Reads the public part of a PuTTY key file: its header and its `Public-Lines`.
 ///
 /// @param text the file's text.
-/// @return what is known about the key, or the message for the Keys page.
+/// @return what is known about the key, or the message for the key box.
 fn inspect_ppk(text: &str) -> Result<KeyFileInfo, String> {
     let unreadable = || "Not a PuTTY key file PenSSH can read".to_owned();
     let mut lines = text.lines();
@@ -244,7 +244,7 @@ pub fn algorithm_label(public: &PublicKey) -> String {
     }
 }
 
-/// Shortens a fingerprint in the middle, as the Keys page shows it.
+/// Shortens a fingerprint in the middle, as the key box shows it.
 ///
 /// @param fingerprint `SHA256:q3VtR0hN6l1yAbCdEfGhIjKlMnOpQrStUvPz8X9w`.
 /// @return `SHA256:q3VtR0hN6l1y…Pz8X9w`; short ones come back as they are.

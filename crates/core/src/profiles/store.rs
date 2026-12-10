@@ -216,7 +216,7 @@ pub enum StoreError {
 }
 
 /// The profiles and where they live.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ProfileStore {
     /// The file, or None for a store that only lives in memory (fixtures, tests).
     path: Option<PathBuf>,

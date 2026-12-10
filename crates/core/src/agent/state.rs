@@ -386,7 +386,7 @@ impl AgentCore {
 
     /// Writes the public key file of an unlocked key for a terminal. When it cannot be written,
     /// the terminal names the private key file instead, which works as well for most keys; the
-    /// reason shows on the Keys page.
+    /// reason shows in the status bar.
     ///
     /// @param private the unlocked key.
     /// @param name the key file's name, for the file's comment.
@@ -891,7 +891,7 @@ pub(crate) async fn run(
     core.handle(super::AgentCommand::LockAll, Instant::now());
 }
 
-/// The Keys page's text for a pipe that could not be created.
+/// The text for a pipe that could not be created.
 ///
 /// @param error the error.
 /// @return the reason.

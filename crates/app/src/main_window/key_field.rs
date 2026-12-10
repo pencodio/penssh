@@ -63,8 +63,12 @@ pub struct KeyBox {
     events: Receiver<KeyEvent>,
     /// Ask Credential Manager (false for fixtures, which never touch it).
     real: bool,
+    /// How many key file reads are running, so the window redraws until they answer.
+    reading: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// How often Import key… / Change… was clicked while showing fixtures (for tests).
     pub picks: usize,
+    /// The fingerprints Forget was asked for while showing fixtures (for tests).
+    pub forgotten: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl KeyBox {
@@ -84,7 +88,9 @@ impl KeyBox {
             sender,
             events,
             real,
+            reading: std::sync::Arc::default(),
             picks: 0,
+            forgotten: std::sync::Arc::default(),
         }
     }
 
@@ -118,6 +124,8 @@ impl KeyBox {
         let sender = self.sender.clone();
         let generation = self.generation;
         let real = self.real;
+        let reading = std::sync::Arc::clone(&self.reading);
+        reading.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         std::thread::spawn(move || {
             let result = read_key_info(&file, real);
             // The dialog may be gone: nobody needs the answer then.
@@ -127,13 +135,14 @@ impl KeyBox {
                 result,
                 picked,
             });
+            reading.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
         });
     }
 
     /// Import key… and Change…: opens the file picker on a thread of its own, then checks the
     /// file there. Fixtures only count the click.
     ///
-    /// @param folder where the picker starts (`~/.ssh`), if it exists.
+    /// @param folder where the picker starts (`~/.ssh`); used when it exists.
     pub fn pick(&mut self, folder: Option<PathBuf>) {
         if !self.real {
             self.picks += 1;
@@ -147,7 +156,8 @@ impl KeyBox {
         let generation = self.generation;
         std::thread::spawn(move || {
             let mut picker = rfd::FileDialog::new().set_title(PICKER_TITLE);
-            if let Some(folder) = folder {
+            // Whether the folder exists is asked here, not on the UI thread.
+            if let Some(folder) = folder.filter(|dir| dir.is_dir()) {
                 picker = picker.set_directory(folder);
             }
             let Some(file) = picker.pick_file() else {
@@ -187,16 +197,21 @@ impl KeyBox {
         let Some(fingerprint) = info.fingerprint.clone() else {
             return;
         };
-        if !self.real {
-            return;
-        }
         let sender = self.sender.clone();
         let generation = self.generation;
+        let real = self.real;
+        let forgotten = std::sync::Arc::clone(&self.forgotten);
         std::thread::spawn(move || {
-            let _ = sender.send(KeyEvent::Forgot {
-                generation,
-                result: key_info::forget_passphrase(&fingerprint),
-            });
+            let result = if real {
+                key_info::forget_passphrase(&fingerprint)
+            } else {
+                // Fixtures never touch Credential Manager; they only note the call.
+                if let Ok(mut calls) = forgotten.lock() {
+                    calls.push(fingerprint);
+                }
+                Ok(())
+            };
+            let _ = sender.send(KeyEvent::Forgot { generation, result });
         });
     }
 
@@ -232,7 +247,7 @@ impl KeyBox {
                 _ => {}
             }
         }
-        poll.working = self.picking;
+        poll.working = self.picking || self.reading.load(std::sync::atomic::Ordering::Acquire) > 0;
         poll
     }
 
@@ -306,8 +321,8 @@ pub struct KeyFieldView<'a> {
     pub unlocked: bool,
     /// The red line under the box, if any.
     pub message: Option<&'a str>,
-    /// The box is marked with a red border (Save found no key, or no file).
-    pub marked: bool,
+    /// What Save found wrong with the key: it marks the box red and replaces the hint.
+    pub error: Option<&'a str>,
 }
 
 /// What the user did in the Key field.
@@ -336,7 +351,7 @@ pub fn show(ui: &mut Ui, view: &KeyFieldView<'_>) -> KeyFieldEvents {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
     ui.painter()
         .rect_filled(rect, theme.corner(theme.radius_input), theme.surface);
-    if view.marked {
+    if view.error.is_some() {
         ui.painter().rect_stroke(
             rect,
             theme.corner(theme.radius_input),
@@ -493,7 +508,7 @@ fn lines_under_box(ui: &mut Ui, view: &KeyFieldView<'_>, has_key: bool) -> bool 
             });
         }
     }
-    if let Some(message) = view.message {
+    if let Some(message) = view.message.or(view.error) {
         pen::wrapped(ui, message, theme.body(12.0), theme.error_text);
     } else if !has_key {
         pen::wrapped(
@@ -528,7 +543,7 @@ impl MainWindow {
     pub(super) fn pick_key_file(&mut self) {
         let folder = match &self.source {
             Source::Fixtures => None,
-            Source::Files { .. } => penssh_core::paths::ssh_dir().filter(|dir| dir.is_dir()),
+            Source::Files { .. } => penssh_core::paths::ssh_dir(),
         };
         self.key_box.pick(folder);
     }
