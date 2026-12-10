@@ -170,6 +170,17 @@ fn open_lock(path: &Path, create: bool) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
+/// Tells whether the PenSSH process of an instance still runs: its lock file is there and
+/// cannot be opened. Blocks.
+///
+/// @param root the temp root.
+/// @param instance the instance folder's name.
+/// @return true while it runs.
+pub fn instance_runs(root: &Path, instance: &str) -> bool {
+    let lock = root.join(format!("{instance}{LOCK_SUFFIX}"));
+    lock.exists() && open_lock(&lock, false).is_err()
+}
+
 /// Cleans the temp root of opened files at start: deletes the folders of PenSSH processes that
 /// no longer run (their lock opens, or their lock file is gone) and every entry that is not an
 /// instance folder or lock (such as `<16 hex>` folders of the layout before instance folders).

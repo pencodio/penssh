@@ -2,7 +2,8 @@
 //! (`queue.rs`), one file up or down with pipelined SFTP requests (`pipelined.rs`), clashes and
 //! the file-exists question (`conflict.rs`), walking the source trees (`walk.rs`) and many small
 //! files in tar batches (`tar_stream.rs`), remote files opened for editing (`edit.rs`), and
-//! going on from the part file a stopped file left (`resume.rs`, Milestone 9).
+//! going on from the part file a stopped file left (`resume.rs`) and the queue journal kept
+//! across a restart (`journal.rs`, both Milestone 9).
 //!
 //! The queue is plain state without I/O: the window's task (`sftp/transfers.rs`) asks it what to
 //! start, runs that on the engine thread, and tells it what finished. So the rules (parallel
@@ -10,6 +11,7 @@
 
 pub mod conflict;
 pub mod edit;
+pub mod journal;
 pub mod pipelined;
 pub mod queue;
 pub mod resume;

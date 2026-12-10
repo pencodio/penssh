@@ -21,6 +21,7 @@ use crate::local;
 use crate::ssh::connect::{self, Attempt, Failure, Live};
 use crate::ssh::plan::Plan;
 use crate::ssh::{Answers, Event, LogLevel, PromptAnswer, Settings, SharedAnswers, Talk};
+use crate::transfer::journal::{self, Instances, Taken};
 
 /// What a window's task needs to start.
 pub(crate) struct Setup {
@@ -56,6 +57,8 @@ enum Done {
     Drives(Vec<local::Drive>),
     /// Something failed that shows the error banner (a local file that did not open).
     Banner(ErrorBanner),
+    /// The rows of earlier journals of this host were taken (the window opened).
+    Journal(Taken),
 }
 
 /// The window's task state.
@@ -116,6 +119,22 @@ pub(crate) async fn run(
     let tar_stream = setup.settings.tar_stream;
     let mut transfers = Transfers::new(settings.transfers.parallel, tar_stream, transfer_done);
     transfers.set_editing(setup.settings.edit_temp.clone(), setup.settings.open_copies);
+    let journal_place = setup.settings.journal.clone().zip(
+        setup
+            .settings
+            .edit_temp
+            .as_deref()
+            .and_then(Instances::of_folder),
+    );
+    let host = journal::host_key(&setup.plan.target);
+    if let Some((folder, instances)) = &journal_place {
+        let path = journal::new_window_path(folder, &instances.own);
+        transfers.set_journal(transfers::Keeping::start(
+            path,
+            host.clone(),
+            setup.plan.title.clone(),
+        ));
+    }
     let mut core = Core {
         setup,
         shared,
@@ -137,6 +156,19 @@ pub(crate) async fn run(
         last_tick_publish: Instant::now(),
     };
     core.begin();
+    if let Some((folder, instances)) = journal_place {
+        let done = core.done.clone();
+        tokio::spawn(async move {
+            let taken =
+                tokio::task::spawn_blocking(move || journal::take(&folder, &instances, &host))
+                    .await;
+            if let Ok(taken) = taken
+                && !taken.files.is_empty()
+            {
+                let _ = done.send(Done::Journal(taken));
+            }
+        });
+    }
     let mut ticks = tokio::time::interval(transfers::PUBLISH_EVERY);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -229,6 +261,10 @@ impl Core {
         .await;
         for job in &jobs {
             job.abort();
+        }
+        // The paused rows and the part files the stopped jobs recorded go to the journal.
+        if let Some(writer) = self.transfers.finish_journal() {
+            let _ = writer.await;
         }
         let _ = tokio::task::spawn_blocking(move || {
             for folder in edit_folders {
@@ -433,6 +469,7 @@ impl Core {
             SftpCommand::ResumeRow { row } => self.transfers.resume(row),
             SftpCommand::PauseAll => self.transfers.pause_all(),
             SftpCommand::ResumeAll => self.transfers.resume_all(),
+            SftpCommand::DiscardRestored => self.transfers.discard_restored(),
             #[cfg(feature = "test-hooks")]
             SftpCommand::DropConnectionForTests => {
                 if let Some(destination) = self.live.as_ref().and_then(|live| live.handles.last()) {
@@ -612,6 +649,7 @@ impl Core {
     /// @param result what finished.
     fn finished(&mut self, result: Done) {
         match result {
+            Done::Journal(taken) => self.transfers.restore_journal(taken),
             Done::Connected { generation, result } => {
                 if generation != self.link.generation() || !self.link.is_trying() {
                     return;

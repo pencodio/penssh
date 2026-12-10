@@ -61,6 +61,13 @@ pub fn edit_temp_dir() -> Option<PathBuf> {
         .map(|value| PathBuf::from(value).join(crate::APP_NAME).join("temp"))
 }
 
+/// The queue journals of unfinished transfers: `%LOCALAPPDATA%\penssh\queue`.
+///
+/// @return the folder, or None when `LOCALAPPDATA` is not set.
+pub fn queue_dir() -> Option<PathBuf> {
+    local_data_dir().map(|dir| dir.join("queue"))
+}
+
 /// The profile store: `%APPDATA%\penssh\profiles.toml`.
 ///
 /// @return the file path, or None when `APPDATA` is not set.

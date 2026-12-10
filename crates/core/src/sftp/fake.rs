@@ -52,6 +52,7 @@ pub(super) fn empty_snapshot(title: &str, address: &str) -> SftpSnapshot {
         file_exists: None,
         edit_changed: None,
         busy: crate::transfer::queue::BusyCounts::default(),
+        restored: 0,
     }
 }
 
@@ -271,6 +272,16 @@ impl Fake {
                     set_paused(candidate, false);
                 }
                 set_rows(snapshot, rows);
+            }
+            SftpCommand::DiscardRestored => {
+                let rows: Vec<QueueRow> = snapshot
+                    .queue
+                    .iter()
+                    .filter(|row| !row.note.starts_with("interrupted"))
+                    .cloned()
+                    .collect();
+                set_rows(snapshot, rows);
+                snapshot.restored = 0;
             }
             #[cfg(feature = "test-hooks")]
             SftpCommand::DropConnectionForTests => {}

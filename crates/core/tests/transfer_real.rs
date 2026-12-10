@@ -152,7 +152,8 @@ fn wait_for(
 /// @param known_hosts the temporary `known_hosts` file.
 /// @param settings_file a `settings.toml` for the window, or None for the defaults.
 /// @param tar_stream use the tar stream when the server has tar.
-/// @param edit_temp the folder of opened files' copies.
+/// @param edit_temp the folder of opened files' copies; the queue journals go next to it, in
+///   `queue`.
 /// @return the settings; opened copies are never started in an app.
 fn test_settings(
     known_hosts: &Path,
@@ -166,6 +167,7 @@ fn test_settings(
         home: penssh_core::paths::home_dir(),
         settings_file,
         tar_stream,
+        journal: edit_temp.parent().map(|local| local.join("queue")),
         edit_temp: Some(edit_temp),
         open_copies: false,
     }
@@ -1772,4 +1774,144 @@ fn an_overwrite_of_a_read_only_file_goes_on_after_a_pause() {
         (BIG as u64, Some(OLD_SIGNED + 10))
     );
     assert!(upload_parts(&window, &before, "big.bin").is_empty());
+}
+
+#[test]
+#[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
+fn a_restart_takes_the_journal_back_and_goes_on_from_the_part_files() {
+    let mut window = open_window(None, true);
+    let remote = window.remote.clone();
+    let seed = window.local.join("seed.bin");
+    write_file(&seed, BIG, OLD_TIME);
+    send(
+        &mut window,
+        SftpCommand::Upload {
+            paths: vec![seed.clone()],
+            to: remote.clone(),
+        },
+    );
+    wait_done(&window, 600);
+    clear_finished(&mut window);
+    let big = window.local.join("big.bin");
+    write_file(&big, BIG / 2, OLD_TIME + 5);
+    let down = window.local.join("down");
+    std::fs::create_dir_all(&down).unwrap();
+    let queue_folder = window.local.join("queue");
+
+    // The first PenSSH: an upload and a download run, then it quits.
+    let first_engine = Engine::start().unwrap();
+    let (mut first, _) = start_handle(
+        &first_engine,
+        &window.agent,
+        test_settings(
+            &window.known_hosts,
+            None,
+            true,
+            window.local.join("opened-a"),
+        ),
+    );
+    first.send(SftpCommand::Upload {
+        paths: vec![big.clone()],
+        to: remote.clone(),
+    });
+    first.send(SftpCommand::Download {
+        from: remote.clone(),
+        names: vec!["seed.bin".to_owned()],
+        to: Folder::from_local_path(&down).unwrap(),
+    });
+    wait_for(&first, 120, "both rows to move", |snapshot| {
+        snapshot.queue.len() == 2
+            && snapshot
+                .queue
+                .iter()
+                .all(|row| row.state == RowState::Running && row.bytes_done > 4_000_000)
+    });
+    drop(first);
+    drop(first_engine);
+    let journals: Vec<String> = std::fs::read_dir(&queue_folder)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|item| item.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(journals.len(), 1, "{journals:?}");
+    assert!(down.join("seed.bin.penssh-part").exists());
+
+    // The next PenSSH: its window of the host takes the rows back, paused.
+    let second_engine = Engine::start().unwrap();
+    let (mut second, _) = start_handle(
+        &second_engine,
+        &window.agent,
+        test_settings(
+            &window.known_hosts,
+            None,
+            true,
+            window.local.join("opened-b"),
+        ),
+    );
+    let restored = wait_for(&second, 30, "the rows taken back", |snapshot| {
+        snapshot.restored == 2
+    });
+    assert!(
+        restored
+            .queue
+            .iter()
+            .all(|row| row.state == RowState::Paused && row.note.starts_with("interrupted, ")),
+        "{:?}",
+        restored.queue
+    );
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(
+        second
+            .snapshot()
+            .queue
+            .iter()
+            .all(|row| row.state == RowState::Paused),
+        "nothing starts by itself"
+    );
+    let started = Instant::now();
+    second.send(SftpCommand::ResumeAll);
+    let finished = wait_for(&second, 600, "the rows done", |snapshot| {
+        !snapshot.queue.is_empty() && snapshot.queue.iter().all(|row| row.state == RowState::Done)
+    });
+    let resumed: Vec<&str> = finished
+        .log
+        .iter()
+        .map(|line| line.text.as_str())
+        .filter(|line| line.starts_with("Done") && line.contains("(resumed at"))
+        .collect();
+    assert_eq!(resumed.len(), 2, "{:#?}", finished.log);
+    println!(
+        "after the restart: done in {:?} ({resumed:?})",
+        started.elapsed()
+    );
+    assert_eq!(local_facts(&down.join("seed.bin")), (BIG as u64, OLD_TIME));
+    assert!(std::fs::read(down.join("seed.bin")).unwrap() == std::fs::read(&seed).unwrap());
+    assert!(!down.join("seed.bin.penssh-part").exists());
+    let left: Vec<_> = std::fs::read_dir(&queue_folder)
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert!(left.is_empty(), "the journal goes when no row is left");
+    drop(second);
+    drop(second_engine);
+
+    // The upload has the source's bytes and time.
+    let listed = list_remote(&mut window, &remote);
+    let uploaded = entry(&listed, "big.bin");
+    assert_eq!(
+        (uploaded.size, uploaded.modified),
+        ((BIG / 2) as u64, Some(OLD_SIGNED + 5))
+    );
+    let back = window.local.join("back");
+    std::fs::create_dir_all(&back).unwrap();
+    send(
+        &mut window,
+        SftpCommand::Download {
+            from: remote,
+            names: vec!["big.bin".to_owned()],
+            to: Folder::from_local_path(&back).unwrap(),
+        },
+    );
+    wait_done(&window, 600);
+    assert!(std::fs::read(back.join("big.bin")).unwrap() == std::fs::read(&big).unwrap());
 }

@@ -226,6 +226,8 @@ pub struct SftpSnapshot {
     pub edit_changed: Option<EditChangedQuestion>,
     /// What closing the window would stop (screens 2.10 and 1.5).
     pub busy: BusyCounts,
+    /// Rows taken back from an earlier journal and not resumed yet (the banner of 2.1h).
+    pub restored: usize,
 }
 
 impl SftpSnapshot {
@@ -253,6 +255,7 @@ impl SftpSnapshot {
             file_exists: None,
             edit_changed: None,
             busy: BusyCounts::default(),
+            restored: 0,
         }
     }
 
@@ -365,8 +368,11 @@ pub enum SftpCommand {
     ResumeRow { row: RowId },
     /// Pause all (the Queue tab's header).
     PauseAll,
-    /// Resume all (the Queue tab's header).
+    /// Resume all (the Queue tab's header, and the banner of 2.1h).
     ResumeAll,
+    /// Discard (2.1h, after its confirmation): removes the rows taken back from an earlier
+    /// journal that were not resumed, and deletes their part files.
+    DiscardRestored,
     /// Cut the connection as if the network dropped it (real-server tests of resuming; the app
     /// never sends it; only with the `test-hooks` feature).
     #[cfg(feature = "test-hooks")]

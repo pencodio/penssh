@@ -44,6 +44,9 @@ use crate::transfer::tar_stream::{self, SentFile, StreamEnd, StreamFile};
 use crate::transfer::walk::{self, WalkEntry, WalkKind, Walked};
 
 mod editing;
+mod journaling;
+
+pub(super) use journaling::Keeping;
 
 pub(super) use editing::EditDone;
 
@@ -339,6 +342,8 @@ pub(super) struct Transfers {
     last_look: Instant,
     /// The server of this connection is ready (its temp folder was looked at).
     server_ready: bool,
+    /// The window's queue journal; None without one (tests, or no folder for it).
+    journal: Option<Keeping>,
     /// Error banners to show: (title, reason).
     banners: Vec<(String, String)>,
 }
@@ -379,6 +384,7 @@ impl Transfers {
             looking: false,
             last_look: Instant::now(),
             server_ready: false,
+            journal: None,
             banners: Vec::new(),
         }
     }
@@ -457,6 +463,7 @@ impl Transfers {
         self.stop_jobs(&jobs, stop_check, Stop::Keep);
         self.server_ready = false;
         self.edits_disconnected();
+        self.keep_journal(Instant::now(), true);
         self.dirty = true;
     }
 
@@ -1023,6 +1030,7 @@ impl Transfers {
             });
         }
         self.edits_tick(now);
+        self.keep_journal(now, false);
         let moving = self.queue.running_jobs() > 0 || !self.edit_jobs.is_empty();
         (self.dirty || moving) && now.saturating_duration_since(self.last_publish) >= PUBLISH_EVERY
     }
@@ -1061,6 +1069,8 @@ impl Transfers {
         snapshot.queue = Arc::new(rows);
         snapshot.file_exists = self.queue.question();
         snapshot.edit_changed = self.edits.question();
+        snapshot.restored = self.queue.restored_count();
+        self.keep_journal(now, false);
         self.dirty = false;
         self.last_publish = now;
     }

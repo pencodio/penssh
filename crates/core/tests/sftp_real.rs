@@ -128,6 +128,7 @@ fn connect_once(
         settings_file: None,
         tar_stream: true,
         edit_temp: None,
+        journal: None,
         open_copies: false,
     };
     let answers: SharedAnswers = Arc::new(Mutex::new(Answers::default()));

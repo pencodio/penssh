@@ -131,7 +131,7 @@ impl MainWindow {
         }
     }
 
-    /// Deletes the profile of the open dialog (Delete in screen 1.2c).
+    /// Deletes the profile of the open dialog (Delete in screen 1.2c), with its queue journals.
     fn delete_profile(&mut self) {
         let Some(id) = self.profile.editing.clone() else {
             return;
@@ -142,6 +142,9 @@ impl MainWindow {
                     self.selected = None;
                 }
                 self.forget_password(&id);
+                if matches!(self.source, Source::Files { .. }) {
+                    penssh_core::transfer::journal::forget_profile(&id);
+                }
             }
             Err(error) => {
                 self.banner = Some(Banner {

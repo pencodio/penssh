@@ -190,6 +190,9 @@ pub struct Settings {
     /// `%LOCALAPPDATA%\penssh\temp` (a temporary folder in tests); None when it could not be
     /// made (opening a remote file then fails).
     pub edit_temp: Option<PathBuf>,
+    /// The folder of the queue journals (`%LOCALAPPDATA%\penssh\queue`, a temporary folder in
+    /// tests); None keeps no journal. Journals need `edit_temp`, whose instance names them.
+    pub journal: Option<PathBuf>,
     /// Open the copies of opened remote files with their Windows app (off in tests, which
     /// change the copy themselves).
     pub open_copies: bool,
@@ -212,6 +215,7 @@ impl Settings {
             settings_file: crate::paths::settings_file(),
             tar_stream: true,
             edit_temp: engine.edit_temp(),
+            journal: crate::paths::queue_dir(),
             open_copies: true,
         }
     }

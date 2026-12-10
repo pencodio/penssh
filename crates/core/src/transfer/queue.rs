@@ -21,6 +21,7 @@ use super::Direction;
 use super::conflict::{
     self, ClashAnswer, DestEntry, FileExistsQuestion, Planned, Resolution, same_size_and_time,
 };
+use super::journal::{JournalAnswer, JournalFile, JournalRow};
 use super::resume::{self, FileTrack, PartFile};
 use super::tar_stream::{self, SentFile, SharedReport, StreamEnd, StreamFile, StreamFolder};
 use crate::sftp::Folder;
@@ -361,6 +362,8 @@ struct Item {
     /// What the last try found out; kept after it stops, since a stopping job may still make
     /// its part file.
     track: Option<Arc<FileTrack>>,
+    /// The bytes known to be in the part file, from the last try that stopped.
+    written: u64,
     /// The destination changed since the answer: the dialog asks again, also with "do the
     /// same" on.
     ask_again: bool,
@@ -424,18 +427,53 @@ impl Item {
         self.part = self.recorded_part();
         self.track = None;
     }
+
+    /// What the item keeps for the next check: its end (done or skipped), its part file and the
+    /// answer given for it.
+    ///
+    /// @return the kept facts.
+    fn carried(&self) -> Carried {
+        let finished =
+            matches!(self.state, ItemState::Done | ItemState::Skipped).then(|| self.state.clone());
+        let answer = self
+            .existing
+            .as_ref()
+            .filter(|_| self.resolved)
+            .map(|existing| Answered {
+                existing: existing.clone(),
+                overwrite: self.overwrite,
+                name: self.name.clone(),
+            });
+        let written = match &self.state {
+            ItemState::Running(_) => self.resumed_at().saturating_add(self.running_bytes()),
+            _ => self.written,
+        };
+        Carried {
+            finished,
+            part: self.recorded_part(),
+            written,
+            answer,
+            facts: (self.size, self.modified),
+        }
+    }
 }
 
-/// What a file of a row keeps when the row is checked again (Retry): its end, its part file
-/// and the answer given for it.
+/// What a file of a row keeps when the row is checked again (Retry, or a row taken back from a
+/// journal): its end, its part file and the answer given for it.
+#[derive(Debug, Clone)]
 struct Carried {
     /// Done or Skipped.
     finished: Option<ItemState>,
     part: Option<PartFile>,
+    /// The bytes known to be in the part file.
+    written: u64,
     answer: Option<Answered>,
+    /// The source's size and modified time (for the journal).
+    facts: (u64, Option<i64>),
 }
 
 /// A file-exists answer given for a file.
+#[derive(Debug, Clone)]
 struct Answered {
     /// The destination file the answer was given for.
     existing: DestEntry,
@@ -508,6 +546,12 @@ struct Row {
     /// The bytes that were already there when the row's finished files went on from their
     /// part files, for the row's Log line.
     resumed_bytes: u64,
+    /// Taken back from a journal: the check counts files already in place as done.
+    restored: bool,
+    /// Taken back and not resumed yet: the bytes its part files hold (the note "interrupted").
+    interrupted: Option<u64>,
+    /// What its files keep for the next check (a row taken back from a journal).
+    carried: HashMap<Vec<String>, Carried>,
     items: Vec<Item>,
     /// (relative path, modified time, create) of the row's folders.
     folders: Vec<(Vec<String>, Option<i64>, bool)>,
@@ -765,6 +809,7 @@ impl Row {
                 stopped.push(job);
             }
             self.moved_finished = self.moved_finished.saturating_add(item.running_bytes());
+            item.written = item.resumed_at().saturating_add(item.running_bytes());
             item.state = ItemState::Pending;
             item.recheck = true;
             item.progress = None;
@@ -1080,6 +1125,9 @@ impl Queue {
             paused: false,
             user_paused: false,
             resumed_bytes: 0,
+            restored: false,
+            interrupted: None,
+            carried: HashMap::new(),
             items: Vec::new(),
             folders: Vec::new(),
             folders_step: Step::Todo,
@@ -1183,6 +1231,7 @@ impl Queue {
             return false;
         }
         found.user_paused = false;
+        found.interrupted = None;
         let line = format!("Resumed {}", found.short_label());
         self.logs.push((LogLevel::Info, line));
         true
@@ -2168,32 +2217,13 @@ impl Queue {
         if let (Some(is_folder), RowLabel::One { folder, .. }) = (folder, &mut row.request.label) {
             *folder = is_folder;
         }
-        let again = !row.items.is_empty();
-        let before: HashMap<Vec<String>, Carried> = row
-            .items
-            .iter()
-            .map(|item| {
-                let finished = matches!(item.state, ItemState::Done | ItemState::Skipped)
-                    .then(|| item.state.clone());
-                let answer = item
-                    .existing
-                    .as_ref()
-                    .filter(|_| item.resolved)
-                    .map(|existing| Answered {
-                        existing: existing.clone(),
-                        overwrite: item.overwrite,
-                        name: item.name.clone(),
-                    });
-                (
-                    item.relative.clone(),
-                    Carried {
-                        finished,
-                        part: item.recorded_part(),
-                        answer,
-                    },
-                )
-            })
-            .collect();
+        let again = !row.items.is_empty() || row.restored;
+        let mut before = std::mem::take(&mut row.carried);
+        before.extend(
+            row.items
+                .iter()
+                .map(|item| (item.relative.clone(), item.carried())),
+        );
         let direction = row.request.direction;
         let key = |name: &str| match direction {
             Direction::Upload => name.to_owned(),
@@ -2244,6 +2274,7 @@ impl Queue {
                     progress: None,
                     route: Route::OneByOne,
                     part: carried.and_then(|carried| carried.part.clone()),
+                    written: carried.map_or(0, |carried| carried.written),
                     track: None,
                     ask_again: false,
                 };
@@ -2365,6 +2396,7 @@ impl Queue {
                 // The part file got the real name, or an earlier one was deleted.
                 item.track = None;
                 item.part = None;
+                item.written = 0;
                 row.resumed_bytes = row.resumed_bytes.saturating_add(resumed_at);
             }
             FileOutcome::Exists(entry) => {
@@ -2377,11 +2409,13 @@ impl Queue {
                 item.state = ItemState::Pending;
             }
             FileOutcome::Failed(reason) => {
+                item.written = resumed_at.saturating_add(moved);
                 // The part file stays for Retry.
                 failure = Some(format!("{}: {reason}", item.source));
                 item.state = ItemState::Failed(reason);
             }
             FileOutcome::Cancelled => {
+                item.written = resumed_at.saturating_add(moved);
                 item.state = ItemState::Pending;
                 item.recheck = true;
             }
@@ -2717,6 +2751,16 @@ impl Queue {
         let resumed = row.running_resumed();
         let note = if row.finished() {
             failure_note(row).unwrap_or_default()
+        } else if let Some(on_disk) = row.interrupted {
+            if on_disk > 0 {
+                format!(
+                    "interrupted, {} {}",
+                    format_size(on_disk),
+                    row.request.direction.destination_place()
+                )
+            } else {
+                "interrupted".to_owned()
+            }
         } else if resumed > 0 {
             format!("resumed at {}", format_size(resumed))
         } else {
@@ -2807,6 +2851,278 @@ impl Queue {
             files_known,
             waiting_for_connection: state == RowState::Paused && !row.user_paused,
         }
+    }
+}
+
+/// The queue's side of the journal (docs/spec.md, Milestone 9, "The journal").
+impl Queue {
+    /// The unfinished rows as the journal keeps them: every row that is not done (failed rows
+    /// too, so their part files stay known), with its started, answered and skipped files.
+    ///
+    /// @return the rows.
+    pub fn journal_rows(&self) -> Vec<JournalRow> {
+        self.rows
+            .iter()
+            .filter(|row| !row.finished() || failure_note(row).is_some())
+            .map(journal_row)
+            .collect()
+    }
+
+    /// Takes back rows a journal kept: they come back paused, with the note "interrupted", and
+    /// are checked again on Resume; their part files and answers wait for that check.
+    ///
+    /// @param rows the journal rows.
+    /// @return how many rows were added.
+    pub fn restore(&mut self, rows: Vec<JournalRow>) -> usize {
+        let mut added = 0;
+        for kept in rows {
+            let Some(request) = request_of(&kept) else {
+                continue;
+            };
+            let direction = request.direction;
+            let id = self.add(request);
+            let Some(row) = self.rows.iter_mut().find(|row| row.id == id) else {
+                continue;
+            };
+            let mut on_disk: u64 = 0;
+            for file in kept.files {
+                let carried = carried_of(&file);
+                if carried.part.is_some() {
+                    on_disk = on_disk.saturating_add(carried.written);
+                }
+                row.carried.insert(file.relative, carried);
+            }
+            row.restored = true;
+            row.user_paused = true;
+            row.interrupted = Some(on_disk);
+            let line = format!(
+                "{} {} did not finish last time; it waits for Resume.",
+                direction.verb(),
+                row.short_label()
+            );
+            self.logs.push((LogLevel::Info, line));
+            added += 1;
+        }
+        added
+    }
+
+    /// The rows taken back from a journal that were not resumed yet (the banner of 2.1h).
+    ///
+    /// @return how many.
+    pub fn restored_count(&self) -> usize {
+        self.rows
+            .iter()
+            .filter(|row| row.interrupted.is_some())
+            .count()
+    }
+
+    /// Discard (2.1h): removes the rows taken back that were not resumed; their part files are
+    /// handed over to be deleted ([`Queue::take_dropped_parts`]).
+    ///
+    /// @return how many rows were removed.
+    pub fn discard_restored(&mut self) -> usize {
+        let (gone, kept): (Vec<Row>, Vec<Row>) = std::mem::take(&mut self.rows)
+            .into_iter()
+            .partition(|row| row.interrupted.is_some());
+        self.rows = kept;
+        for row in &gone {
+            let direction = row.request.direction;
+            for carried in row.carried.values() {
+                if let Some(part) = carried.part.clone() {
+                    self.dropped_parts.push((direction, part));
+                }
+            }
+        }
+        if !gone.is_empty() {
+            let line = format!("Discarded {} unfinished transfers", gone.len());
+            self.logs.push((LogLevel::Info, line));
+        }
+        gone.len()
+    }
+}
+
+/// A row as the journal keeps it.
+///
+/// @param row the row.
+/// @return the journal row.
+fn journal_row(row: &Row) -> JournalRow {
+    let (kind, name, count) = match &row.request.label {
+        RowLabel::One { name, folder } => {
+            let kind = if *folder { "folder" } else { "file" };
+            (kind, name.clone(), 0)
+        }
+        RowLabel::Files(count) => ("files", String::new(), *count),
+    };
+    let mut files: Vec<JournalFile> = row
+        .items
+        .iter()
+        .filter_map(|item| {
+            let carried = item.carried();
+            let kept = carried.part.is_some()
+                || carried.answer.is_some()
+                || carried.finished == Some(ItemState::Skipped);
+            kept.then(|| {
+                let destination = row.folder_of(&item.relative).path_of(&item.name);
+                journal_file(
+                    item.relative.clone(),
+                    &carried,
+                    item.source.clone(),
+                    destination,
+                )
+            })
+        })
+        .collect();
+    // Files not checked again yet keep what an earlier journal gave them.
+    for (relative, carried) in &row.carried {
+        let source = carried_source(row, relative);
+        let destination = row
+            .folder_of(relative)
+            .path_of(&carried.answer.as_ref().map_or_else(
+                || relative.last().cloned().unwrap_or_default(),
+                |answer| answer.name.clone(),
+            ));
+        files.push(journal_file(relative.clone(), carried, source, destination));
+    }
+    files.sort_by(|first, second| first.relative.cmp(&second.relative));
+    JournalRow {
+        upload: row.request.direction == Direction::Upload,
+        sources: row.request.sources.clone(),
+        drive: row.request.destination.drive.clone(),
+        folder: row.request.destination.parts.clone(),
+        kind: kind.to_owned(),
+        name,
+        count,
+        paused: row.user_paused,
+        files,
+    }
+}
+
+/// The source path of a file that was not checked again yet: the picked source it is under.
+///
+/// @param row the row.
+/// @param relative its path under the destination.
+/// @return the source path, or empty when unknown.
+fn carried_source(row: &Row, relative: &[String]) -> String {
+    let separator = match row.request.direction {
+        Direction::Upload => "\\",
+        Direction::Download => "/",
+    };
+    let Some(first) = relative.first() else {
+        return String::new();
+    };
+    let picked = row.request.sources.iter().find(|source| {
+        source
+            .rsplit(['/', '\\'])
+            .next()
+            .is_some_and(|name| name == first)
+    });
+    match picked {
+        Some(source) => {
+            let mut path = source.clone();
+            for part in relative.iter().skip(1) {
+                path.push_str(separator);
+                path.push_str(part);
+            }
+            path
+        }
+        None => String::new(),
+    }
+}
+
+/// A file as the journal keeps it.
+///
+/// @param relative its path under the destination.
+/// @param carried what it keeps.
+/// @param source its source path.
+/// @param destination its destination path.
+/// @return the journal file.
+fn journal_file(
+    relative: Vec<String>,
+    carried: &Carried,
+    source: String,
+    destination: String,
+) -> JournalFile {
+    JournalFile {
+        relative,
+        source,
+        destination,
+        size: carried
+            .part
+            .as_ref()
+            .map_or(carried.facts.0, |part| part.size),
+        modified: carried
+            .part
+            .as_ref()
+            .map_or(carried.facts.1, |part| part.modified),
+        part: carried.part.as_ref().map(|part| part.path.clone()),
+        written: carried.written,
+        answer: carried.answer.as_ref().map(|answer| JournalAnswer {
+            existing_size: answer.existing.size,
+            existing_modified: answer.existing.modified,
+            overwrite: answer.overwrite,
+            name: answer.name.clone(),
+        }),
+        skipped: carried.finished == Some(ItemState::Skipped),
+    }
+}
+
+/// What the user picked for a row a journal kept.
+///
+/// @param kept the journal row.
+/// @return the request, or None for a row kind this PenSSH does not know.
+fn request_of(kept: &JournalRow) -> Option<RowRequest> {
+    let label = match kept.kind.as_str() {
+        "file" | "folder" => RowLabel::One {
+            name: kept.name.clone(),
+            folder: kept.kind == "folder",
+        },
+        "files" => RowLabel::Files(kept.count),
+        _ => return None,
+    };
+    if kept.sources.is_empty() {
+        return None;
+    }
+    Some(RowRequest {
+        direction: if kept.upload {
+            Direction::Upload
+        } else {
+            Direction::Download
+        },
+        sources: kept.sources.clone(),
+        destination: Folder {
+            drive: kept.drive.clone(),
+            parts: kept.folder.clone(),
+        },
+        label,
+    })
+}
+
+/// What a file a journal kept carries into its row's next check.
+///
+/// @param file the journal file.
+/// @return the kept facts.
+fn carried_of(file: &JournalFile) -> Carried {
+    let name = file.relative.last().cloned().unwrap_or_default();
+    Carried {
+        finished: file.skipped.then_some(ItemState::Skipped),
+        part: file.part.as_ref().map(|path| PartFile {
+            path: path.clone(),
+            size: file.size,
+            modified: file.modified,
+        }),
+        written: file.written,
+        facts: (file.size, file.modified),
+        answer: file.answer.as_ref().map(|answer| Answered {
+            existing: DestEntry {
+                name,
+                folder: false,
+                size: answer.existing_size,
+                modified: answer.existing_modified,
+                permissions: None,
+            },
+            overwrite: answer.overwrite,
+            name: answer.name.clone(),
+        }),
     }
 }
 
@@ -5147,5 +5463,195 @@ mod tests {
         let summary = summarize(&queue.rows(later), false).expect("a summary");
         assert_eq!(summary.counts, "0 of 2 done · 0 of 2 files · 2 paused");
         assert_eq!(summary.rate, "0 %");
+    }
+
+    #[test]
+    fn the_journal_keeps_parts_answers_and_skips_and_gives_them_back_paused() {
+        let now = Instant::now();
+        let mut queue = Queue::new(4);
+        queue.set_online(true);
+        queue.add(request("Holiday", true));
+        let mut plan = folder_plan("Holiday", 0, 0);
+        plan.folders[0].create = false;
+        plan.files = vec![
+            planned_file(
+                &["Holiday", "a.jpg"],
+                5_000,
+                Some(existing("a.jpg", 1, Some(900))),
+            ),
+            planned_file(
+                &["Holiday", "b.jpg"],
+                5_000,
+                Some(existing("b.jpg", 1, Some(900))),
+            ),
+            planned_file(&["Holiday", "c.jpg"], 5_000, None),
+            planned_file(
+                &["Holiday", "d.jpg"],
+                5_000,
+                Some(existing("d.jpg", 5_000, Some(1_000))),
+            ),
+        ];
+        check_row(&mut queue, plan.clone(), now);
+        let mut running = files(&queue.next_work(now));
+        let first = queue.question().expect("a question for a.jpg");
+        queue.answer(first.serial, ClashAnswer::Overwrite, false);
+        running.extend(files(&queue.next_work(now)));
+        let second = queue.question().expect("a question for b.jpg");
+        queue.answer(second.serial, ClashAnswer::Skip, false);
+        running.extend(files(&queue.next_work(now)));
+        let third = queue.question().expect("a question for d.jpg");
+        queue.answer(third.serial, ClashAnswer::Skip, false);
+        running.extend(files(&queue.next_work(now)));
+        let a = running
+            .iter()
+            .find(|job| job.name == "a.jpg")
+            .expect("a.jpg runs");
+        a.track
+            .set_part(part("/home/a/.penssh-tmp/a.penssh-part", 5_000));
+        a.progress.store(3_000, Ordering::Relaxed);
+
+        let rows = queue.journal_rows();
+        assert_eq!(rows.len(), 1);
+        let kept = &rows[0];
+        assert_eq!(
+            (kept.kind.as_str(), kept.name.as_str()),
+            ("folder", "Holiday")
+        );
+        assert_eq!(kept.folder, vec!["srv".to_owned()]);
+        let names: Vec<&str> = kept
+            .files
+            .iter()
+            .map(|file| file.destination.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "/srv/Holiday/a.jpg",
+                "/srv/Holiday/b.jpg",
+                "/srv/Holiday/d.jpg"
+            ]
+        );
+        let a_kept = &kept.files[0];
+        assert_eq!(
+            a_kept.part.as_deref(),
+            Some("/home/a/.penssh-tmp/a.penssh-part")
+        );
+        assert_eq!(a_kept.written, 3_000);
+        assert!(
+            a_kept
+                .answer
+                .as_ref()
+                .is_some_and(|answer| answer.overwrite)
+        );
+        assert!(kept.files[1].skipped);
+
+        // A restart: the rows come back paused, with what they had.
+        let mut restarted = Queue::new(4);
+        restarted.set_online(true);
+        assert_eq!(restarted.restore(rows.clone()), 1);
+        assert_eq!(restarted.restored_count(), 1);
+        let row = row_of(&restarted, now, 0);
+        assert_eq!(row.state, RowState::Paused);
+        assert_eq!(row.note, "interrupted, 2.9 KB on the server");
+        assert!(
+            !row.waiting_for_connection,
+            "Resume works on a restored row"
+        );
+        assert!(
+            restarted.next_work(now).is_empty(),
+            "nothing starts by itself"
+        );
+        // Not checked yet: the journal still holds the same files.
+        assert_eq!(restarted.journal_rows()[0].files, kept.files);
+
+        restarted.resume(row.id);
+        assert_eq!(restarted.restored_count(), 0);
+        let work = restarted.next_work(now);
+        assert!(matches!(work.first(), Some(Work::Check { .. })));
+        // c.jpg was done before the restart: the check finds it in place.
+        plan.files[2].existing = Some(existing("c.jpg", 5_000, Some(1_000)));
+        restarted.checked(row.id, plan, Vec::new(), Some(true), now);
+        let again = start(&mut restarted, now);
+        assert!(restarted.question().is_none(), "the answers hold");
+        assert_eq!(again.len(), 1, "{again:?}");
+        assert_eq!(again[0].name, "a.jpg");
+        assert!(again[0].overwrite);
+        assert_eq!(
+            again[0].resume,
+            Some(part("/home/a/.penssh-tmp/a.penssh-part", 5_000))
+        );
+    }
+
+    #[test]
+    fn discard_removes_the_rows_taken_back_and_hands_over_their_parts() {
+        let now = Instant::now();
+        let mut queue = Queue::new(4);
+        queue.set_online(true);
+        queue.add(request("VID.mp4", false));
+        let mut plan = folder_plan("x", 0, 0);
+        plan.folders.clear();
+        plan.files = vec![planned_file(&["VID.mp4"], 4_000, None)];
+        queue.next_work(now);
+        let row = queue.rows(now)[0].id;
+        queue.checked(row, plan, Vec::new(), Some(false), now);
+        let jobs = files(&queue.next_work(now));
+        let recorded = part("/srv/.VID.mp4.penssh-part", 4_000);
+        jobs[0].track.set_part(recorded.clone());
+        queue.pause(row);
+        let rows = queue.journal_rows();
+        assert_eq!(rows[0].files[0].written, 0);
+
+        let mut restarted = Queue::new(4);
+        restarted.add(request("Other", false));
+        restarted.restore(rows);
+        assert_eq!(restarted.discard_restored(), 1);
+        assert_eq!(restarted.rows(now).len(), 1, "other rows stay");
+        assert_eq!(
+            restarted.take_dropped_parts(),
+            vec![(Direction::Upload, recorded)]
+        );
+        assert_eq!(restarted.restored_count(), 0);
+        assert_eq!(restarted.discard_restored(), 0);
+    }
+
+    #[test]
+    fn done_rows_are_not_kept_and_failed_rows_are() {
+        let now = Instant::now();
+        let mut queue = Queue::new(4);
+        queue.set_online(true);
+        queue.add(request("VID.mp4", false));
+        let mut plan = folder_plan("x", 0, 0);
+        plan.folders.clear();
+        plan.files = vec![planned_file(&["VID.mp4"], 4_000, None)];
+        let row = queue.rows(now)[0].id;
+        queue.next_work(now);
+        queue.checked(row, plan, Vec::new(), Some(false), now);
+        let jobs = files(&queue.next_work(now));
+        jobs[0]
+            .track
+            .set_part(part("/srv/.VID.mp4.penssh-part", 4_000));
+        jobs[0].progress.store(1_000, Ordering::Relaxed);
+        queue.file_finished(
+            jobs[0].job,
+            FileOutcome::Failed("Disk full.".to_owned()),
+            now,
+        );
+        let rows = queue.journal_rows();
+        assert_eq!(rows.len(), 1, "a failed row keeps its part file known");
+        assert_eq!(rows[0].files[0].written, 1_000);
+        queue.next_work(now);
+        queue.retry(row);
+        queue.next_work(now);
+        let mut plan = folder_plan("x", 0, 0);
+        plan.folders.clear();
+        plan.files = vec![planned_file(&["VID.mp4"], 4_000, None)];
+        queue.checked(row, plan, Vec::new(), Some(false), now);
+        // Retry sends the failed file again; once it is done, nothing is kept.
+        let work = queue.next_work(now);
+        let jobs = files(&work);
+        assert!(!jobs.is_empty(), "{work:?}");
+        queue.file_finished(jobs[0].job, FileOutcome::Done, now);
+        queue.next_work(now);
+        assert!(queue.journal_rows().is_empty());
     }
 }
