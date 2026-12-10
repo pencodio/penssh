@@ -26,7 +26,7 @@ use penssh_core::entry::Entry;
 use penssh_core::sftp::{Folder, ListKind, SftpCommand, SftpHandle, SftpSnapshot};
 use penssh_core::ssh::connect::{self, Attempt, Live};
 use penssh_core::ssh::plan::{self, LoginPlan, Plan};
-use penssh_core::ssh::{Answers, Prompt, PromptAnswer, Settings, SharedAnswers, Talk};
+use penssh_core::ssh::{Answers, LogLevel, Prompt, PromptAnswer, Settings, SharedAnswers, Talk};
 use penssh_core::transfer::conflict::ClashAnswer;
 use penssh_core::transfer::pipelined;
 use penssh_core::transfer::queue::RowState;
@@ -139,12 +139,55 @@ fn wait_for(
         if Instant::now() > deadline {
             let log: Vec<&str> = snapshot.log.iter().map(|line| line.text.as_str()).collect();
             panic!(
-                "timed out waiting for {what}; rows {:?}; log {log:#?}",
+                "timed out waiting for {what}; {}; rows {:?}; log {log:#?}",
+                failures(&snapshot),
                 snapshot.queue
             );
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Says why rows failed, for a panic message: each failed row with its status and note, then
+/// the window's warnings and errors.
+///
+/// @param snapshot the window's snapshot.
+/// @return the text.
+fn failures(snapshot: &SftpSnapshot) -> String {
+    let rows: Vec<String> = snapshot
+        .queue
+        .iter()
+        .filter(|row| row.state == RowState::Failed)
+        .map(|row| format!("{}: {} ({})", row.name, row.status, row.note))
+        .collect();
+    let problems: Vec<&str> = snapshot
+        .log
+        .iter()
+        .filter(|line| line.level != LogLevel::Info)
+        .map(|line| line.text.as_str())
+        .collect();
+    format!("failed rows {rows:#?}; warnings and errors {problems:#?}")
+}
+
+/// Waits until every queue row of a window is Done; panics with the reasons as soon as a row
+/// fails.
+///
+/// @param handle the window.
+/// @param seconds how long to wait.
+/// @return the snapshot.
+fn wait_all_done(handle: &SftpHandle, seconds: u64) -> SftpSnapshot {
+    wait_for(handle, seconds, "all rows done", |snapshot| {
+        assert!(
+            snapshot
+                .queue
+                .iter()
+                .all(|row| row.state != RowState::Failed),
+            "a row failed: {}; rows {:?}",
+            failures(snapshot),
+            snapshot.queue
+        );
+        !snapshot.queue.is_empty() && snapshot.queue.iter().all(|row| row.state == RowState::Done)
+    })
 }
 
 /// The settings of a test window.
@@ -360,17 +403,7 @@ fn clear_finished(window: &mut Window) {
 /// @param seconds how long to wait.
 /// @return the snapshot.
 fn wait_done(window: &Window, seconds: u64) -> SftpSnapshot {
-    wait_for(&window.handle, seconds, "all rows done", |snapshot| {
-        assert!(
-            snapshot
-                .queue
-                .iter()
-                .all(|row| row.state != RowState::Failed),
-            "a row failed: {:?}",
-            snapshot.queue
-        );
-        !snapshot.queue.is_empty() && snapshot.queue.iter().all(|row| row.state == RowState::Done)
-    })
+    wait_all_done(&window.handle, seconds)
 }
 
 /// The local test tree: `one.bin` and a folder with a non-ASCII name, a subfolder and an empty
@@ -1871,9 +1904,7 @@ fn a_restart_takes_the_journal_back_and_goes_on_from_the_part_files() {
     );
     let started = Instant::now();
     second.send(SftpCommand::ResumeAll);
-    let finished = wait_for(&second, 600, "the rows done", |snapshot| {
-        !snapshot.queue.is_empty() && snapshot.queue.iter().all(|row| row.state == RowState::Done)
-    });
+    let finished = wait_all_done(&second, 600);
     let resumed: Vec<&str> = finished
         .log
         .iter()
@@ -1961,4 +1992,52 @@ fn a_read_only_part_goes_on_and_keeps_its_mode() {
     );
     let listed = list_remote(&mut window, &remote);
     assert_eq!(entry(&listed, "big.bin").size, BIG as u64);
+}
+
+#[test]
+#[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
+fn a_window_idle_longer_than_the_keepalive_still_transfers() {
+    let mut window = open_window(None, true);
+    let remote = window.remote.clone();
+    let first = window.local.join("first.bin");
+    write_file(&first, 300_000, OLD_TIME);
+    send(
+        &mut window,
+        SftpCommand::Upload {
+            paths: vec![first],
+            to: remote.clone(),
+        },
+    );
+    wait_done(&window, 120);
+    clear_finished(&mut window);
+
+    // Longer than four keepalive intervals: the connection and the idle transfer sessions
+    // sit unused.
+    std::thread::sleep(Duration::from_secs(65));
+
+    let second = window.local.join("second.bin");
+    write_file(&second, 3_000_000, OLD_TIME + 1);
+    send(
+        &mut window,
+        SftpCommand::Upload {
+            paths: vec![second.clone()],
+            to: remote.clone(),
+        },
+    );
+    let back = window.local.join("back");
+    std::fs::create_dir_all(&back).unwrap();
+    wait_done(&window, 120);
+    clear_finished(&mut window);
+    send(
+        &mut window,
+        SftpCommand::Download {
+            from: remote,
+            names: vec!["first.bin".to_owned(), "second.bin".to_owned()],
+            to: Folder::from_local_path(&back).unwrap(),
+        },
+    );
+    wait_done(&window, 120);
+    assert!(std::fs::read(back.join("second.bin")).unwrap() == std::fs::read(&second).unwrap());
+    let lost = log_lines_with(&window, "onnection");
+    println!("connection lines after the idle minute: {lost:#?}");
 }
