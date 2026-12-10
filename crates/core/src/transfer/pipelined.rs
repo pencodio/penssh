@@ -394,12 +394,20 @@ async fn send(
     protect: &Protect,
     start: u64,
 ) -> Result<(), String> {
+    // The mode a read-only part had before it was made writable, given back at the end.
+    let mut earlier_bits: Option<u32> = None;
     let mut remote = if start > 0 {
         // Going on: the part file is opened for writing only, never truncated. A part that was
         // complete and got the copied read-only bits before a stop is made writable first.
         let opened = match sftp.open_with_flags(part, OpenFlags::WRITE).await {
             Ok(opened) => Ok(opened),
             Err(_) => {
+                earlier_bits = sftp
+                    .metadata(part)
+                    .await
+                    .ok()
+                    .and_then(|attributes| attributes.permissions)
+                    .map(|bits| bits & 0o7777);
                 let writable = FileAttributes {
                     permissions: Some(0o600),
                     ..FileAttributes::empty()
@@ -464,6 +472,7 @@ async fn send(
         .map_err(|error| errors::io_text(&error))?;
     // The copied permission bits come last: a read-only mode set at the start would keep
     // the part file from being opened for writing again when the upload goes on.
+    let permissions = permissions.or(earlier_bits);
     let time = sftp_time(job.modified);
     if time.is_some() || permissions.is_some() {
         let attributes = FileAttributes {

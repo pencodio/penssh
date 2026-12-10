@@ -125,6 +125,7 @@ impl Engine {
     pub fn open_edit_temp(&mut self, root: PathBuf) -> std::io::Result<()> {
         let own = InstanceFolder::claim(&root)?;
         let name = own.name();
+        crate::transfer::journal::note_own_instance(&name);
         self.edit_temp = Some(own);
         self.handle.spawn_blocking(move || {
             clean_temp_root(&root, &name);

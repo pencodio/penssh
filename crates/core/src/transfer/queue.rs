@@ -21,7 +21,7 @@ use super::Direction;
 use super::conflict::{
     self, ClashAnswer, DestEntry, FileExistsQuestion, Planned, Resolution, same_size_and_time,
 };
-use super::journal::{JournalAnswer, JournalFile, JournalRow};
+use super::journal::{self, JournalAnswer, JournalFile, JournalRow};
 use super::resume::{self, FileTrack, PartFile};
 use super::tar_stream::{self, SentFile, SharedReport, StreamEnd, StreamFile, StreamFolder};
 use crate::sftp::Folder;
@@ -2876,6 +2876,13 @@ impl Queue {
     pub fn restore(&mut self, rows: Vec<JournalRow>) -> usize {
         let mut added = 0;
         for kept in rows {
+            // A journal that does not hold what PenSSH writes is never acted on.
+            if let Err(reason) = journal::check_row(&kept) {
+                let line =
+                    format!("An unfinished transfer kept from last time was left out: {reason}.");
+                self.logs.push((LogLevel::Warning, line));
+                continue;
+            }
             let Some(request) = request_of(&kept) else {
                 continue;
             };
@@ -5653,5 +5660,46 @@ mod tests {
         queue.file_finished(jobs[0].job, FileOutcome::Done, now);
         queue.next_work(now);
         assert!(queue.journal_rows().is_empty());
+    }
+
+    #[test]
+    fn a_tampered_journal_row_is_left_out_and_logged() {
+        let now = Instant::now();
+        let mut queue = Queue::new(4);
+        queue.add(request("VID.mp4", false));
+        let mut plan = folder_plan("x", 0, 0);
+        plan.folders.clear();
+        plan.files = vec![planned_file(&["VID.mp4"], 4_000, None)];
+        queue.set_online(true);
+        queue.next_work(now);
+        let row = queue.rows(now)[0].id;
+        queue.checked(row, plan, Vec::new(), Some(false), now);
+        let jobs = files(&queue.next_work(now));
+        jobs[0]
+            .track
+            .set_part(part("/srv/.VID.mp4.penssh-part", 4_000));
+        queue.pause(row);
+        let good = queue.journal_rows();
+        let mut tampered = good.clone();
+        tampered[0].files[0].part = Some(r"C:\Users\me\Documents\thesis.docx".to_owned());
+
+        let mut restarted = Queue::new(4);
+        assert_eq!(restarted.restore(tampered), 0);
+        assert!(restarted.rows(now).is_empty());
+        let logs = restarted.take_logs();
+        assert_eq!(
+            logs,
+            vec![(
+                LogLevel::Warning,
+                "An unfinished transfer kept from last time was left out: a part file is not \
+                 where PenSSH puts it."
+                    .to_owned()
+            )]
+        );
+        assert!(
+            restarted.take_dropped_parts().is_empty(),
+            "no file is touched"
+        );
+        assert_eq!(restarted.restore(good), 1);
     }
 }

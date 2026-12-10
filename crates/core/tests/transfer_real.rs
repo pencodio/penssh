@@ -1915,3 +1915,49 @@ fn a_restart_takes_the_journal_back_and_goes_on_from_the_part_files() {
     wait_done(&window, 600);
     assert!(std::fs::read(back.join("big.bin")).unwrap() == std::fs::read(&big).unwrap());
 }
+
+#[test]
+#[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
+fn a_read_only_part_goes_on_and_keeps_its_mode() {
+    let mut window = open_window(None, true);
+    let before = temp_leftovers();
+    let big = window.local.join("big.bin");
+    write_file(&big, BIG, OLD_TIME);
+    let remote = window.remote.clone();
+    send(
+        &mut window,
+        SftpCommand::Upload {
+            paths: vec![big],
+            to: remote.clone(),
+        },
+    );
+    let running = wait_running_past(&window, BIG as u64 / 3);
+    let row = running.queue[0].id;
+    send(&mut window, SftpCommand::PauseRow { row });
+    wait_for(&window.handle, 10, "the row to pause", |snapshot| {
+        snapshot
+            .queue
+            .first()
+            .is_some_and(|row| row.state == RowState::Paused)
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    let parts = upload_parts(&window, &before, "big.bin");
+    assert_eq!(parts.len(), 1, "{parts:?}");
+    // As if the part got read-only bits before the stop.
+    remote_shell(&format!("chmod 444 {}", parts[0]));
+    send(&mut window, SftpCommand::ResumeRow { row });
+    wait_done(&window, 600);
+    let done = log_lines_with(&window, "Done big.bin");
+    assert!(
+        done.iter().any(|line| line.contains("(resumed at")),
+        "{done:?}"
+    );
+    let target = format!("{}/big.bin", remote.text());
+    assert_eq!(
+        remote_shell(&format!("stat -c %a '{target}'")),
+        "444",
+        "the mode it had, not the writable one"
+    );
+    let listed = list_remote(&mut window, &remote);
+    assert_eq!(entry(&listed, "big.bin").size, BIG as u64);
+}

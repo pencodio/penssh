@@ -3,21 +3,38 @@
 //! bytes move), and rows of earlier journals of the same host are taken back paused.
 //!
 //! Files are written in order on one blocking thread of the engine, so the window's task never
-//! waits for the disk; a closing window waits for its last write.
+//! waits for the disk; a closing window waits for its last write. The writer reports each write
+//! back: a failed one is tried again, journals taken over are deleted only once the window's own
+//! journal holding their rows was written, and a write that keeps failing is logged.
 
 use std::path::PathBuf;
+use std::sync::mpsc;
 use std::time::Instant;
 
 use tokio::task::JoinHandle;
 
 use super::Transfers;
+use crate::ssh::LogLevel;
 use crate::transfer::journal::{self, Journal, Taken, Throttle, Write};
+
+/// Failed writes in a row before the Log says so.
+const FAILURES_LOGGED: u32 = 3;
 
 /// What the journal's writer thread does.
 enum Writing {
-    Apply(Write),
-    /// The journal holds the rows of these taken files now: they go.
+    /// Write the file; once it is on disk, delete these taken journals.
+    Apply { write: Write, taken: Vec<PathBuf> },
+    /// The file already holds the rows of these taken journals: they go.
     DropTaken(Vec<PathBuf>),
+}
+
+/// How a write ended, reported to the window.
+struct Written {
+    write: Write,
+    /// Why it failed.
+    error: Option<String>,
+    /// The taken journals of a failed write, still to delete later.
+    taken: Vec<PathBuf>,
 }
 
 /// A window's journal file and its writer.
@@ -25,12 +42,15 @@ pub(in crate::sftp) struct Keeping {
     host: String,
     title: String,
     throttle: Throttle,
-    writes: Option<std::sync::mpsc::Sender<Writing>>,
+    writes: Option<mpsc::Sender<Writing>>,
+    results: mpsc::Receiver<Written>,
     writer: Option<JoinHandle<()>>,
     /// When the rows were last looked at.
     looked: Option<Instant>,
-    /// Journals taken over that go once the window's own journal was written.
+    /// Journals taken over that go once the window's own journal holds their rows.
     taken: Vec<PathBuf>,
+    /// Failed writes since the last one that worked.
+    failures: u32,
 }
 
 impl Keeping {
@@ -41,38 +61,86 @@ impl Keeping {
     /// @param title the window title.
     /// @return the keeping.
     pub(in crate::sftp) fn start(path: PathBuf, host: String, title: String) -> Keeping {
-        let (writes, received) = std::sync::mpsc::channel::<Writing>();
-        let file = path;
+        let (writes, received) = mpsc::channel::<Writing>();
+        let (report, results) = mpsc::channel::<Written>();
         let writer = tokio::task::spawn_blocking(move || {
             for writing in received {
                 match writing {
-                    Writing::Apply(write) => {
-                        let _ = journal::apply(&file, &write);
+                    Writing::Apply { write, taken } => {
+                        let outcome = journal::apply(&path, &write);
+                        let failed = outcome.as_ref().err().map(ToString::to_string);
+                        let back = if failed.is_none() {
+                            journal::drop_taken(&taken);
+                            Vec::new()
+                        } else {
+                            taken
+                        };
+                        let written = Written {
+                            write,
+                            error: failed,
+                            taken: back,
+                        };
+                        if let Err(unsent) = report.send(written) {
+                            // The window is gone: its taken journals are free again.
+                            for file in &unsent.0.taken {
+                                journal::release(file);
+                            }
+                        }
                     }
                     Writing::DropTaken(files) => journal::drop_taken(&files),
                 }
             }
             // The window closed: a later window of this host may take the file now.
-            journal::release(&file);
+            journal::release(&path);
         });
         Keeping {
             host,
             title,
             throttle: Throttle::default(),
             writes: Some(writes),
+            results,
             writer: Some(writer),
             looked: None,
             taken: Vec::new(),
+            failures: 0,
         }
     }
 
-    /// Hands a write to the writer thread.
+    /// Hands work to the writer thread.
     ///
-    /// @param writing the write.
+    /// @param writing the work.
     fn send(&self, writing: Writing) {
         if let Some(writes) = &self.writes {
             let _ = writes.send(writing);
         }
+    }
+
+    /// Takes in the writer's reports.
+    ///
+    /// @return a Log line when writes keep failing.
+    fn collect(&mut self) -> Option<String> {
+        let mut line = None;
+        while let Ok(written) = self.results.try_recv() {
+            match written.error {
+                None => {
+                    self.throttle.confirm(&written.write);
+                    self.failures = 0;
+                }
+                Some(reason) => {
+                    self.throttle.failed(&written.write);
+                    self.taken.extend(written.taken);
+                    self.failures = self.failures.saturating_add(1);
+                    if self.failures == FAILURES_LOGGED {
+                        line = Some(format!(
+                            "The list of unfinished transfers could not be saved: {reason}. \
+                             Trying again; until it works they may not come back after PenSSH \
+                             closes."
+                        ));
+                    }
+                }
+            }
+        }
+        line
     }
 }
 
@@ -88,10 +156,10 @@ impl Transfers {
     /// taken files are deleted once this window's journal holds their rows.
     ///
     /// @param taken the rows and files.
-    pub(in crate::sftp) fn restore_journal(&mut self, taken: Taken) {
-        self.queue.restore(taken.rows);
+    pub(in crate::sftp) fn restore_journal(&mut self, mut taken: Taken) {
+        self.queue.restore(std::mem::take(&mut taken.rows));
         if let Some(keeping) = &mut self.journal {
-            keeping.taken.extend(taken.files);
+            keeping.taken.append(&mut taken.files);
         }
         self.dirty = true;
         self.keep_journal(Instant::now(), true);
@@ -106,12 +174,20 @@ impl Transfers {
         self.keep_journal(Instant::now(), true);
     }
 
-    /// Writes the journal when the rows changed, or every 2 s at most while only bytes move.
+    /// Writes the journal when the rows changed, or every 2 s at most while only bytes move; a
+    /// failed write is tried again 2 s later.
     ///
     /// @param now the time.
     /// @param force write any change now (the connection dropped, the window closes).
     pub(in crate::sftp) fn keep_journal(&mut self, now: Instant, force: bool) {
         let changed = self.dirty;
+        let Some(keeping) = &mut self.journal else {
+            return;
+        };
+        if let Some(line) = keeping.collect() {
+            self.logs.push((LogLevel::Warning, line));
+            self.dirty = true;
+        }
         let Some(keeping) = &mut self.journal else {
             return;
         };
@@ -133,23 +209,25 @@ impl Transfers {
             title: keeping.title.clone(),
             rows,
         };
-        let decided = keeping.throttle.decide(&current, now, force);
-        if let Some(write) = decided {
-            keeping.send(Writing::Apply(write));
-        }
-        // Taken files go once the rows they held are in this window's file (written first).
-        if !keeping.taken.is_empty() {
+        if let Some(write) = keeping.throttle.decide(&current, now, force) {
+            let taken = std::mem::take(&mut keeping.taken);
+            keeping.send(Writing::Apply { write, taken });
+        } else if !keeping.taken.is_empty() && keeping.throttle.settled(&current) {
             let files = std::mem::take(&mut keeping.taken);
             keeping.send(Writing::DropTaken(files));
         }
     }
 
     /// The window closes: writes the journal a last time; its file is let go once written.
+    /// Taken journals whose rows never reached this window's file stay, free for the next one.
     ///
     /// @return the writer, which ends after the last write.
     pub(in crate::sftp) fn finish_journal(&mut self) -> Option<JoinHandle<()>> {
         self.keep_journal(Instant::now(), true);
         let mut keeping = self.journal.take()?;
+        for file in &keeping.taken {
+            journal::release(file);
+        }
         keeping.writes = None;
         keeping.writer.take()
     }
@@ -248,6 +326,66 @@ mod tests {
                 vec!["/srv/.big.mp4.penssh-part".to_owned()],
                 "the server part goes at the next connection"
             );
+            std::fs::remove_dir_all(&folder).unwrap();
+        });
+    }
+
+    #[test]
+    fn taken_journals_stay_until_the_own_journal_is_written_and_a_failing_write_is_logged() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let folder = std::env::temp_dir().join(format!(
+                "penssh-journaling-fail-{}",
+                crate::profiles::new_id(&[])
+            ));
+            // A folder where the journal file should be: every write fails.
+            let own = folder.join("instance-test-w1.toml");
+            std::fs::create_dir_all(own.join("in-the-way")).unwrap();
+            let taken_file = folder.join("instance-test-t1.toml");
+            std::fs::write(&taken_file, "version = 1").unwrap();
+
+            let (done, _reports) = mpsc::unbounded_channel();
+            let mut transfers = Transfers::new(4, false, done);
+            transfers.set_journal(Keeping::start(
+                own.clone(),
+                "profile/ab12".to_owned(),
+                "web-01".to_owned(),
+            ));
+            transfers.restore_journal(Taken {
+                rows: vec![kept_row()],
+                files: vec![taken_file.clone()],
+            });
+            let mut now = std::time::Instant::now();
+            let mut logged = false;
+            for _ in 0..200 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                now += crate::transfer::journal::THROTTLE;
+                transfers.keep_journal(now, false);
+                if transfers.logs.iter().any(|(_, line)| {
+                    line.starts_with("The list of unfinished transfers could not be saved")
+                }) {
+                    logged = true;
+                    break;
+                }
+            }
+            assert!(logged, "{:?}", transfers.logs);
+            assert!(taken_file.exists(), "kept while its rows are not saved");
+            // The disk works again: the next try writes, then the taken journal goes.
+            std::fs::remove_dir_all(&own).unwrap();
+            for _ in 0..200 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                now += crate::transfer::journal::THROTTLE;
+                transfers.keep_journal(now, false);
+                if own.is_file() && !taken_file.exists() {
+                    break;
+                }
+            }
+            assert!(own.is_file());
+            assert!(!taken_file.exists());
+            transfers.finish_journal().unwrap().await.unwrap();
             std::fs::remove_dir_all(&folder).unwrap();
         });
     }

@@ -20,6 +20,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use super::edit;
+use super::pipelined::{PART_ENDING, download_part_name, upload_part_name};
+use crate::sftp::Folder;
 use crate::ssh::plan::HostRef;
 
 /// The format version this PenSSH writes and reads.
@@ -140,6 +142,140 @@ pub fn from_text(text: &str) -> Result<Journal, String> {
     Ok(journal)
 }
 
+/// Tells whether a name is one plain file or folder name: not empty, not `.` or `..`, and
+/// without a path separator, so it never leads out of its folder.
+///
+/// @param name the name.
+/// @return true when plain.
+fn plain_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
+}
+
+/// Tells whether a remote path is a part file directly in a server temp folder:
+/// `/…/.penssh-tmp/<letters and digits>.penssh-part`, without `.` or `..` parts.
+///
+/// @param path the path.
+/// @return true when it is.
+fn is_temp_part(path: &str) -> bool {
+    let Some((folder, name)) = path.rsplit_once('/') else {
+        return false;
+    };
+    let Some(stem) = name.strip_suffix(PART_ENDING) else {
+        return false;
+    };
+    let parts: Vec<&str> = folder.split('/').skip(1).collect();
+    folder.starts_with('/')
+        && !stem.is_empty()
+        && stem.chars().all(|letter| letter.is_ascii_alphanumeric())
+        && parts.last() == Some(&".penssh-tmp")
+        && parts.iter().all(|part| plain_name(part))
+}
+
+/// Checks a journal row before it is taken back: its destination and file paths must be plain
+/// names under the destination, and a part file must be exactly the part name PenSSH gives
+/// next to the file (or, for uploads, one in the server temp folder). A tampered or broken
+/// journal can then never make PenSSH rename, write or delete another file.
+///
+/// @param row the journal row.
+/// @return Ok, or why the row is left out.
+pub fn check_row(row: &JournalRow) -> Result<(), String> {
+    let drive_ok = if row.upload {
+        row.drive.is_empty()
+    } else {
+        let letters: Vec<char> = row.drive.chars().collect();
+        letters.len() == 2
+            && letters.first().is_some_and(char::is_ascii_alphabetic)
+            && letters.get(1) == Some(&':')
+    };
+    if !drive_ok || !row.folder.iter().all(|part| plain_name(part)) {
+        return Err("its destination folder is not valid".to_owned());
+    }
+    if row.sources.is_empty() {
+        return Err("it has no source".to_owned());
+    }
+    for file in &row.files {
+        if file.relative.is_empty() || !file.relative.iter().all(|part| plain_name(part)) {
+            return Err("a file path is not valid".to_owned());
+        }
+        if let Some(answer) = &file.answer
+            && !plain_name(&answer.name)
+        {
+            return Err("a file name is not valid".to_owned());
+        }
+        if let Some(part) = &file.part
+            && !part_fits(row, file, part)
+        {
+            return Err("a part file is not where PenSSH puts it".to_owned());
+        }
+    }
+    Ok(())
+}
+
+/// Tells whether a part file is the one PenSSH would use for a file of a row: next to the
+/// file under its name or the name an answer gave, or (uploads) in the server temp folder.
+///
+/// @param row the row.
+/// @param file the file.
+/// @param part the part file path.
+/// @return true when it fits.
+fn part_fits(row: &JournalRow, file: &JournalFile, part: &str) -> bool {
+    if !part.ends_with(PART_ENDING) {
+        return false;
+    }
+    if row.upload && is_temp_part(part) {
+        return true;
+    }
+    let mut folder = Folder {
+        drive: row.drive.clone(),
+        parts: row.folder.clone(),
+    };
+    if let Some((_, parents)) = file.relative.split_last() {
+        folder.parts.extend(parents.iter().cloned());
+    }
+    let mut names: Vec<&str> = file
+        .relative
+        .last()
+        .map(String::as_str)
+        .into_iter()
+        .collect();
+    if let Some(answer) = &file.answer {
+        names.push(answer.name.as_str());
+    }
+    names.iter().any(|name| {
+        if row.upload {
+            folder.path_of(&upload_part_name(name)) == part
+        } else {
+            Path::new(&folder.path_of(&download_part_name(name))) == Path::new(part)
+        }
+    })
+}
+
+/// This process's instance name, once the engine made its folder of opened copies.
+static OWN: Mutex<Option<String>> = Mutex::new(None);
+
+/// Notes this process's instance name, so the journals of its closed windows count as left
+/// over (profile delete) while it runs.
+///
+/// @param name the instance name.
+pub fn note_own_instance(name: &str) {
+    let mut own = match OWN.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    *own = Some(name.to_owned());
+}
+
+/// This process's instance name.
+///
+/// @return the name, or empty before the engine made it.
+fn own_instance() -> String {
+    let own = match OWN.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    own.clone().unwrap_or_default()
+}
+
 /// What the window's task does with its journal file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Write {
@@ -154,41 +290,96 @@ pub enum Write {
 /// only bytes move, and never when nothing changed.
 #[derive(Debug, Default)]
 pub struct Throttle {
-    /// The text written last; None while there is no file.
+    /// The text on disk; None while there is no file.
     written: Option<String>,
-    /// The journal written last without its byte counts.
+    /// The journal on disk without its byte counts.
     structure: Option<Journal>,
+    /// The write handed to the writer and not confirmed yet.
+    in_flight: Option<Write>,
     last_write: Option<Instant>,
 }
 
 impl Throttle {
-    /// Looks at the journal as it is now.
+    /// Looks at the journal as it is now. A write counts once [`Throttle::confirm`] says it
+    /// reached the disk; a failed one ([`Throttle::failed`]) is tried again 2 s later.
     ///
     /// @param journal the window's journal now.
     /// @param now the time.
     /// @param force write any change now (the connection dropped, the window closes).
     /// @return what to do with the file, or None.
     pub fn decide(&mut self, journal: &Journal, now: Instant, force: bool) -> Option<Write> {
-        if journal.rows.is_empty() {
-            self.structure = None;
-            return self.written.take().map(|_| Write::Delete);
-        }
-        let text = to_text(journal).ok()?;
-        if self.written.as_deref() == Some(text.as_str()) {
-            return None;
-        }
-        let structure = without_bytes(journal);
-        let changed = self.structure.as_ref() != Some(&structure);
         let waited = self
             .last_write
             .is_none_or(|last| now.saturating_duration_since(last) >= THROTTLE);
-        if !(changed || force || waited) {
+        let write = if journal.rows.is_empty() {
+            if self.written.is_none() && !matches!(self.in_flight, Some(Write::Save(_))) {
+                return None;
+            }
+            Write::Delete
+        } else {
+            let text = to_text(journal).ok()?;
+            if self.written.as_deref() == Some(text.as_str()) {
+                return None;
+            }
+            let changed = self.structure.as_ref() != Some(&without_bytes(journal));
+            if !(changed || force || waited) {
+                return None;
+            }
+            Write::Save(text)
+        };
+        if self.in_flight.as_ref() == Some(&write) {
             return None;
         }
-        self.structure = Some(structure);
+        if self.in_flight.is_some() && !force && !waited {
+            return None;
+        }
         self.last_write = Some(now);
-        self.written = Some(text.clone());
-        Some(Write::Save(text))
+        self.in_flight = Some(write.clone());
+        Some(write)
+    }
+
+    /// A write reached the disk.
+    ///
+    /// @param write the write.
+    pub fn confirm(&mut self, write: &Write) {
+        if self.in_flight.as_ref() == Some(write) {
+            self.in_flight = None;
+        }
+        match write {
+            Write::Save(text) => {
+                self.structure = from_text(text).ok().map(|journal| without_bytes(&journal));
+                self.written = Some(text.clone());
+            }
+            Write::Delete => {
+                self.structure = None;
+                self.written = None;
+            }
+        }
+    }
+
+    /// A write failed: it is tried again at the next look 2 s later.
+    ///
+    /// @param write the write.
+    pub fn failed(&mut self, write: &Write) {
+        if self.in_flight.as_ref() == Some(write) {
+            self.in_flight = None;
+        }
+    }
+
+    /// Tells whether the file on disk holds the rows as they are: nothing to write and nothing
+    /// in flight.
+    ///
+    /// @param journal the window's journal now.
+    /// @return true when the disk is up to date.
+    pub fn settled(&self, journal: &Journal) -> bool {
+        if self.in_flight.is_some() {
+            return false;
+        }
+        if journal.rows.is_empty() {
+            return self.written.is_none();
+        }
+        to_text(journal).ok().as_deref() == self.written.as_deref()
+            || self.structure.as_ref() == Some(&without_bytes(journal))
     }
 }
 
@@ -399,6 +590,15 @@ pub struct Taken {
     pub files: Vec<PathBuf>,
 }
 
+impl Drop for Taken {
+    fn drop(&mut self) {
+        // Taken files no window took over (it closed first) are free again for the next one.
+        for file in &self.files {
+            release(file);
+        }
+    }
+}
+
 /// Takes every free journal of a host for a window that opens. Each is renamed to a name of
 /// this process first, so no other window takes it too. Blocks.
 ///
@@ -417,14 +617,16 @@ pub fn take(folder: &Path, instances: &Instances, host: &str) -> Taken {
         }
         let number = NUMBERS.fetch_add(1, Ordering::Relaxed) + 1;
         let claimed = folder.join(format!("{}-t{number}{ENDING}", instances.own));
-        // Another window may have taken it meanwhile: then the rename fails.
-        if std::fs::rename(&path, &claimed).is_err() {
-            continue;
-        }
+        // Marked as in use before it gets its name, so no other window of this process takes
+        // it in between. Another window may have taken it meanwhile: then the rename fails.
         let name = file_name(&claimed);
         with_live(|live| {
             live.insert(name.clone());
         });
+        if std::fs::rename(&path, &claimed).is_err() {
+            release(&claimed);
+            continue;
+        }
         taken.rows.extend(journal.rows);
         taken.files.push(claimed);
     }
@@ -459,7 +661,11 @@ pub fn forget_host(folder: &Path, instances: &Instances, host: &str) {
         if journal.host != host {
             continue;
         }
-        for row in journal.rows.iter().filter(|row| !row.upload) {
+        for row in journal
+            .rows
+            .iter()
+            .filter(|row| !row.upload && check_row(row).is_ok())
+        {
             for part in row.files.iter().filter_map(|file| file.part.as_ref()) {
                 let _ = std::fs::remove_file(part);
             }
@@ -478,11 +684,10 @@ pub fn forget_profile(id: &str) {
     else {
         return;
     };
-    // No instance of this process is named so: this process's own closed windows' journals are
-    // free too.
+    // This process's own closed windows' journals count as left over too.
     let instances = Instances {
         root,
-        own: String::new(),
+        own: own_instance(),
     };
     let _ = std::thread::Builder::new()
         .name(format!("{}-forget-journals", crate::APP_NAME))
@@ -511,8 +716,8 @@ mod tests {
 
     use super::{
         Instances, Journal, JournalAnswer, JournalFile, JournalRow, Throttle, VERSION, Write,
-        apply, drop_taken, forget_host, from_text, host_key, instance_of, left_over,
-        new_window_path, release, take, to_text,
+        apply, check_row, drop_taken, forget_host, from_text, host_key, instance_of, left_over,
+        new_window_path, note_own_instance, own_instance, release, take, to_text,
     };
     use crate::ssh::plan::HostRef;
     use crate::transfer::edit::InstanceFolder;
@@ -592,10 +797,11 @@ mod tests {
         let start = Instant::now();
         let mut throttle = Throttle::default();
         let first = journal("profile/ab12", 1_000);
-        assert!(matches!(
-            throttle.decide(&first, start, false),
-            Some(Write::Save(_))
-        ));
+        let write = throttle.decide(&first, start, false).unwrap();
+        assert!(matches!(write, Write::Save(_)));
+        assert_eq!(throttle.decide(&first, start, false), None, "in flight");
+        throttle.confirm(&write);
+        assert!(throttle.settled(&first));
         assert_eq!(
             throttle.decide(&first, start, false),
             None,
@@ -603,31 +809,40 @@ mod tests {
         );
         // Only bytes moved: not before 2 s, unless forced.
         let moved = journal("profile/ab12", 2_000);
+        assert!(throttle.settled(&moved), "the rows on disk are the same");
         let soon = start + Duration::from_millis(500);
         assert_eq!(throttle.decide(&moved, soon, false), None);
-        assert!(matches!(
-            throttle.decide(&moved, soon, true),
-            Some(Write::Save(_))
-        ));
+        let write = throttle.decide(&moved, soon, true).unwrap();
+        throttle.confirm(&write);
         let more = journal("profile/ab12", 3_000);
         assert_eq!(throttle.decide(&more, soon, false), None);
         let later = soon + Duration::from_secs(2);
-        assert!(matches!(
-            throttle.decide(&more, later, false),
-            Some(Write::Save(_))
-        ));
+        let write = throttle.decide(&more, later, false).unwrap();
+        throttle.confirm(&write);
         // A row paused: written at once.
         let mut paused = more.clone();
         paused.rows[0].paused = true;
-        assert!(matches!(
-            throttle.decide(&paused, later, false),
-            Some(Write::Save(text)) if text.contains("paused = true")
-        ));
+        assert!(!throttle.settled(&paused));
+        let write = throttle.decide(&paused, later, false).unwrap();
+        assert!(matches!(&write, Write::Save(text) if text.contains("paused = true")));
+        // The write failed: tried again, but not before 2 s.
+        throttle.failed(&write);
+        assert!(!throttle.settled(&paused));
+        let retry = later + Duration::from_secs(2);
+        assert_eq!(
+            throttle.decide(&paused, retry, false),
+            Some(write.clone()),
+            "the failed write comes again"
+        );
+        throttle.confirm(&write);
         // No row left: the file goes, once.
         let mut empty = paused.clone();
         empty.rows.clear();
-        assert_eq!(throttle.decide(&empty, later, false), Some(Write::Delete));
-        assert_eq!(throttle.decide(&empty, later, false), None);
+        let delete = throttle.decide(&empty, retry, false);
+        assert_eq!(delete, Some(Write::Delete));
+        throttle.confirm(&Write::Delete);
+        assert_eq!(throttle.decide(&empty, retry, false), None);
+        assert!(throttle.settled(&empty));
     }
 
     #[test]
@@ -706,6 +921,9 @@ mod tests {
         let mut download = journal("profile/ab12", 4);
         download.rows[0].upload = false;
         download.rows[0].files[0].part = Some(part.to_string_lossy().into_owned());
+        let destination = crate::sftp::Folder::from_local_path(&folder).unwrap();
+        download.rows[0].drive = destination.drive;
+        download.rows[0].folder = destination.parts;
         std::fs::write(
             folder.join("instance-dead-w1.toml"),
             to_text(&download).unwrap(),
@@ -734,5 +952,134 @@ mod tests {
         assert!(!path.exists());
         apply(&path, &Write::Delete).unwrap();
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn only_part_files_where_penssh_puts_them_and_plain_names_pass_the_check() {
+        let good = journal("profile/ab12", 5);
+        assert_eq!(
+            check_row(&good.rows[0]),
+            Ok(()),
+            "a part in the server temp folder"
+        );
+        let with_part = |part: &str| {
+            let mut row = good.rows[0].clone();
+            row.files[0].part = Some(part.to_owned());
+            row
+        };
+        assert!(check_row(&with_part("/srv/.big.mp4.penssh-part")).is_ok());
+        let mut download = with_part(r"D:\Down\big.mp4.penssh-part");
+        download.upload = false;
+        download.drive = "D:".to_owned();
+        download.folder = vec!["Down".to_owned()];
+        assert!(check_row(&download).is_ok());
+        let mut kept_both = download.clone();
+        kept_both.files[0].answer.as_mut().unwrap().name = "big (1).mp4".to_owned();
+        kept_both.files[0].part = Some(r"D:\Down\big (1).mp4.penssh-part".to_owned());
+        assert!(check_row(&kept_both).is_ok(), "the name an answer gave");
+
+        let mut tampered = download.clone();
+        tampered.files[0].part = Some(r"C:\Users\me\Documents\thesis.docx".to_owned());
+        assert!(check_row(&tampered).is_err());
+        tampered.files[0].part = Some(r"C:\Users\me\Documents\thesis.docx.penssh-part".to_owned());
+        assert!(check_row(&tampered).is_err(), "not next to the file");
+        for part in [
+            "/etc/.passwd.penssh-part",
+            "/srv/../etc/.big.mp4.penssh-part",
+            "/home/a/.penssh-tmp/../x.penssh-part",
+            "/home/a/.penssh-tmp/a/b.penssh-part",
+            "/home/a/other/0f.penssh-part",
+        ] {
+            assert!(check_row(&with_part(part)).is_err(), "{part}");
+        }
+        let mut escaping = good.rows[0].clone();
+        escaping.files[0].answer.as_mut().unwrap().name = r"..\..\x".to_owned();
+        assert!(check_row(&escaping).is_err());
+        let mut escaping = good.rows[0].clone();
+        escaping.files[0].relative = vec!["..".to_owned(), "x".to_owned()];
+        assert!(check_row(&escaping).is_err());
+        let mut escaping = good.rows[0].clone();
+        escaping.folder = vec!["srv/../etc".to_owned()];
+        assert!(check_row(&escaping).is_err());
+        let mut no_drive = download;
+        no_drive.drive = r"\\server".to_owned();
+        assert!(check_row(&no_drive).is_err());
+    }
+
+    #[test]
+    fn a_profile_delete_never_deletes_a_file_a_tampered_journal_names() {
+        let folder = temp_folder("tampered");
+        let root = temp_folder("tampered-root");
+        let instances = Instances {
+            root: root.clone(),
+            own: "instance-own".to_owned(),
+        };
+        let precious = folder.join("thesis.docx");
+        std::fs::write(&precious, b"years of work").unwrap();
+        let mut tampered = journal("profile/ab12", 4);
+        tampered.rows[0].upload = false;
+        tampered.rows[0].drive = "C:".to_owned();
+        tampered.rows[0].files[0].part = Some(precious.to_string_lossy().into_owned());
+        std::fs::write(
+            folder.join("instance-dead-w1.toml"),
+            to_text(&tampered).unwrap(),
+        )
+        .unwrap();
+        forget_host(&folder, &instances, "profile/ab12");
+        assert!(precious.exists());
+        assert!(!folder.join("instance-dead-w1.toml").exists());
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_profile_delete_takes_this_process_closed_windows_journals_too() {
+        let folder = temp_folder("own-closed");
+        let root = temp_folder("own-closed-root");
+        // This process holds its own instance lock, as the engine does.
+        let running = InstanceFolder::claim(&root).unwrap();
+        note_own_instance(&running.name());
+        let instances = Instances {
+            root: root.clone(),
+            own: own_instance(),
+        };
+        let text = to_text(&journal("profile/ab12", 5)).unwrap();
+        let open = new_window_path(&folder, &instances.own);
+        std::fs::write(&open, &text).unwrap();
+        let closed = new_window_path(&folder, &instances.own);
+        std::fs::write(&closed, &text).unwrap();
+        release(&closed);
+        forget_host(&folder, &instances, "profile/ab12");
+        assert!(!closed.exists(), "a closed window's journal is left over");
+        assert!(open.exists(), "an open window keeps its journal");
+        release(&open);
+        drop(running);
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn taken_files_no_window_kept_are_free_again() {
+        let folder = temp_folder("untaken");
+        let root = temp_folder("untaken-root");
+        let instances = Instances {
+            root: root.clone(),
+            own: "instance-own".to_owned(),
+        };
+        std::fs::write(
+            folder.join("instance-dead-w1.toml"),
+            to_text(&journal("profile/ab12", 5)).unwrap(),
+        )
+        .unwrap();
+        let taken = take(&folder, &instances, "profile/ab12");
+        assert_eq!(taken.files.len(), 1);
+        assert!(take(&folder, &instances, "profile/ab12").files.is_empty());
+        // The window closed before it took the rows over.
+        drop(taken);
+        let again = take(&folder, &instances, "profile/ab12");
+        assert_eq!(again.rows.len(), 1, "the rows are not lost");
+        drop(again);
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
