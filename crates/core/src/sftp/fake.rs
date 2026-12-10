@@ -12,7 +12,7 @@ use crate::entry::{Entry, EntryKind, sort_by_name};
 use crate::fixtures;
 use crate::local::{self, Drive};
 use crate::ssh::{LogLevel, PromptAnswer};
-use crate::transfer::queue::{self, QueueRow, RowIcon, RowState};
+use crate::transfer::queue::{self, QueueRow, RowIcon, RowId, RowState};
 
 /// Where the fake reads folders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +26,8 @@ pub(super) struct Fake {
     source: Source,
     changed: HashMap<Folder, Vec<Entry>>,
     serial: u64,
+    /// The remote paths of the files opened for editing, by row.
+    opened: HashMap<RowId, String>,
 }
 
 /// A snapshot with nothing listed.
@@ -62,6 +64,7 @@ impl Fake {
             source: Source::Fixtures,
             changed: HashMap::new(),
             serial: 0,
+            opened: HashMap::new(),
         }
     }
 
@@ -73,6 +76,7 @@ impl Fake {
             source: Source::RealDisk,
             changed: HashMap::new(),
             serial: 0,
+            opened: HashMap::new(),
         }
     }
 
@@ -287,7 +291,17 @@ impl Fake {
                     candidate.id == row && candidate.state == RowState::Editing
                 }) {
                     let removed = rows.remove(index);
-                    snapshot.add_log(LogLevel::Info, &format!("Stopped editing {}", removed.name));
+                    // A fixture row (screen 2.1f) was opened in the fixture remote folder.
+                    let path = self.opened.remove(&row).unwrap_or_else(|| {
+                        Folder::remote(
+                            fixtures::REMOTE_PATH
+                                .iter()
+                                .map(|part| (*part).to_owned())
+                                .collect(),
+                        )
+                        .path_of(&removed.name)
+                    });
+                    snapshot.add_log(LogLevel::Info, &format!("Stopped editing {path}"));
                 }
                 if snapshot
                     .edit_changed
@@ -336,6 +350,7 @@ impl Fake {
             })
             .unwrap_or(0);
         let id = rows.iter().map(|row| row.id).max().unwrap_or(0) + 1;
+        self.opened.insert(id, path);
         rows.push(QueueRow {
             id,
             icon: RowIcon::Edit,
@@ -786,7 +801,7 @@ mod tests {
         );
         assert_eq!(
             snapshot.log.last().map(|line| line.text.as_str()),
-            Some("Stopped editing config.php")
+            Some("Stopped editing /var/www/shop/config.php")
         );
         // A local fixture file is not on this PC: nothing starts and nothing fails.
         handle.send(SftpCommand::OpenLocal {

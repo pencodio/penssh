@@ -57,6 +57,9 @@ pub(in crate::sftp) enum Checked {
 pub(in crate::sftp) enum Saved {
     /// Uploaded; for the original path, the server's file after it.
     Done(Option<RemoteFacts>),
+    /// Uploaded, but the copy changed while it was read: the server has a mix of two saves.
+    /// For the original path, the server's file after it.
+    Overtaken(Option<RemoteFacts>),
     Failed(String),
     Stopped,
 }
@@ -353,7 +356,7 @@ impl Transfers {
                 }
             }
             Checked::Changed { server, free_name } => self.edits.ask(row, server, free_name),
-            Checked::Failed(reason) => self.save_failed(row, &reason),
+            Checked::Failed(reason) => self.save_failed(row, None, &reason),
             Checked::Stopped => self.edits.save_stopped(row),
         }
     }
@@ -369,10 +372,15 @@ impl Transfers {
                 let path = crate::sftp::remote::join(&upload.folder, &upload.name);
                 self.logs
                     .push((LogLevel::Info, format!("Uploaded {path} after a save")));
-                self.edits
-                    .save_ended(row, Ok(remote), &crate::time::local_hours_minutes());
+                self.edits.save_ended(
+                    row,
+                    upload.facts,
+                    Ok(remote),
+                    &crate::time::local_hours_minutes(),
+                );
             }
-            Saved::Failed(reason) => self.save_failed(row, &reason),
+            Saved::Overtaken(remote) => self.edits.save_overtaken(row, upload.facts, remote),
+            Saved::Failed(reason) => self.save_failed(row, Some(upload.facts), &reason),
             Saved::Stopped => self.edits.save_stopped(row),
         }
     }
@@ -380,8 +388,9 @@ impl Transfers {
     /// A save could not be uploaded: the row says "Not saved", with a banner and a Log line.
     ///
     /// @param row the row.
+    /// @param uploaded the copy's facts the upload was for, or None when the check failed.
     /// @param reason why.
-    fn save_failed(&mut self, row: RowId, reason: &str) {
+    fn save_failed(&mut self, row: RowId, uploaded: Option<CopyFacts>, reason: &str) {
         if let Some(found) = self.edits.row(row) {
             let (name, path) = (found.name.clone(), found.remote_path.clone());
             self.logs
@@ -389,7 +398,12 @@ impl Transfers {
             self.banners
                 .push((format!("Could not upload {name}."), reason.to_owned()));
         }
-        self.edits.save_ended(row, Err(reason.to_owned()), "");
+        match uploaded {
+            Some(facts) => self
+                .edits
+                .save_ended(row, facts, Err(reason.to_owned()), ""),
+            None => self.edits.check_failed(row),
+        }
     }
 
     /// Opens a copy with its Windows app, off the async loop.
@@ -681,24 +695,38 @@ async fn upload_save(
             return Saved::Failed(conflict::FILE_EXISTS.to_owned());
         }
     }
-    if !upload.original {
-        return Saved::Done(None);
-    }
-    let written = RemoteFacts {
-        size: upload.facts.size,
-        modified: upload.facts.modified_seconds(),
-    };
-    let read_again = match session_of(pool) {
-        Some((main, _)) => remote_facts(
-            &main,
-            &crate::sftp::remote::join(&upload.folder, &upload.name),
-        )
+    // The upload reads the copy to its end: a save made meanwhile can be in it.
+    let copy = upload.copy.clone();
+    let after = tokio::task::spawn_blocking(move || edit::read_copy(&copy))
         .await
         .ok()
-        .flatten(),
-        None => None,
+        .flatten()
+        .map(|(facts, _)| facts);
+    let overtaken = after != Some(upload.facts);
+    let remote = if upload.original {
+        let written = RemoteFacts {
+            size: upload.facts.size,
+            modified: upload.facts.modified_seconds(),
+        };
+        let read_again = match session_of(pool) {
+            Some((main, _)) => remote_facts(
+                &main,
+                &crate::sftp::remote::join(&upload.folder, &upload.name),
+            )
+            .await
+            .ok()
+            .flatten(),
+            None => None,
+        };
+        Some(read_again.unwrap_or(written))
+    } else {
+        None
     };
-    Saved::Done(Some(read_again.unwrap_or(written)))
+    if overtaken {
+        Saved::Overtaken(remote)
+    } else {
+        Saved::Done(remote)
+    }
 }
 
 #[cfg(test)]

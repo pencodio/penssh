@@ -8,6 +8,7 @@
 
 use std::future::Future;
 use std::io;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -107,6 +108,16 @@ impl Engine {
         kept.retain(|task| !task.is_finished());
         kept.push(running);
     }
+
+    /// Empties the temp folder of opened remote files on a blocking thread of the engine:
+    /// copies a closed window could not delete (their app still held them) go at start.
+    ///
+    /// @param root the temp folder (`%LOCALAPPDATA%\penssh\temp`); it is kept.
+    pub fn empty_edit_temp(&self, root: PathBuf) {
+        self.handle.spawn_blocking(move || {
+            crate::transfer::edit::empty_temp_root(&root);
+        });
+    }
 }
 
 impl Drop for Engine {
@@ -131,6 +142,26 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::Engine;
+
+    #[test]
+    fn the_temp_folder_of_opened_files_is_emptied_off_the_caller_thread() {
+        let root = std::env::temp_dir().join(format!(
+            "penssh-engine-test-{}",
+            crate::profiles::new_id(&[])
+        ));
+        let copy_folder = root.join("0123456789abcdef");
+        std::fs::create_dir_all(&copy_folder).unwrap();
+        std::fs::write(copy_folder.join("config.php"), b"<?php").unwrap();
+        let engine = Engine::start().unwrap();
+        engine.empty_edit_temp(root.clone());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while copy_folder.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!copy_folder.exists(), "the old copy is deleted");
+        assert!(root.is_dir(), "the temp folder itself stays");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn stopping_waits_for_a_kept_task_to_clean_up() {

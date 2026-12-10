@@ -61,13 +61,11 @@ impl PensshApp {
     /// @param ctx the egui context, redrawn when the agent changes.
     /// @return the app.
     pub fn load(ctx: &egui::Context) -> PensshApp {
-        // Copies of opened remote files that a closed window could not delete (their app still
-        // held them) go now.
-        if let Some(temp) = penssh_core::paths::edit_temp_dir() {
-            penssh_core::transfer::edit::empty_temp_root(&temp);
-        }
         let (engine, agent) = match Engine::start() {
             Ok(engine) => {
+                if let Some(temp) = penssh_core::paths::edit_temp_dir() {
+                    engine.empty_edit_temp(temp);
+                }
                 let repaint = ctx.clone();
                 let notify = Arc::new(move || repaint.request_repaint());
                 let agent = KeyAgent::start(&engine, penssh_core::paths::keys_file(), notify);

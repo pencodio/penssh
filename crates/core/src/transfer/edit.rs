@@ -224,8 +224,8 @@ enum Phase {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SaveStep {
     Idle,
-    /// The server's file is compared with the remembered facts.
-    Checking,
+    /// The server's file is compared with the remembered facts, for this save.
+    Checking(CopyFacts),
     /// The 2.2b question waits for an answer.
     Asking(EditChangedQuestion),
     Uploading,
@@ -289,7 +289,7 @@ impl EditRow {
         let status = match (self.phase, &self.save) {
             (Phase::Opening | Phase::Downloading, _) if !connected => "Paused".to_owned(),
             (Phase::Opening | Phase::Downloading, _) => "Opening…".to_owned(),
-            (Phase::Watching, SaveStep::Checking | SaveStep::Uploading) => "Saving…".to_owned(),
+            (Phase::Watching, SaveStep::Checking(_) | SaveStep::Uploading) => "Saving…".to_owned(),
             (Phase::Watching, SaveStep::Asking(_)) => "Asking…".to_owned(),
             (Phase::Watching, SaveStep::Idle) if self.pending.is_some() => "Paused".to_owned(),
             (Phase::Watching, SaveStep::Idle) if self.failed => "Not saved".to_owned(),
@@ -467,7 +467,9 @@ impl Edits {
             .collect()
     }
 
-    /// The result of a look at a copy.
+    /// The result of a look at a copy. A new save that comes while the 2.2b question is open
+    /// replaces the save it asks about: the question gets the new copy's facts and a new
+    /// serial, so an answer to the older question is ignored.
     ///
     /// @param row the row.
     /// @param facts what the copy is now, or None when it cannot be read.
@@ -481,19 +483,28 @@ impl Edits {
         readable: bool,
         now: Instant,
     ) -> bool {
+        let next_serial = self.serial + 1;
         let Some(found) = self.row_mut(row) else {
             return false;
         };
         let Some(watch) = found.watch.as_mut() else {
             return false;
         };
-        match watch.look(facts, readable, now) {
-            Some(save) => {
-                found.pending = Some(save);
-                true
-            }
-            None => false,
+        let Some(save) = watch.look(facts, readable, now) else {
+            return false;
+        };
+        found.pending = Some(save);
+        let mut asked_again = false;
+        if let SaveStep::Asking(question) = &mut found.save {
+            question.serial = next_serial;
+            question.copy_size = save.size;
+            question.copy_modified = save.modified_seconds();
+            asked_again = true;
         }
+        if asked_again {
+            self.serial = next_serial;
+        }
+        true
     }
 
     /// The saves to check against the server now; their rows are marked as checking. A row
@@ -503,8 +514,11 @@ impl Edits {
     pub fn start_checks(&mut self) -> Vec<(RowId, String)> {
         let mut started = Vec::new();
         for row in &mut self.rows {
-            if row.phase == Phase::Watching && row.save == SaveStep::Idle && row.pending.is_some() {
-                row.save = SaveStep::Checking;
+            if row.phase != Phase::Watching || row.save != SaveStep::Idle {
+                continue;
+            }
+            if let Some(save) = row.pending {
+                row.save = SaveStep::Checking(save);
                 started.push((row.id, row.remote_path.clone()));
             }
         }
@@ -610,15 +624,18 @@ impl Edits {
         })
     }
 
-    /// A save's upload or check ended.
+    /// A save's upload or check ended. A newer save that came while it ran stays and is
+    /// uploaded next.
     ///
     /// @param row the row.
+    /// @param uploaded the copy's facts the upload was for.
     /// @param result for an upload to the original path, the server's file after it (None
     ///   for Keep both); or the reason it failed.
     /// @param time "12:47", the time it was uploaded.
     pub fn save_ended(
         &mut self,
         row: RowId,
+        uploaded: CopyFacts,
         result: Result<Option<RemoteFacts>, String>,
         time: &str,
     ) {
@@ -626,19 +643,51 @@ impl Edits {
             return;
         };
         found.save = SaveStep::Idle;
+        if found.pending == Some(uploaded) {
+            found.pending = None;
+        }
         match result {
             Ok(remote) => {
                 if let Some(remote) = remote {
                     found.remote = Some(remote);
                 }
-                found.pending = None;
                 found.failed = false;
                 found.saved_at = Some(time.to_owned());
             }
-            Err(_) => {
-                found.pending = None;
-                found.failed = true;
-            }
+            Err(_) => found.failed = true,
+        }
+    }
+
+    /// The check of a save failed: the row says "Not saved" until the next save; a newer
+    /// save that came during the check stays.
+    ///
+    /// @param row the row.
+    pub fn check_failed(&mut self, row: RowId) {
+        let checked = match self.row(row).map(|found| &found.save) {
+            Some(SaveStep::Checking(save)) => *save,
+            _ => return,
+        };
+        self.save_ended(row, checked, Err(String::new()), "");
+    }
+
+    /// The copy changed while its save was read for the upload, so the server got a mix of
+    /// two saves. The row is not marked saved; the newer save (pending already, or found by
+    /// the watch, whose known facts are still the older save's) is uploaded next.
+    ///
+    /// @param row the row.
+    /// @param uploaded the copy's facts the upload was for.
+    /// @param remote for an upload to the original path, the server's file after it: our own
+    ///   write, so the next save does not ask about it.
+    pub fn save_overtaken(&mut self, row: RowId, uploaded: CopyFacts, remote: Option<RemoteFacts>) {
+        let Some(found) = self.row_mut(row) else {
+            return;
+        };
+        found.save = SaveStep::Idle;
+        if found.pending == Some(uploaded) {
+            found.pending = None;
+        }
+        if let Some(remote) = remote {
+            found.remote = Some(remote);
         }
     }
 
@@ -939,7 +988,7 @@ mod tests {
         assert_eq!(upload.name, "config.php");
         assert_eq!(upload.folder, "/var/www/shop");
         assert_eq!(upload.facts.size, 3_500);
-        edits.save_ended(7, Ok(Some(server(3_500, 2_000))), "12:47");
+        edits.save_ended(7, upload.facts, Ok(Some(server(3_500, 2_000))), "12:47");
         assert_eq!(edits.views(true)[0].status, "Saved 12:47");
         // The next save compares with the uploaded file.
         save(
@@ -978,7 +1027,7 @@ mod tests {
         assert!(!upload.original);
         assert_eq!(upload.name, "config (1).php");
         assert!(edits.question().is_none());
-        edits.save_ended(7, Ok(None), "12:48");
+        edits.save_ended(7, upload.facts, Ok(None), "12:48");
         save(
             &mut edits,
             start + Duration::from_secs(5),
@@ -1017,7 +1066,7 @@ mod tests {
             .answer(question.serial, EditAnswer::Overwrite)
             .unwrap();
         assert!(upload.original);
-        edits.save_ended(7, Ok(Some(server(3_460, 2_200))), "12:50");
+        edits.save_ended(7, upload.facts, Ok(Some(server(3_460, 2_200))), "12:50");
         save(
             &mut edits,
             start + Duration::from_secs(15),
@@ -1044,11 +1093,89 @@ mod tests {
         edits.disconnected();
         assert!(edits.question().is_none(), "asked again after reconnecting");
         assert_eq!(edits.start_checks().len(), 1);
-        edits.upload_original(7).unwrap();
-        edits.save_ended(7, Err("Permission denied.".to_owned()), "12:47");
+        let upload = edits.upload_original(7).unwrap();
+        edits.save_ended(
+            7,
+            upload.facts,
+            Err("Permission denied.".to_owned()),
+            "12:47",
+        );
         assert_eq!(edits.views(true)[0].status, "Not saved");
         assert!(edits.remove(7).is_some());
         assert!(edits.remove(7).is_none());
         assert!(edits.views(true).is_empty());
+    }
+
+    #[test]
+    fn a_save_made_during_an_upload_stays_and_goes_up_next() {
+        let (mut edits, start) = opened();
+        save(&mut edits, start, copy(3_500, 2_000));
+        edits.start_checks();
+        let first = edits.upload_original(7).unwrap();
+        // The user saves again while the first save is on its way.
+        save(
+            &mut edits,
+            start + Duration::from_secs(5),
+            copy(3_600, 2_100),
+        );
+        assert!(edits.start_checks().is_empty(), "waits for the upload");
+        edits.save_ended(7, first.facts, Ok(Some(server(3_500, 2_000))), "12:47");
+        assert_eq!(edits.start_checks().len(), 1, "the newer save goes next");
+        assert!(edits.unchanged(7, Some(server(3_500, 2_000))));
+        let second = edits.upload_original(7).unwrap();
+        assert_eq!(second.facts, copy(3_600, 2_100));
+        // A failed upload keeps a newer save too.
+        save(
+            &mut edits,
+            start + Duration::from_secs(10),
+            copy(3_700, 2_200),
+        );
+        edits.save_ended(7, second.facts, Err("Permission denied.".to_owned()), "");
+        assert_eq!(edits.start_checks().len(), 1);
+    }
+
+    #[test]
+    fn a_copy_that_changed_while_it_was_read_is_not_marked_saved() {
+        let (mut edits, start) = opened();
+        save(&mut edits, start, copy(3_500, 2_000));
+        edits.start_checks();
+        let upload = edits.upload_original(7).unwrap();
+        // The server got a mix: it is remembered (our own write), the row is not saved, and
+        // the watch still finds the newer save.
+        edits.save_overtaken(7, upload.facts, Some(server(3_550, 2_000)));
+        assert_eq!(edits.views(true)[0].status, "Watching");
+        assert!(edits.start_checks().is_empty());
+        save(
+            &mut edits,
+            start + Duration::from_secs(5),
+            copy(3_600, 2_100),
+        );
+        assert_eq!(edits.start_checks().len(), 1);
+        assert!(edits.unchanged(7, Some(server(3_550, 2_000))));
+    }
+
+    #[test]
+    fn a_save_made_while_the_question_is_open_replaces_the_one_asked_about() {
+        let (mut edits, start) = opened();
+        save(&mut edits, start, copy(3_400, 2_000));
+        edits.start_checks();
+        edits.ask(7, Some(server(3_600, 1_500)), "config (1).php".to_owned());
+        let asked = edits.question().unwrap();
+        save(
+            &mut edits,
+            start + Duration::from_secs(5),
+            copy(3_450, 2_100),
+        );
+        let question = edits.question().unwrap();
+        assert_ne!(question.serial, asked.serial, "asked again");
+        assert_eq!(question.copy_size, 3_450);
+        assert_eq!(question.copy_modified, Some(2_100));
+        assert!(
+            edits.answer(asked.serial, EditAnswer::DontUpload).is_none()
+                && edits.question().is_some(),
+            "an answer to the older question is ignored"
+        );
+        let upload = edits.answer(question.serial, EditAnswer::KeepBoth).unwrap();
+        assert_eq!(upload.facts, copy(3_450, 2_100), "the newer save goes up");
     }
 }
