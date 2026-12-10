@@ -119,10 +119,11 @@ selected and saved at once.
   starts (off the UI thread). When it is missing, the Hosts page shows the same banner at once,
   with a button **Install OpenSSH Client**. The x hides it until the next start (opening a
   terminal still shows it again).
-- **Install button**: core starts an elevated Windows PowerShell (`ShellExecuteExW` with the
-  `runas` verb, so Windows shows its UAC prompt) running
-  `Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0`, hidden window, and waits for
-  it. While it runs the button reads "Installing…" (off) with a spinner; the banner text stays.
+- **Install button**: core starts `%SystemRoot%\System32\dism.exe` elevated (`ShellExecuteExW`
+  with the `runas` verb, so Windows shows its UAC prompt) with
+  `/Online /Add-Capability /CapabilityName:OpenSSH.Client~~~~0.0.1.0`, in a **visible** console
+  window so the user sees what runs (owner decision 2026-12-10: no hidden window and no
+  PowerShell, so antivirus heuristics have less to object to), and waits for it. While it runs the button reads "Installing…" (off) with a spinner; the banner text stays.
   Then core looks for `ssh.exe` again: found → the banner closes and a green note "OpenSSH
   Client is installed." shows in its place for 5 s; still missing → the banner says bold "OpenSSH
   Client could not be installed." with the reason (UAC declined: "Windows did not give
