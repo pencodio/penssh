@@ -87,7 +87,8 @@ big).
 
 - Dropping files from Explorer: egui gets the hovered and dropped paths, but winit gives no pointer
   position while files hover. The pane under the pointer is found with Win32 `GetCursorPos`
-  (`crates/app/src/win.rs`) against the panes' rects.
+  (`crates/app/src/win.rs`), turned into each window's own points with its rect and scale
+  (`crates/app/src/sftp/explorer_drop.rs`), and checked against the panes' rects.
 - Dragging files out to Explorer is not possible: use Download with a folder picker instead.
 - Lists have no built-in multi-select: the selection lives in the pane state (`sftp/pane.rs`).
   Pressing an already selected row must not clear the selection until release, or dragging a
@@ -100,10 +101,11 @@ big).
   `E:\e-sh\src\proto\sftp.rs`, `E:\e-sh\src\core\connection.rs`).
 - Fast upload. e-sh uploads a folder one file at a time and awaits every 64 KB write, which is
   slow over ~200 ms latency. Instead:
-  - Folders with at least 50 files and an average size of at most 1 MiB go as one tar stream over
-    an SSH exec channel (`mkdir -p <dest> && tar -xof - -C <dest>`, tar built in Rust), like Faro's
-    `src-tauri/src/transfer/tarstream.rs` (github.com/jhd3197/faro). Probe once per connection that
-    `tar` exists; fall back to per-file SFTP.
+  - Files of at most 1 MiB, when a row has at least 50 of them, go in tar batches (built in Rust,
+    idea from Faro's `src-tauri/src/transfer/tarstream.rs`, github.com/jhd3197/faro): each batch
+    is uploaded whole to `~/.penssh-tmp/` and then unpacked over an SSH exec channel (changed by
+    the owner in milestone 7 from one tar stream; details in docs/spec.md, "Tar batches"). Probe
+    once per connection that `tar` exists; fall back to per-file SFTP.
   - Other files: several at once (default 4, configurable) with pipelined writes.
 - Connection basics (e-sh has most of these):
   - Host key check on first connect and on change, in `~/.ssh/known_hosts` (see "Profiles,

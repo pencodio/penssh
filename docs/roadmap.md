@@ -14,6 +14,6 @@ Milestones in order. Details for each are in `docs/brief.md`; the full behaviour
 5. **Keys** (done): built-in agent (keys in RAM, named pipe for the current
    user only), Keys screen, Credential Manager for passwords and passphrases.
 6. **SFTP** (done): connect (host keys, auth, ProxyJump, keepalive, reconnect), browse, file operations.
-7. **Transfers** (planned, spec ready): queue, file-exists dialog, mtime kept, tar stream for many small files,
-   pipelined parallel uploads, open/edit remote file.
+7. **Transfers** (done): queue, file-exists dialog, mtime kept, tar batches for many small files,
+   pipelined parallel uploads, open/edit remote file, natural name order, drop from Explorer.
 8. **Release**: CI on Windows, `cargo deny`, `cargo-about` notices, installer or portable zip.
