@@ -52,7 +52,10 @@ var ICONS = {
   plug: '<path d="M9 3v5M15 3v5M7 8h10v4a5 5 0 0 1-10 0zM12 17v4"/>',
   arrowRight: '<path d="M5 12h14M13 6l6 6-6 6"/>',
   retry: '<path d="M4 12a8 8 0 1 0 2.3-5.7M4 4v5h5"/>',
-  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/>'
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/>',
+  bookmark: '<path d="M6 3h12v18l-6-4.5L6 21z"/>',
+  pause: '<path d="M9 5v14M15 5v14"/>',
+  play: '<path d="M7 4l13 8-13 8z"/>'
 };
 
 /**
@@ -203,6 +206,17 @@ var SFTP_CSS = [
   ".spin{width:16px;height:16px;border:2px solid #E8EEFB;border-top-color:#2E54B8;border-radius:50%;box-sizing:border-box}"
 ].join('\n');
 
+// Milestone 9: the Permissions and Owner columns and the Permissions dialog.
+var RIGHTS_CSS = [
+  ".pane.rights .cols,.pane.rights .row{grid-template-columns:minmax(0,1fr) 72px 116px 72px 64px}",
+  ".row .owner{overflow:hidden;text-overflow:ellipsis}",
+  ".pgrid{display:grid;grid-template-columns:minmax(0,1fr) 64px 64px 64px;gap:8px 0;align-items:center}",
+  ".pgrid .h{font-size:12px;color:#6B6B66;text-align:center}",
+  ".pgrid .c{display:flex;justify-content:center}",
+  ".box.mixed{border-color:#2E54B8}",
+  ".box.mixed i{display:block;width:8px;height:2px;border-radius:1px;background:#2E54B8}"
+].join('\n');
+
 /**
  * Builds one file row of a pane.
  * @param {Array} row - [kind, name, size, modified, extra class, link target].
@@ -215,6 +229,29 @@ function fileRow(row) {
   var target = row[5] ? ' <span class="mu" style="font-weight:400">→ ' + row[5] + '</span>' : '';
   return '<div class="' + cls + '"><span class="nm"><span class="' + iconClass + '">' + icon(kind) + '</span>' + row[1] + target +
     '</span><span class="mu">' + row[2] + '</span><span class="mu">' + row[3] + '</span></div>';
+}
+
+// Permissions and owner of the remote rows (milestone 9), by name.
+var REMOTE_RIGHTS = {
+  'html': ['rwxr-xr-x', 'deploy'],
+  'logs': ['rwxr-x---', 'deploy'],
+  'uploads': ['rwxrwxr-x', 'www-data'],
+  'current': ['rwxrwxrwx', 'deploy'],
+  '.env': ['rw-------', 'deploy'],
+  'composer.json': ['rw-r--r--', 'deploy'],
+  'index.php': ['rw-r--r--', 'deploy'],
+  'robots.txt': ['rw-r--r--', 'root']
+};
+
+/**
+ * Builds one remote row with the Permissions and Owner columns (milestone 9).
+ * @param {Array} row - as fileRow.
+ * @returns {string} HTML of the row.
+ */
+function rightsRow(row) {
+  var rights = REMOTE_RIGHTS[row[1]] || ['', ''];
+  var html = fileRow(row);
+  return html.slice(0, -6) + '<span class="mu mono">' + rights[0] + '</span><span class="mu owner">' + rights[1] + '</span></div>';
 }
 
 var LOCAL_ROWS = [
@@ -246,7 +283,9 @@ var REMOTE_ROWS = [
  * @param {object} o - state: status ('connected', 'connecting', 'disconnected'), bottom ('empty',
  *   'queue', 'log'), banner (HTML or ''), overlay (HTML drawn above everything or ''), queue
  *   (optional jobs and summary for queuePanel), remoteRows and remoteFoot (optional: a remote
- *   pane with other rows or another footer).
+ *   pane with other rows or another footer), rights (milestone 9: the remote pane has the
+ *   Permissions and Owner columns), bookmarks (milestone 9: both panes have the Bookmarks button;
+ *   'remote' draws the remote one pressed).
  * @returns {string} HTML of the window.
  */
 function sftpWindow(o) {
@@ -278,6 +317,7 @@ function sftpWindow(o) {
   var localPane = '<section class="pane" aria-label="Local"><div class="pane-head"><div class="pane-tools">' +
     '<span class="btn btn-s btn-i" aria-label="Back">' + icon('back') + '</span>' +
     '<span class="btn btn-s btn-i" aria-label="Up">' + icon('up') + '</span>' +
+    (o.bookmarks ? '<span class="btn btn-s btn-i" aria-label="Bookmarks">' + icon('bookmark') + '</span>' : '') +
     '<span class="drive" aria-label="Drive">D:' + icon('chevron', 14, '#6B6B66') + '</span>' +
     '<span style="flex:1"></span>' + '<label class="filter">' + icon('search', 14) + 'Filter</label></div>' +
     '<div class="path"><a>D:</a><span class="slash">\\</span><a>Photos</a><span class="slash">\\</span><a>2026</a></div></div>' +
@@ -288,7 +328,7 @@ function sftpWindow(o) {
   var remoteFoot;
   var remoteClass = 'pane';
   if (o.status === 'connected') {
-    remoteBody = (o.remoteRows || REMOTE_ROWS).map(fileRow).join('');
+    remoteBody = (o.remoteRows || REMOTE_ROWS).map(o.rights ? rightsRow : fileRow).join('');
     remoteFoot = o.remoteFoot || '12 items';
   } else if (o.status === 'connecting') {
     remoteBody = '';
@@ -298,7 +338,7 @@ function sftpWindow(o) {
     remoteFoot = '';
     remoteClass = 'pane dim';
   } else {
-    remoteBody = REMOTE_ROWS.map(fileRow).join('');
+    remoteBody = REMOTE_ROWS.map(o.rights ? rightsRow : fileRow).join('');
     remoteFoot = '12 items · as of 12:41';
     remoteClass = 'pane dim';
   }
@@ -306,13 +346,22 @@ function sftpWindow(o) {
   if (o.status === 'connecting') {
     cover = '<div class="pane-cover"><div class="spin"></div><div class="muted">Connecting…</div></div>';
   }
+  if (o.rights) {
+    remoteClass += ' rights';
+  }
+  var remoteBookmarks = '';
+  if (o.bookmarks) {
+    remoteBookmarks = '<span class="btn btn-s btn-i' + (o.bookmarks === 'remote' ? ' btn-on' : '') + '" aria-label="Bookmarks">' + icon('bookmark') + '</span>';
+  }
+  var remoteCols = '<span class="sorted">Name ↑</span><span>Size</span><span>Modified</span>' +
+    (o.rights ? '<span>Permissions</span><span>Owner</span>' : '');
   var remotePane = '<section class="' + remoteClass + '" aria-label="Remote"><div class="pane-head"><div class="pane-tools">' +
     '<span class="btn btn-s btn-i" aria-label="Back">' + icon('back') + '</span>' +
-    '<span class="btn btn-s btn-i" aria-label="Up">' + icon('up') + '</span>' +
+    '<span class="btn btn-s btn-i" aria-label="Up">' + icon('up') + '</span>' + remoteBookmarks +
     '<span class="btn btn-s btn-i btn-on" aria-label="Hidden files shown">' + icon('eye') + '</span>' +
     '<span style="flex:1"></span>' + '<label class="filter">' + icon('search', 14) + 'Filter</label></div>' +
     '<div class="path"><a>/</a><a>var</a><span class="slash">/</span><a>www</a><span class="slash">/</span><a>shop</a></div></div>' +
-    '<div class="cols"><span class="sorted">Name ↑</span><span>Size</span><span>Modified</span></div>' +
+    '<div class="cols">' + remoteCols + '</div>' +
     '<div class="list">' + remoteBody + '</div>' + cover + '<div class="foot">' + remoteFoot + '</div></section>';
 
   var bottom;
@@ -339,7 +388,8 @@ function sftpWindow(o) {
 /**
  * Builds the bottom panel with the Queue tab full of transfers.
  * @param {object} q - optional: jobs (each [state, name, progress, size, speed, status, action,
- *   note, icon]; state 'ok', 'run', 'err', 'wait' or 'edit'), summary (HTML after the tabs).
+ *   note, icon]; state 'ok', 'run', 'err', 'wait' or 'edit'; an action that starts with '<' is
+ *   drawn as given), summary (HTML after the tabs), buttons (HTML of the header buttons).
  *   Without it the panel of screen 2.1b is drawn.
  * @returns {string} HTML of the panel.
  */
@@ -358,7 +408,12 @@ function queuePanel(q) {
     var j = jobs[i];
     var barClass = (j[0] === 'ok' || j[0] === 'edit') ? 'bar ok' : (j[0] === 'err' ? 'bar err' : 'bar');
     var stateColour = j[0] === 'ok' ? '#267A4A' : (j[0] === 'err' ? '#A3301F' : '#6B6B66');
-    var action = j[6] ? '<span class="btn btn-t">' + j[6] + '</span>' : '';
+    var action = '';
+    if (j[6] && j[6].charAt(0) === '<') {
+      action = j[6];
+    } else if (j[6]) {
+      action = '<span class="btn btn-t">' + j[6] + '</span>';
+    }
     var noteColour = j[0] === 'err' ? '#A3301F' : '#6B6B66';
     var note = j[7] ? ' <span class="small" style="color:' + noteColour + '">· ' + j[7] + '</span>' : '';
     rows += '<div class="job' + (j[0] === 'err' ? ' failed' : '') + '"><span style="display:flex;color:#6B6B66">' + icon(j[8] || 'upload') + '</span>' +
@@ -370,7 +425,7 @@ function queuePanel(q) {
   return '<div class="bottom"><div class="tabs">' +
     '<div class="seg" role="tablist" aria-label="Bottom panel"><span class="on" role="tab" aria-selected="true">Queue <span class="count" style="color:#E8EEFB">' + jobs.length + '</span></span><span role="tab" aria-selected="false">Log</span></div>' +
     '<span class="small muted" style="display:flex;align-items:center;gap:8px">' + summary + '</span>' +
-    '<span style="flex:1"></span><span class="btn btn-s">Retry failed</span><span class="btn btn-s">Clear finished</span></div>' +
+    '<span style="flex:1"></span>' + (o.buttons || '<span class="btn btn-s">Retry failed</span><span class="btn btn-s">Clear finished</span>') + '</div>' +
     '<div style="flex:1;min-height:0;overflow:hidden">' + rows + '</div></div>';
 }
 
@@ -852,7 +907,7 @@ screens.push({
 var quitBody =
   '<div>Transfers in these SFTP windows have not finished:</div>' +
   '<div class="code" style="display:flex;flex-direction:column;gap:2px">web-01: 3 transfers, 1 file open for editing<br>storage: 1 transfer</div>' +
-  '<div class="hint">Quitting stops them. Unfinished files are removed; finished files stay.</div>';
+  '<div class="hint">Quitting pauses them. They can be resumed where they stopped the next time you open the host.</div>';
 
 screens.push({
   number: '1.5', file: '1.5-quit-busy.html', title: 'Quit with transfers running', size: [900, 600],
@@ -1198,7 +1253,7 @@ screens.push({
 });
 
 var closeBody =
-  '<div>2 transfers are running and 1 is waiting. Closing stops them: files that were not finished are removed, finished files stay.</div>' +
+  '<div>2 transfers are running and 1 is waiting. Closing pauses them: the next time you open web-01 you can resume them where they stopped.</div>' +
   '<div class="note note-warn">' + icon('eye', 16, '#7A5200') + '<div>config.php is open for editing. Saves after the window closes are not uploaded.</div></div>';
 
 screens.push({
@@ -1212,6 +1267,221 @@ screens.push({
       body: closeBody,
       foot: '<span class="btn btn-dp">Close window</span><span style="flex:1"></span><span class="btn btn-p">Cancel</span>'
     })
+  })
+});
+
+// ---------------------------------------------------------------- milestone 9
+
+var rightsMenu = menu([
+  ['Open', 'Enter', '', 'file'],
+  ['Download to D:\\Photos\\2026', '', '', 'download'],
+  ['Download to…', '', '', 'download'],
+  'sep',
+  ['Rename', 'F2', '', ''],
+  ['Permissions…', '', 'hov', 'lock'],
+  ['Copy path', '', '', 'copy'],
+  'sep',
+  ['Delete', 'Del', 'danger', 'trash']
+], 760, 366, 236);
+
+var rightsSelectedRows = REMOTE_ROWS.map(function (row, index) {
+  return index === 7 ? row.slice(0, 4).concat(['sel']) : row;
+});
+
+screens.push({
+  number: '2.11', file: '2.11-remote-permissions.html', title: 'SFTP · Permissions and owner columns', size: [1100, 640],
+  description: 'The remote pane with the Permissions and Owner columns, and the right-click menu on a server file with Permissions…',
+  css: SFTP_CSS + "\n" + RIGHTS_CSS,
+  body: sftpWindow({
+    status: 'connected', bottom: 'empty', overlay: rightsMenu, rights: true, bookmarks: true,
+    remoteRows: rightsSelectedRows, remoteFoot: '12 items · 1 selected (418 B)'
+  })
+});
+
+/**
+ * Builds one checkbox of the permissions grid.
+ * @param {string} state - 'on', 'off' or 'mixed'.
+ * @returns {string} HTML of the cell.
+ */
+function permBox(state) {
+  var inner = '';
+  var cls = 'box';
+  if (state === 'on') {
+    cls = 'box on';
+    inner = icon('check', 12);
+  } else if (state === 'mixed') {
+    cls = 'box mixed';
+    inner = '<i></i>';
+  }
+  return '<span class="c"><span class="' + cls + '">' + inner + '</span></span>';
+}
+
+/**
+ * Builds the body of the Permissions dialog.
+ * @param {object} p - rows (three arrays of 'on', 'off' or 'mixed' for owner, group and others),
+ *   owner and group (names, or '' when the items differ), special (three states for set user ID,
+ *   set group ID and sticky), octal (text, or '' for mixed), recursive (HTML after the grid, or '').
+ * @returns {string} HTML of the body.
+ */
+function permissionsBody(p) {
+  var labels = [
+    'Owner' + (p.owner ? ' <span class="muted">' + p.owner + '</span>' : ''),
+    'Group' + (p.group ? ' <span class="muted">' + p.group + '</span>' : ''),
+    'Others'
+  ];
+  var grid = '<div class="pgrid"><span></span><span class="h">Read</span><span class="h">Write</span><span class="h">Execute</span>';
+  for (var i = 0; i < 3; i++) {
+    grid += '<span>' + labels[i] + '</span>' + p.rows[i].map(permBox).join('');
+  }
+  grid += '</div>';
+  var specialNames = ['Set user ID', 'Set group ID', 'Sticky'];
+  var special = '<div style="display:flex;gap:18px">';
+  for (var j = 0; j < 3; j++) {
+    special += '<span class="check">' + permBox(p.special[j]).replace('<span class="c">', '').replace(/<\/span>$/, '') + specialNames[j] + '</span>';
+  }
+  special += '</div>';
+  var octal = field('Octal',
+    '<span class="input" style="width:120px"><span class="mono">' + (p.octal || '<span class="ph">mixed</span>') + '</span></span>',
+    p.octal ? 'Same as <span class="mono">chmod ' + p.octal + '</span>' : 'Boxes with a dash stay as they are on each item.');
+  return grid + special + octal + (p.recursive || '');
+}
+
+screens.push({
+  number: '2.12', file: '2.12-permissions.html', title: 'Permissions of a file', size: [1100, 640],
+  description: 'Permissions… on one server file. The boxes and the octal field follow each other; Change sets the bits with one setstat.',
+  css: SFTP_CSS + "\n" + RIGHTS_CSS,
+  body: sftpWindow({
+    status: 'connected', bottom: 'empty', rights: true, bookmarks: true,
+    remoteRows: rightsSelectedRows, remoteFoot: '12 items · 1 selected (418 B)',
+    overlay: dialog({
+      title: 'Permissions of index.php', subtitle: 'in <span class="mono small">/var/www/shop</span>', width: 440,
+      icon: icon('lock', 20, '#2E54B8'), iconBg: '#E8EEFB',
+      body: permissionsBody({
+        rows: [['on', 'on', 'off'], ['on', 'off', 'off'], ['on', 'off', 'off']],
+        owner: 'deploy', group: 'www-data', special: ['off', 'off', 'off'], octal: '0644'
+      }),
+      foot: '<span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Change</span>'
+    })
+  })
+});
+
+var recursivePart =
+  '<div style="display:flex;flex-direction:column;gap:8px;padding-top:4px;border-top:1px solid #EFEEE8">' +
+  '<div class="check" style="margin-top:8px"><span class="box on">' + icon('check', 12) + '</span>Also change everything inside the 2 folders</div>' +
+  '<div style="display:flex;align-items:center;gap:10px;padding-left:24px"><div class="seg"><span class="on">Files and folders</span><span>Only files</span><span>Only folders</span></div></div>' +
+  '<div class="hint" style="padding-left:24px">Links are not changed or followed.</div></div>';
+
+var rightsThreeSelected = REMOTE_ROWS.map(function (row, index) {
+  return index === 1 || index === 3 || index === 7 ? row.slice(0, 4).concat(['sel']) : row;
+});
+
+screens.push({
+  number: '2.12b', file: '2.12b-permissions-many.html', title: 'Permissions of several items', size: [1100, 640],
+  description: 'Permissions… on two folders and a file whose bits differ: a dash keeps each item\'s own bit; the folders can be changed with everything inside.',
+  css: SFTP_CSS + "\n" + RIGHTS_CSS,
+  body: sftpWindow({
+    status: 'connected', bottom: 'empty', rights: true, bookmarks: true,
+    remoteRows: rightsThreeSelected, remoteFoot: '12 items · 3 selected (418 B)',
+    overlay: dialog({
+      title: 'Permissions of 3 items', subtitle: 'in <span class="mono small">/var/www/shop</span>', width: 460,
+      icon: icon('lock', 20, '#2E54B8'), iconBg: '#E8EEFB',
+      body: permissionsBody({
+        rows: [['on', 'on', 'mixed'], ['on', 'mixed', 'mixed'], ['on', 'off', 'mixed']],
+        owner: '', group: '', special: ['off', 'off', 'off'], octal: '', recursive: recursivePart
+      }),
+      foot: '<span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Change</span>'
+    })
+  })
+});
+
+screens.push({
+  number: '2.12c', file: '2.12c-permissions-running.html', title: 'SFTP · Changing permissions', size: [1100, 640],
+  description: 'A recursive permissions change runs: the remote footer counts the items done. The pane stays usable; the list refreshes when it ends.',
+  css: SFTP_CSS + "\n" + RIGHTS_CSS,
+  body: sftpWindow({
+    status: 'connected', bottom: 'empty', rights: true, bookmarks: true,
+    remoteFoot: '<span class="spin" style="width:12px;height:12px"></span>Changing permissions… 340 of 1 204+ items'
+  })
+});
+
+var bookmarksMenu = menu([
+  ['/var/www/shop', '', '', '', true],
+  ['/var/log/nginx', '', 'hov', 'folder'],
+  ['/home/deploy/backups', '', '', 'folder'],
+  ['/srv/storage/photos/2026/holiday', '', '', 'folder'],
+  'sep',
+  ['Remove this bookmark', 'Ctrl+D', '', 'x']
+], 632, 104, 320);
+
+screens.push({
+  number: '2.13', file: '2.13-bookmarks.html', title: 'SFTP · Bookmarks', size: [1100, 640],
+  description: 'The Bookmarks list of the remote pane, open. The current folder is bookmarked (check mark), so the last line reads "Remove this bookmark"; otherwise "Bookmark this folder". The local pane has the same list for local folders.',
+  css: SFTP_CSS + "\n" + RIGHTS_CSS,
+  body: sftpWindow({ status: 'connected', bottom: 'empty', rights: true, bookmarks: 'remote', overlay: bookmarksMenu })
+});
+
+/**
+ * Builds the two icon buttons of a queue row: Pause or Resume, then Cancel.
+ * @param {boolean} paused - true for Resume.
+ * @returns {string} HTML of the action cell.
+ */
+function pauseCancel(paused) {
+  var first = paused
+    ? '<span class="btn btn-t btn-i" style="width:24px" aria-label="Resume">' + icon('play', 12) + '</span>'
+    : '<span class="btn btn-t btn-i" style="width:24px" aria-label="Pause">' + icon('pause', 12) + '</span>';
+  return '<span style="display:flex;gap:4px">' + first + '<span class="btn btn-t btn-i" style="width:24px" aria-label="Cancel">' + icon('x', 12) + '</span></span>';
+}
+
+var pausedQueue = {
+  jobs: [
+    ['ok', 'IMG_20261124_181530.jpg', 1.0, '5.1 MB', '', 'Done', ''],
+    ['run', 'VID_20261124_183001.mp4', 0.47, '212.4 MB', '9.8 MB/s', '11 s', pauseCancel(false), 'resumed at 64.0 MB'],
+    ['wait', 'Holiday/ (37 of 128 files, tar stream)', 0.31, '612 MB', '', 'Paused', pauseCancel(true)],
+    ['wait', 'backup-2026-12-08.sql.gz', 0.22, '1.2 GB', '', 'Paused', pauseCancel(true), '', 'download'],
+    ['wait', 'Screenshots/ (42 files)', 0, '18.4 MB', '', 'Waiting', pauseCancel(false)]
+  ],
+  summary: '1 of 5 done · 38 of 172 files · 2 paused · <span style="display:inline-block;width:90px" class="bar"><i style="width:27%"></i></span> 27 % · 9.8 MB/s',
+  buttons: '<span class="btn btn-s">' + icon('pause', 14) + 'Pause all</span><span class="btn btn-s">Clear finished</span>'
+};
+
+screens.push({
+  number: '2.1g', file: '2.1g-sftp-queue-paused.html', title: 'SFTP · Queue with paused transfers', size: [1100, 640],
+  description: 'Rows paused by the user (Resume and Cancel buttons), a file that went on from where it stopped ("resumed at"), and Pause all in the header.',
+  css: SFTP_CSS,
+  body: sftpWindow({ status: 'connected', bottom: 'queue', queue: pausedQueue })
+});
+
+var restoredQueue = {
+  jobs: [
+    ['wait', 'VID_20261124_183001.mp4', 0.30, '212.4 MB', '', 'Paused', pauseCancel(true), 'interrupted, 64.0 MB on the server'],
+    ['wait', 'Holiday/ (37 of 128 files)', 0.31, '612 MB', '', 'Paused', pauseCancel(true), 'interrupted'],
+    ['wait', 'backup-2026-12-08.sql.gz', 0.22, '1.2 GB', '', 'Paused', pauseCancel(true), 'interrupted, 264 MB on this PC', 'download']
+  ],
+  summary: '0 of 3 done · 37 of 130 files · 3 paused · <span style="display:inline-block;width:90px" class="bar"><i style="width:24%"></i></span> 24 %',
+  buttons: '<span class="btn btn-s">' + icon('play', 14) + 'Resume all</span><span class="btn btn-s btn-off">Clear finished</span>'
+};
+
+var restoredBanner = '<div class="banner note-info" style="border:1px solid #E7E6E0">' + icon('info', 16, '#4E4E4A') +
+  '<span><b style="font-weight:600">3 transfers to web-01 did not finish last time.</b> They go on from where they stopped.</span>' +
+  '<span style="flex:1"></span><span class="btn btn-s">Discard</span><span class="btn btn-s btn-p">' + icon('play', 14) + 'Resume all</span></div>';
+
+screens.push({
+  number: '2.1h', file: '2.1h-sftp-restored.html', title: 'SFTP · Unfinished transfers from last time', size: [1100, 640],
+  description: 'An SFTP window opened after PenSSH was closed or crashed with transfers left: the rows come back paused, and the banner offers Resume all or Discard (Discard asks first and removes the half-sent parts).',
+  css: SFTP_CSS,
+  body: sftpWindow({ status: 'connected', bottom: 'queue', queue: restoredQueue, banner: restoredBanner })
+});
+
+screens.push({
+  number: '1.1h', file: '1.1h-main-unfinished.html', title: 'Main window · Hosts, unfinished transfers', size: [900, 600],
+  description: 'At start, when transfers of an earlier run did not finish: one button per host opens its SFTP window, where the rows wait paused (2.1h). The x hides the note until the next start.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    page: 'hosts', search: '',
+    banner: '<div class="banner note-info" style="border:1px solid #E7E6E0">' + icon('info', 16, '#4E4E4A') +
+      '<span>Transfers did not finish last time: web-01 (3), storage (1).</span><span style="flex:1"></span>' +
+      '<span class="btn btn-t">Open web-01</span><span class="btn btn-t">Open storage</span>' +
+      '<span class="btn btn-t btn-i" style="width:24px" aria-label="Close">' + icon('x', 12) + '</span></div>'
   })
 });
 

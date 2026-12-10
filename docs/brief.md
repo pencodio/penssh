@@ -133,8 +133,10 @@ big).
     Retry for failed items.
   - Open/edit a remote file: download to a temp folder, open with the default app, upload again
     when it is saved.
-  - Later: resume interrupted transfers, permission/owner columns and chmod, last folder and
-    bookmarks per host, one SSH connection shared by windows of the same host.
+  - Later (milestone 9, planned 2026-12-10): pause and resume of queue rows, resuming
+    interrupted transfers (also after PenSSH was closed or crashed), permission/owner columns
+    and chmod, last folder and bookmarks per host, one SSH connection shared by windows of the
+    same host.
 - Out of scope (e-sh has them, penssh does not): built-in terminal, tunnels, X11, pre/post
   scripts, RDP, VNC, session recording, command palette. Tunnels and the like come from the ssh
   config through `ssh.exe`.

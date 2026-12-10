@@ -268,7 +268,8 @@ such work, windows and PenSSH close at once.
 
 ## Coming later
 
-- Resuming an interrupted transfer.
+- Pausing and resuming transfers, and resuming an interrupted transfer, also after PenSSH was
+  closed.
 - Permission and owner columns and chmod.
 - The last folder and bookmarks per host.
 - One SSH connection shared by windows of the same host.

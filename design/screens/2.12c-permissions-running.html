@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="penssh-screen" content="2.12c">
+<meta name="penssh-size" content="1100x640">
+<title>2.12c SFTP · Changing permissions</title>
+<!-- penssh design screen 2.12c: A recursive permissions change runs: the remote footer counts the items done. The pane stays usable; the list refreshes when it ends.
+     Size 1100x640 logical points (the window's client area, without the Windows title bar).
+     Values come from design/tokens.json. The spec text wins over this file. -->
+<style>
+@font-face{font-family:'Noto Sans';src:url('../../crates/app/assets/fonts/NotoSans-Regular.ttf') format('truetype');font-weight:400 500}
+@font-face{font-family:'Noto Sans';src:url('../../crates/app/assets/fonts/NotoSans-SemiBold.ttf') format('truetype');font-weight:600 800}
+@font-face{font-family:'Noto Sans Mono';src:url('../../crates/app/assets/fonts/NotoSansMono-Regular.ttf') format('truetype')}
+
+body{margin:0;font:13px 'Noto Sans',sans-serif;color:#2B2B28;background:#FCFBF8;overflow:hidden}
+svg{flex:none}
+.mono{font-family:'Noto Sans Mono',monospace}
+.btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border:1.5px solid #B5B5AF;border-radius:7px;background:#FFFFFF;color:#2B2B28;font:500 13px 'Noto Sans',sans-serif;white-space:nowrap;box-sizing:border-box}
+.btn-p{background:#2E54B8;border-color:#2E54B8;color:#FFFFFF}
+.btn-d{background:#FFFFFF;border-color:#E9C4BE;color:#A3301F}
+.btn-dp{background:#A3301F;border-color:#A3301F;color:#FFFFFF}
+.btn-s{height:28px;padding:0 9px}
+.btn-t{height:24px;padding:0 8px;font-size:12px;border-radius:6px}
+.btn-i{width:28px;padding:0;justify-content:center}
+.btn-on{background:#E8EEFB;border-color:#2E54B8;color:#1E3A7B}
+.btn-off{color:#A3A39D;border-color:#D9D8D1}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:none}
+.sep{width:1px;height:20px;background:#E7E6E0;margin:0 4px}
+.chip{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 7px;border-radius:5px;background:#EFEEE8;color:#4E4E4A;font-size:12px;white-space:nowrap}
+.chip-ok{background:#E6F1EA;color:#267A4A}
+.chip-warn{background:#FBF1D9;color:#7A5200}
+.chip-p{background:#E8EEFB;color:#1E3A7B}
+.input{display:flex;align-items:center;gap:6px;height:32px;padding:0 10px;border:1px solid #B5B5AF;border-radius:6px;background:#FFFFFF;box-sizing:border-box;font-size:13px;min-width:0}
+.input.focus{border:1.5px solid #2E54B8;box-shadow:0 0 0 3px #E8EEFB}
+.ph{color:#A3A39D}
+.muted{color:#6B6B66}
+.small{font-size:12px}
+.hatch{background-image:repeating-linear-gradient(-45deg,#D9D8D1 0 1px,transparent 1px 7px)}
+.empty{display:flex;align-items:center;justify-content:center;color:#6B6B66;font-size:13px;border-radius:7px}
+.empty span{background:#FFFFFF;padding:4px 10px;border-radius:5px}
+.seg{display:flex;border:1.5px solid #B5B5AF;border-radius:7px;overflow:hidden;height:28px;box-sizing:border-box}
+.seg span{display:flex;align-items:center;gap:6px;padding:0 11px;font-size:13px;background:#FFFFFF}
+.seg span + span{border-left:1px solid #E7E6E0}
+.seg .on{background:#2E54B8;color:#FFFFFF}
+.seg .count{padding:0;background:none;border:0;font-size:11px}
+.scrim{position:absolute;inset:0;background:rgba(43,43,40,0.32);display:flex;align-items:center;justify-content:center;z-index:5}
+.dialog{width:460px;max-height:600px;background:#FFFFFF;border-radius:12px;box-shadow:0 18px 48px rgba(43,43,40,.24);display:flex;flex-direction:column;overflow:hidden}
+.dialog h2{margin:0;font-size:18px;font-weight:600;line-height:1.3}
+.dlg-head{display:flex;align-items:flex-start;gap:12px;padding:20px 20px 4px}
+.dlg-body{padding:12px 20px 4px;display:flex;flex-direction:column;gap:12px;overflow:auto;min-height:0}
+.dlg-foot{display:flex;align-items:center;gap:8px;padding:16px 20px 20px}
+.field{display:flex;flex-direction:column;gap:5px}
+.field > label{font-size:12px;font-weight:500;color:#4E4E4A}
+.hint{font-size:12px;color:#6B6B66}
+.check{display:flex;align-items:center;gap:8px;font-size:13px}
+.box{width:16px;height:16px;border:1.5px solid #B5B5AF;border-radius:4px;box-sizing:border-box;display:flex;align-items:center;justify-content:center;background:#FFFFFF;flex:none}
+.box.on{background:#2E54B8;border-color:#2E54B8;color:#FFFFFF}
+.radio{width:16px;height:16px;border:1.5px solid #B5B5AF;border-radius:50%;box-sizing:border-box;flex:none;background:#FFFFFF}
+.radio.on{border:5px solid #2E54B8}
+.code{font:12px 'Noto Sans Mono',monospace;background:#F5F4EF;border-radius:6px;padding:8px 10px;word-break:break-all}
+.note{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-radius:8px;font-size:13px}
+.note-warn{background:#FBF1D9;color:#7A5200}
+.note-err{background:#FBEAE7;color:#A3301F;border:1px solid #E9C4BE}
+.note-info{background:#F5F4EF;color:#4E4E4A}
+.note-ok{background:#E6F1EA;color:#267A4A}
+.menu{position:absolute;width:220px;background:#FFFFFF;border:1px solid #E7E6E0;border-radius:10px;padding:6px;box-shadow:0 10px 28px rgba(43,43,40,.16);font-size:13px;z-index:4;box-sizing:border-box}
+.mi{display:flex;align-items:center;gap:10px;height:30px;padding:0 10px;border-radius:7px;color:#2B2B28}
+.mi.hov{background:#EFEEE8}
+.mi .k{margin-left:auto;font-size:11px;color:#6B6B66}
+.mi.danger{color:#A3301F}
+.msep{height:1px;background:#EFEEE8;margin:5px 0}
+html,body{width:1100px;height:640px}
+.window{position:relative;width:1100px;height:640px;display:flex;flex-direction:column}
+.toolbar{display:flex;align-items:center;gap:6px;padding:10px 12px;flex:none;background:#FFFFFF;border-bottom:1px solid #E7E6E0}
+.status{display:flex;align-items:center;gap:6px;font-size:12px;color:#6B6B66;white-space:nowrap}
+.banner{display:flex;align-items:center;gap:10px;margin:12px 12px 0;padding:8px 8px 8px 12px;border-radius:8px;font-size:13px}
+.panes{flex:1;min-height:0;display:flex;gap:12px;padding:12px 12px 0}
+.pane{position:relative;flex:1;min-width:0;display:flex;flex-direction:column;background:#FFFFFF;border:1px solid #E7E6E0;border-radius:10px;overflow:hidden}
+.pane-head{display:flex;flex-direction:column;gap:6px;padding:8px}
+.pane-tools{display:flex;align-items:center;gap:6px}
+.drive{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 6px 0 8px;border:1.5px solid #B5B5AF;border-radius:7px;font-weight:500;box-sizing:border-box}
+.path{min-width:0;height:28px;display:flex;align-items:center;gap:2px;padding:0 8px;border:1px solid #B5B5AF;border-radius:6px;background:#FFFFFF;font:12px 'Noto Sans Mono',monospace;white-space:nowrap;overflow:hidden;box-sizing:border-box}
+.path a{color:#2B2B28;text-decoration:none;padding:1px 3px;border-radius:4px}
+.path .slash{color:#A3A39D}
+.filter{display:flex;align-items:center;gap:6px;width:180px;height:28px;padding:0 8px;border:1px solid #B5B5AF;border-radius:6px;color:#6B6B66;font-size:12px;box-sizing:border-box}
+.cols,.row{display:grid;grid-template-columns:minmax(0,1fr) 84px 124px;gap:10px;align-items:center;padding:0 12px}
+.cols{height:30px;background:#F5F4EF;font-size:12px;color:#6B6B66;font-weight:500}
+.cols .sorted{color:#2B2B28}
+.list{flex:1;min-height:0;overflow:hidden}
+.row{height:26px;border-top:1px solid #EFEEE8}
+.row.sel{background:#E8EEFB}
+.row.sel .nm{color:#1E3A7B}
+.nm{display:flex;align-items:center;gap:8px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}
+.nm .ic{display:flex;color:#6B6B66}
+.nm .ic.folder{color:#2E54B8}
+.row .mu{font-size:12px;color:#6B6B66;white-space:nowrap}
+.row.hidden .nm{color:#6B6B66;font-weight:400}
+.foot{height:28px;display:flex;align-items:center;gap:6px;padding:0 12px;font-size:12px;color:#6B6B66;border-top:1px solid #E7E6E0;background:#FCFBF8}
+.pane.dim .list,.pane.dim .cols,.pane.dim .pane-head{opacity:.45}
+.pane-cover{position:absolute;left:0;right:0;top:46px;bottom:28px;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px}
+.bottom{height:170px;flex:none;margin:12px;background:#FFFFFF;border:1px solid #E7E6E0;border-radius:10px;display:flex;flex-direction:column;overflow:hidden}
+.tabs{display:flex;align-items:center;gap:10px;padding:8px 10px;border-bottom:1px solid #EFEEE8}
+.bottom .empty{flex:1;margin:10px}
+.job{display:grid;grid-template-columns:18px minmax(0,1fr) 150px 64px 74px 60px 64px;gap:10px;align-items:center;height:30px;padding:0 12px;font-size:13px;border-top:1px solid #EFEEE8}
+.job:first-child{border-top:0}
+.job .nm2{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.job .mu{font-size:12px;color:#6B6B66;white-space:nowrap}
+.bar{height:6px;border-radius:3px;background:#EFEEE8;overflow:hidden}
+.bar i{display:block;height:100%;background:#2E54B8}
+.bar.ok i{background:#267A4A}
+.bar.err i{background:#C2372B}
+.job.failed{background:#FDF7F6}
+.log{flex:1;min-height:0;margin:8px;border-radius:7px;background:#2B2B28;color:#E7E6E0;font:12px/20px 'Noto Sans Mono',monospace;padding:6px 10px;overflow:hidden;white-space:nowrap}
+.log .t{color:#A3A39D}
+.log .w{color:#E3AE34}
+.log .e{color:#F0A194}
+.spin{width:16px;height:16px;border:2px solid #E8EEFB;border-top-color:#2E54B8;border-radius:50%;box-sizing:border-box}
+.pane.rights .cols,.pane.rights .row{grid-template-columns:minmax(0,1fr) 72px 116px 72px 64px}
+.row .owner{overflow:hidden;text-overflow:ellipsis}
+.pgrid{display:grid;grid-template-columns:minmax(0,1fr) 64px 64px 64px;gap:8px 0;align-items:center}
+.pgrid .h{font-size:12px;color:#6B6B66;text-align:center}
+.pgrid .c{display:flex;justify-content:center}
+.box.mixed{border-color:#2E54B8}
+.box.mixed i{display:block;width:8px;height:2px;border-radius:1px;background:#2E54B8}
+</style>
+</head>
+<body>
+<div class="window"><div class="toolbar"><span class="btn btn-p"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg>Upload</span><span class="btn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v12M7 11l5 5 5-5M4 20h16"/></svg>Download</span><span class="sep"></span><span class="btn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4l2 2h9A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/><path d="M12 10v6M9 13h6"/></svg>New folder</span><span class="btn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>Delete</span><span class="btn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg>Refresh</span><span class="sep"></span><span class="btn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>Open terminal</span><span style="flex:1"></span><span class="status"><span class="dot" style="background:#267A4A"></span>Connected · <span class="mono">deploy@web-01.example.com:22</span></span></div><div class="panes"><section class="pane" aria-label="Local"><div class="pane-head"><div class="pane-tools"><span class="btn btn-s btn-i" aria-label="Back"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></span><span class="btn btn-s btn-i" aria-label="Up"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></span><span class="btn btn-s btn-i" aria-label="Bookmarks"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12v18l-6-4.5L6 21z"/></svg></span><span class="drive" aria-label="Drive">D:<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#6B6B66" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span><span style="flex:1"></span><label class="filter"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>Filter</label></div><div class="path"><a>D:</a><span class="slash">\</span><a>Photos</a><span class="slash">\</span><a>2026</a></div></div><div class="cols"><span class="sorted">Name ↑</span><span>Size</span><span>Modified</span></div><div class="list"><div class="row"><span class="nm"><span class="ic folder"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4l2 2h9A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/></svg></span>Holiday</span><span class="mu"></span><span class="mu">2026-12-01 09:14</span></div><div class="row"><span class="nm"><span class="ic folder"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4l2 2h9A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/></svg></span>Screenshots</span><span class="mu"></span><span class="mu">2026-11-28 17:02</span></div><div class="row"><span class="nm"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></svg></span>IMG_20261124_181502.jpg</span><span class="mu">4.7 MB</span><span class="mu">2026-11-24 18:15</span></div><div class="row sel"><span class="nm"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></svg></span>IMG_20261124_181530.jpg</span><span class="mu">5.1 MB</span><span class="mu">2026-11-24 18:15</span></div><div class="row sel"><span class="nm"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></svg></span>IMG_20261124_181611.jpg</span><span class="mu">4.9 MB</span><span class="mu">2026-11-24 18:16</span></div><div class="row sel"><span class="nm"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></svg></span>IMG_20261124_181744.jpg</span><span class="mu">5.3 MB</span><span class="mu">2026-11-24 18:17</span></div><div class="row"><span class="nm"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></svg></span>IMG_20261124_182015.jpg</span><span class="mu">4.6 MB</span><span class="mu">2026-11-24 18:20</span></div><div class="row"><span class="nm"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></svg></span>IMG_20261124_182240.jpg</span><span class="mu">5.0 MB</span><span class="mu">2026-11-24 18:22</span></div><div class="row"><span class="nm"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></svg></span>VID_20261124_183001.mp4</span><span class="mu">212.4 MB</span><span class="mu">2026-11-24 18:31</span></div></div><div class="foot">10 512 items · 3 selected (15.3 MB)</div></section><section class="pane rights" aria-label="Remote"><div class="pane-head"><div class="pane-tools"><span class="btn btn-s btn-i" aria-label="Back"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></span><span class="btn btn-s btn-i" aria-label="Up"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></span><span class="btn btn-s btn-i" aria-label="Bookmarks"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12v18l-6-4.5L6 21z"/></svg></span><span class="btn btn-s btn-i btn-on" aria-label="Hidden files shown"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></span><span style="flex:1"></span><label class="filter"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>Filter</label></div><div class="path"><a>/</a><a>var</a><span class="slash">/</span><a>www</a><span class="slash">/</span><a>shop</a></div></div><div class="cols"><span class="sorted">Name ↑</span><span>Size</span><span>Modified</span><span>Permissions</span><span>Owner</span></div><div class="list"><div class="row"><span class="nm"><span class="ic folder"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4l2 2h9A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/></svg></span>..</span><span class="mu"></span><span class="mu"></span><span class="mu mono"></span><span class="mu owner"></span></div><div class="row"><span class="nm"><span class="ic folder"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4l2 2h9A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/></svg></span>html</span><span class="mu"></span><span class="mu">2026-12-05 11:20</span><span class="mu mono">rwxr-xr-x</span><span class="mu owner">deploy</span></div><div class="row"><span class="nm"><span class="ic folder"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4l2 2h9A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/></svg></span>logs</span><span class="mu"></span><span class="mu">2026-12-09 07:59</span><span class="mu mono">rwxr-x---</span><span class="mu owner">deploy</span></div><div class="row"><span class="nm"><span class="ic folder"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4l2 2h9A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/></svg></span>uploads</span><span class="mu"></span><span class="mu">2026-12-08 23:14</span><span class="mu mono">rwxrwxr-x</span><span class="mu owner">www-data</span></div><div class="row"><span class="nm"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></span>current <span class="mu" style="font-weight:400">→ releases/42</span></span><span class="mu"></span><span class="mu">2026-12-05 11:21</span><span class="mu mono">rwxrwxrwx</span><span class="mu owner">deploy</span></div><div class="row hidden"><span class="nm"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></svg></span>.env</span><span class="mu">612 B</span><span class="mu">2026-11-30 10:02</span><span class="mu mono">rw-------</span><span class="mu owner">deploy</span></div><div class="row"><span class="nm"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></svg></span>composer.json</span><span class="mu">2.1 KB</span><span class="mu">2026-11-18 15:44</span><span class="mu mono">rw-r--r--</span><span class="mu owner">deploy</span></div><div class="row"><span class="nm"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></svg></span>index.php</span><span class="mu">418 B</span><span class="mu">2026-11-02 09:12</span><span class="mu mono">rw-r--r--</span><span class="mu owner">deploy</span></div><div class="row"><span class="nm"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></svg></span>robots.txt</span><span class="mu">68 B</span><span class="mu">2026-08-02 12:00</span><span class="mu mono">rw-r--r--</span><span class="mu owner">root</span></div></div><div class="foot"><span class="spin" style="width:12px;height:12px"></span>Changing permissions… 340 of 1 204+ items</div></section></div><div class="bottom"><div class="tabs"><div class="seg" role="tablist" aria-label="Bottom panel"><span class="on" role="tab" aria-selected="true">Queue</span><span role="tab" aria-selected="false">Log</span></div><span style="flex:1"></span><span class="btn btn-s btn-off">Clear finished</span></div><div class="empty hatch"><span>No transfers. Drag files between the panes, or use Upload and Download.</span></div></div></div>
+</body>
+</html>

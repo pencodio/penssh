@@ -1411,3 +1411,427 @@ are created. `check-package.ps1`'s exact file list keeps anything of the owner's
   release build.
 - CI is checked by the owner after the first push: both jobs green.
 - No real-server tests: nothing here talks to a server.
+
+## Milestone 9: resume, permissions, places and shared connections
+
+The last "Later" items of the brief, as the owner set them on 2026-12-10 (resume and pause were
+added back that day, after Bitvise). After this milestone queue rows can be paused and resumed;
+an upload or download cut off by a dropped network, a lost server or a closed or crashed PenSSH
+goes on from the byte where it stopped, and unfinished rows come back when PenSSH starts again;
+the remote pane shows each entry's permissions and owner and can change permissions (one item,
+several, or a whole folder tree); each host remembers the last local and remote folder and keeps
+a list of bookmarked folders; and the SFTP windows of one host use one SSH connection, so a
+second window opens without a new login. Left out: changing owner or group (chown), Windows
+permissions in the local pane, a Settings page, Bitvise's preset overwrite rules and file
+filters (not wanted by the owner), resuming inside a tar batch (a batch is sent again whole).
+
+### Decisions
+
+The owner did not answer the planner's questions; the points marked "recommended, owner may
+override" follow the planner's recommendation.
+
+- **Owner names come from the listing's long names.** SFTP v3 sends only numbers (uid, gid) in
+  the attributes; the names are only in each entry's `longname` (`ls -l` text). russh-sftp
+  4.0's `SftpSession::read_dir` drops `longname` (`russh-sftp-4.0.0/src/client/session.rs:193`)
+  and never fills `FileAttributes::user` / `group` (`protocol/file_attrs.rs:418`, `:424`). So
+  the remote pane lists through a `RawSftpSession` (`opendir`, `readdir`, `close`, plus
+  `readlink` and `stat` for links) on an SFTP channel of its own, the **listing session**,
+  opened right after the window's first session (`ssh/connect.rs:415`). If the server refuses
+  that channel, listings use the first session through `SftpSession::read_dir` as today and the
+  Owner column shows uid numbers (recommended, owner may override: the other way is uid numbers
+  only. This moves listings off the first session, which M7 "One SFTP channel per parallel
+  slot" kept them on).
+- **The Owner column shows the owner only**; the group is in the tooltip and the Permissions
+  dialog (recommended, owner may override: the other way is "owner:group" in the column).
+- **chmod goes over SFTP** (`setstat` with only the permissions flag), never through an exec
+  channel, so it works on SFTP-only servers (internal-sftp, chroot). A tree is changed with up
+  to 64 requests in flight, so latency does not multiply by the number of items (recommended,
+  owner may override: the other way is `chmod -R` over an exec channel).
+- **Places file**: last folders and bookmarks live in `%APPDATA%\penssh\places.toml` (folders
+  only, no secrets), next to `profiles.toml` (`paths.rs:32`, `:67`). Core owns it
+  (`crates/core/src/places.rs`); the app makes one `Places` store at start and passes it to
+  every window, like the agent's keys (`app.rs:133`).
+- **Start folders**: the last folder wins over the profile's Remote folder (recommended, owner
+  may override). The profile folder (`task.rs:922`) is used when there is no last folder or it
+  cannot be opened.
+- **Local side too**: the local pane gets the last local folder per host and its own
+  bookmarks, shared by all hosts (local folders are the same whichever server is open)
+  (recommended, owner may override).
+- **One connection per host, always** (no setting; recommended, owner may override). Prompts
+  show in every waiting window and the first answer wins (recommended, owner may override).
+  The parallel limit stays per window (recommended, owner may override: the other way is one
+  limit per connection). Windows share a connection when their
+  plans are equal (`ssh/plan.rs:73`: same target, same hops). A window opened after the profile
+  was edited gets a new connection; windows already open keep theirs.
+- **What is shared and what is not**: the SSH chain, its keepalive, the reconnect state
+  (`sftp/link.rs:70`), the answers of the connection's prompts (`ssh/mod.rs:151`), the tar probe
+  and the server temp folder clean-up (`sftp/transfers.rs:377`). Each window keeps its own SFTP
+  channels (first session, listing session, slot sessions), its own queue and parallel limit
+  (M7, "Parallel limit"), its opened files, panes and Log.
+- **Resume keeps part files** instead of deleting them, except on Cancel and Discard, and
+  checks them before going on (see "Pause, resume and interrupted transfers"). A **journal** in
+  `%LOCALAPPDATA%\penssh\queue\` keeps unfinished rows across a restart or crash.
+- **Restored rows wait**: after a restart they come back paused in the host's SFTP window and
+  start only on Resume or Resume all; a note on the Hosts page names the hosts (recommended,
+  owner may override: the other ways are starting them by themselves, or no note in the main
+  window).
+- **A part file is trusted only when it still matches**: the source has the size and modified
+  time the journal recorded, the part is not longer than the source, and its last 1 MiB (or
+  all of it when shorter) is byte for byte the same as the source at the same place
+  (recommended, owner may override: size and time alone are cheaper but miss a part file
+  changed by something else). Anything else starts the file again from its beginning.
+- **Code layout**: `crates/core/src/sftp/shared.rs` (the connection registry and one task per
+  shared connection), `crates/core/src/places.rs`, `crates/core/src/sftp/permissions.rs`
+  (mode text, masks, the chmod walk), `crates/core/src/transfer/journal.rs` (the queue
+  journal). In the app, `crates/app/src/sftp/permissions_dialog.rs` (screens 2.12, 2.12b), so
+  `window.rs` stops growing.
+
+These change earlier milestones (owner's request of 2026-12-10, or follow from it):
+- M6 "Connection states" and "Host keys" say answers and a key trusted without saving are kept
+  "for this window only"; they become "for this connection" (all its windows) and are wiped
+  when its last window closes. M6 "One connection per SFTP window … Closing the window
+  disconnects" becomes "closing the last window of the connection disconnects".
+- M7 "Never a half file under the real name": "A part file is deleted when its transfer fails
+  or is cancelled" becomes "deleted when it is cancelled or discarded, or found not to match".
+  The part file names stay; a half file is still never under the real name.
+- M7 "Disconnect": "a file that was running starts again from its beginning (resume comes
+  later)" becomes "goes on from where it stopped".
+- M7 "The queue belongs to its window and is gone when the window closes" and "Closing with
+  work left" (2.10, 1.5): closing or quitting pauses the rows and keeps them in the journal;
+  the texts change as in the rebuilt mockups 2.10 and 1.5.
+- M7 "The server temp folder": entries older than 1 hour are removed; for part files
+  (`*.penssh-part`) the age becomes 7 days, so a part can be resumed after a weekend.
+  Tar archives keep 1 hour (`TEMP_MAX_AGE`, `transfer/tar_stream.rs:48`).
+
+### Pause, resume and interrupted transfers (screens 2.1g, 2.1h, 1.1h, 2.10, 1.5)
+
+What happens today (M7): a lost connection stops the jobs (`Transfers::disconnected`,
+`sftp/transfers.rs:424`) and Checking and Running rows become Paused; each stopped job deletes
+its part file (`transfer/pipelined.rs:230`, `:269`), so after reconnecting a running file starts
+again from byte 0. Closing the window stops every job and removes the local part files
+(`sftp/task.rs:214`); the queue is gone. The server temp folder drops entries older than 1 hour
+(`transfer/tar_stream.rs:48`). There is no pause by the user.
+
+**Pause and resume by the user**
+
+- Row buttons (2.1g), two small icon buttons in the action column: Checking, Waiting, Asking
+  and Running rows get **Pause** (pause icon) and **Cancel** (x); Paused rows get **Resume**
+  (play icon) and Cancel; Failed rows keep Retry, Done rows nothing, Editing rows Stop. The
+  tooltips are "Pause", "Resume", "Cancel". `RowButton` (`transfer/queue.rs:61`) becomes the
+  row's list of buttons.
+- Header: **Pause all** (pause icon) while any row can be paused; otherwise **Resume all**
+  (play icon) while any row is paused. Retry failed and Clear finished stay.
+- Pausing a row stops its running files and keeps their part files; its slots go to the next
+  rows. A tar batch that is uploading stops and its archive is deleted (the batch is sent again
+  whole); a batch that is unpacking finishes first. A Checking row stops walking and checks
+  again on Resume. An Asking row's question closes and comes back on Resume.
+- Resume puts the row back to Waiting at its place in the queue.
+- Status "Paused"; the summary adds " · <n> paused" after the failed count; while nothing runs
+  the speed and time left are left out (2.1g).
+- A row the user paused stays paused after a reconnect; rows paused by a lost connection go on
+  by themselves as in M7. The Log says "Paused <name>" and "Resumed <name>".
+
+**Going on from where a file stopped** (Resume, a reconnect, Retry, or a restored row)
+
+- Upload: the part file on the server (`.<name>.penssh-part` in the destination folder, or the
+  `<random>.penssh-part` in `~/.penssh-tmp/` that the row recorded). Download: the local
+  `<name>.penssh-part`. Part files are kept when a file stops for any reason but Cancel,
+  Discard or a mismatch.
+- **The check before going on**: the source still has the size and modified time recorded when
+  the file started; the part file is not longer than the source; and the last 1 MiB of the part
+  (all of it when shorter) equals the source at the same offset, read from both sides. Then the
+  part is opened for writing without truncating (upload: `WRITE` only; download: the local file
+  for writing at the end) and the rest is sent from that offset with the M7 pipelining. Times,
+  permission copy and the final rename are as in M7.
+- A check that fails deletes the part file, logs "<name>: the part sent before does not match
+  any more; sending it again from the beginning." and starts at byte 0. A part file that is
+  gone starts at byte 0 without a Log line.
+- While it runs, the row note says "resumed at <size>" (2.1g); progress counts the bytes already
+  there as done, the speed and time left count only new bytes. The Log line of the finished
+  row adds "(resumed at <size>)".
+- **File-exists answers** given for a row are kept with it (also in the journal), so a resumed
+  file does not ask again. When the destination changed since the answer (its size or time
+  differs from the one Checking saw) the dialog asks again.
+- **Tar batches** are never resumed in the middle: a stopped batch is built and sent again
+  whole; its files that are already in place count as done by the M7 same-size-and-time rule.
+- A source that is gone fails the file with the M6 sentence ("No such file or folder").
+
+**Closing, quitting and crashes**
+
+- Closing an SFTP window or quitting with unfinished rows pauses them instead of cancelling
+  them: jobs stop, part files stay (local ones too), the journal is written. The 2.10 body
+  becomes "<r> transfers are running and <w> are waiting. Closing pauses them: the next time
+  you open <title> you can resume them where they stopped." and the 1.5 hint "Quitting pauses
+  them. They can be resumed where they stopped the next time you open the host." Buttons,
+  defaults and the note about opened files stay. Opened files (Editing) are not kept: their
+  copies are deleted as in M7.
+- After a crash or a killed PenSSH the journal is as last written and the part files are where
+  they were.
+
+**The journal** (`crates/core/src/transfer/journal.rs`)
+
+- One file per SFTP window with unfinished rows, in `%LOCALAPPDATA%\penssh\queue\`, named with
+  the PenSSH instance of M7's temp folder (the same "still running" lock) and a window number.
+  It holds a version, the host key (as `places.toml`: `profile/<id>` or `config/<name>`), the
+  window title and, per unfinished row: what the user picked (direction, sources, destination
+  folder, the row kind), whether the user paused it, the file-exists answers given, and per
+  started file the source and destination paths, the part file path, the source size and
+  modified time and the bytes known to be written. Files that are done are not listed (the
+  same-size-and-time rule finds them). The format is the coder's (TOML or JSON), versioned.
+- Written off the UI thread with `file_write::write_replacing` (`file_write.rs:11`): when a row
+  is added, paused, resumed, finished or cancelled, when the connection drops, when the window
+  closes, and every 2 s at most while bytes move. Deleted when the window has no unfinished
+  rows left.
+- **At start**, off the UI thread (with the temp folder clean-up), PenSSH reads the journals of
+  instances that no longer run. Unreadable ones are renamed `*.broken` and logged nowhere else.
+  If any are left, the Hosts page shows the info banner of 1.1h: "Transfers did not finish
+  last time: web-01 (3), storage (1)." with one button "Open <title>" per host (at most 3; more
+  hosts end the sentence with "and <n> more") and an x that hides it until the next start.
+- **When the host's SFTP window opens** (from the banner or as usual) it takes every left-over
+  journal of its host key: the rows come back **Paused** with the note "interrupted", plus
+  ", <size> on the server" or ", <size> on this PC" when a part file was recorded (2.1h), and
+  the info banner "<n> transfers to <title> did not finish last time. They go on from where
+  they stopped." with **Discard** and **Resume all** (primary). Nothing starts by itself.
+  Resume all (also in the Queue header) resumes them once connected. The banner closes on
+  either button or when no restored row is left.
+- **Discard** asks first in the shape of 2.7: "Discard <n> unfinished transfers?", "Their
+  half-sent parts are deleted. Finished files stay.", buttons "Discard" (danger) and "Cancel"
+  (the default, Escape). It removes the rows, deletes local part files at once and remote ones
+  when connected (or leaves them to the 7-day clean-up), and deletes the journal.
+- Another running PenSSH never takes a journal of an instance that still runs. Deleting a
+  profile deletes its journals and their local part files. A config host that is gone keeps
+  its journal; its banner button opens a window that fails as for any missing host (2.1d).
+
+**Server temp folder**: part files there (`*.penssh-part`) are removed after 7 days without a
+change, tar archives still after 1 hour. Part files in destination folders are only removed by
+Cancel, Discard or a mismatch.
+
+### Permissions and Owner columns (screen 2.11)
+
+- The remote pane gets two columns after Modified: **Permissions** and **Owner**. The local pane
+  keeps Name, Size and Modified. Remote widths (mockup 2.11): Name the rest, Size 72, Modified
+  116, Permissions 72, Owner 64, gap 10 (today both panes use 84 and 124,
+  `pane_view.rs:548`). At the 1100-point minimum the remote Name column keeps about 140 points.
+- **Permissions** text: nine characters as `ls -l` shows them after the type letter: `rwxr-xr-x`;
+  set user ID shows `s` (or `S` without owner execute) in the owner's execute place, set group
+  ID the same in the group's, sticky `t` / `T` in the others'. Drawn in the mono font, 12 px,
+  muted colour. Empty when the server sent no permissions and for `..`. A link shows its own
+  bits (usually `rwxrwxrwx`), not its target's.
+- **Owner**: the owner's name from the long name; the uid number when the long name could not be
+  read; empty when neither is known. Elided with `…` when too wide.
+- **Tooltip** over either cell: "Owner deploy (1000) · group www-data (33) · 0644" (names
+  left out when unknown: "Owner 1000 · group 33 · 0644").
+- **Long name parsing** (OpenSSH writes `-rw-r--r--    1 deploy   www-data   612 Nov 30 10:02
+  .env`): split on runs of spaces; when field 1 is 10 characters starting with one of `-dlcbps`
+  and field 2 is a number, fields 3 and 4 are owner and group. Anything else (other servers,
+  short lines) gives no names. Names longer than 32 characters are not trusted.
+- `Entry` (`entry.rs:18`) gains `owner: Option<String>`, `group: Option<String>`, `uid:
+  Option<u32>`, `gid: Option<u32>`; `permissions` (`entry.rs:34`, filled at `sftp/remote.rs:51`)
+  stays the bits `& 0o7777`. Local entries leave them None.
+- **Sorting**: a click on Permissions sorts by the mode number, on Owner by the shown text in
+  natural order; folders stay first and the name breaks ties, as for the other columns
+  (`entry.rs:106`). `SortColumn` (`entry.rs:80`) gains `Permissions` and `Owner`.
+- The fixture listing (`fixtures.rs:76`) gets the permissions and owners of mockup 2.11, so the
+  previews of every SFTP screen show the columns. In `design/build-screens.js` the `rights` and
+  `bookmarks` options of `sftpWindow` become the default for all SFTP screens in the step that
+  draws them, and the screens are built again.
+- 10 500 entries still list and scroll without stutter: the long name is parsed once in core,
+  the texts (permission text, owner) are made once per listing, not per frame.
+
+### Changing permissions (screens 2.11, 2.12, 2.12b, 2.12c)
+
+- **Where**: the remote row menu (2.6d today, `window.rs:1410`) gets "Permissions…" (lock icon)
+  after Rename (mockup 2.11). Off while not connected (like Rename), and while a permissions
+  change of this window runs (tooltip "A permissions change is running."). Not in the local
+  menu, not in the toolbar; no key.
+- **Dialog** (2.12 for one item, 2.12b for several):
+  - Title "Permissions of <name>" or "Permissions of <n> items"; subtitle "in <folder>"; lock
+    icon on the blue badge; width 440 (460 with the folder part).
+  - A grid with the columns Read, Write, Execute and the rows Owner, Group, Others. The Owner
+    and Group labels add the name (muted) when all selected items have the same one.
+  - A line of three boxes: "Set user ID", "Set group ID", "Sticky".
+  - **Octal** field (mono, 120 wide): the mode as 4 digits ("0644"); hint "Same as chmod
+    0644". Typing 3 or 4 digits 0–7 sets every box; other text shows the red hint "Type 3 or 4
+    digits from 0 to 7." and turns Change off. Clicking a box rewrites the field.
+  - **Mixed bits** (several items that differ): the box shows a dash and the field is empty
+    with the placeholder "mixed" and the hint "Boxes with a dash stay as they are on each item."
+    A click on a dash box makes it ticked, then empty, then a dash again. A full octal typed in
+    the field removes all dashes.
+  - **Folders**: when the selection has a folder (not a link to one), a part below a line:
+    checkbox "Also change everything inside <name>" ("inside the <n> folders" for more),
+    unticked by default. When ticked, a segmented control "Files and folders" (default) /
+    "Only files" / "Only folders" and the hint "Links are not changed or followed." The choice
+    applies to the selected items too: "Only files" leaves a selected folder itself unchanged.
+  - Buttons Cancel and **Change** (default, Enter). Escape is Cancel. Change with nothing to
+    change closes the dialog and sends nothing.
+- **What Change does**: the boxes give a set mask and a clear mask (dash boxes are in neither).
+  Each item gets `(old & !clear) | set`, bits `0o7777` only. An item whose bits would not change
+  gets no request. A request is `setstat` with only the permissions field set (no size, times or
+  owner). Selected links are skipped with the Log line "Skipped the link <name>: the
+  permissions of links are not changed." (`setstat` on a link changes its target). The
+  recursive walk reads folders one at a time with `read_dir` (as Delete does,
+  `sftp/remote.rs:95`), never enters links, skips them silently, and keeps up to 64 `setstat`
+  requests in flight on the window's first session.
+- **While it runs**: the remote pane footer shows the small spinner (`PaneSnapshot::busy`,
+  `sftp/mod.rs:174`) and, for more than one item, "Changing permissions… <done> of <n> items",
+  with "+" after <n> while folders are still being read (2.12c). The pane stays usable;
+  transfers go on. The listing is read again at the end, keeping the selection by name.
+- **Log**: "Changed the permissions of <name> to rw-r--r--." for one item; "Changed the
+  permissions of <n> items in <folder>." for more.
+- **Errors**: each failed item logs "<path>: <reason>" (M6 sentences, `errors.rs:88`) and the
+  rest goes on. At the end the error banner (2.1e): "Could not change the permissions of
+  <name>." or "Could not change the permissions of <f> of <n> items.", reason the first
+  failure's sentence. A lost connection stops the change with the reason "Connection lost."
+  (no restart after reconnecting). Closing the window stops it; it is not a transfer, so 2.10
+  does not count it.
+
+### Last folders and bookmarks (screen 2.13)
+
+- **Host key** in `places.toml`: `profile/<profile id>` or `config/<config host name>`, from
+  `HostRef` (`ssh/plan.rs:20`). A window that could not make a plan has no key and remembers
+  nothing.
+- **File** (`%APPDATA%\penssh\places.toml`):
+
+  ```toml
+  # Written by PenSSH: folders only.
+  [local]
+  bookmarks = ['D:\Photos\2026']
+
+  [hosts."profile/3f2a9c1e"]
+  last_remote = "/var/www/shop"
+  last_local = 'D:\Photos\2026'
+  bookmarks = ["/var/www/shop", "/var/log/nginx"]
+  ```
+
+  Written off the UI thread with `file_write::write_replacing` (`file_write.rs:11`). Each write
+  reads the file again and changes only the entry it is about (one host, or `[local]`), so
+  several PenSSH processes do not undo each other's changes, except two writes of the same entry
+  at the same moment (the later one wins).
+- **Start folders** of a window (`task.rs:175` today: local home, remote profile folder or login
+  folder):
+  - Remote: the host's `last_remote` if it lists; otherwise the M6 order (profile Remote folder,
+    then the login folder). A last folder that fails logs "Could not open the last folder
+    <path>: <reason>" and falls back without the error banner.
+  - Local: the host's `last_local` if it lists, otherwise the Windows user folder.
+  - After a reconnect the window opens the folder it showed before, as in M6.
+- **When last folders are saved**: when the window closes (also when PenSSH quits), from the
+  folders the panes show then. A window whose remote pane never listed leaves `last_remote` as
+  it was. Two windows of one host: the one closed last wins. After a crash the last folders of
+  that run are lost (accepted).
+- **Bookmarks button** (bookmark icon, `assets/icons/bookmark.svg`, path in
+  `design/build-screens.js`) after Up in both panes; tooltip "Bookmarks". It opens a menu under
+  the button (2.13, width 320):
+  - The bookmarks in the order they were added; folder icon; the pane's current folder has the
+    check mark instead. Long paths are elided in the middle; the tooltip shows the full path.
+    A click opens the folder like a typed path (Back returns; an error keeps the folder and
+    shows the banner, the bookmark stays).
+  - With no bookmarks, a muted line "No bookmarks yet."
+  - A separator, then "Bookmark this folder" or, when the current folder is one, "Remove this
+    bookmark", with the shortcut "Ctrl+D".
+  - The remote button is off while not connected (tooltip "Not connected.").
+- **Ctrl+D** in the file list adds or removes the active pane's folder (`window.rs:1275` holds
+  the keys). Log "Bookmarked <path>" / "Removed the bookmark <path>".
+- **Limits**: 50 bookmarks per list; at 50 "Bookmark this folder" is off with the tooltip "50
+  bookmarks at most. Remove one first." Paths over 4096 characters are not saved.
+- **Sharing in one process**: windows of the same host see a bookmark change the next time
+  their menu opens (one `Places` store in core). Remote bookmarks of a host are shared by its
+  windows; local bookmarks by all windows.
+- **Deleting a profile** removes its `places.toml` entry (`main_window/hosts.rs:135`, next to
+  Forget password). Config hosts that disappear from `~/.ssh/config` keep their entry.
+- **File errors**: a file that cannot be read or parsed logs "Bookmarks and last folders could
+  not be read: <reason>" in each window that opens, works without them, and is never written
+  over in that run (so the user can fix it). A failed write shows the error banner "Could not
+  save the bookmark." or, for last folders, only the Log line "Could not save the last
+  folders: <reason>".
+
+### One connection for the windows of a host
+
+- **Opening**: "New SFTP" for a host whose plan equals that of a live, connecting or
+  reconnecting shared connection attaches the new window to it (`app.rs:125` opens windows
+  today; `SftpHandle::start`, `sftp/mod.rs:410`, gets the registry). Otherwise a new shared
+  connection starts.
+  - Connected: the window opens its own SFTP channels on the destination, lists its start
+    folders and logs "Using the connection to <user@host:port> that another window opened."
+    No host key check, no login.
+  - Connecting or reconnecting: the window shows the same state and waits.
+  - Failed (2.1d) or Disconnected (2.5): opening a window counts as Retry / Reconnect for the
+    connection, so every window of it follows the new attempt.
+- **Every window of a connection shows the same connection state** (2.1d, 2.5, 2.5b, the
+  status line). Retry, Reconnect, Reconnect now and Stop in any window act on the connection.
+- **Prompts** (2.3, 2.3b, 2.4 and the passphrase dialog) appear in every window that waits for
+  the connection. The first answer is used and the dialog closes in the others (the serial of
+  `OpenPrompt`, `sftp/mod.rs:187`). Cancel in any window cancels the attempt for all, as a
+  Cancel does today. If every waiting window closes, the attempt stops.
+- **Log**: connection lines (connecting, each hop, host key result, login method, lost,
+  reconnected) go to the Log of every window attached at that moment.
+- **Answers** (trusted keys, keys unlocked from files, passwords typed) belong to the
+  connection and are wiped when it ends (today per window, `task.rs:67`, `:218`).
+- **Channels**: each window opens its first session, its listing session and its slot
+  sessions on the shared destination handle. If the server refuses a window's first session
+  (OpenSSH allows 10 sessions per connection by default, `MaxSessions`), that window makes its
+  own connection instead, logs "The server allows no more channels on the shared connection;
+  this window connects on its own.", and from then on behaves as in M6 (its own prompts and
+  reconnects). Refused listing or slot sessions fall back as described above and in M7.
+- **Lost connection**: every window pauses its rows (M7 "Disconnect"). After reconnecting, the
+  connection probes tar and cleans the server temp folder once, then each window opens its
+  channels again, opens its folder of before and goes on with its paused rows.
+- **Closing**: a window stops its own transfers and opened files as in M7 (2.10 counts only
+  its own work) and closes its channels. The connection says goodbye to the servers (as
+  `task.rs:243` does today) when its last window has closed. Quit (1.5) is unchanged.
+- **Fixture windows** (`SftpHandle::fixtures`, `sftp/mod.rs:464`) never share.
+
+### Secrets
+
+The places file and the queue journals hold folder and file paths, sizes, times and byte counts
+only, never file contents or secrets. Passwords and passphrases typed for a shared
+connection stay in memory as before, now for the connection's lifetime instead of one window's,
+and are wiped when its last window closes. Nothing new goes to files, logs, the Log tab, command
+lines or environment variables; permissions changes send only paths and mode bits.
+
+### Tests
+
+- Unit (core): long name parsing (OpenSSH lines, a name with spaces after the date, a short or
+  odd line, a 40-character name); the permission text for `0o644`, `0o4755`, `0o2750`,
+  `0o1777`, `0o4644` (`S`) and None; set/clear masks with dash bits over several modes; octal
+  text (3 and 4 digits, `8`, empty); the recursive filter (files only, folders only) and link
+  skipping on a fake tree; `places.toml` read, write, the per-entry merge with two writers, the
+  50 limit, a broken file not written over, a deleted profile's entry removed; start folder
+  order (last, profile, login) with a failing last folder; the registry: equal plans share,
+  different plans do not, the last window leaving ends the connection, a prompt answered in one
+  of two windows closes in the other, Stop and Reconnect from either window, a refused first
+  session gives the window its own connection (fake channels).
+- Unit (resume): row states and buttons for Pause, Resume, Pause all and Resume all; a user
+  pause survives a fake reconnect, a lost-connection pause does not; the part check (same tail,
+  a changed byte in the tail, a part longer than the source, a changed source time, a missing
+  part) on temporary files and the fake session; the resume offset and progress counting; a
+  kept file-exists answer, and the question again when the destination changed; the journal:
+  write, read, version, a broken file, the 2 s throttle with a fake clock, adoption only of
+  journals of instances that no longer run, deletion when the queue empties and on profile
+  delete; the temp clean-up ages (part 7 days, archive 1 hour).
+- UI tests (`egui_kittest`, `crates/app/src/ui_tests.rs`): Permissions and Owner only in the
+  remote pane, with the tooltip; sorting by both; "Permissions…" only on remote rows and off
+  while disconnected; 2.12 and 2.12b (defaults, Enter, Escape, the octal field and the boxes
+  follow each other, the dash cycle, the folder part only with a folder, Change sends the
+  masks); the footer text of 2.12c; the Bookmarks menu (add, remove, open, empty line, the 50
+  limit, off while not connected) and Ctrl+D; the Pause, Resume and Cancel row buttons and
+  their tooltips, Pause all / Resume all; the 2.1h banner (Resume all, Discard with its
+  confirmation, Cancel is the default); the 1.1h banner (one button per host, "and <n> more",
+  the x); the new 2.10 and 1.5 texts.
+- Preview: 1.1h, 2.1g, 2.1h, 2.10, 1.5, 2.11, 2.12, 2.12b, 2.12c and 2.13 from fixtures, compared with the mockups
+  (`design/render.ps1`), and the other SFTP screens again with the new columns.
+- Real tests (`--ignored`), only on `cayhost-buondua` in `~/tmp/penssh-test-<random>` (created
+  and removed by the test):
+  - the listing shows the login user as owner of the files the test made, and their modes;
+  - chmod of one file to `0640`, read back with `stat`; a recursive "Only files" change on a
+    tree of 300 files with a link to a folder outside the tree: every file changed, folders and
+    the link's target unchanged;
+  - resume: a 64 MiB upload and a 64 MiB download stopped half way by closing the destination
+    handle go on after the reconnect from the part's size (Log "resumed at"), and the result
+    matches the source byte for byte with its time kept; the same after the handle is dropped
+    and a new one adopts the journal (a restart); a part file changed on the server before the
+    resume makes the file start again from byte 0; Pause and Resume of a running upload; Cancel
+    of a paused row leaves no part file;
+  - two handles on one plan: the second connects without a host key check or login (Log line),
+    each uploads a file, closing the first leaves the second working, closing the second ends
+    the connection; a dropped connection (the test closes the destination handle) brings both
+    back through the reconnect.
