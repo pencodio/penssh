@@ -14,7 +14,8 @@
 //! cancels the OLE drop, so Explorer never copies anything. Core finds the folder on a thread of
 //! its own (`penssh_core::drag_out::find_in_background`), and the window downloads into it with
 //! the normal Download command. Anything that is not a folder on a disk opens the "Download to…"
-//! picker; Escape or a drop back on PenSSH does nothing.
+//! picker; Escape or a drop on another PenSSH window does nothing. Coming back over the window
+//! with the button still down ends the OLE drag and hands the drag back to the window.
 //!
 //! The Win32 side is in `crate::win::drag_out`; this file holds the decision, which tests feed
 //! with made-up results.
@@ -83,7 +84,10 @@ pub enum DragOutcome {
     },
     /// Dropped where no folder can be found: ask with the folder picker.
     Picker,
-    /// Escape, or a drop back on PenSSH: nothing.
+    /// The pointer came back over the window with the button still down: the drag goes on
+    /// inside the window, as the drag of screen 2.9.
+    Back,
+    /// Escape, or a drop on another PenSSH window: nothing.
     Nothing,
     /// Windows could not start the drag: nothing.
     Failed,

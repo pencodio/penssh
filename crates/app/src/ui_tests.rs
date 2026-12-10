@@ -486,6 +486,8 @@ impl Drop for EmptyFolder {
 /// What the stand-in for Explorer saw and does.
 #[derive(Default)]
 struct FakeExplorer {
+    /// How the next drags end, before `outcome`.
+    next: std::collections::VecDeque<DragOutcome>,
     /// How the drag ends.
     outcome: Option<DragOutcome>,
     drags: usize,
@@ -501,6 +503,9 @@ impl Shell for FakeShell {
         let mut explorer = self.0.borrow_mut();
         explorer.drags += 1;
         explorer.dragged = Some((file.to_path_buf(), file.is_file()));
+        if let Some(next) = explorer.next.pop_front() {
+            return next;
+        }
         explorer.outcome.clone().unwrap_or(DragOutcome::Nothing)
     }
 }
@@ -566,6 +571,35 @@ fn wait_for_drop_folder(harness: &mut Harness<'_, SftpWindow>) {
     while harness.state().drop_lookup_pending() {
         assert!(started.elapsed() < Duration::from_secs(10), "no answer");
         std::thread::sleep(Duration::from_millis(5));
+        harness.run_steps(1);
+    }
+    harness.run_steps(STEPS);
+}
+
+/// Presses on a row and moves the pointer to another point in ten steps, keeping the button
+/// down: during a real drag out Windows takes the button-up, so egui never sees it.
+///
+/// @param harness the SFTP window.
+/// @param from where the press is.
+/// @param to where the pointer ends.
+fn drag_rows_held(harness: &mut Harness<'_, SftpWindow>, from: Pos2, to: Pos2) {
+    harness.drag_at(from);
+    harness.run_steps(1);
+    move_held(harness, from, to);
+}
+
+/// Moves the pointer with the button down from one point to another in ten steps.
+///
+/// @param harness the SFTP window.
+/// @param from where the pointer is.
+/// @param to where it ends.
+fn move_held(harness: &mut Harness<'_, SftpWindow>, from: Pos2, to: Pos2) {
+    for step in 1..=10_u8 {
+        let part = f32::from(step) / 10.0;
+        harness.hover_at(Pos2::new(
+            from.x + (to.x - from.x) * part,
+            from.y + (to.y - from.y) * part,
+        ));
         harness.run_steps(1);
     }
     harness.run_steps(STEPS);
@@ -714,6 +748,78 @@ fn a_new_drag_out_works_right_after_the_last_one() {
         last_log(harness.state()),
         Some(format!("Download composer.json to {}", second.0.display()))
     );
+}
+
+/// The local pane of the SFTP window, where remote rows are downloaded (screen 2.9).
+const LOCAL_PANE: Pos2 = Pos2::new(250.0, 360.0);
+
+#[test]
+fn coming_back_hands_the_drag_back_and_a_release_over_the_local_pane_downloads() {
+    let temp = EmptyFolder::new();
+    let explorer = explorer_that(DragOutcome::Back);
+    let mut harness = drag_out_window(&explorer, &temp.0);
+    drag_rows_held(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW);
+    assert_eq!(explorer.borrow().drags, 1);
+    // Still outside right after: no new drag out until the pointer was back in the window.
+    assert!(harness.state().drag_active());
+    assert_eq!(explorer.borrow().drags, 1);
+
+    // Back over the local pane its drop target is live again: the release there downloads.
+    move_held(&mut harness, OUTSIDE_WINDOW, LOCAL_PANE);
+    assert!(harness.state().drag_active());
+    harness.drop_at(LOCAL_PANE);
+    harness.run_steps(STEPS);
+    assert_eq!(explorer.borrow().drags, 1);
+    assert_eq!(queue_names(harness.state()), ["composer.json"]);
+    assert!(!harness.state().drag_active());
+    assert!(names_in(&temp.0).is_empty());
+}
+
+#[test]
+fn out_back_in_and_out_again_then_a_drop_on_explorer_downloads_there() {
+    let temp = EmptyFolder::new();
+    let target = EmptyFolder::new();
+    let explorer = explorer_that(dropped_in(&target.0));
+    explorer.borrow_mut().next.push_back(DragOutcome::Back);
+    let mut harness = drag_out_window(&explorer, &temp.0);
+    drag_rows_held(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW);
+    move_held(&mut harness, OUTSIDE_WINDOW, LOCAL_PANE);
+    assert_eq!(explorer.borrow().drags, 1);
+    move_held(&mut harness, LOCAL_PANE, OUTSIDE_WINDOW);
+    assert_eq!(explorer.borrow().drags, 2);
+    wait_for_drop_folder(&mut harness);
+    assert_eq!(
+        last_log(harness.state()),
+        Some(format!("Download composer.json to {}", target.0.display()))
+    );
+    assert!(names_in(&temp.0).is_empty());
+}
+
+#[test]
+fn after_every_ending_a_new_drag_of_the_same_row_starts() {
+    let temp = EmptyFolder::new();
+    let target = EmptyFolder::new();
+    for outcome in [
+        DragOutcome::Nothing,
+        DragOutcome::Failed,
+        DragOutcome::Picker,
+        dropped_in(&target.0),
+    ] {
+        let explorer = explorer_that(outcome.clone());
+        let mut harness = drag_out_window(&explorer, &temp.0);
+        // Windows takes the button-up: egui never sees the first drag end.
+        drag_rows_held(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW);
+        wait_for_drop_folder(&mut harness);
+        assert_eq!(explorer.borrow().drags, 1, "{outcome:?}");
+        assert!(!harness.state().drag_active(), "{outcome:?}");
+
+        // The same row, dragged again: first inside the window, then out.
+        drag_rows_held(&mut harness, REMOTE_FILE_ROW, LOCAL_PANE);
+        assert!(harness.state().drag_active(), "{outcome:?}");
+        move_held(&mut harness, LOCAL_PANE, OUTSIDE_WINDOW);
+        assert_eq!(explorer.borrow().drags, 2, "{outcome:?}");
+    }
+    assert!(names_in(&temp.0).is_empty());
 }
 
 #[test]

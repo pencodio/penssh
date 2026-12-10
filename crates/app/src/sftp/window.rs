@@ -148,6 +148,9 @@ struct Drag {
     label: String,
     /// A fixed pointer position for the design preview; None follows the pointer.
     pos: Option<Pos2>,
+    /// False after a drag out to Explorer came back, until the pointer is seen inside the
+    /// window again; only then may leaving start a new drag out.
+    may_leave: bool,
 }
 
 /// Files dragged in from Explorer that hover the window.
@@ -1578,6 +1581,7 @@ impl SftpWindow {
             from_local: local,
             label,
             pos,
+            may_leave: true,
         });
     }
 
@@ -1599,8 +1603,15 @@ impl SftpWindow {
             .pos
             .or_else(|| ctx.input(|input| input.pointer.latest_pos()));
         let left_window = pointer.is_none_or(|pos| !ui.max_rect().contains(pos));
+        if !left_window
+            && !drag.may_leave
+            && let Some(current) = self.drag.as_mut()
+        {
+            current.may_leave = true;
+        }
         if !drag.from_local
             && drag.pos.is_none()
+            && drag.may_leave
             && left_window
             && ctx.input(|input| input.pointer.primary_down())
             && self.can_drag_out()
@@ -1758,9 +1769,10 @@ impl SftpWindow {
     /// Explorer"; `explorer_drag.rs`): drags a marker file with OLE and, when the user drops,
     /// has core find the folder under the pointer off the UI thread ([`Self::follow_drop_lookup`]
     /// downloads into it), opens the folder picker where there is no folder, or does nothing
-    /// after Escape or a drop back on PenSSH. The drop itself is always cancelled, so Explorer
-    /// copies nothing; the marker goes when the drag ends. Blocks until the user drops, like a
-    /// dialog.
+    /// after Escape or a drop on another PenSSH window. Coming back over the window with the
+    /// button down hands the drag back to the window. The drop itself is always cancelled, so
+    /// Explorer copies nothing; the marker goes when the drag ends. Blocks until the user drops,
+    /// like a dialog.
     ///
     /// @param ctx the egui context.
     fn drag_out(&mut self, ctx: &egui::Context) {
@@ -1777,6 +1789,19 @@ impl SftpWindow {
         let outcome = self.shell.drag(marker.path());
         drop(marker);
         ctx.request_repaint();
+        if outcome == DragOutcome::Back {
+            // The button is still down: the drag goes on inside the window (screen 2.9).
+            self.drag = Some(Drag {
+                from_local: false,
+                label: what,
+                pos: None,
+                may_leave: false,
+            });
+            return;
+        }
+        // egui saw neither the button come up nor the drag end while Windows ran the drag, so
+        // it would keep the row as dragged and never start a new drag of it.
+        ctx.stop_dragging();
         match outcome {
             DragOutcome::Find { view_folders, item } => {
                 // A newer drop wins: the answer for an older one is no longer wanted.
@@ -1788,7 +1813,7 @@ impl SftpWindow {
                 });
             }
             DragOutcome::Picker => self.pick_folder_for(from, names, &what),
-            DragOutcome::Nothing | DragOutcome::Failed => {}
+            DragOutcome::Back | DragOutcome::Nothing | DragOutcome::Failed => {}
         }
     }
 

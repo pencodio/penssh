@@ -31,8 +31,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use windows_sys::Win32::Foundation::{
     DATA_S_SAMEFORMATETC, DRAGDROP_S_CANCEL, DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC,
     E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_OUTOFMEMORY, GlobalFree, HANDLE, HWND,
-    OLE_E_ADVISENOTSUPPORTED, POINT, S_OK, SysFreeString, SysStringLen,
+    OLE_E_ADVISENOTSUPPORTED, POINT, RECT, S_OK, SysFreeString, SysStringLen,
 };
+use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 use windows_sys::Win32::System::Com::{
     CLSCTX_ALL, CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, FORMATETC, STGMEDIUM,
     STGMEDIUM_0,
@@ -42,15 +43,15 @@ use windows_sys::Win32::System::Ole::{
     CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_NONE, DoDragDrop, OleInitialize, OleUninitialize,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetCapture};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetCapture, SetCapture};
 use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_PublicDesktop, GPFIDL_DEFAULT, SHCreateStdEnumFmtEtc,
     SHGetKnownFolderPath, SHGetPathFromIDListEx, SID_STopLevelBrowser, ShellWindows,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GA_ROOT, GetAncestor, GetClassNameW, GetWindowThreadProcessId, IDC_NO, IsChild, LoadCursorW,
-    PostMessageW, SetCursor, WM_LBUTTONUP, WindowFromPoint,
+    GA_ROOT, GetAncestor, GetClassNameW, GetClientRect, GetWindowThreadProcessId, IDC_NO, IsChild,
+    LoadCursorW, PostMessageW, SetCursor, WM_LBUTTONUP, WM_MOUSEMOVE, WindowFromPoint,
 };
 use windows_sys::core::{BOOL, GUID, HRESULT};
 
@@ -64,8 +65,13 @@ const MEDIUM_GLOBAL: u32 = 1;
 const ASPECT_CONTENT: u32 = 1;
 /// `DATADIR_GET`: the formats the data object gives.
 const DIRECTION_GET: u32 = 1;
+/// How far inside the window's client area the pointer must come before the drag goes back to
+/// the window, in pixels, so the edge does not start and end OLE drags over and over.
+const BACK_MARGIN: i32 = 8;
 /// `MK_LBUTTON` in the key state of `QueryContinueDrag`.
 const LEFT_BUTTON: u32 = 1;
+/// `MK_LBUTTON` in the `wParam` of a mouse message.
+const MOUSE_LEFT_DOWN: usize = 1;
 /// The size of `DROPFILES` (four 32-bit fields and a POINT), where the file list starts.
 const DROP_FILES_SIZE: u32 = 20;
 /// The longest path the shell gives, in UTF-16 units.
@@ -151,7 +157,7 @@ fn drag_file(file: &Path) -> DragOutcome {
         return DragOutcome::Failed;
     }
     let data = DataObject::into_com(drop_files(file));
-    let source = DropSource::into_com();
+    let source = DropSource::into_com(owner);
     let mut effect = DROPEFFECT_NONE;
     // SAFETY: both objects are live COM objects with the IDataObject and IDropSource tables,
     // and `effect` receives the drop effect. The call returns when the drag ended.
@@ -165,8 +171,94 @@ fn drag_file(file: &Path) -> DragOutcome {
     unsafe { source_release(source) };
     // SAFETY: matches the OleInitialize above, on the same thread.
     unsafe { OleUninitialize() };
-    release_pointer(owner);
-    outcome(result, decided)
+    let ended = outcome(result, decided);
+    if ended == DragOutcome::Back {
+        take_pointer_back(owner);
+    } else {
+        release_pointer(owner);
+    }
+    ended
+}
+
+/// Gives the pointer back to the window the drag started in while the button is still down:
+/// the window holds the pointer again (as winit does from the button-down on) and learns where
+/// it is, so the in-window drag goes on.
+///
+/// @param window the window, or null.
+fn take_pointer_back(window: HWND) {
+    if window.is_null() {
+        return;
+    }
+    // SAFETY: `window` is a window of this thread; the button is still down.
+    unsafe { SetCapture(window) };
+    post_pointer_position(window, MOUSE_LEFT_DOWN);
+}
+
+/// Posts the pointer's place to a window as a mouse move, so winit (and egui) know where it is
+/// after a drag in which the window saw no mouse messages.
+///
+/// @param window the window.
+/// @param buttons the MK_* buttons held.
+fn post_pointer_position(window: HWND, buttons: usize) {
+    let Some((x, y)) = super::cursor_position() else {
+        return;
+    };
+    let mut point = POINT { x, y };
+    // SAFETY: `point` lives for the whole call; a stale window only makes the call fail.
+    if unsafe { ScreenToClient(window, &raw mut point) } == 0 {
+        return;
+    }
+    // The client position, as WM_MOUSEMOVE packs it: x in the low word, y in the high word.
+    let packed = (point.x & 0xFFFF) | ((point.y & 0xFFFF) << 16);
+    let packed = isize::try_from(packed).unwrap_or_default();
+    // SAFETY: posting a message to a window of this thread.
+    unsafe { PostMessageW(window, WM_MOUSEMOVE, buttons, packed) };
+}
+
+/// Tells whether the pointer is back over the window the drag started in, well inside its
+/// client area.
+///
+/// @param owner the window the drag started in (top-level), or null.
+/// @return true when the drag should go back to the window.
+fn back_over(owner: HWND) -> bool {
+    if owner.is_null() {
+        return false;
+    }
+    let Some(under) = window_under_pointer() else {
+        return false;
+    };
+    if under.root != owner {
+        return false;
+    }
+    let mut point = under.point;
+    // SAFETY: `point` lives for the whole call.
+    if unsafe { ScreenToClient(owner, &raw mut point) } == 0 {
+        return false;
+    }
+    let mut client = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // SAFETY: `client` receives the rectangle and lives for the whole call.
+    if unsafe { GetClientRect(owner, &raw mut client) } == 0 {
+        return false;
+    }
+    well_inside(point, client, BACK_MARGIN)
+}
+
+/// Tells whether a point lies inside a rectangle, at least a margin away from its edges.
+///
+/// @param point the point.
+/// @param rect the rectangle.
+/// @param margin the margin, in the same units.
+/// @return true when it does.
+fn well_inside(point: POINT, rect: RECT, margin: i32) -> bool {
+    point.x >= rect.left + margin
+        && point.x < rect.right - margin
+        && point.y >= rect.top + margin
+        && point.y < rect.bottom - margin
 }
 
 /// Tells how a drag ended from what `DoDragDrop` returned and what the drop source decided.
@@ -191,6 +283,9 @@ fn release_pointer(window: HWND) {
     if window.is_null() {
         return;
     }
+    // egui-winit drops a button-up while it does not know where the pointer is (the window may
+    // have seen it leave during the drag), so it learns the place first.
+    post_pointer_position(window, 0);
     // SAFETY: posting a message to a window of this thread; winit reads only the message number
     // of WM_LBUTTONUP.
     unsafe { PostMessageW(window, WM_LBUTTONUP, 0, 0) };
@@ -1142,19 +1237,29 @@ static DROP_SOURCE_TABLE: DropSourceTable = DropSourceTable {
 struct DropSource {
     table: &'static DropSourceTable,
     references: AtomicU32,
-    /// What the drop leads to, once the button came up.
+    /// What the drop leads to, once the button came up or the pointer came back.
     decided: RefCell<Option<DragOutcome>>,
+    /// The top-level window the drag started in, or null.
+    owner: HWND,
 }
 
 impl DropSource {
     /// Makes a drop source with one reference.
     ///
+    /// @param owner the window the drag started in, or null.
     /// @return the object as a COM pointer.
-    fn into_com() -> *mut c_void {
+    fn into_com(owner: HWND) -> *mut c_void {
+        let owner = if owner.is_null() {
+            owner
+        } else {
+            // SAFETY: `owner` is a window handle; a stale one only makes the call return null.
+            unsafe { GetAncestor(owner, GA_ROOT) }
+        };
         let source = Box::new(DropSource {
             table: &DROP_SOURCE_TABLE,
             references: AtomicU32::new(1),
             decided: RefCell::new(None),
+            owner,
         });
         Box::into_raw(source).cast::<c_void>()
     }
@@ -1217,9 +1322,10 @@ unsafe extern "system" fn source_release(this: *mut c_void) -> u32 {
     left
 }
 
-/// `IDropSource::QueryContinueDrag`: Escape cancels; when the button comes up, PenSSH decides
-/// where the rows go from what is under the pointer, and cancels the drop, so Explorer never
-/// gets the marker.
+/// `IDropSource::QueryContinueDrag`: Escape cancels; coming back well inside the window the
+/// drag started in, with the button still down, ends the drag so the window carries it on;
+/// when the button comes up, PenSSH decides where the rows go from what is under the pointer,
+/// and cancels the drop, so Explorer never gets the marker.
 ///
 /// @param this the object.
 /// @param escape_pressed true when Escape was pressed.
@@ -1233,12 +1339,16 @@ unsafe extern "system" fn source_query_continue_drag(
     if escape_pressed != 0 {
         return DRAGDROP_S_CANCEL;
     }
-    if key_state & LEFT_BUTTON != 0 {
-        return S_OK;
-    }
-    let decided = decide_under_pointer();
     // SAFETY: `this` is a live DropSource.
     let source = unsafe { &*this.cast::<DropSource>() };
+    let decided = if key_state & LEFT_BUTTON != 0 {
+        if !back_over(source.owner) {
+            return S_OK;
+        }
+        DragOutcome::Back
+    } else {
+        decide_under_pointer()
+    };
     if let Ok(mut slot) = source.decided.try_borrow_mut() {
         *slot = Some(decided);
     }
@@ -1266,10 +1376,11 @@ unsafe extern "system" fn source_give_feedback(_this: *mut c_void, _effect: u32)
 
 #[cfg(test)]
 mod tests {
-    use super::{DROP_FILES_SIZE, Variant, drop_files, outcome};
+    use super::{DROP_FILES_SIZE, Variant, drop_files, outcome, well_inside};
     use crate::sftp::explorer_drag::DragOutcome;
     use std::path::{Path, PathBuf};
     use windows_sys::Win32::Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, E_UNEXPECTED};
+    use windows_sys::Win32::Foundation::{POINT, RECT};
 
     #[test]
     fn the_decision_made_at_the_button_up_is_the_outcome() {
@@ -1284,6 +1395,37 @@ mod tests {
         );
         // Escape: nothing was decided.
         assert_eq!(outcome(DRAGDROP_S_CANCEL, None), DragOutcome::Nothing);
+    }
+
+    /// Tells whether a client point counts as back inside a 1100 x 640 window.
+    fn back_inside(x: i32, y: i32) -> bool {
+        let client = RECT {
+            left: 0,
+            top: 0,
+            right: 1100,
+            bottom: 640,
+        };
+        well_inside(POINT { x, y }, client, 8)
+    }
+
+    #[test]
+    fn coming_back_counts_only_well_inside_the_window() {
+        assert!(back_inside(550, 320));
+        assert!(back_inside(8, 8));
+        assert!(back_inside(1091, 631));
+        // On the edge or just past it: still outside, so the drag does not flip back and forth.
+        assert!(!back_inside(7, 320));
+        assert!(!back_inside(1092, 320));
+        assert!(!back_inside(550, 632));
+        assert!(!back_inside(-30, 320));
+    }
+
+    #[test]
+    fn coming_back_is_handed_on_as_it_is() {
+        assert_eq!(
+            outcome(DRAGDROP_S_CANCEL, Some(DragOutcome::Back)),
+            DragOutcome::Back
+        );
     }
 
     #[test]
