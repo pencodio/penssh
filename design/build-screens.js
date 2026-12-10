@@ -173,7 +173,7 @@ var SFTP_CSS = [
   ".cols{height:30px;background:#F5F4EF;font-size:12px;color:#6B6B66;font-weight:500}",
   ".cols .sorted{color:#2B2B28}",
   ".list{flex:1;min-height:0;overflow:hidden}",
-  ".row{height:32px;border-top:1px solid #EFEEE8}",
+  ".row{height:26px;border-top:1px solid #EFEEE8}",
   ".row.sel{background:#E8EEFB}",
   ".row.sel .nm{color:#1E3A7B}",
   ".nm{display:flex;align-items:center;gap:8px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}",

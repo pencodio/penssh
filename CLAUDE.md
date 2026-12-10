@@ -19,8 +19,8 @@ Rules that matter most:
 - Build, test and run through `scripts/build.ps1`
   (`powershell -ExecutionPolicy Bypass -File scripts/build.ps1 <cargo arguments>`; no arguments
   builds the release exe), not cargo directly; only `cargo fmt` and `cargo deny` may run directly.
-- Build files are kept small by `scripts/clean-target.ps1` (target\debug 15 GB, target\tmp
-  5 GB; never the exes). `scripts/build.ps1` runs it after cargo, and a hook in
+- Build files are kept small by `scripts/clean-target.ps1` (target\debug 15 GB,
+  target\release 10 GB, target\tmp 5 GB; never the exes). `scripts/build.ps1` runs it after cargo, and a hook in
   `.claude/settings.json` runs it after every cargo build, test or run command. Any new script
   that runs cargo must call it at its end.
 - Git: local identity trananhmanh89 with the no-reply email

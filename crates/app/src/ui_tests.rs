@@ -186,7 +186,7 @@ fn right_click_opens_a_menu_that_escape_closes() {
     // The fourth local row (a selected photo) on screen 2.1.
     click_at(
         &mut harness,
-        Pos2::new(150.0, 323.0),
+        Pos2::new(150.0, 296.0),
         PointerButton::Secondary,
     );
     assert!(harness.state().menu_open());
@@ -202,7 +202,7 @@ fn a_click_selects_one_row_and_ctrl_click_adds_one() {
     harness.run_steps(STEPS);
     click_at(
         &mut harness,
-        Pos2::new(150.0, 191.0),
+        Pos2::new(150.0, 188.0),
         PointerButton::Primary,
     );
     assert_eq!(selected(harness.state(), true), vec!["Holiday".to_owned()]);
@@ -210,7 +210,7 @@ fn a_click_selects_one_row_and_ctrl_click_adds_one() {
     harness.event(Event::ModifiersChanged(Modifiers::COMMAND));
     click_at(
         &mut harness,
-        Pos2::new(150.0, 224.0),
+        Pos2::new(150.0, 215.0),
         PointerButton::Primary,
     );
     harness.event(Event::ModifiersChanged(Modifiers::NONE));
@@ -274,9 +274,9 @@ fn drag_rows(harness: &mut Harness<'_, SftpWindow>, from: Pos2, to: Pos2, escape
 }
 
 /// The screen position of the local row of a selected photo (screen 2.1).
-const LOCAL_SELECTED_ROW: Pos2 = Pos2::new(150.0, 323.0);
+const LOCAL_SELECTED_ROW: Pos2 = Pos2::new(150.0, 296.0);
 /// The screen position of the remote row of composer.json (screen 2.1).
-const REMOTE_FILE_ROW: Pos2 = Pos2::new(700.0, 389.0);
+const REMOTE_FILE_ROW: Pos2 = Pos2::new(700.0, 350.0);
 
 #[test]
 fn upload_is_on_with_a_local_selection_and_download_waits_for_a_server_selection() {
@@ -1136,7 +1136,7 @@ fn remote_actions_are_off_while_disconnected() {
     // The second remote entry (after ".."), still listed (dimmed) on screen 2.5.
     click_at(
         &mut harness,
-        Pos2::new(700.0, 313.0),
+        Pos2::new(700.0, 304.0),
         PointerButton::Secondary,
     );
     assert!(harness.state().menu_open());
@@ -2129,7 +2129,7 @@ fn close_window_lets_the_next_close_request_through() {
 fn a_dialog_that_opens_during_a_drag_ends_the_drag_without_a_drop() {
     let mut harness = sftp_screen("2.1b");
     let before = queue_ids(harness.state());
-    harness.drag_at(Pos2::new(150.0, 323.0));
+    harness.drag_at(Pos2::new(150.0, 296.0));
     harness.run_steps(1);
     for step in 1..=10_u8 {
         harness.hover_at(Pos2::new(150.0 + f32::from(step) * 65.0, 323.0));

@@ -28,7 +28,7 @@ Follow the approach of `E:\pendevo` (read its `CLAUDE.md`, `Cargo.toml`, `design
   checkboxes, segmented controls, hatching, spinner), `menu.rs` and `dialog.rs`.
 - Look (chosen 2026-12-09, style C in `design/demo/style-fluent-vs-pendevo.html`): pendevo's
   colours, font (Noto Sans, shipped with the app), 1.5 px bordered buttons and 7/10 px radii, with
-  Fluent's compact spacing: a toolbar instead of a page title, 12 px gutters, 32 px rows. The
+  Fluent's compact spacing: a toolbar instead of a page title, 12 px gutters, 26 px file rows. The
   widgets (button, input, tabs, menu, list rows) are our own in `crates/app/src/ui/`, drawn from
   the tokens. Light theme only at first.
 - Each window has its own Rust files and design screens: `main_window.rs` (screens 1.x) and

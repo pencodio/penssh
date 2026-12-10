@@ -1,4 +1,4 @@
-# Runs cargo, then keeps target\debug and target\tmp under their size limits
+# Runs cargo, then keeps target\debug, target\release and target\tmp under their size limits
 # (scripts\clean-target.ps1). Run it from anywhere:
 #   powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 #       builds the release exe: cargo build --release -p penssh

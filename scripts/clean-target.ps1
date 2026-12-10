@@ -1,5 +1,5 @@
 #Requires -Version 7.0
-# Keeps two build folders under a size limit. Run it from anywhere:
+# Keeps three build folders under a size limit. Run it from anywhere:
 #   pwsh -File scripts\clean-target.ps1            clean when a folder is over its limit
 #   pwsh -File scripts\clean-target.ps1 -DryRun    only print what would be deleted
 #
@@ -8,28 +8,31 @@
 #
 # The limits:
 #   target\debug    15 GB   build files of the debug and test builds
+#   target\release  10 GB   build files of the release builds
 #   target\tmp       5 GB   folders the tests leave behind
 # Only the parts below count toward a limit: the exes next to them do not.
 #
 # When a folder is over its limit, the parts that were used longest ago are deleted first,
 # until the folder is under the limit again. A part is:
-#   target\debug   one compiled crate (build\<crate>\<hash>) or one incremental cache
-#                  (incremental\<name>)
-#   target\tmp     one top-level entry
+#   target\debug, target\release   one compiled crate (build\<crate>\<hash>) or one incremental
+#                                  cache (incremental\<name>)
+#   target\tmp                     one top-level entry
 # Cargo rebuilds a deleted crate the next time it is needed. Parts used in the last hour are never
 # deleted, so the build that just ran stays whole. Only build\ and incremental\ are touched in
-# target\debug: the exes next to them are never deleted. target\release and target\preview are
-# never touched.
+# target\debug and target\release: the exes next to them (penssh.exe) are never deleted.
+# target\preview is never touched.
 # Nothing is cleaned while a cargo command of this project is running (its lock files are held),
 # so a running build or test is safe. Builds of other projects do not matter.
 #
 # Adapted from scripts\clean-target.ps1 of PenDevo (same owner).
 #
-# -DebugLimitGB and -TmpLimitGB change the limits for one run, -KeepRecentHours the "last hour".
+# -DebugLimitGB, -ReleaseLimitGB and -TmpLimitGB change the limits for one run,
+# -KeepRecentHours the "last hour".
 param(
     [switch] $DryRun,
     [switch] $FromHook,
     [double] $DebugLimitGB = 15,
+    [double] $ReleaseLimitGB = 10,
     [double] $TmpLimitGB = 5,
     [double] $KeepRecentHours = 1,
     # Another target folder, only for trying the script on a copy.
@@ -39,6 +42,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 $DebugLimitBytes = [long]($DebugLimitGB * 1GB)
+$ReleaseLimitBytes = [long]($ReleaseLimitGB * 1GB)
 $TmpLimitBytes = [long]($TmpLimitGB * 1GB)
 
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
@@ -249,7 +253,7 @@ function Test-CargoRunning {
 
 <#
 .SYNOPSIS
-Lists the parts of a profile folder (target\debug) that may be deleted:
+Lists the parts of a profile folder (target\debug or target\release) that may be deleted:
 each compiled crate (build\<crate>\<hash>) and each incremental cache (incremental\<name>).
 .PARAMETER ProfileFolder
 The full path of the profile folder.
@@ -270,6 +274,9 @@ if (Test-CargoRunning) {
 } else {
     $debug = Join-Path $target "debug"
     Invoke-Cleanup "target\debug" $debug (Get-BuildParts $debug) $DebugLimitBytes
+
+    $release = Join-Path $target "release"
+    Invoke-Cleanup "target\release" $release (Get-BuildParts $release) $ReleaseLimitBytes
 
     $tmp = Join-Path $target "tmp"
     $tmpParts = @(Get-ChildItem -LiteralPath $tmp -Force -ErrorAction SilentlyContinue)
