@@ -11,7 +11,7 @@ The files in `screens/` are built by `build-screens.js`. Change the script, then
 
 | Screen | Title | File | Drawn by |
 |---|---|---|---|
-| 1.1 | Hosts: profiles and ~/.ssh/config hosts, first profile selected | [`screens/1.1-main.html`](screens/1.1-main.html) | `crates/app/src/main_window.rs` |
+| 1.1 | Hosts: profiles and ~/.ssh/config hosts, first profile selected; full width, gear button for Settings, Open ~/.ssh/config on the config card, status bar with the unlocked keys and Lock all (no sidebar since milestone 10) | [`screens/1.1-main.html`](screens/1.1-main.html) | `crates/app/src/main_window.rs` |
 | 1.1b | Hosts while searching "st" | [`screens/1.1b-main-search.html`](screens/1.1b-main-search.html) | `crates/app/src/main_window.rs` |
 | 1.1c | Hosts with an error banner (terminal not started, profiles.toml or ~/.ssh/config error) | [`screens/1.1c-main-error.html`](screens/1.1c-main-error.html) | `crates/app/src/main_window.rs` |
 | 1.1d | Hosts with the error banner for a missing ssh.exe and its Install OpenSSH Client button | [`screens/1.1d-main-ssh-missing.html`](screens/1.1d-main-ssh-missing.html) | `crates/app/src/main_window.rs` |
@@ -19,14 +19,16 @@ The files in `screens/` are built by `build-screens.js`. Change the script, then
 | 1.1f | Hosts after the OpenSSH install failed ("Try again") | [`screens/1.1f-main-ssh-failed.html`](screens/1.1f-main-ssh-failed.html) | `crates/app/src/main_window.rs` |
 | 1.1g | Hosts after the OpenSSH install worked (green note, 5 s) | [`screens/1.1g-main-ssh-installed.html`](screens/1.1g-main-ssh-installed.html) | `crates/app/src/main_window.rs` |
 | 1.1h | Hosts at start when transfers of an earlier run did not finish: one Open button per host (milestone 9) | [`screens/1.1h-main-unfinished.html`](screens/1.1h-main-unfinished.html) | `crates/app/src/main_window/hosts.rs` |
-| 1.2 | Edit profile dialog | [`screens/1.2-profile-edit.html`](screens/1.2-profile-edit.html) | `crates/app/src/main_window.rs`, `crates/app/src/ui/dialog.rs` |
-| 1.2b | New profile after Save with a missing host and a wrong port | [`screens/1.2b-profile-new-error.html`](screens/1.2b-profile-new-error.html) | `crates/app/src/main_window.rs`, `crates/app/src/ui/dialog.rs` |
+| 1.2 | Edit profile dialog; Login with Key shows the profile's key file with Change…, its state and a warning (milestone 10) | [`screens/1.2-profile-edit.html`](screens/1.2-profile-edit.html) | `crates/app/src/main_window.rs`, `crates/app/src/ui/dialog.rs` |
+| 1.2b | New profile after Save with a missing host, a wrong port and no key | [`screens/1.2b-profile-new-error.html`](screens/1.2b-profile-new-error.html) | `crates/app/src/main_window.rs`, `crates/app/src/ui/dialog.rs` |
 | 1.2c | Delete profile confirmation (Cancel is the default) | [`screens/1.2c-profile-delete.html`](screens/1.2c-profile-delete.html) | `crates/app/src/main_window.rs`, `crates/app/src/ui/dialog.rs` |
 | 1.2d | Edit profile with Login with Password and a saved password: Forget | [`screens/1.2d-profile-password.html`](screens/1.2d-profile-password.html) | `crates/app/src/main_window.rs`, `crates/app/src/ui/dialog.rs` |
-| 1.3 | Keys: built-in agent, two keys unlocked, one locked with a warning | [`screens/1.3-keys.html`](screens/1.3-keys.html) | `crates/app/src/main_window/keys.rs` |
-| 1.3b | Unlock key: passphrase prompt with Remember | [`screens/1.3b-unlock-key.html`](screens/1.3b-unlock-key.html) | `crates/app/src/main_window/keys.rs`, `crates/app/src/ui/dialog.rs` |
-| 1.3c | Unlock key after a wrong passphrase | [`screens/1.3c-unlock-wrong.html`](screens/1.3c-unlock-wrong.html) | `crates/app/src/main_window/keys.rs`, `crates/app/src/ui/dialog.rs` |
-| 1.3d | Keys when the agent is not running: red agent card, the note gives the reason | [`screens/1.3d-keys-agent-down.html`](screens/1.3d-keys-agent-down.html) | `crates/app/src/main_window/keys.rs`, `crates/app/src/main_window/mod.rs` |
+| 1.2e | New profile with Login with Key and no key yet: Import key… (milestone 10) | [`screens/1.2e-profile-no-key.html`](screens/1.2e-profile-no-key.html) | `crates/app/src/main_window/hosts.rs`, `crates/app/src/ui/dialog.rs` |
+| 1.2f | Edit profile with a locked .ppk key whose passphrase is saved: Forget (milestone 10) | [`screens/1.2f-profile-key-saved.html`](screens/1.2f-profile-key-saved.html) | `crates/app/src/main_window/hosts.rs`, `crates/app/src/ui/dialog.rs` |
+| 1.6 | Passphrase before a terminal: Unlock and open terminal (milestone 10; replaces 1.3b) | [`screens/1.6-unlock-for-terminal.html`](screens/1.6-unlock-for-terminal.html) | `crates/app/src/main_window/keys.rs`, `crates/app/src/ui/dialog.rs` |
+| 1.6b | The same after a wrong passphrase (milestone 10; replaces 1.3c) | [`screens/1.6b-unlock-wrong.html`](screens/1.6b-unlock-wrong.html) | `crates/app/src/main_window/keys.rs`, `crates/app/src/ui/dialog.rs` |
+| 1.7 | Settings dialog: lock time of unlocked keys and default terminal (milestone 10) | [`screens/1.7-settings.html`](screens/1.7-settings.html) | `crates/app/src/main_window/settings.rs`, `crates/app/src/ui/dialog.rs` |
+| 1.7b | Hosts when the agent is not running: red status bar with the reason (milestone 10; replaces 1.3d) | [`screens/1.7b-main-agent-down.html`](screens/1.7b-main-agent-down.html) | `crates/app/src/main_window/mod.rs` |
 | 1.4 | About dialog | [`screens/1.4-about.html`](screens/1.4-about.html) | `crates/app/src/main_window.rs`, `crates/app/src/ui/dialog.rs` |
 | 1.4b | About after Third-party licences was clicked and THIRD-PARTY-NOTICES.html is not next to penssh.exe | [`screens/1.4b-about-no-notices.html`](screens/1.4b-about-no-notices.html) | `crates/app/src/main_window/mod.rs`, `crates/app/src/ui/dialog.rs` |
 | 1.5 | Quit while SFTP windows have unfinished transfers or files open for editing (Cancel is the default) | [`screens/1.5-quit-busy.html`](screens/1.5-quit-busy.html) | `crates/app/src/main_window/quit.rs`, `crates/app/src/main_window/mod.rs`, `crates/app/src/ui/dialog.rs` |

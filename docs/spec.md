@@ -1840,3 +1840,307 @@ lines or environment variables; permissions changes send only paths and mode bit
     each uploads a file, closing the first leaves the second working, closing the second ends
     the connection; a dropped connection (the test closes the destination handle) brings both
     back through the reconnect.
+
+## Milestone 10: keys made simple
+
+The owner's complaint of 2026-12-10: the profile dialog has Login with Key / Password / Agent
+and a typed key path with Browse…, the Keys page has its own list with Unlock key…, and nothing
+shows how the two relate. Terminals and SFTP windows also treat a locked key differently: an
+SFTP window asks in PenSSH (M6 "Login"), a terminal lets `ssh.exe` ask in the console. The
+owner wants: "create a profile, import a key, and it just works." A first plan with a central
+keychain was rejected the same day (keys are meaningless strings to users; choosing one when
+making a profile is hard). This is the owner-approved model.
+
+After this milestone each profile owns its key: Login with is Key or Password, and Key shows
+the profile's key file with Import key… or Change…. PenSSH keeps only the path. There is no
+Keys page and no sidebar: the main window is the hosts list at full width, Settings is a small
+dialog behind a gear button, and a status bar at the bottom shows the unlocked keys with Lock
+all. The built-in agent stays, out of sight: the first time a terminal or SFTP window uses a
+locked key, PenSSH asks for the passphrase once, keeps the key in memory until the lock timer
+runs out, and terminals reach it through the agent, so `ssh.exe` never asks. Left out:
+generating keys, copying a public key to a server, the brief's "Rotate key" helper, settings
+other than the two in the dialog.
+
+This is a milestone of its own, not a step of milestone 9: it touches the main window, the
+agent and the terminal arguments, not the SFTP windows or transfers of M9, so the two can be
+built side by side and this one can ship first.
+
+### Decisions
+
+Every point below was approved by the owner on 2026-12-10.
+
+- **Each profile owns its key** (owner, 2026-12-10). Login with is Key or Password; the Agent
+  choice goes. Only the path is stored, in `key_file` as today (`Profile::key_file`,
+  `crates/core/src/profiles/mod.rs:47`); the key is never copied.
+- **No Keys page, no sidebar** (owner, 2026-12-10). The pages Hosts / Keys / Settings
+  (`Page`, `crates/app/src/main_window/mod.rs:39`; `sidebar`, `mod.rs:682`) and
+  `crates/app/src/main_window/keys.rs` (the Keys page) go. The View menu's page items go with
+  them (`mod.rs:648`-`:661`). The passphrase dialog design stays (screens 1.6, 1.6b).
+- **The agent stays, hidden.** Its pipe, its key list in memory and the lock timer stay as in
+  M5. Keys are added to it when they are first used, not by the user.
+- **One unlock per key file.** Several profiles with the same key share one unlocked key: the
+  agent finds unlocked keys by SHA256 fingerprint (as SFTP login already does,
+  `crates/core/src/ssh/auth.rs:53`-`:78`).
+- **Terminals ask in PenSSH.** Before a terminal starts for a profile whose key is locked,
+  PenSSH unlocks it (saved passphrase, or the dialog of screen 1.6). Cancel opens no terminal
+  (owner, 2026-12-10).
+- **A public key file for ssh.exe** (owner, 2026-12-10; this changes the brief's "the app never
+  copies, converts or writes key files" for public keys only, see "Brief changes"). The
+  terminal gets `-i <public key file> -o IdentitiesOnly=yes`, so `ssh.exe` signs with the key
+  in the agent and only that key. This also makes `.ppk` keys and encrypted PEM keys without a
+  `.pub` work in terminals: `ssh.exe` cannot read their public part (`KeyFileInfo::public`,
+  `crates/core/src/agent/keys.rs:23`), and today such a profile fails in a terminal
+  (`ssh_args_for_profile` passes the private file, `crates/core/src/terminal.rs:122`-`:128`).
+- **Config hosts stay as today**: `ssh <name>` with `-o IdentityAgent=<pipe>`
+  (`ssh_args_for_config_host`, `terminal.rs:152`); ssh reads their IdentityFile itself, and SFTP
+  windows use their IdentityFiles as M6 says.
+- **Lock timer** (owner, 2026-12-10): 15 minutes, 1 hour (the default, as today), 4 hours or
+  "Until PenSSH closes" (today "Never", `LockAfter::label`, `crates/core/src/agent/list.rs:43`;
+  only the label changes, the stored value stays `never`). Closing PenSSH always wipes every key.
+- **Settings is a dialog** (owner, 2026-12-10), opened by a gear button next to the search box
+  and by File › Settings…. It holds the lock time and the default terminal (today the first
+  terminal found on `PATH`, `terminal::default_terminal`, `terminal.rs:60`; M4 said "a Settings
+  page to choose it comes later").
+- **Where the two settings are saved**: `%APPDATA%\penssh\settings.toml` becomes a file PenSSH
+  writes, with `[keys] lock_after` and `[terminal] default` next to the existing `[transfers]
+  parallel` (today PenSSH only reads it, `crates/core/src/settings.rs:1`-`:10`). Saving keeps
+  the other values but not comments (owner, 2026-12-10).
+- **`keys.toml` is no longer needed.** At the first start of the new version its `lock_after`
+  is copied to `settings.toml` (when `settings.toml` has none) and its `[[key]]` paths are used
+  once by the migration below; the file is then left as it is (never written or deleted), so an
+  older PenSSH still reads it.
+- **Status bar**: hidden while no key is unlocked and the agent runs (owner, 2026-12-10).
+- **One-line profile dialog subtitle and the default terminal in Settings** (owner,
+  2026-12-10).
+- **Open ~/.ssh/config** (owner, 2026-12-10): a button on the config hosts' card and File › Open
+  SSH config… open the file in the user's editor. PenSSH still never writes or creates it and
+  keeps reading it again when it changes (M4).
+
+Brief changes (the owner approved the model on 2026-12-10; the caller updates the brief):
+- "Private keys: the app never copies, converts or writes key files" gets: "except the public
+  key, written to `%LOCALAPPDATA%\penssh\public\` for `ssh.exe`".
+- "Keys screen: list loaded keys (fingerprint, comment), Unlock, Lock, Remove" and "'Unlock key'
+  reads the key file" become: "no Keys screen; a key is unlocked the first time a profile uses
+  it; the status bar shows the unlocked keys and Lock all".
+- The brief's planned screens list (1.3 keys) and "Main window: … a 'Keys' screen" change the
+  same way.
+
+These change earlier milestones:
+- M4 "Profile store": `login` is `key` or `password`; `agent` is still read and migrated (see
+  "Migration"). Missing `login` means `key` (today `agent`, `profiles/mod.rs:22`-`:24`).
+- M4 "Edit profile and New profile": Login with Key / Password / Agent and "Key file" with
+  Browse… become Login with Key / Password and the Key field below. "Choose a key file."
+  becomes "Import the key file this server accepts." New profiles start with Key and no file.
+- M4 "Import": a config host without IdentityFile gives Key with no file (today Agent,
+  `profiles/mod.rs:289`-`:293`).
+- M4 "Terminals": the arguments for Key change as in "Terminals".
+- M5 "Keys page", "Agent card" and the screens 1.3, 1.3b, 1.3c, 1.3d go; "Key list" keeps only
+  the migration use; the agent card becomes the status bar.
+
+### Main window (screens 1.1 to 1.1h, 1.7b)
+
+- No sidebar: the menu bar, then the Hosts page at the full width of the window, then the
+  status bar. Everything else on the Hosts page stays as M4 and later milestones say.
+- **Toolbar**: New profile on the left; the search box and then a 32 × 32 gear button (tooltip
+  "Settings") on the right. The gear opens the Settings dialog (1.7).
+- **File menu**: New profile, Open SSH config…, Settings…, a separator, Quit (today New
+  profile, separator, Quit, `mod.rs:643`-`:647`). The View menu goes (it only switched pages,
+  `mod.rs:648`-`:661`); the menu bar is File and Help.
+- **Open ~/.ssh/config** (screen 1.1): a small button with the file icon at the right of the
+  "From ~/.ssh/config" card's header (drawn today by `host_card`, `hosts.rs:690`, with the
+  title at `hosts.rs:431`), always shown, also while searching; File › Open SSH config… does
+  the same.
+  - It opens `%USERPROFILE%\.ssh\config` with core's `open_with_app`
+    (`crates/core/src/local.rs:476`), off the UI thread: the app Windows has for the file,
+    else the Windows "Open with" dialog (the file has no extension, so Windows usually asks
+    until the user ticks "Always use this app"). A cancelled "Open with" is no error.
+  - When the file does not exist (the card shows "No ~/.ssh/config file.", `hosts.rs:418`),
+    the button and the menu item are off, with the tooltip "There is no ~/.ssh/config file.
+    PenSSH never creates or writes it." Nothing is created.
+  - When opening fails, the error banner (1.1c): "Could not open ~/.ssh/config." with the
+    reason from `open_with_app`.
+  - After the user saves the file in the editor, the hosts list changes by itself (M4 "Read
+    again by itself"); there is no Reload button.
+- **Status bar**, 28 px, white, a line on top, 12 px text, at the bottom of the window:
+  - keys unlocked: green dot, "1 key unlocked" / "N keys unlocked", muted "· the first locks in
+    M min" (minutes rounded up as in M5; left out with "Until PenSSH closes"), and a
+    small Lock all button (lock icon) that wipes every key at once, as M5's Lock all;
+  - agent not running (screen 1.7b): red dot, bold red "Agent not running." and, muted, the
+    reason and "terminals ask for passphrases" (the reason is the pipe error, as on the old
+    1.3d);
+  - otherwise the bar is hidden and the cards use its space.
+- The Login column chips: a key profile shows its file name (as today); a key profile with no
+  file shows a yellow chip with the warning icon, "No key" (screen 1.1); Password as today.
+  The "Agent" chip (`hosts.rs:1330`) goes.
+
+### Profile dialog (screens 1.2, 1.2b, 1.2d, 1.2e, 1.2f)
+
+Drawn today by `MainWindow::profile_dialog` (`crates/app/src/main_window/hosts.rs:890`).
+
+- The subtitle becomes one line, "Saved in %APPDATA%\penssh\profiles.toml, with no passwords."
+  (today two lines, `hosts.rs:906`), so the dialog fits 600 px with the key's extra lines.
+- **Login with**: two segments, Key and Password (today three, `hosts.rs:982`-`:1003`,
+  `login_index` `:1297`).
+- **Key** (Login with Key; replaces "Key file" with Browse…, `hosts.rs:1005`-`:1032`):
+  - **No key yet** (screen 1.2e): a white box, dashed border, key icon, muted "No key yet", and
+    a small primary button "Import key…" (import icon) at the right. Hint under it: "The private
+    key file this server accepts. PenSSH keeps only its path."
+  - **Key set** (screens 1.2, 1.2f): a white box, line border: key icon; the file name in bold,
+    the type chip ("ED25519", "RSA 4096 · PPK v3", as M5) and the state chip (green "Unlocked"
+    or grey "Locked"); under it the path in mono 12 px muted; a "Change…" button at the right.
+  - **Under the box**, each on its own line: the warnings of M5 in the warning style ("No
+    passphrase: anyone who copies this file can log in", "Other Windows accounts can read this
+    file"); then, when its passphrase is saved in Credential Manager, a green lock icon,
+    "Passphrase saved in Windows Credential Manager" and a small Forget button, which deletes
+    `penssh/key/<fingerprint>` at once (as Forget for passwords, M6). Several profiles with the
+    same key share that saved passphrase.
+  - The type, state, warnings and saved passphrase are read by core off the UI thread when the
+    dialog opens and when the key changes; until then only the name and path show.
+- **Import key… / Change…** open the Windows file picker titled "Choose the key file" in
+  `~/.ssh` (all files). The file is checked at once, in core and off the UI thread, with M5's
+  reading (`read_key_text`, `inspect`, `crates/core/src/agent/keys.rs:72`, `:93`). Refused
+  files keep the old value and show a red line under the box:
+  - a public key (`inspect` says "Not a private key file", `keys.rs:130`, and the name ends in
+    `.pub` or the text starts with `ssh-`, `ecdsa-` or `sk-`): "<name> is a public key. Choose
+    the private key file next to it (the one without .pub).";
+  - anything else `inspect` refuses: "<name> is not a private key file PenSSH can read.";
+  - a file that cannot be read: "<name> could not be read: <reason>."
+  A good file is taken: the box shows it; the path is kept in the `~/…` form when it is under
+  the user folder (as Browse… does today, `hosts.rs:1175`). Nothing is copied.
+- Switching Login with to Password and back keeps the chosen key until Save; Save with Password
+  stores no key (as today, `profiles/mod.rs:258`).
+- **Save**, field checks (M4 `validate`, `profiles/mod.rs:227`-`:234`): Key with no file:
+  "Import the key file this server accepts." on the box with a red border (screen 1.2b); a file
+  that is gone: "No file at <path>." with "Change…".
+
+### Migration of profiles.toml
+
+Read every time the file is read (`ProfileStore::read`, `crates/core/src/profiles/store.rs:138`),
+so a file written by an older PenSSH is handled too. Only profiles with `login = "agent"`
+change; each becomes `login = "key"` with a `key_file` chosen like this, first match wins:
+
+1. its own `key_file`, when not empty (a hand-edited file);
+2. the first IdentityFile of the `~/.ssh/config` host whose name equals the profile's host,
+   or whose HostName equals it (one match only; with several matches this step is skipped);
+3. the only key of `keys.toml` (`[[key]]`), when it lists exactly one;
+4. the only one of `~/.ssh/id_ed25519`, `~/.ssh/id_ecdsa`, `~/.ssh/id_rsa` that exists, when
+   exactly one does;
+5. otherwise an empty `key_file`: the row shows "No key", and Terminal or SFTP on it opens Edit
+   profile with the Key box marked and "Import the key file this server accepts." instead of
+   connecting.
+
+Lossless: before the first rewrite, the file as it was is copied to
+`%APPDATA%\penssh\profiles.toml.before-keys` (once; never overwritten when it exists), and the
+migrated profiles are saved at once (temporary file, then rename, as M4), so the file and the
+app agree. A file that cannot be read is never migrated or written (M4). The Hosts page shows
+no message about the migration.
+
+### Using a key (screens 1.6, 1.6b)
+
+The agent holds unlocked keys as in M5 (memory only, lock timer, Lock all, wiped on close). A
+key is unlocked the first time something needs it:
+
+- **SFTP windows**: as M6 "Login" (`auth.rs:82`-`:101`): an unlocked key with the same
+  fingerprint is used; otherwise the saved passphrase, otherwise the 2.4-style prompt in that
+  window; the key is then handed to the agent (`AgentCommand::AddUnlocked`,
+  `crates/core/src/agent/mod.rs:190`), so terminals and other windows use it too. Unchanged,
+  except that the agent no longer writes the path to `keys.toml`.
+- **Terminals of a key profile**, while the agent runs (`AgentSnapshot::serving_pipe`,
+  `agent/mod.rs:156`), before anything starts:
+  1. no key file: Edit profile opens as in "Migration" step 5; no terminal;
+  2. the file is gone or cannot be read: error banner (1.1c) "Could not open a terminal for
+     <profile>." with "<path>: <reason>. Choose another key in Edit profile.";
+  3. a key with the same fingerprint is unlocked: the terminal opens at once;
+  4. the key has no passphrase, or its saved passphrase works: it is unlocked without a
+     dialog, then the terminal opens;
+  5. otherwise the main window comes to the front with the passphrase dialog (screen 1.6):
+     title "Unlock <file name>", the path and type under it, the line "<profile> logs in with
+     this key. PenSSH asks once; until the key locks, terminals and SFTP windows of every
+     profile with this key log in without asking.", Passphrase, "Remember in Windows Credential
+     Manager" (off) with the hint "Then PenSSH unlocks it without asking. Forget it in Edit
+     profile.", and the buttons Cancel and "Unlock and open terminal" (primary, terminal icon).
+     A wrong passphrase empties and marks the field with "Wrong passphrase. Try again." (1.6b).
+     Unlock unlocks into the agent (Remember saves `penssh/key/<fingerprint>` only after it
+     worked, as M5), then opens the terminal. Cancel or Escape opens no terminal.
+  The same steps run for Open terminal in an SFTP window (`terminal_for`, `hosts.rs:226`). The
+  dialog is the one the main window already shows for agent prompts (`mod.rs:519`-`:522`,
+  drawn in `keys.rs:443`, which moves to a new `main_window/unlock.rs` when `keys.rs` goes).
+- **Terminal arguments** (key profile, agent running): `-o IdentityAgent=<pipe> [-p <port>]
+  -i <public key file> -o IdentitiesOnly=yes [-J <jump>] [<user>@]<host>`. When the agent does
+  not run: as today, `-i <private key file> -o IdentitiesOnly=yes` (`terminal.rs:122`-`:128`),
+  and `ssh.exe` asks in the console. Password profiles and config hosts do not change.
+
+### Public key files
+
+- Folder `%LOCALAPPDATA%\penssh\public\`, made when first needed. One file per key,
+  `<fingerprint>.pub`, where `<fingerprint>` is the base64 part of the SHA256 fingerprint with
+  `+` → `-`, `/` → `_` and no `=`.
+- Content: one line in OpenSSH form, `<algorithm> <base64> <key file name>`, from the public
+  key the agent holds, written (temporary file, then rename) each time a terminal needs it.
+- Only public keys are written there. The folder is never cleaned up (the files are tiny and
+  not secret); deleting it does no harm.
+
+### Settings dialog (screen 1.7)
+
+- Opened by the gear button or File › Settings…; title "Settings" with the settings icon,
+  460 px wide; Cancel (also Escape) and Save.
+- **Lock unlocked keys after**: a drop-down with 15 minutes, 1 hour (default), 4 hours, Until
+  PenSSH closes (`LockAfter`, `list.rs:19`); hint "PenSSH asks for a key's passphrase the first time a terminal or SFTP
+  window uses it, then keeps the key in memory for this long. Closing PenSSH always locks every
+  key." A new time applies as M5 says (each key locks that long after it was unlocked).
+- **Default terminal**: a drop-down of the terminal kinds (`TerminalKind::ALL`, as in the
+  profile dialog); hint "For ~/.ssh/config hosts and profiles that do not choose a terminal."
+  With no saved choice it shows the one found today (`terminal.rs:60`). A saved kind that is
+  not installed stays chosen; opening a terminal then gives the M4 error banner.
+- Under them, the grey note: "Unlocked keys stay in PenSSH's memory only. Terminals reach them
+  through the pipe <pipe name>, open to your Windows account only."
+- Save writes `settings.toml` (temporary file, then rename) and applies at once; a write error
+  shows in red above the buttons and keeps the dialog open. The SFTP windows' parallel limit
+  is still read as M7 says.
+
+### Secrets
+
+As in M5 and M6: passphrases only in Credential Manager (`penssh/key/<fingerprint>`,
+`secrets::key_target`, `crates/core/src/secrets.rs:67`), decrypted keys only in PenSSH's
+memory. The public key files and `profiles.toml.before-keys` hold no secrets. No passphrase,
+private key or password goes on a command line, into a file, the Log tab or the environment;
+the passphrase field is wiped when the dialog closes.
+
+### Tests
+
+- Unit (core): migration (each of the five steps, several matches skipped, the backup written
+  once and never overwritten, a broken file untouched, `password` and `key` profiles unchanged,
+  missing `login` read as `key`); the key checks (a `.pub`, a text file, an unreadable file);
+  the dialog's key info (type, warnings, saved passphrase) for the test keys of
+  `crates/core/src/agent/test_keys/`; terminal arguments (agent running → public file, agent
+  down → private file, password, config host); one unlock serves two profiles with the same
+  file; the public file name and line for an ED25519 and an RSA key; `settings.toml` read and
+  written with the three values, and `lock_after` taken from `keys.toml` once.
+- UI (`egui_kittest`, fixtures): no sidebar; the gear and File › Settings… open 1.7; the status
+  bar's three states and Lock all; Login with has two segments; Import key… with a fixture file
+  shows it; a public key file is refused with its message; Save with no key marks the box;
+  Terminal on a locked fixture key shows 1.6 and launches nothing; Cancel launches nothing;
+  Unlock launches a command with `IdentityAgent` and the public file; Terminal on a "No key"
+  profile opens Edit profile; Open ~/.ssh/config and File › Open SSH config… ask core to open
+  the file (fixtures record the request, nothing starts) and are off with their tooltip when
+  the file is missing; previews of 1.1, 1.1b, 1.2, 1.2b, 1.2d, 1.2e, 1.2f, 1.6, 1.6b,
+  1.7 and 1.7b against the mockups.
+- Real (`--ignored`, `cayhost-buondua` only, nothing changes on the server): a test agent on a
+  test pipe unlocks `~/.ssh/servers_rsa`, its public file is written to a temp folder, and `ssh
+  -F none -o BatchMode=yes -o IdentityAgent=<pipe> -i <public file> -o IdentitiesOnly=yes
+  <user>@<host> true` succeeds with the user and host of `cayhost-buondua` from
+  `~/.ssh/config` (`BatchMode` proves ssh never asks). Not run while another agent runs real
+  tests.
+
+### Steps
+
+One after another (they share `hosts.rs`, `mod.rs` and the agent):
+1. Core (penssh-coder): migration with the backup, Login default and checks, the key-file
+   check and the dialog's key info, the agent finding keys by fingerprint and no longer writing
+   `keys.toml`, `settings.toml` read and written.
+2. Terminals (penssh-coder): unlock before a terminal (1.6, 1.6b), public key files, the new
+   ssh arguments, the "No key" and missing-file cases, the real test.
+3. UI (penssh-coder-sonnet, then a review): main window without sidebar (toolbar gear, File
+   menu, status bar, Open ~/.ssh/config), the profile dialog's Key field, the Settings dialog,
+   removing the Keys page, previews and UI tests.
+4. Docs (penssh-docs): user guide and the brief changes listed above.

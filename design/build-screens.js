@@ -483,7 +483,8 @@ var MAIN_CSS = [
   ".nav.on{background:#E8EEFB;color:#1E3A7B}",
   ".nav .n{margin-left:auto;font-size:11px;color:#6B6B66}",
   ".agent{margin-top:auto;padding:10px;border-radius:8px;background:#FFFFFF;border:1px solid #E7E6E0;font-size:12px;display:flex;flex-direction:column;gap:4px}",
-  "main{flex:1;min-width:0;display:flex;flex-direction:column}",
+  "main{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}",
+  ".status{height:28px;flex:none;display:flex;align-items:center;gap:8px;padding:0 12px;background:#FFFFFF;border-top:1px solid #E7E6E0;font-size:12px;color:#2B2B28}",
   ".toolbar{display:flex;align-items:center;gap:6px;padding:10px 12px;flex:none;background:#FFFFFF;border-bottom:1px solid #E7E6E0}",
   ".content{flex:1;min-height:0;padding:12px;display:flex;flex-direction:column;gap:12px}",
   ".card{background:#FFFFFF;border:1px solid #E7E6E0;border-radius:10px;overflow:hidden;display:flex;flex-direction:column}",
@@ -508,7 +509,9 @@ var PROFILES = [
   ['web-01', 'deploy@web-01.example.com', '22', ['chip-p', icon('key', 12) + 'servers_ed25519'], 'Windows Terminal'],
   ['shop-staging', 'deploy@staging.shop.example.com', '2222', ['chip-p', icon('key', 12) + 'servers_ed25519'], 'Windows Terminal'],
   ['db-backup', 'backup@10.0.4.17', '22', ['', icon('lock', 12) + 'Password'], 'PowerShell 7'],
-  ['storage', 'files@storage.example.net', '22', ['chip-p', icon('key', 12) + 'storage.ppk'], 'Windows Terminal']
+  ['storage', 'files@storage.example.net', '22', ['chip-p', icon('key', 12) + 'storage.ppk'], 'Windows Terminal'],
+  // Milestone 10: a profile without a key file (an old Agent profile that could not be matched).
+  ['web-02', 'deploy@web-02.example.com', '22', ['chip-warn', icon('warn', 12, '#E3AE34') + 'No key'], 'Windows Terminal']
 ];
 
 var CONFIG_HOSTS = [
@@ -542,29 +545,24 @@ function hostRow(h, fromConfig, cls, highlight) {
 
 /**
  * Builds the main window.
- * @param {object} o - page ('hosts' or 'keys'), search (text or ''), banner (HTML or ''), overlay, menuOpen,
- *   agentDown (true when the agent pipe could not be created).
+ * @param {object} o - search (text or ''), banner (HTML or ''), overlay, menuOpen, fileMenu,
+ *   keys ('unlocked' (default), 'none' (no status bar) or 'down' when the agent pipe could not be
+ *   created).
  * @returns {string} HTML of the window.
  */
 function mainWindow(o) {
-  var menubar = '<div class="menubar"><span>File</span><span>View</span><span' + (o.menuOpen ? ' class="open"' : '') + '>Help</span></div>';
-  var nav = '<nav><div class="brand">' + logo(28) + 'PenSSH</div>' +
-    '<span class="nav' + (o.page === 'hosts' ? ' on' : '') + '">' + icon('server') + 'Hosts<span class="n">7</span></span>' +
-    '<span class="nav' + (o.page === 'keys' ? ' on' : '') + '">' + icon('key') + 'Keys<span class="n">3</span></span>' +
-    '<span class="nav">' + icon('settings') + 'Settings</span>' +
-    (o.agentDown
-      ? '<div class="agent"><div style="display:flex;align-items:center;gap:6px;font-weight:600;color:#2B2B28"><span class="dot" style="background:#C2372B"></span>Agent not running</div>' +
-        '<div class="muted">Terminals ask for passphrases</div></div></nav>'
-      : '<div class="agent"><div style="display:flex;align-items:center;gap:6px;font-weight:600;color:#2B2B28"><span class="dot" style="background:#267A4A"></span>Agent running</div>' +
-        '<div class="muted">2 keys unlocked</div></div></nav>');
-
-  var main;
-  if (o.page === 'hosts') {
-    main = hostsPage(o.search, o.banner || '');
-  } else {
-    main = keysPage(o.agentDown);
+  var menubar = '<div class="menubar"><span' + (o.fileMenu ? ' class="open"' : '') + '>File</span><span' + (o.menuOpen ? ' class="open"' : '') + '>Help</span></div>';
+  // Milestone 10: no sidebar and no Keys page. The status bar shows the unlocked keys and is
+  // hidden while none are unlocked and the agent runs.
+  var status = '';
+  if (o.keys === 'down') {
+    status = '<div class="status"><span class="dot" style="background:#C2372B"></span><b style="font-weight:600;color:#A3301F">Agent not running.</b>' +
+      '<span class="muted">Another PenSSH already uses the agent pipe; terminals ask for passphrases.</span></div>';
+  } else if (o.keys !== 'none') {
+    status = '<div class="status"><span class="dot" style="background:#267A4A"></span>2 keys unlocked<span class="muted">· the first locks in 12 min</span>' +
+      '<span class="btn btn-t" style="height:20px">' + icon('lock', 12) + 'Lock all</span></div>';
   }
-  return '<div class="window">' + menubar + '<div class="shell">' + nav + '<main>' + main + '</main></div>' + (o.overlay || '') + '</div>';
+  return '<div class="window">' + menubar + '<main>' + hostsPage(o.search, o.banner || '') + '</main>' + status + (o.overlay || '') + '</div>';
 }
 
 /**
@@ -578,7 +576,7 @@ function hostsPage(search, banner) {
     ? '<span class="input focus" style="width:240px;height:32px">' + icon('search', 14, '#6B6B66') + '<span>' + search + '</span><span style="width:1px;height:16px;background:#2B2B28;margin-left:-5px"></span><span style="flex:1"></span>' + icon('x', 14, '#6B6B66') + '</span>'
     : '<span class="input" style="width:240px;height:32px">' + icon('search', 14, '#6B6B66') + '<span class="ph">Search hosts</span><span style="flex:1"></span><span class="small ph">Ctrl+F</span></span>';
   var toolbar = '<div class="toolbar"><span class="btn btn-p">' + icon('plus') + 'New profile</span>' +
-    '<span style="flex:1"></span>' + searchBox + '</div>';
+    '<span style="flex:1"></span>' + searchBox + '<span class="btn btn-i" style="width:32px" aria-label="Settings" title="Settings">' + icon('settings', 16) + '</span></div>';
 
   var profiles = PROFILES;
   var hosts = CONFIG_HOSTS;
@@ -590,49 +588,27 @@ function hostsPage(search, banner) {
   var profileRows = profiles.map(function (h, i) { return hostRow(h, false, (!search && i === 0) ? 'sel' : '', search); }).join('');
   var hostRows = hosts.map(function (h) { return hostRow(h, true, '', search); }).join('');
   var profileCard = '<div class="card"><div class="card-head">Profiles <span class="muted">· ' + profiles.length + (search ? ' of ' + PROFILES.length : '') + '</span></div>' + cols + profileRows + '</div>';
-  var configCard = '<div class="card"><div class="card-head">From ~/.ssh/config <span class="muted">· ' + hosts.length + (search ? ' of ' + CONFIG_HOSTS.length : '') + ' · read only, Import makes a profile</span></div>' +
+  var configCard = '<div class="card"><div class="card-head">From ~/.ssh/config <span class="muted">· ' + hosts.length + (search ? ' of ' + CONFIG_HOSTS.length : '') + ' · read only, Import makes a profile</span>' +
+    // Milestone 10: opens the file in the user's editor; PenSSH reads it again when it changes.
+    '<span style="flex:1"></span><span class="btn btn-t" style="font-weight:400">' + icon('file', 12) + 'Open ~/.ssh/config</span></div>' +
     (hosts.length ? cols + hostRows : '<div class="empty hatch" style="height:64px;margin:8px"><span>No host in ~/.ssh/config matches "' + search + '".</span></div>') + '</div>';
   return toolbar + '<div class="content">' + banner + profileCard + configCard + '</div>';
 }
 
 /**
- * Builds the Keys page.
- * @param {boolean} agentDown - true when the agent pipe could not be created: every key is locked
- *   and the note says why.
- * @returns {string} HTML of the page.
+ * Builds the body of the Settings dialog (milestone 10): the lock time of unlocked keys and the
+ * default terminal.
+ * @param {boolean} open - true while the lock time list is open (focus frame).
+ * @returns {string} HTML of the body.
  */
-function keysPage(agentDown) {
-  var toolbar = '<div class="toolbar"><span class="btn btn-p">' + icon('unlock') + 'Unlock key…</span><span class="btn">' + icon('lock') + 'Lock all</span>' +
-    '<span style="flex:1"></span><span class="small muted" style="display:flex;align-items:center;gap:6px">Lock unlocked keys after</span>' +
-    '<span class="input" style="height:28px;width:110px;justify-content:space-between">1 hour' + icon('chevron', 14, '#6B6B66') + '</span></div>';
-  var keys = [
-    ['servers_ed25519', 'ED25519', 'SHA256:q3VtR0hN6l1y…Pz8X9w', '~/.ssh/servers_ed25519', 'unlocked', 'Unlocked · locks in 48 min', ''],
-    ['storage.ppk', 'RSA 4096 · PPK v3', 'SHA256:7bK2mWcE9aQh…Lr41dQ', 'D:\\keys\\storage.ppk', 'unlocked', 'Unlocked · locks in 12 min', ''],
-    ['ops_rsa', 'RSA 3072', 'SHA256:Zx0pYv5uTnQ8…a7HcE2', '~/.ssh/ops_rsa', 'locked', 'Locked', 'No passphrase: anyone who copies this file can log in']
-  ];
-  if (agentDown) {
-    keys = keys.map(function (k) { return [k[0], k[1], k[2], k[3], 'locked', 'Locked', k[6]]; });
-  }
-  var rows = '';
-  for (var i = 0; i < keys.length; i++) {
-    var k = keys[i];
-    var unlocked = k[4] === 'unlocked';
-    var stateChip = unlocked
-      ? '<span class="chip chip-ok">' + icon('unlock', 12) + 'Unlocked</span><div class="small muted" style="margin-top:2px">' + k[5].replace('Unlocked · ', '') + '</div>'
-      : '<span class="chip">' + icon('lock', 12) + 'Locked</span>';
-    var warn = k[6] ? '<div class="small" style="color:#7A5200;display:flex;align-items:center;gap:5px;margin-top:2px">' + icon('warn', 12, '#E3AE34') + k[6] + '</div>' : '';
-    rows += '<div class="krow"><div style="min-width:0"><div style="display:flex;align-items:center;gap:8px;font-weight:600">' + icon('key', 16, '#6B6B66') + k[0] + ' <span class="chip">' + k[1] + '</span></div>' +
-      '<div class="small muted mono" style="margin:2px 0 0 24px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + k[3] + ' · ' + k[2] + '</div>' + (warn ? '<div style="margin-left:24px">' + warn + '</div>' : '') + '</div>' +
-      '<span>' + stateChip + '</span>' +
-      '<span class="acts">' + (unlocked ? '<span class="btn btn-t">' + icon('lock', 12) + 'Lock</span>' : '<span class="btn btn-t">' + icon('unlock', 12) + 'Unlock</span>') +
-      '<span class="btn btn-t">Remove</span></span></div>';
-  }
-  var head = '<div class="card-head" style="display:grid;grid-template-columns:minmax(0,1fr) 150px 140px;gap:10px;font-weight:500;font-size:11px;color:#6B6B66;height:28px"><span>Key · file · fingerprint</span><span>State</span><span></span></div>';
-  var info = '<div class="note note-info">' + icon('info', 16, '#6B6B66') + '<div>Unlocked keys stay in PenSSH\'s memory only and are wiped when they lock or PenSSH closes. Terminals reach them through the pipe <span class="mono small">\\\\.\\pipe\\penssh-agent-dev</span>, open to your Windows account only.</div></div>';
-  if (agentDown) {
-    info = '<div class="note note-err">' + icon('warn', 16, '#C2372B') + '<div><b>The agent is not running.</b> Another PenSSH (or another program) already uses the agent pipe. Terminals ask for passphrases until PenSSH is started again.</div></div>';
-  }
-  return toolbar + '<div class="content"><div class="card">' + head + rows + '</div>' + info + '</div>';
+function settingsBody(open) {
+  return field('Lock unlocked keys after',
+      '<span class="input' + (open ? ' focus' : '') + '" style="justify-content:space-between">1 hour' + icon('chevron', 14, '#6B6B66') + '</span>',
+      'PenSSH asks for a key\'s passphrase the first time a terminal or SFTP window uses it, then keeps the key in memory for this long. Closing PenSSH always locks every key.') +
+    field('Default terminal',
+      '<span class="input" style="justify-content:space-between">Windows Terminal' + icon('chevron', 14, '#6B6B66') + '</span>',
+      'For ~/.ssh/config hosts and profiles that do not choose a terminal.') +
+    '<div class="note note-info" style="font-size:12px">' + icon('info', 16, '#6B6B66') + '<div>Unlocked keys stay in PenSSH\'s memory only. Terminals reach them through the pipe <span class="mono">\\\\.\\pipe\\penssh-agent-dev</span>, open to your Windows account only.</div></div>';
 }
 
 // ---------------------------------------------------------------- screens
@@ -642,13 +618,13 @@ var screens = [];
 screens.push({
   number: '1.1', file: '1.1-main.html', title: 'Main window · Hosts', size: [900, 600],
   description: 'Main window, Hosts page: app profiles and the hosts of ~/.ssh/config, first profile selected.',
-  css: MAIN_CSS, body: mainWindow({ page: 'hosts', search: '' })
+  css: MAIN_CSS, body: mainWindow({ search: '' })
 });
 
 screens.push({
   number: '1.1b', file: '1.1b-main-search.html', title: 'Main window · Hosts, searching', size: [900, 600],
   description: 'Main window, Hosts page while searching "st": matches are marked, both lists are filtered.',
-  css: MAIN_CSS, body: mainWindow({ page: 'hosts', search: 'st' })
+  css: MAIN_CSS, body: mainWindow({ search: 'st' })
 });
 
 var terminalErrorBanner = '<div class="banner note-err">' + icon('warn', 16, '#C2372B') +
@@ -658,7 +634,7 @@ var terminalErrorBanner = '<div class="banner note-err">' + icon('warn', 16, '#C
 screens.push({
   number: '1.1c', file: '1.1c-main-error.html', title: 'Main window · Hosts, error', size: [900, 600],
   description: 'Hosts page with an error banner: a terminal that could not start. Errors reading or saving profiles.toml and reading ~/.ssh/config use the same banner. The x dismisses it.',
-  css: MAIN_CSS, body: mainWindow({ page: 'hosts', search: '', banner: terminalErrorBanner })
+  css: MAIN_CSS, body: mainWindow({ search: '', banner: terminalErrorBanner })
 });
 
 var sshSteps = 'Terminals need the OpenSSH Client of Windows. Install it in Settings &gt; System &gt; Optional features &gt; Add a feature &gt; OpenSSH Client, or run in an admin PowerShell: Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0. SFTP windows work without it.';
@@ -687,25 +663,25 @@ function sshBanner(title, detail, state) {
 screens.push({
   number: '1.1d', file: '1.1d-main-ssh-missing.html', title: 'Main window · Hosts, ssh missing', size: [900, 600],
   description: 'Hosts page with the error banner for a missing ssh.exe (OpenSSH Client not installed), shown at start and when a terminal is opened. The button installs the feature through the Windows UAC prompt. SFTP windows still work.',
-  css: MAIN_CSS, body: mainWindow({ page: 'hosts', search: '', banner: sshBanner('ssh.exe was not found.', sshSteps, 'install') })
+  css: MAIN_CSS, body: mainWindow({ search: '', banner: sshBanner('ssh.exe was not found.', sshSteps, 'install') })
 });
 
 screens.push({
   number: '1.1e', file: '1.1e-main-ssh-installing.html', title: 'Main window · Hosts, installing OpenSSH', size: [900, 600],
   description: 'The ssh-missing banner while the install runs: a spinner and the button "Installing…" switched off. The install can take a minute or more; PenSSH stays usable.',
-  css: MAIN_CSS, body: mainWindow({ page: 'hosts', search: '', banner: sshBanner('ssh.exe was not found.', sshSteps, 'installing') })
+  css: MAIN_CSS, body: mainWindow({ search: '', banner: sshBanner('ssh.exe was not found.', sshSteps, 'installing') })
 });
 
 screens.push({
   number: '1.1f', file: '1.1f-main-ssh-failed.html', title: 'Main window · Hosts, OpenSSH install failed', size: [900, 600],
   description: 'The banner after the install failed: the reason (UAC declined: "Windows did not give permission."; exit code not 0: "Windows could not add the feature ..."), the manual steps and the button "Try again".',
-  css: MAIN_CSS, body: mainWindow({ page: 'hosts', search: '', banner: sshBanner('OpenSSH Client could not be installed.', 'Windows did not give permission. ' + sshSteps, 'again') })
+  css: MAIN_CSS, body: mainWindow({ search: '', banner: sshBanner('OpenSSH Client could not be installed.', 'Windows did not give permission. ' + sshSteps, 'again') })
 });
 
 screens.push({
   number: '1.1g', file: '1.1g-main-ssh-installed.html', title: 'Main window · Hosts, OpenSSH installed', size: [900, 600],
   description: 'After a successful install the banner closes and this green note shows in its place for 5 seconds.',
-  css: MAIN_CSS, body: mainWindow({ page: 'hosts', search: '', banner: '<div class="banner note-ok">' + icon('check', 16, '#267A4A') + '<span>OpenSSH Client is installed.</span></div>' })
+  css: MAIN_CSS, body: mainWindow({ search: '', banner: '<div class="banner note-ok">' + icon('check', 16, '#267A4A') + '<span>OpenSSH Client is installed.</span></div>' })
 });
 
 /**
@@ -720,18 +696,58 @@ function field(label, control, hint) {
 }
 
 /**
+ * Builds the Key field of the profile dialog (milestone 10): the profile's own key file, or an
+ * empty box with Import key….
+ * @param {object} k - name ('' for no key yet), type, path, state ('unlocked' or 'locked'),
+ *   warnings (texts), saved (true when its passphrase is in Credential Manager), error (text or '').
+ * @returns {string} HTML of the control, its warnings and its hint.
+ */
+function keyField(k) {
+  var box;
+  if (!k.name) {
+    box = '<div style="display:flex;align-items:center;gap:10px;padding:3px 4px 3px 12px;border-radius:7px;background:#FFFFFF;border:' + (k.error ? '1.5px solid #C2372B' : '1px dashed #B5B5AF') + '">' +
+      icon('key', 16, '#6B6B66') + '<span class="muted">No key yet</span><span style="flex:1"></span>' +
+      '<span class="btn btn-p btn-s">' + icon('import', 14) + 'Import key…</span></div>';
+  } else {
+    var state = k.state === 'unlocked'
+      ? '<span class="chip chip-ok" style="height:20px">' + icon('unlock', 12) + 'Unlocked</span>'
+      : '<span class="chip" style="height:20px">' + icon('lock', 12) + 'Locked</span>';
+    box = '<div style="display:flex;align-items:center;gap:10px;padding:7px 8px 7px 12px;border-radius:7px;border:1px solid #B5B5AF;background:#FFFFFF">' +
+      icon('key', 16, '#6B6B66') + '<div style="flex:1;min-width:0"><div style="display:flex;align-items:center;gap:8px;font-weight:600">' + k.name +
+      ' <span class="chip" style="height:20px">' + k.type + '</span>' + state + '</div>' +
+      '<div class="small muted mono" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + k.path + '</div></div>' +
+      '<span class="btn btn-s">Change…</span></div>';
+  }
+  var extra = '';
+  (k.warnings || []).forEach(function (text) {
+    extra += '<div class="small" style="color:#7A5200;display:flex;align-items:center;gap:5px">' + icon('warn', 12, '#E3AE34') + text + '</div>';
+  });
+  if (k.saved) {
+    extra += '<div class="small" style="display:flex;align-items:center;gap:6px">' + icon('lock', 12, '#267A4A') +
+      'Passphrase saved in Windows Credential Manager<span class="btn btn-t" style="margin-left:4px">Forget</span></div>';
+  }
+  if (k.error) {
+    extra += '<div class="hint err">' + k.error + '</div>';
+  } else if (!k.name) {
+    extra += '<div class="hint">The private key file this server accepts. PenSSH keeps only its path.</div>';
+  }
+  return box + (extra ? '<div style="display:flex;flex-direction:column;gap:4px;margin-top:2px">' + extra + '</div>' : '');
+}
+
+/**
  * Builds the fields of the profile dialog.
- * @param {object} f - name, host, port, user, hostError, portError (error texts or ''), and
- *   login: 'password' to show the saved password row instead of the key file.
+ * @param {object} f - name, host, port, user, hostError, portError (error texts or ''),
+ *   login: 'password' to show the saved password row instead of the key, and key: the Key field
+ *   (see keyField).
  * @returns {string} HTML of the form.
  */
 function profileForm(f) {
   var loginSeg = f.login === 'password'
-    ? '<div class="seg" style="height:32px"><span>Key</span><span class="on">Password</span><span>Agent</span></div>'
-    : '<div class="seg" style="height:32px"><span class="on">Key</span><span>Password</span><span>Agent</span></div>';
+    ? '<div class="seg" style="height:32px"><span>Key</span><span class="on">Password</span></div>'
+    : '<div class="seg" style="height:32px"><span class="on">Key</span><span>Password</span></div>';
   var keyOrPassword = f.login === 'password'
     ? field('Password', '<div style="display:flex;gap:6px;align-items:center"><span class="input" style="flex:1;gap:6px">' + icon('lock', 14, '#267A4A') + 'Saved in Windows Credential Manager</span><span class="btn">Forget</span></div>', 'Forget deletes it there; the next connection asks for it.')
-    : field('Key file', '<div style="display:flex;gap:6px"><span class="input mono small" style="flex:1">~/.ssh/servers_ed25519</span><span class="btn">Browse…</span></div>', 'PenSSH reads the key where it is and never copies it. .ppk files work as they are.');
+    : field('Key', keyField(f.key || {}), '');
   var hostInput = f.host ? '<span class="input mono small' + (f.hostError ? ' err' : '') + '">' + f.host + '</span>'
     : '<span class="input' + (f.hostError ? ' err' : '') + '"></span>';
   var portInput = '<span class="input mono small' + (f.portError ? ' err' : '') + '">' + f.port + '</span>';
@@ -748,15 +764,21 @@ function profileForm(f) {
     field('Remote folder', '<span class="input mono small">/var/www/shop</span>', '') + '</div></div>';
 }
 
+/** The key of the fixture profiles web-01 and shop-staging, with the loose-ACL warning. */
+var SERVERS_KEY_LOOSE = {
+  name: 'servers_ed25519', type: 'ED25519', path: '~/.ssh/servers_ed25519', state: 'unlocked',
+  warnings: ['Other Windows accounts can read this file']
+};
+
 screens.push({
   number: '1.2', file: '1.2-profile-edit.html', title: 'Edit profile', size: [900, 600],
-  description: 'Edit profile dialog over the main window.',
+  description: 'Edit profile dialog over the main window. Login with Key: the profile\'s own key file with Change…, its state and a warning under it (milestone 10).',
   css: MAIN_CSS,
   body: mainWindow({
-    page: 'hosts', search: '',
+    search: '',
     overlay: dialog({
-      title: 'Edit profile', subtitle: 'Saved in %APPDATA%\\penssh\\profiles.toml. No password or passphrase is stored there.',
-      body: profileForm({ name: 'shop-staging', host: 'staging.shop.example.com', port: '2222', user: 'deploy', hostError: '', portError: '' }), width: 500,
+      title: 'Edit profile', subtitle: 'Saved in %APPDATA%\\penssh\\profiles.toml, with no passwords.',
+      body: profileForm({ name: 'shop-staging', host: 'staging.shop.example.com', port: '2222', user: 'deploy', hostError: '', portError: '', key: SERVERS_KEY_LOOSE }), width: 500,
       foot: '<span class="btn btn-d">' + icon('trash', 14) + 'Delete profile</span><span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Save</span>'
     })
   })
@@ -764,13 +786,13 @@ screens.push({
 
 screens.push({
   number: '1.2b', file: '1.2b-profile-new-error.html', title: 'New profile with errors', size: [900, 600],
-  description: 'New profile dialog after Save with a missing host and a wrong port: the fields are marked and nothing is saved. A new profile has no Delete button.',
+  description: 'New profile dialog after Save with a missing host, a wrong port and no key: the fields are marked and nothing is saved. A new profile has no Delete button.',
   css: MAIN_CSS,
   body: mainWindow({
-    page: 'hosts', search: '',
+    search: '',
     overlay: dialog({
-      title: 'New profile', subtitle: 'Saved in %APPDATA%\\penssh\\profiles.toml. No password or passphrase is stored there.',
-      body: profileForm({ name: 'web-02', host: '', port: '22x', user: 'deploy', hostError: 'Enter a host name or address.', portError: 'The port is a number from 1 to 65535.' }), width: 500,
+      title: 'New profile', subtitle: 'Saved in %APPDATA%\\penssh\\profiles.toml, with no passwords.',
+      body: profileForm({ name: 'web-02', host: '', port: '22x', user: 'deploy', hostError: 'Enter a host name or address.', portError: 'The port is a number from 1 to 65535.', key: { error: 'Import the key file this server accepts.' } }), width: 500,
       foot: '<span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Save</span>'
     })
   })
@@ -781,10 +803,39 @@ screens.push({
   description: 'Edit profile with Login with Password and a password saved in Credential Manager: Forget deletes it. Without a saved one the row says "Asked when connecting" and has no Forget.',
   css: MAIN_CSS,
   body: mainWindow({
-    page: 'hosts', search: '',
+    search: '',
     overlay: dialog({
-      title: 'Edit profile', subtitle: 'Saved in %APPDATA%\\penssh\\profiles.toml. No password or passphrase is stored there.',
+      title: 'Edit profile', subtitle: 'Saved in %APPDATA%\\penssh\\profiles.toml, with no passwords.',
       body: profileForm({ name: 'db-backup', host: '10.0.4.17', port: '22', user: 'backup', hostError: '', portError: '', login: 'password' }), width: 500,
+      foot: '<span class="btn btn-d">' + icon('trash', 14) + 'Delete profile</span><span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Save</span>'
+    })
+  })
+});
+
+screens.push({
+  number: '1.2e', file: '1.2e-profile-no-key.html', title: 'New profile, no key yet', size: [900, 600],
+  description: 'New profile with Login with Key and no key file yet (milestone 10): Import key… opens the Windows file picker in ~/.ssh. The same box shows for an old Agent profile that could not be matched to a key.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    search: '', keys: 'none',
+    overlay: dialog({
+      title: 'New profile', subtitle: 'Saved in %APPDATA%\\penssh\\profiles.toml, with no passwords.',
+      body: profileForm({ name: 'web-02', host: 'web-02.example.com', port: '22', user: 'deploy', hostError: '', portError: '', key: {} }), width: 500,
+      foot: '<span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Save</span>'
+    })
+  })
+});
+
+screens.push({
+  number: '1.2f', file: '1.2f-profile-key-saved.html', title: 'Edit profile, passphrase saved', size: [900, 600],
+  description: 'Edit profile with a .ppk key that is locked and whose passphrase is saved in Credential Manager: Forget deletes the saved passphrase (milestone 10).',
+  css: MAIN_CSS,
+  body: mainWindow({
+    search: '',
+    overlay: dialog({
+      title: 'Edit profile', subtitle: 'Saved in %APPDATA%\\penssh\\profiles.toml, with no passwords.',
+      body: profileForm({ name: 'storage', host: 'storage.example.net', port: '22', user: 'files', hostError: '', portError: '',
+        key: { name: 'storage.ppk', type: 'RSA 4096 · PPK v3', path: 'D:\\keys\\storage.ppk', state: 'locked', saved: true } }), width: 500,
       foot: '<span class="btn btn-d">' + icon('trash', 14) + 'Delete profile</span><span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Save</span>'
     })
   })
@@ -799,19 +850,13 @@ screens.push({
   description: 'Confirmation after Delete profile in Edit profile. Cancel is the default and goes back to Edit profile.',
   css: MAIN_CSS,
   body: mainWindow({
-    page: 'hosts', search: '',
+    search: '',
     overlay: dialog({
       title: 'Delete profile web-01?', icon: icon('trash', 20, '#C2372B'), iconBg: '#FBEAE7', width: 420,
       body: deleteProfileBody,
       foot: '<span class="btn btn-dp">Delete</span><span style="flex:1"></span><span class="btn btn-p">Cancel</span>'
     })
   })
-});
-
-screens.push({
-  number: '1.3', file: '1.3-keys.html', title: 'Main window · Keys', size: [900, 600],
-  description: 'Main window, Keys page: keys of the built-in agent, two unlocked, one locked with a warning.',
-  css: MAIN_CSS, body: mainWindow({ page: 'keys' })
 });
 
 var aboutBody =
@@ -832,43 +877,60 @@ function unlockBody(error) {
   return field('Passphrase', input, '') +
     (error ? '<div class="hint err" style="margin-top:-7px">' + error + '</div>' : '') +
     '<div class="check"><span class="box">' + '</span>Remember in Windows Credential Manager</div>' +
-    '<div class="hint" style="margin-top:-6px;padding-left:24px">Then Unlock works without asking. Remove forgets it.</div>';
+    '<div class="hint" style="margin-top:-6px;padding-left:24px">Then PenSSH unlocks it without asking. Forget it in Edit profile.</div>';
 }
 
+/** The line of the passphrase prompt that says why it is asked (milestone 10). */
+var UNLOCK_REASON = '<div>web-01 logs in with this key. PenSSH asks once; until the key locks, terminals and SFTP windows of every profile with this key log in without asking.</div>';
+
 screens.push({
-  number: '1.3b', file: '1.3b-unlock-key.html', title: 'Unlock key', size: [900, 600],
-  description: 'Unlock key dialog over the Keys page, after Unlock key… picked a key file with a passphrase (or Unlock on a locked key).',
+  number: '1.6', file: '1.6-unlock-for-terminal.html', title: 'Passphrase before a terminal', size: [900, 600],
+  description: 'Terminal on a profile whose key is locked (milestone 10): PenSSH asks for the passphrase over the Hosts page, unlocks the key into its hidden agent and then opens the terminal, so ssh.exe never asks. Cancel opens no terminal.',
   css: MAIN_CSS,
   body: mainWindow({
-    page: 'keys',
+    search: '', keys: 'none',
     overlay: dialog({
-      title: 'Unlock work_ed25519', icon: icon('unlock', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 420,
-      subtitle: '<span class="mono small">~/.ssh/work_ed25519</span> · ED25519',
-      body: unlockBody(''),
-      foot: '<span class="btn">Cancel</span><span style="flex:1"></span><span class="btn btn-p">Unlock</span>'
+      title: 'Unlock servers_ed25519', icon: icon('unlock', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 440,
+      subtitle: '<span class="mono small">~/.ssh/servers_ed25519</span> · ED25519',
+      body: UNLOCK_REASON + unlockBody(''),
+      foot: '<span class="btn">Cancel</span><span style="flex:1"></span><span class="btn btn-p">' + icon('terminal', 14) + 'Unlock and open terminal</span>'
     })
   })
 });
 
 screens.push({
-  number: '1.3c', file: '1.3c-unlock-wrong.html', title: 'Unlock key, wrong passphrase', size: [900, 600],
-  description: 'Unlock key after a wrong passphrase: the field is marked and emptied, the dialog stays open.',
+  number: '1.6b', file: '1.6b-unlock-wrong.html', title: 'Passphrase before a terminal, wrong', size: [900, 600],
+  description: 'The passphrase prompt after a wrong passphrase: the field is marked and emptied, the dialog stays open.',
   css: MAIN_CSS,
   body: mainWindow({
-    page: 'keys',
+    search: '', keys: 'none',
     overlay: dialog({
-      title: 'Unlock work_ed25519', icon: icon('unlock', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 420,
-      subtitle: '<span class="mono small">~/.ssh/work_ed25519</span> · ED25519',
-      body: unlockBody('Wrong passphrase. Try again.'),
-      foot: '<span class="btn">Cancel</span><span style="flex:1"></span><span class="btn btn-p">Unlock</span>'
+      title: 'Unlock servers_ed25519', icon: icon('unlock', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 440,
+      subtitle: '<span class="mono small">~/.ssh/servers_ed25519</span> · ED25519',
+      body: UNLOCK_REASON + unlockBody('Wrong passphrase. Try again.'),
+      foot: '<span class="btn">Cancel</span><span style="flex:1"></span><span class="btn btn-p">' + icon('terminal', 14) + 'Unlock and open terminal</span>'
     })
   })
 });
 
 screens.push({
-  number: '1.3d', file: '1.3d-keys-agent-down.html', title: 'Main window · Keys, agent not running', size: [900, 600],
-  description: 'Keys page when the agent pipe could not be created (another PenSSH runs, or an error): the agent card is red, the note gives the reason, terminals get no IdentityAgent option.',
-  css: MAIN_CSS, body: mainWindow({ page: 'keys', agentDown: true })
+  number: '1.7', file: '1.7-settings.html', title: 'Settings', size: [900, 600],
+  description: 'Settings dialog (milestone 10), opened by the gear button next to the search box or File > Settings…: the lock time of unlocked keys and the default terminal.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    search: '',
+    overlay: dialog({
+      title: 'Settings', icon: icon('settings', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 460,
+      body: settingsBody(false),
+      foot: '<span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Save</span>'
+    })
+  })
+});
+
+screens.push({
+  number: '1.7b', file: '1.7b-main-agent-down.html', title: 'Main window · Hosts, agent not running', size: [900, 600],
+  description: 'Hosts when the agent pipe could not be created (another PenSSH runs, or an error): the status bar says so in red with the reason; terminals get no IdentityAgent option and ssh.exe asks for passphrases (milestone 10).',
+  css: MAIN_CSS, body: mainWindow({ search: '', keys: 'down' })
 });
 
 screens.push({
@@ -876,7 +938,7 @@ screens.push({
   description: 'About dialog, opened from Help in the menu bar, over the main window.',
   css: MAIN_CSS,
   body: mainWindow({
-    page: 'hosts', search: '', menuOpen: false,
+    search: '', menuOpen: false,
     overlay: dialog({
       title: 'PenSSH',
       icon: logo(44),
@@ -891,7 +953,7 @@ screens.push({
   description: 'About dialog after Third-party licences was clicked and THIRD-PARTY-NOTICES.html is not next to penssh.exe (a build run from the source, or the exe copied alone).',
   css: MAIN_CSS,
   body: mainWindow({
-    page: 'hosts', search: '', menuOpen: false,
+    search: '', menuOpen: false,
     overlay: dialog({
       title: 'PenSSH',
       icon: logo(44),
@@ -914,7 +976,7 @@ screens.push({
   description: 'Asked when PenSSH quits (File > Quit or closing the main window) while SFTP windows have unfinished transfers or files open for editing. Cancel is the default.',
   css: MAIN_CSS,
   body: mainWindow({
-    page: 'hosts', search: '',
+    search: '',
     overlay: dialog({
       title: 'Quit PenSSH?', icon: icon('warn', 20, '#C2372B'), iconBg: '#FBEAE7', width: 440,
       body: quitBody,
@@ -1477,7 +1539,7 @@ screens.push({
   description: 'At start, when transfers of an earlier run did not finish: one button per host opens its SFTP window, where the rows wait paused (2.1h). The x hides the note until the next start.',
   css: MAIN_CSS,
   body: mainWindow({
-    page: 'hosts', search: '',
+    search: '',
     banner: '<div class="banner note-info" style="border:1px solid #E7E6E0">' + icon('info', 16, '#4E4E4A') +
       '<span>Transfers did not finish last time: web-01 (3), storage (1).</span><span style="flex:1"></span>' +
       '<span class="btn btn-t">Open web-01</span><span class="btn btn-t">Open storage</span>' +
