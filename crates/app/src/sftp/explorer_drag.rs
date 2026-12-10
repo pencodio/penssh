@@ -4,43 +4,30 @@
 // found opens the Windows folder picker of "Download to…" (screen 2.6).
 
 //! Dragging remote rows out of the SFTP window onto Explorer (docs/spec.md, Milestone 7,
-//! "Dragging to Explorer"). Windows only tells a drag's source where the user dropped by doing
-//! the drop, so the window drags an empty marker file (`penssh_core::drag_marker`) with a
-//! Win32 OLE drag. When the user drops on an Explorer folder window or the desktop, Explorer
-//! copies the marker into the folder under the pointer; the shell then reports the new file,
-//! the window removes it and downloads the rows into that folder with the normal Download
-//! command. Any other drop opens the "Download to…" folder picker; Escape or a drop back on
-//! PenSSH does nothing.
+//! "Dragging to Explorer").
 //!
-//! Only the marker ever reaches Explorer, never data of ours. The Win32 side (the OLE drag and
-//! the shell's change notifications) is in `crate::win::drag_out`; this file holds what can be
-//! tested without a real Explorer: where a drop landed, and following one drop until its
-//! marker is found and removed.
+//! The window starts a Win32 OLE drag of an empty marker file (`penssh_core::drag_out`), so
+//! Explorer and the desktop show their drag cursor. When the mouse button comes up, PenSSH
+//! looks itself at what is under the pointer: the window (Explorer, the desktop, PenSSH or
+//! another app), the folder an Explorer window or the desktop shows (through `IShellWindows`),
+//! and the item under the pointer (through UI Automation). It then cancels the OLE drop, so
+//! Explorer never copies anything, and downloads into the folder it found with the normal
+//! Download command. Anything that is not a folder on a disk opens the "Download to…" picker;
+//! Escape or a drop back on PenSSH does nothing.
+//!
+//! The Win32 side is in `crate::win::drag_out`; this file holds the decision, which tests feed
+//! with made-up results.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
-use penssh_core::drag_marker::{self, Marker};
-use penssh_core::sftp::Folder;
-
-/// How long the window waits for Explorer's copy of the marker before it opens the folder
-/// picker instead.
-pub const FIND_FOR: Duration = Duration::from_secs(10);
-/// How long the window keeps watching for a late copy of the marker (a slow drive, a "Replace
-/// or skip" question) so it can still remove it.
-pub const CLEAN_FOR: Duration = Duration::from_secs(120);
-/// How often the window looks at the shell's reports while a drop is followed.
-pub const LOOK_EVERY: Duration = Duration::from_millis(100);
-
-/// What kind of window the pointer was over when the mouse button came up.
+/// What kind of window the pointer is over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DropPlace {
-    /// An Explorer folder window or the desktop: the drop goes through.
+    /// An Explorer folder window or the desktop.
     Shell,
-    /// A window of this PenSSH: the drag is cancelled and nothing happens.
+    /// A window of this PenSSH: a drop does nothing.
     Penssh,
-    /// Any other window (another app, the taskbar): the drag is cancelled and the folder picker
-    /// opens.
+    /// Any other window (another app, the taskbar): a drop opens the folder picker.
     Elsewhere,
 }
 
@@ -61,215 +48,81 @@ pub fn place_of(class: &str, own_process: bool) -> DropPlace {
     }
 }
 
-/// How an OLE drag out of the window ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What UI Automation finds under the pointer in a folder view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HitItem {
+    /// The view's background (a List element): the drop goes to the view's folder.
+    Background,
+    /// An item of the view (a ListItem element), by its shown name.
+    Item(String),
+    /// Anything else: the folder tree, the address bar, a column header, nothing known.
+    Other,
+}
+
+/// Everything known about the place under the pointer when the button came up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellHit {
+    pub place: DropPlace,
+    /// The folders the view under the pointer shows: the Explorer window's current folder
+    /// (only when the pointer is inside its folder view), or the user's and the public desktop.
+    /// Empty when the view shows no folder on a disk (This PC, a phone, a library, a zip).
+    pub view_folders: Vec<PathBuf>,
+    pub item: HitItem,
+}
+
+/// How an OLE drag out of the window ended, and what the window does next.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DragOutcome {
-    /// Dropped on Explorer or the desktop, which took the marker as a copy.
-    Copied,
-    /// Dropped on Explorer or the desktop, which refused it (This PC, a folder without room
-    /// for files).
-    Refused,
-    /// Released over a window of PenSSH.
-    OnPenssh,
-    /// Released over another app.
-    Elsewhere,
-    /// Escape was pressed.
-    Escaped,
-    /// Windows could not start the drag.
+    /// Dropped on a local folder: download the rows there.
+    Download(PathBuf),
+    /// Dropped where no folder can be found: ask with the folder picker.
+    Picker,
+    /// Escape, or a drop back on PenSSH: nothing.
+    Nothing,
+    /// Windows could not start the drag: nothing.
     Failed,
 }
 
-/// What the window does after an OLE drag ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AfterDrag {
-    /// Follow the drop until the marker's copy is found.
-    Follow,
-    /// Ask for the folder with the "Download to…" picker.
-    Picker,
-    /// Nothing.
-    Nothing,
-}
+/// Looks a drop folder up from the folders a view shows and the shown name of the item under
+/// the pointer (None for the background).
+pub type FindFolder<'a> = dyn Fn(&[PathBuf], Option<&str>) -> Option<PathBuf> + 'a;
 
-/// Tells what follows the end of an OLE drag.
+/// Decides what a drop at a place leads to.
 ///
-/// @param outcome how the drag ended.
+/// @param hit what is under the pointer.
+/// @param find_folder finds the folder from the view's folders and the item's shown name (None
+///   for the background), checking it can be written to; `penssh_core::drag_out::drop_folder`
+///   in the app.
 /// @return what the window does.
-pub fn after_drag(outcome: DragOutcome) -> AfterDrag {
-    match outcome {
-        DragOutcome::Copied => AfterDrag::Follow,
-        DragOutcome::Refused | DragOutcome::Elsewhere => AfterDrag::Picker,
-        DragOutcome::OnPenssh | DragOutcome::Escaped | DragOutcome::Failed => AfterDrag::Nothing,
+pub fn decide(hit: &ShellHit, find_folder: &FindFolder<'_>) -> DragOutcome {
+    let found = match (&hit.place, &hit.item) {
+        (DropPlace::Penssh, _) => return DragOutcome::Nothing,
+        (DropPlace::Elsewhere, _) | (DropPlace::Shell, HitItem::Other) => None,
+        (DropPlace::Shell, HitItem::Background) => find_folder(&hit.view_folders, None),
+        (DropPlace::Shell, HitItem::Item(name)) => find_folder(&hit.view_folders, Some(name)),
+    };
+    match found {
+        Some(folder) => DragOutcome::Download(folder),
+        None => DragOutcome::Picker,
     }
 }
 
 /// The Win32 side of a drag out of the window, so tests can stand in for Explorer.
 pub trait Shell {
-    /// Starts listening to the shell's reports of new and changed files, before the drag.
-    ///
-    /// @return false when Windows does not report them (then no drag starts).
-    fn watch(&mut self) -> bool;
-
-    /// Runs the OLE drag of a file until the user drops or cancels it. Blocks the UI thread,
-    /// like a modal dialog; the window's pointer is released afterwards.
+    /// Runs the OLE drag of a file until the user drops or cancels it, and finds where it was
+    /// dropped. Blocks the UI thread, like a modal dialog; the window's pointer is released
+    /// afterwards. The drop itself is always cancelled: nothing is copied anywhere.
     ///
     /// @param file the marker file to drag.
     /// @return how the drag ended.
     fn drag(&mut self, file: &Path) -> DragOutcome;
-
-    /// Takes the files and folders the shell reported as made or changed since the last call.
-    ///
-    /// @return their paths.
-    fn changed(&mut self) -> Vec<PathBuf>;
-
-    /// Stops listening to the shell's reports.
-    fn stop_watching(&mut self);
-}
-
-/// What following a drop asks the window to do now.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DropStep {
-    /// Nothing yet: look again soon.
-    Waiting,
-    /// The drop landed in this local folder: download the rows there.
-    Download(PathBuf),
-    /// The copy was found in something that is not a folder (a zip), or not found in time:
-    /// ask with the folder picker.
-    Picker,
-    /// The drop is done with: the copy is gone, or the window stopped waiting for it.
-    Finished,
-}
-
-/// One drop on Explorer or the desktop that the window follows until the marker's copy is
-/// found and removed.
-#[derive(Debug)]
-pub struct PendingDrop {
-    /// Removed with its temp folder when the drop is done with.
-    marker: Marker,
-    /// The remote folder of the rows.
-    pub from: Folder,
-    /// The rows, as selected when the drag started.
-    pub names: Vec<String>,
-    /// "3 files".
-    pub what: String,
-    started: Instant,
-    /// The copy, once seen; removed as soon as it can be.
-    copy: Option<PathBuf>,
-    /// The download (or the picker) was asked for: later steps only clean up.
-    answered: bool,
-}
-
-impl PendingDrop {
-    /// Starts following a drop.
-    ///
-    /// @param marker the dragged marker.
-    /// @param from the remote folder of the rows.
-    /// @param names the rows.
-    /// @param what the rows described: "3 files".
-    /// @param started when the drop happened.
-    /// @return the drop.
-    pub fn new(
-        marker: Marker,
-        from: Folder,
-        names: Vec<String>,
-        what: String,
-        started: Instant,
-    ) -> PendingDrop {
-        PendingDrop {
-            marker,
-            from,
-            names,
-            what,
-            started,
-            copy: None,
-            answered: false,
-        }
-    }
-
-    /// Looks at what the shell reported and moves the drop on: finds the marker's copy,
-    /// removes it, and tells the window when to download or to ask with the picker.
-    ///
-    /// @param now the time now.
-    /// @param changed the files and folders the shell reported since the last step.
-    /// @return what the window does now.
-    pub fn step(&mut self, now: Instant, changed: &[PathBuf]) -> DropStep {
-        let waited = now.saturating_duration_since(self.started);
-        if self.copy.is_none() {
-            self.copy = changed.iter().find_map(|path| self.marker.copy_at(path));
-        }
-        let mut step = DropStep::Waiting;
-        if let Some(copy) = self.copy.clone() {
-            if !self.answered {
-                self.answered = true;
-                step = match copy.parent() {
-                    Some(folder) if folder.is_dir() => DropStep::Download(folder.to_path_buf()),
-                    _ => DropStep::Picker,
-                };
-            }
-            if drag_marker::remove_copy(&copy) && step == DropStep::Waiting {
-                return DropStep::Finished;
-            }
-        } else if !self.answered && waited >= FIND_FOR {
-            self.answered = true;
-            step = DropStep::Picker;
-        }
-        if step == DropStep::Waiting && waited >= CLEAN_FOR {
-            return DropStep::Finished;
-        }
-        step
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        AfterDrag, CLEAN_FOR, DragOutcome, DropPlace, DropStep, FIND_FOR, PendingDrop, after_drag,
-        place_of,
-    };
-    use penssh_core::drag_marker::Marker;
-    use penssh_core::sftp::Folder;
-    use std::path::{Path, PathBuf};
-    use std::time::{Duration, Instant};
-
-    /// A scratch folder, removed after the test.
-    struct Scratch(PathBuf);
-
-    impl Scratch {
-        fn new() -> Scratch {
-            let path = std::env::temp_dir().join(format!(
-                "penssh-test-drag-{}",
-                penssh_core::profiles::new_id(&[])
-            ));
-            std::fs::create_dir_all(&path).unwrap();
-            Scratch(path)
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn entries(folder: &Path) -> usize {
-        std::fs::read_dir(folder).unwrap().count()
-    }
-
-    fn pending(temp: &Path, start: Instant) -> PendingDrop {
-        PendingDrop::new(
-            Marker::create(temp).unwrap(),
-            Folder::remote(vec!["var".to_owned(), "www".to_owned()]),
-            vec!["a.jpg".to_owned()],
-            "1 file".to_owned(),
-            start,
-        )
-    }
-
-    /// Copies the drop's marker into a folder, as Explorer does on a drop.
-    fn explorer_copies(following: &PendingDrop, target: &Path) -> PathBuf {
-        let copy = target.join(following.marker.name());
-        std::fs::copy(following.marker.path(), &copy).unwrap();
-        copy
-    }
+    use super::{DragOutcome, DropPlace, HitItem, ShellHit, decide, place_of};
+    use std::cell::RefCell;
+    use std::path::PathBuf;
 
     #[test]
     fn explorer_windows_and_the_desktop_take_the_drop() {
@@ -285,124 +138,74 @@ mod tests {
         assert_eq!(place_of("CabinetWClass", true), DropPlace::Penssh);
     }
 
-    #[test]
-    fn only_a_copy_is_followed_other_drops_ask_or_do_nothing() {
-        assert_eq!(after_drag(DragOutcome::Copied), AfterDrag::Follow);
-        assert_eq!(after_drag(DragOutcome::Refused), AfterDrag::Picker);
-        assert_eq!(after_drag(DragOutcome::Elsewhere), AfterDrag::Picker);
-        assert_eq!(after_drag(DragOutcome::OnPenssh), AfterDrag::Nothing);
-        assert_eq!(after_drag(DragOutcome::Escaped), AfterDrag::Nothing);
-        assert_eq!(after_drag(DragOutcome::Failed), AfterDrag::Nothing);
+    fn hit(place: DropPlace, folders: &[&str], item: HitItem) -> ShellHit {
+        ShellHit {
+            place,
+            view_folders: folders.iter().map(PathBuf::from).collect(),
+            item,
+        }
     }
 
     #[test]
-    fn the_copy_reported_by_the_shell_gives_the_folder_and_is_removed() {
-        let temp = Scratch::new();
-        let target = Scratch::new();
-        std::fs::write(target.0.join("keep.txt"), b"x").unwrap();
-        let start = Instant::now();
-        let mut following = pending(&temp.0, start);
-        assert_eq!(following.step(start, &[]), DropStep::Waiting);
-        let copy = explorer_copies(&following, &target.0);
-        // Other changes elsewhere are not the marker.
-        let noise = vec![temp.0.clone(), target.0.join("keep.txt")];
-        assert_eq!(following.step(start, &noise), DropStep::Waiting);
-        let step = following.step(start + Duration::from_secs(1), std::slice::from_ref(&copy));
-        assert_eq!(step, DropStep::Download(target.0.clone()));
-        assert!(!copy.exists(), "the marker's copy is removed at once");
-        assert_eq!(entries(&target.0), 1);
+    fn the_background_and_folder_items_are_looked_up_in_the_views_folders() {
+        let asked = RefCell::new(Vec::new());
+        let find = |folders: &[PathBuf], item: Option<&str>| {
+            asked
+                .borrow_mut()
+                .push((folders.to_vec(), item.map(str::to_owned)));
+            Some(PathBuf::from(r"D:\Photos"))
+        };
+        let background = hit(DropPlace::Shell, &[r"D:\Photos"], HitItem::Background);
         assert_eq!(
-            following.step(start + Duration::from_secs(1), &[]),
-            DropStep::Finished
+            decide(&background, &find),
+            DragOutcome::Download(PathBuf::from(r"D:\Photos"))
+        );
+        let item = hit(
+            DropPlace::Shell,
+            &[r"C:\Users\me\Desktop", r"C:\Users\Public\Desktop"],
+            HitItem::Item("Holiday".to_owned()),
+        );
+        decide(&item, &find);
+        assert_eq!(
+            asked.into_inner(),
+            vec![
+                (vec![PathBuf::from(r"D:\Photos")], None),
+                (
+                    vec![
+                        PathBuf::from(r"C:\Users\me\Desktop"),
+                        PathBuf::from(r"C:\Users\Public\Desktop")
+                    ],
+                    Some("Holiday".to_owned())
+                ),
+            ]
         );
     }
 
     #[test]
-    fn a_changed_folder_that_holds_the_copy_also_gives_the_folder() {
-        let temp = Scratch::new();
-        let target = Scratch::new();
-        let start = Instant::now();
-        let mut following = pending(&temp.0, start);
-        let copy = explorer_copies(&following, &target.0);
-        // The shell may report only that the folder changed.
-        let step = following.step(start, std::slice::from_ref(&target.0));
-        assert_eq!(step, DropStep::Download(target.0.clone()));
-        assert!(!copy.exists());
-    }
-
-    #[test]
-    fn no_copy_in_time_opens_the_picker_once_then_stops_waiting() {
-        let temp = Scratch::new();
-        let start = Instant::now();
-        let mut following = pending(&temp.0, start);
-        let just_before = start + FIND_FOR - Duration::from_millis(1);
-        assert_eq!(following.step(just_before, &[]), DropStep::Waiting);
-        assert_eq!(following.step(start + FIND_FOR, &[]), DropStep::Picker);
-        assert_eq!(following.step(start + FIND_FOR, &[]), DropStep::Waiting);
-        assert_eq!(following.step(start + CLEAN_FOR, &[]), DropStep::Finished);
-    }
-
-    #[test]
-    fn a_late_copy_after_the_picker_is_still_removed_without_a_second_download() {
-        let temp = Scratch::new();
-        let target = Scratch::new();
-        let start = Instant::now();
-        let mut following = pending(&temp.0, start);
-        assert_eq!(following.step(start + FIND_FOR, &[]), DropStep::Picker);
-        let copy = explorer_copies(&following, &target.0);
-        let late = start + FIND_FOR + Duration::from_secs(5);
-        assert_eq!(
-            following.step(late, std::slice::from_ref(&copy)),
-            DropStep::Finished
+    fn no_folder_found_opens_the_picker() {
+        let none = |_: &[PathBuf], _: Option<&str>| None;
+        // A file, zip, program or shortcut item, a virtual view (This PC, a phone), a
+        // folder that cannot be written to: the look-up finds nothing.
+        let item = hit(
+            DropPlace::Shell,
+            &[r"D:\Photos"],
+            HitItem::Item("setup.exe".to_owned()),
         );
-        assert!(!copy.exists());
-        assert_eq!(entries(&target.0), 0);
+        assert_eq!(decide(&item, &none), DragOutcome::Picker);
+        let virtual_view = hit(DropPlace::Shell, &[], HitItem::Background);
+        assert_eq!(decide(&virtual_view, &none), DragOutcome::Picker);
     }
 
     #[test]
-    fn a_copy_held_open_is_removed_on_a_later_step() {
-        use std::os::windows::fs::OpenOptionsExt;
-        let temp = Scratch::new();
-        let target = Scratch::new();
-        let start = Instant::now();
-        let mut following = pending(&temp.0, start);
-        let copy = explorer_copies(&following, &target.0);
-        let held = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(&copy)
-            .unwrap();
-        assert_eq!(
-            following.step(start, std::slice::from_ref(&copy)),
-            DropStep::Download(target.0.clone())
-        );
-        assert!(copy.exists());
-        assert_eq!(following.step(start, &[]), DropStep::Waiting);
-        drop(held);
-        assert_eq!(following.step(start, &[]), DropStep::Finished);
-        assert!(!copy.exists());
-    }
-
-    #[test]
-    fn a_copy_inside_something_that_is_not_a_folder_asks_with_the_picker() {
-        let temp = Scratch::new();
-        let start = Instant::now();
-        let mut following = pending(&temp.0, start);
-        // As a zip folder reports it: a path below a file.
-        let zip = temp.0.join("photos.zip");
-        std::fs::write(&zip, b"PK").unwrap();
-        let inside = zip.join(following.marker.name());
-        assert_eq!(following.step(start, &[inside]), DropStep::Waiting);
-        assert_eq!(following.step(start + FIND_FOR, &[]), DropStep::Picker);
-    }
-
-    #[test]
-    fn the_temp_marker_is_gone_once_the_drop_is_done_with() {
-        let temp = Scratch::new();
-        let start = Instant::now();
-        let following = pending(&temp.0, start);
-        assert_eq!(entries(&temp.0), 1);
-        drop(following);
-        assert_eq!(entries(&temp.0), 0);
+    fn the_folder_tree_other_apps_and_penssh_never_look_for_a_folder() {
+        let never = |_: &[PathBuf], _: Option<&str>| -> Option<PathBuf> {
+            panic!("no folder is looked up here")
+        };
+        let tree = hit(DropPlace::Shell, &[r"D:\Photos"], HitItem::Other);
+        assert_eq!(decide(&tree, &never), DragOutcome::Picker);
+        let other_app = hit(DropPlace::Elsewhere, &[], HitItem::Background);
+        assert_eq!(decide(&other_app, &never), DragOutcome::Picker);
+        let penssh = hit(DropPlace::Penssh, &[], HitItem::Background);
+        assert_eq!(decide(&penssh, &never), DragOutcome::Nothing);
     }
 }

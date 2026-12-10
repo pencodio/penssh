@@ -2,56 +2,62 @@
 // draws its own drag cursor.
 
 //! The Win32 side of dragging remote rows out to Explorer (docs/spec.md, Milestone 7,
-//! "Dragging to Explorer"): an OLE drag (`DoDragDrop`) of one marker file, and a watch on the
-//! shell's change notifications (`SHChangeNotifyRegister`) that tells where Explorer copied it.
+//! "Dragging to Explorer"): an OLE drag (`DoDragDrop`) of one marker file, and finding the
+//! folder under the pointer when the mouse button comes up.
 //!
 //! winit cannot start an outgoing drag (docs/brief.md, "Known egui limits"), so PenSSH makes
 //! the two COM objects `DoDragDrop` needs itself: a data object that offers the marker as
-//! `CF_HDROP` and nothing else, and a drop source that lets the drop through only over an
-//! Explorer folder window or the desktop. `DoDragDrop` runs a modal loop on the UI thread, like a
-//! file dialog: winit keeps the window's events until it returns, and the window's pointer is
-//! released afterwards with a posted `WM_LBUTTONUP`, because the button came up inside the loop.
+//! `CF_HDROP` and nothing else (so Explorer shows its drag cursor), and a drop source that
+//! always cancels the drop when the button comes up, after it looked at what is under the
+//! pointer:
+//! - the top-level window: Explorer, the desktop, PenSSH or another app;
+//! - the folder an Explorer window shows, through `IShellWindows` (the window whose active
+//!   folder view holds the pointer, so tabs and the folder tree are told apart), or the user's
+//!   and the public desktop folders;
+//! - the item under the pointer, through UI Automation: the view's background (a List) or an
+//!   item (a ListItem, by its shown name).
+//!
+//! Explorer never gets the drop, so it copies nothing and starts nothing. `DoDragDrop` runs a
+//! modal loop on the UI thread, like a file dialog: winit keeps the window's events until it
+//! returns, and the window's pointer is released afterwards with a posted `WM_LBUTTONUP`,
+//! because the button came up inside the loop.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::ffi::{OsString, c_void};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows_sys::Win32::Foundation::{
-    DATA_S_SAMEFORMATETC, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
-    DV_E_FORMATETC, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_OUTOFMEMORY,
-    ERROR_CLASS_ALREADY_EXISTS, GetLastError, GlobalFree, HANDLE, HWND, LPARAM, LRESULT,
-    OLE_E_ADVISENOTSUPPORTED, POINT, S_OK, WPARAM,
+    DATA_S_SAMEFORMATETC, DRAGDROP_S_CANCEL, DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC,
+    E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_OUTOFMEMORY, GlobalFree, HANDLE, HWND,
+    OLE_E_ADVISENOTSUPPORTED, POINT, S_OK, SysFreeString, SysStringLen,
 };
-use windows_sys::Win32::System::Com::{FORMATETC, STGMEDIUM, STGMEDIUM_0};
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Com::{
+    CLSCTX_ALL, CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, FORMATETC, STGMEDIUM,
+    STGMEDIUM_0,
+};
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows_sys::Win32::System::Ole::{
     CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_NONE, DoDragDrop, OleInitialize, OleUninitialize,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetCapture};
-use windows_sys::Win32::UI::Shell::Common::{ITEMIDLIST, SHITEMID};
+use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows_sys::Win32::UI::Shell::{
-    GPFIDL_DEFAULT, SHCNE_CREATE, SHCNE_MKDIR, SHCNE_RENAMEITEM, SHCNE_UPDATEDIR, SHCNE_UPDATEITEM,
-    SHCNRF_InterruptLevel, SHCNRF_NewDelivery, SHCNRF_ShellLevel, SHChangeNotification_Lock,
-    SHChangeNotification_Unlock, SHChangeNotifyDeregister, SHChangeNotifyEntry,
-    SHChangeNotifyRegister, SHCreateStdEnumFmtEtc, SHGetPathFromIDListEx,
+    FOLDERID_Desktop, FOLDERID_PublicDesktop, GPFIDL_DEFAULT, SHCreateStdEnumFmtEtc,
+    SHGetKnownFolderPath, SHGetPathFromIDListEx, SID_STopLevelBrowser, ShellWindows,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GA_ROOT, GetAncestor, GetClassNameW,
-    GetWindowThreadProcessId, HWND_MESSAGE, IDC_NO, LoadCursorW, PostMessageW, RegisterClassW,
-    SetCursor, WM_APP, WM_LBUTTONUP, WNDCLASSW, WindowFromPoint,
+    GA_ROOT, GetAncestor, GetClassNameW, GetWindowThreadProcessId, IDC_NO, IsChild, LoadCursorW,
+    PostMessageW, SetCursor, WM_LBUTTONUP, WindowFromPoint,
 };
 use windows_sys::core::{BOOL, GUID, HRESULT};
 
-use crate::sftp::explorer_drag::{DragOutcome, DropPlace, Shell, place_of};
+use crate::sftp::explorer_drag::{
+    DragOutcome, DropPlace, HitItem, Shell, ShellHit, decide, place_of,
+};
 
-/// The message the shell posts to the watch window for each change.
-const WATCH_MESSAGE: u32 = WM_APP + 0x51;
-/// The window class of the watch window.
-const WATCH_CLASS: &str = "PenSSHShellWatch";
 /// `TYMED_HGLOBAL` as the `u32` that `FORMATETC` and `STGMEDIUM` carry.
 const MEDIUM_GLOBAL: u32 = 1;
 /// `DVASPECT_CONTENT`.
@@ -62,8 +68,21 @@ const DIRECTION_GET: u32 = 1;
 const LEFT_BUTTON: u32 = 1;
 /// The size of `DROPFILES` (four 32-bit fields and a POINT), where the file list starts.
 const DROP_FILES_SIZE: u32 = 20;
-/// The longest path the shell reports, in UTF-16 units.
+/// The longest path the shell gives, in UTF-16 units.
 const LONGEST_PATH: usize = 32_768;
+/// `VT_I4`: a VARIANT that holds a 32-bit number.
+const VARIANT_I4: u16 = 3;
+/// UI Automation's control type of a list (a folder view's background).
+const CONTROL_LIST: i32 = 50_008;
+/// UI Automation's control type of a list item (a file or folder in a view).
+const CONTROL_LIST_ITEM: i32 = 50_007;
+/// UI Automation's control type of the folder tree.
+const CONTROL_TREE: i32 = 50_023;
+/// UI Automation's control type of a folder tree item.
+const CONTROL_TREE_ITEM: i32 = 50_024;
+/// How many parents are looked at above the element under the pointer (a details view cell
+/// sits a level or two below its item).
+const PARENTS_LOOKED_AT: usize = 6;
 
 /// `IID_IUnknown`: {00000000-0000-0000-C000-000000000046}.
 const IID_UNKNOWN: GUID = GUID::from_u128(0x00000000_0000_0000_c000_000000000046);
@@ -71,60 +90,46 @@ const IID_UNKNOWN: GUID = GUID::from_u128(0x00000000_0000_0000_c000_000000000046
 const IID_DATA_OBJECT: GUID = GUID::from_u128(0x0000010e_0000_0000_c000_000000000046);
 /// `IID_IDropSource`: {00000121-0000-0000-C000-000000000046}.
 const IID_DROP_SOURCE: GUID = GUID::from_u128(0x00000121_0000_0000_c000_000000000046);
+/// `IID_IShellWindows`.
+const IID_SHELL_WINDOWS: GUID = GUID::from_u128(0x85cb6900_4d95_11cf_960c_0080c7f4ee85);
+/// `IID_IServiceProvider`.
+const IID_SERVICE_PROVIDER: GUID = GUID::from_u128(0x6d5140c1_7436_11ce_8034_00aa006009fa);
+/// `IID_IShellBrowser`.
+const IID_SHELL_BROWSER: GUID = GUID::from_u128(0x000214e2_0000_0000_c000_000000000046);
+/// `IID_IFolderView`.
+const IID_FOLDER_VIEW: GUID = GUID::from_u128(0xcde725b0_ccc9_4519_917e_325d72fab4ce);
+/// `IID_IPersistFolder2`.
+const IID_PERSIST_FOLDER2: GUID = GUID::from_u128(0x1ac3d9f0_175c_11d1_95be_00609797ea4f);
+/// `IID_IUIAutomation`.
+const IID_AUTOMATION: GUID = GUID::from_u128(0x30cbe57d_d9d0_452a_ab13_7ac5ac4825ee);
+/// `CLSID_CUIAutomation`.
+const CLASS_AUTOMATION: GUID = GUID::from_u128(0xff48dba4_60ef_4201_aa87_54103eef594e);
 
 // ------------------------------------------------------------------ the shell, for the window
 
-/// The real Windows shell: OLE drags and the shell's change notifications.
+/// The real Windows shell: OLE drags onto Explorer and the desktop.
 #[derive(Default)]
-pub struct WindowsShell {
-    watch: Option<Watch>,
-}
+pub struct WindowsShell;
 
 impl Shell for WindowsShell {
-    /// Starts listening to the shell's reports of new and changed files.
-    ///
-    /// @return false when Windows does not report them.
-    fn watch(&mut self) -> bool {
-        if self.watch.is_none() {
-            self.watch = Watch::start();
-        }
-        self.watch.is_some()
-    }
-
-    /// Runs the OLE drag of a file.
+    /// Runs the OLE drag of a file and finds where it was dropped.
     ///
     /// @param file the marker file.
     /// @return how the drag ended.
     fn drag(&mut self, file: &Path) -> DragOutcome {
         drag_file(file)
     }
-
-    /// Takes the paths reported since the last call.
-    ///
-    /// @return the paths.
-    fn changed(&mut self) -> Vec<PathBuf> {
-        match &self.watch {
-            Some(watch) => watch.take(),
-            None => Vec::new(),
-        }
-    }
-
-    /// Stops listening.
-    fn stop_watching(&mut self) {
-        self.watch = None;
-    }
 }
 
 // ------------------------------------------------------------------ the drag
 
-/// Drags one file with OLE until the user drops it or cancels. Returns when the drag ended;
-/// Explorer may still be copying the file then.
+/// Drags one file with OLE until the user drops it or cancels, and finds where it was dropped.
 ///
 /// @param file the file.
 /// @return how the drag ended.
 fn drag_file(file: &Path) -> DragOutcome {
     // The window that holds the pointer since the button went down (the SFTP window).
-    // SAFETY: GetCapture and GetActiveWindow take no arguments and only read this thread's state.
+    // SAFETY: GetCapture takes no arguments and only reads this thread's state.
     let captured = unsafe { GetCapture() };
     let owner = if captured.is_null() {
         // SAFETY: as above.
@@ -146,48 +151,29 @@ fn drag_file(file: &Path) -> DragOutcome {
     // and `effect` receives the drop effect. The call returns when the drag ended.
     let result = unsafe { DoDragDrop(data, source, DROPEFFECT_COPY, &raw mut effect) };
     // SAFETY: `source` is the DropSource made above; this function still holds its reference.
-    let (place, escaped) = unsafe {
-        let source = &*source.cast::<DropSource>();
-        (source.place.get(), source.escaped.get())
-    };
-    // SAFETY: the references made by `into_com` are given back; Explorer keeps its own while it
-    // still reads the data object.
+    let decided = unsafe { (*source.cast::<DropSource>()).decided.borrow_mut().take() };
+    // SAFETY: the references made by `into_com` are given back; a drop target that still
+    // holds one frees the object later.
     unsafe { data_release(data) };
     // SAFETY: as above.
     unsafe { source_release(source) };
     // SAFETY: matches the OleInitialize above, on the same thread.
     unsafe { OleUninitialize() };
     release_pointer(owner);
-    outcome(result, effect, place, escaped)
+    outcome(result, decided)
 }
 
-/// Tells how a drag ended from what `DoDragDrop` returned and what the drop source saw.
+/// Tells how a drag ended from what `DoDragDrop` returned and what the drop source decided.
 ///
 /// @param result the result of `DoDragDrop`.
-/// @param effect the drop effect the target chose.
-/// @param place where the mouse button came up, or None when it did not (Escape).
-/// @param escaped true when Escape cancelled the drag.
+/// @param decided what the drop source decided when the button came up, or None after Escape.
 /// @return the outcome.
-fn outcome(result: HRESULT, effect: u32, place: Option<DropPlace>, escaped: bool) -> DragOutcome {
-    if result == DRAGDROP_S_DROP {
-        if place == Some(DropPlace::Shell) && effect & DROPEFFECT_COPY != 0 {
-            return DragOutcome::Copied;
-        }
-        return DragOutcome::Refused;
-    }
+fn outcome(result: HRESULT, decided: Option<DragOutcome>) -> DragOutcome {
     if result != DRAGDROP_S_CANCEL {
+        // The drop source never lets a drop through; anything else is an error.
         return DragOutcome::Failed;
     }
-    if escaped {
-        return DragOutcome::Escaped;
-    }
-    match place {
-        // Released over Explorer, which did not want the file (This PC): OLE cancels then.
-        Some(DropPlace::Shell) => DragOutcome::Refused,
-        Some(DropPlace::Penssh) => DragOutcome::OnPenssh,
-        Some(DropPlace::Elsewhere) => DragOutcome::Elsewhere,
-        None => DragOutcome::Escaped,
-    }
+    decided.unwrap_or(DragOutcome::Nothing)
 }
 
 /// Tells the window that held the pointer that the mouse button is up, because the button came
@@ -224,17 +210,44 @@ fn drop_files(file: &Path) -> Vec<u8> {
     bytes
 }
 
-/// Finds what kind of window is under the pointer.
+/// Finds the folder the user dropped on, or why there is none.
 ///
-/// @return the place.
-fn place_under_pointer() -> DropPlace {
-    let Some((x, y)) = super::cursor_position() else {
-        return DropPlace::Elsewhere;
-    };
+/// @return what the window does.
+fn decide_under_pointer() -> DragOutcome {
+    decide(&shell_hit_under_pointer(), &find_drop_folder)
+}
+
+/// Looks the drop folder up on the disk (`penssh_core::drag_out::drop_folder`).
+///
+/// @param view_folders the folders the view shows.
+/// @param item the item's shown name, or None for the background.
+/// @return the folder, or None.
+fn find_drop_folder(view_folders: &[PathBuf], item: Option<&str>) -> Option<PathBuf> {
+    penssh_core::drag_out::drop_folder(view_folders, item, penssh_core::drag_out::can_write_in)
+}
+
+/// The window under the pointer.
+struct UnderPointer {
+    point: POINT,
+    /// The window right under the pointer.
+    window: HWND,
+    /// Its top-level window.
+    root: HWND,
+    /// The top-level window's class name.
+    class: String,
+    place: DropPlace,
+}
+
+/// Finds the window under the pointer.
+///
+/// @return the window, or None when Windows does not say.
+fn window_under_pointer() -> Option<UnderPointer> {
+    let (x, y) = super::cursor_position()?;
+    let point = POINT { x, y };
     // SAFETY: WindowFromPoint only reads the window manager's state.
-    let window = unsafe { WindowFromPoint(POINT { x, y }) };
+    let window = unsafe { WindowFromPoint(point) };
     if window.is_null() {
-        return DropPlace::Elsewhere;
+        return None;
     }
     // SAFETY: `window` is a window handle; a stale one only makes the call return null.
     let root = unsafe { GetAncestor(window, GA_ROOT) };
@@ -244,7 +257,55 @@ fn place_under_pointer() -> DropPlace {
     unsafe { GetWindowThreadProcessId(root, &raw mut process) };
     // SAFETY: GetCurrentProcessId takes no arguments.
     let own = process == unsafe { GetCurrentProcessId() };
-    place_of(&class_name(root), own)
+    let class = class_name(root);
+    let place = place_of(&class, own);
+    Some(UnderPointer {
+        point,
+        window,
+        root,
+        class,
+        place,
+    })
+}
+
+/// Finds everything about the place under the pointer that the drop decision needs.
+///
+/// @return the place, the folders its view shows and the item under the pointer.
+fn shell_hit_under_pointer() -> ShellHit {
+    let Some(under) = window_under_pointer() else {
+        return ShellHit {
+            place: DropPlace::Elsewhere,
+            view_folders: Vec::new(),
+            item: HitItem::Other,
+        };
+    };
+    if under.place != DropPlace::Shell {
+        return ShellHit {
+            place: under.place,
+            view_folders: Vec::new(),
+            item: HitItem::Other,
+        };
+    }
+    let view_folders: Vec<PathBuf> = if under.class == "Progman" || under.class == "WorkerW" {
+        [FOLDERID_Desktop, FOLDERID_PublicDesktop]
+            .iter()
+            .filter_map(known_folder)
+            .collect()
+    } else {
+        explorer_view_folder(under.root, under.window)
+            .into_iter()
+            .collect()
+    };
+    let item = if view_folders.is_empty() {
+        HitItem::Other
+    } else {
+        item_at(under.point)
+    };
+    ShellHit {
+        place: under.place,
+        view_folders,
+        item,
+    }
 }
 
 /// Reads a window's class name.
@@ -260,6 +321,66 @@ fn class_name(window: HWND) -> String {
     String::from_utf16_lossy(buffer.get(..length).unwrap_or(&[]))
 }
 
+/// Reads the path of a known folder (the desktop).
+///
+/// @param id the known folder's id.
+/// @return its path, or None.
+fn known_folder(id: &GUID) -> Option<PathBuf> {
+    let mut text: *mut u16 = std::ptr::null_mut();
+    // SAFETY: `id` lives for the whole call and `text` receives a string the shell allocated.
+    let result = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &raw mut text) };
+    if text.is_null() {
+        return None;
+    }
+    let path = (result >= 0).then(|| PathBuf::from(OsString::from_wide(&wide_until_nul(text))));
+    // SAFETY: the string was allocated by the shell with CoTaskMemAlloc and is freed once.
+    unsafe { CoTaskMemFree(text.cast::<c_void>().cast_const()) };
+    path
+}
+
+/// Copies a NUL-terminated UTF-16 string.
+///
+/// @param text the string, not null.
+/// @return its units without the NUL.
+fn wide_until_nul(text: *const u16) -> Vec<u16> {
+    let mut units = Vec::new();
+    while units.len() < LONGEST_PATH {
+        // SAFETY: the string is NUL-terminated and reading stops at the NUL, so the place is
+        // inside it.
+        let place = unsafe { text.add(units.len()) };
+        // SAFETY: as above.
+        let unit = unsafe { *place };
+        if unit == 0 {
+            break;
+        }
+        units.push(unit);
+    }
+    units
+}
+
+/// Turns a shell item list into a path on a disk.
+///
+/// @param item the item list, or null.
+/// @return the path, or None for a virtual item (This PC, a phone, a library, inside a zip).
+fn path_of(item: *const ITEMIDLIST) -> Option<PathBuf> {
+    if item.is_null() {
+        return None;
+    }
+    let mut buffer = vec![0_u16; LONGEST_PATH];
+    let capacity = u32::try_from(buffer.len()).unwrap_or(0);
+    // SAFETY: the item list is valid; the buffer holds `capacity` UTF-16 units.
+    let found =
+        unsafe { SHGetPathFromIDListEx(item, buffer.as_mut_ptr(), capacity, GPFIDL_DEFAULT) };
+    if found == 0 {
+        return None;
+    }
+    let length = buffer.iter().position(|unit| *unit == 0).unwrap_or(0);
+    if length == 0 {
+        return None;
+    }
+    Some(PathBuf::from(OsString::from_wide(buffer.get(..length)?)))
+}
+
 /// Tells whether two interface ids are the same.
 ///
 /// @param one an id.
@@ -270,6 +391,383 @@ fn same_guid(one: &GUID, other: &GUID) -> bool {
         && one.data2 == other.data2
         && one.data3 == other.data3
         && one.data4 == other.data4
+}
+
+// ------------------------------------------------------------------ COM objects of others
+
+/// The start of a COM object: a pointer to its function table.
+#[repr(C)]
+struct ComObject {
+    table: *const c_void,
+}
+
+/// The `IUnknown` part of every COM function table.
+#[repr(C)]
+struct UnknownTable {
+    query_interface:
+        unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
+    add_ref: usize,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+}
+
+/// The `IOleWindow` part of `IShellBrowser` and `IShellView`.
+#[repr(C)]
+struct OleWindowTable {
+    unknown: UnknownTable,
+    get_window: unsafe extern "system" fn(*mut c_void, *mut HWND) -> HRESULT,
+}
+
+/// `IShellWindows` (ExDisp.h), up to `Item`; the four calls after `IUnknown` are `IDispatch`'s.
+#[repr(C)]
+struct ShellWindowsTable {
+    unknown: UnknownTable,
+    dispatch: [usize; 4],
+    count: unsafe extern "system" fn(*mut c_void, *mut i32) -> HRESULT,
+    item: unsafe extern "system" fn(*mut c_void, Variant, *mut *mut c_void) -> HRESULT,
+}
+
+/// `IServiceProvider` (ServProv.h).
+#[repr(C)]
+struct ServiceProviderTable {
+    unknown: UnknownTable,
+    query_service: unsafe extern "system" fn(
+        *mut c_void,
+        *const GUID,
+        *const GUID,
+        *mut *mut c_void,
+    ) -> HRESULT,
+}
+
+/// `IShellBrowser` (ShObjIdl_core.h), up to `QueryActiveShellView`.
+#[repr(C)]
+struct ShellBrowserTable {
+    window: OleWindowTable,
+    context_sensitive_help: usize,
+    /// InsertMenusSB to SendControlMsg.
+    others: [usize; 10],
+    query_active_shell_view: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
+}
+
+/// `IFolderView` (ShObjIdl_core.h), up to `GetFolder`.
+#[repr(C)]
+struct FolderViewTable {
+    unknown: UnknownTable,
+    get_current_view_mode: usize,
+    set_current_view_mode: usize,
+    get_folder: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
+}
+
+/// `IPersistFolder2` (ShObjIdl_core.h).
+#[repr(C)]
+struct PersistFolder2Table {
+    unknown: UnknownTable,
+    get_class_id: usize,
+    initialize: usize,
+    get_cur_folder: unsafe extern "system" fn(*mut c_void, *mut *mut ITEMIDLIST) -> HRESULT,
+}
+
+/// `IUIAutomation` (UIAutomationClient.h), up to `ControlViewWalker`.
+#[repr(C)]
+struct AutomationTable {
+    unknown: UnknownTable,
+    /// CompareElements to ElementFromHandle.
+    before_point: [usize; 4],
+    element_from_point: unsafe extern "system" fn(*mut c_void, POINT, *mut *mut c_void) -> HRESULT,
+    /// GetFocusedElement to CreateTreeWalker.
+    before_walker: [usize; 6],
+    control_view_walker: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
+}
+
+/// `IUIAutomationTreeWalker`, up to `GetParentElement`.
+#[repr(C)]
+struct TreeWalkerTable {
+    unknown: UnknownTable,
+    get_parent_element:
+        unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> HRESULT,
+}
+
+/// `IUIAutomationElement`, up to `CurrentName`.
+#[repr(C)]
+struct ElementTable {
+    unknown: UnknownTable,
+    /// SetFocus to CurrentProcessId.
+    before_type: [usize; 18],
+    current_control_type: unsafe extern "system" fn(*mut c_void, *mut i32) -> HRESULT,
+    current_localized_control_type: usize,
+    current_name: unsafe extern "system" fn(*mut c_void, *mut *const u16) -> HRESULT,
+}
+
+/// A VARIANT (OAIdl.h): 24 bytes on 64-bit Windows. Only `VT_I4` is made here.
+#[repr(C)]
+struct Variant {
+    kind: u16,
+    reserved: [u16; 3],
+    value: i64,
+    rest: i64,
+}
+
+impl Variant {
+    /// A VARIANT that holds a 32-bit number.
+    ///
+    /// @param value the number.
+    /// @return the VARIANT.
+    fn number(value: i32) -> Variant {
+        Variant {
+            kind: VARIANT_I4,
+            reserved: [0; 3],
+            value: i64::from(value),
+            rest: 0,
+        }
+    }
+}
+
+/// A COM object of another component, released when dropped.
+struct ComPointer(*mut c_void);
+
+impl ComPointer {
+    /// Wraps an interface pointer a call gave back.
+    ///
+    /// @param result the call's result.
+    /// @param pointer the pointer it gave.
+    /// @return the object, or None when the call failed or gave nothing.
+    fn from_call(result: HRESULT, pointer: *mut c_void) -> Option<ComPointer> {
+        if pointer.is_null() {
+            return None;
+        }
+        let object = ComPointer(pointer);
+        (result >= 0).then_some(object)
+    }
+
+    /// The object's function table, read as `T`.
+    ///
+    /// @return the table.
+    fn table<T>(&self) -> &T {
+        // SAFETY: the pointer came from a successful COM call for an interface whose table
+        // starts with the layout of `T`; COM keeps the table alive while the object lives.
+        let table = unsafe { (*self.0.cast::<ComObject>()).table };
+        // SAFETY: as above, the table pointer is valid and has the layout of `T`.
+        unsafe { &*table.cast::<T>() }
+    }
+
+    /// Asks the object for another interface.
+    ///
+    /// @param id the interface.
+    /// @return the interface, or None.
+    fn query(&self, id: &GUID) -> Option<ComPointer> {
+        let mut out: *mut c_void = std::ptr::null_mut();
+        let query = self.table::<UnknownTable>().query_interface;
+        // SAFETY: the object is alive, `id` lives for the whole call and `out` receives the
+        // pointer.
+        let result = unsafe { query(self.0, id, &raw mut out) };
+        ComPointer::from_call(result, out)
+    }
+}
+
+impl Drop for ComPointer {
+    fn drop(&mut self) {
+        let release = self.table::<UnknownTable>().release;
+        // SAFETY: the object is alive and this is the one reference this value holds.
+        unsafe { release(self.0) };
+    }
+}
+
+/// Makes a COM object.
+///
+/// @param class the class id.
+/// @param interface the interface id.
+/// @param context where the object may run.
+/// @return the object, or None.
+fn create(class: &GUID, interface: &GUID, context: u32) -> Option<ComPointer> {
+    let mut out: *mut c_void = std::ptr::null_mut();
+    // SAFETY: the ids live for the whole call and `out` receives the interface pointer.
+    let result = unsafe {
+        CoCreateInstance(
+            class,
+            std::ptr::null_mut(),
+            context,
+            interface,
+            &raw mut out,
+        )
+    };
+    ComPointer::from_call(result, out)
+}
+
+/// Finds the folder an Explorer window shows, when the pointer is inside its active folder
+/// view.
+///
+/// @param root the Explorer window (top-level).
+/// @param hit the window right under the pointer.
+/// @return the folder, or None when the pointer is elsewhere in the window (the folder tree,
+///   the address bar) or the view shows no folder on a disk.
+fn explorer_view_folder(root: HWND, hit: HWND) -> Option<PathBuf> {
+    let windows = create(&ShellWindows, &IID_SHELL_WINDOWS, CLSCTX_ALL)?;
+    let table = windows.table::<ShellWindowsTable>();
+    let mut count = 0_i32;
+    // SAFETY: the object is a live IShellWindows and `count` receives a number.
+    if unsafe { (table.count)(windows.0, &raw mut count) } < 0 {
+        return None;
+    }
+    for index in 0..count {
+        let mut item: *mut c_void = std::ptr::null_mut();
+        // SAFETY: the object is alive and `item` receives an IDispatch.
+        let result = unsafe { (table.item)(windows.0, Variant::number(index), &raw mut item) };
+        let Some(item) = ComPointer::from_call(result, item) else {
+            continue;
+        };
+        if let Some(folder) = folder_of_browser(&item, root, hit) {
+            return folder;
+        }
+    }
+    None
+}
+
+/// Reads the folder of one Explorer window (or tab) of the shell's list, when it is the one
+/// under the pointer.
+///
+/// @param item the window's entry in `IShellWindows`.
+/// @param root the Explorer window under the pointer.
+/// @param hit the window right under the pointer.
+/// @return None when this entry is another window or tab or the pointer is not in its folder
+///   view, or Some with its folder (None when the view shows no folder on a disk).
+fn folder_of_browser(item: &ComPointer, root: HWND, hit: HWND) -> Option<Option<PathBuf>> {
+    let provider = item.query(&IID_SERVICE_PROVIDER)?;
+    let mut out: *mut c_void = std::ptr::null_mut();
+    let query_service = provider.table::<ServiceProviderTable>().query_service;
+    // SAFETY: the object is alive, the ids live for the whole call and `out` receives an
+    // IShellBrowser.
+    let result = unsafe {
+        query_service(
+            provider.0,
+            &SID_STopLevelBrowser,
+            &IID_SHELL_BROWSER,
+            &raw mut out,
+        )
+    };
+    let browser = ComPointer::from_call(result, out)?;
+    let browser_table = browser.table::<ShellBrowserTable>();
+    let mut frame: HWND = std::ptr::null_mut();
+    // SAFETY: the object is a live IShellBrowser and `frame` receives its window.
+    if unsafe { (browser_table.window.get_window)(browser.0, &raw mut frame) } < 0
+        || frame.is_null()
+    {
+        return None;
+    }
+    // SAFETY: `frame` is a window handle; a stale one only makes the call return null.
+    if unsafe { GetAncestor(frame, GA_ROOT) } != root {
+        return None;
+    }
+    let mut out: *mut c_void = std::ptr::null_mut();
+    // SAFETY: the object is alive and `out` receives an IShellView.
+    let result = unsafe { (browser_table.query_active_shell_view)(browser.0, &raw mut out) };
+    let view = ComPointer::from_call(result, out)?;
+    let mut view_window: HWND = std::ptr::null_mut();
+    // SAFETY: IShellView starts with IOleWindow; `view_window` receives its window.
+    if unsafe { (view.table::<OleWindowTable>().get_window)(view.0, &raw mut view_window) } < 0
+        || view_window.is_null()
+    {
+        return None;
+    }
+    // The view of another tab of the same window, or the pointer outside the folder view.
+    // SAFETY: both are window handles; stale ones only make the call return false.
+    let inside = view_window == hit || unsafe { IsChild(view_window, hit) } != 0;
+    if !inside {
+        return None;
+    }
+    Some(view_folder(&view))
+}
+
+/// Reads the folder a shell view shows.
+///
+/// @param view the IShellView.
+/// @return its path, or None when it is not a folder on a disk.
+fn view_folder(view: &ComPointer) -> Option<PathBuf> {
+    let folder_view = view.query(&IID_FOLDER_VIEW)?;
+    let mut out: *mut c_void = std::ptr::null_mut();
+    let get_folder = folder_view.table::<FolderViewTable>().get_folder;
+    // SAFETY: the object is a live IFolderView and `out` receives an IPersistFolder2.
+    let result = unsafe { get_folder(folder_view.0, &IID_PERSIST_FOLDER2, &raw mut out) };
+    let persist = ComPointer::from_call(result, out)?;
+    let mut list: *mut ITEMIDLIST = std::ptr::null_mut();
+    let get_cur_folder = persist.table::<PersistFolder2Table>().get_cur_folder;
+    // SAFETY: the object is alive and `list` receives an item list the shell allocated.
+    let result = unsafe { get_cur_folder(persist.0, &raw mut list) };
+    if list.is_null() {
+        return None;
+    }
+    let path = if result >= 0 { path_of(list) } else { None };
+    // SAFETY: the item list was allocated with CoTaskMemAlloc and is freed once.
+    unsafe { CoTaskMemFree(list.cast::<c_void>().cast_const()) };
+    path
+}
+
+/// Finds with UI Automation what is under the pointer in a folder view: its background, an
+/// item (by its shown name), or anything else.
+///
+/// @param point the pointer, in screen pixels.
+/// @return what is there.
+fn item_at(point: POINT) -> HitItem {
+    let Some(automation) = create(&CLASS_AUTOMATION, &IID_AUTOMATION, CLSCTX_INPROC_SERVER) else {
+        return HitItem::Other;
+    };
+    let table = automation.table::<AutomationTable>();
+    let mut out: *mut c_void = std::ptr::null_mut();
+    // SAFETY: the object is a live IUIAutomation and `out` receives an element.
+    let result = unsafe { (table.element_from_point)(automation.0, point, &raw mut out) };
+    let Some(mut element) = ComPointer::from_call(result, out) else {
+        return HitItem::Other;
+    };
+    let mut out: *mut c_void = std::ptr::null_mut();
+    // SAFETY: as above; `out` receives a tree walker.
+    let result = unsafe { (table.control_view_walker)(automation.0, &raw mut out) };
+    let Some(walker) = ComPointer::from_call(result, out) else {
+        return HitItem::Other;
+    };
+    for _ in 0..PARENTS_LOOKED_AT {
+        let mut kind = 0_i32;
+        let control_type = element.table::<ElementTable>().current_control_type;
+        // SAFETY: the object is a live IUIAutomationElement and `kind` receives a number.
+        if unsafe { control_type(element.0, &raw mut kind) } < 0 {
+            return HitItem::Other;
+        }
+        match kind {
+            CONTROL_LIST => return HitItem::Background,
+            CONTROL_LIST_ITEM => {
+                return element_name(&element).map_or(HitItem::Other, HitItem::Item);
+            }
+            CONTROL_TREE | CONTROL_TREE_ITEM => return HitItem::Other,
+            _ => {}
+        }
+        let mut out: *mut c_void = std::ptr::null_mut();
+        let get_parent = walker.table::<TreeWalkerTable>().get_parent_element;
+        // SAFETY: both objects are alive and `out` receives the parent element.
+        let result = unsafe { get_parent(walker.0, element.0, &raw mut out) };
+        let Some(parent) = ComPointer::from_call(result, out) else {
+            return HitItem::Other;
+        };
+        element = parent;
+    }
+    HitItem::Other
+}
+
+/// Reads a UI Automation element's name.
+///
+/// @param element the element.
+/// @return the name, or None.
+fn element_name(element: &ComPointer) -> Option<String> {
+    let mut name: *const u16 = std::ptr::null();
+    let current_name = element.table::<ElementTable>().current_name;
+    // SAFETY: the object is a live IUIAutomationElement and `name` receives a BSTR.
+    let result = unsafe { current_name(element.0, &raw mut name) };
+    if name.is_null() {
+        return None;
+    }
+    // SAFETY: `name` is a BSTR, which knows its length.
+    let length = usize::try_from(unsafe { SysStringLen(name) }).unwrap_or(0);
+    // SAFETY: a BSTR holds `length` UTF-16 units.
+    let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(name, length) });
+    // SAFETY: the BSTR was allocated for this call and is freed once.
+    unsafe { SysFreeString(name) };
+    (result >= 0).then_some(text)
 }
 
 // ------------------------------------------------------------------ the data object
@@ -611,16 +1109,14 @@ static DROP_SOURCE_TABLE: DropSourceTable = DropSourceTable {
     give_feedback: source_give_feedback,
 };
 
-/// A COM drop source that lets the drop through only over Explorer or the desktop, and
-/// remembers where the button came up.
+/// A COM drop source that never lets the drop through: when the button comes up it decides
+/// where the rows go and cancels the drop.
 #[repr(C)]
 struct DropSource {
     table: &'static DropSourceTable,
     references: AtomicU32,
-    /// Where the mouse button came up.
-    place: Cell<Option<DropPlace>>,
-    /// Escape cancelled the drag.
-    escaped: Cell<bool>,
+    /// What the drop leads to, once the button came up.
+    decided: RefCell<Option<DragOutcome>>,
 }
 
 impl DropSource {
@@ -631,8 +1127,7 @@ impl DropSource {
         let source = Box::new(DropSource {
             table: &DROP_SOURCE_TABLE,
             references: AtomicU32::new(1),
-            place: Cell::new(None),
-            escaped: Cell::new(false),
+            decided: RefCell::new(None),
         });
         Box::into_raw(source).cast::<c_void>()
     }
@@ -688,41 +1183,39 @@ unsafe extern "system" fn source_release(this: *mut c_void) -> u32 {
         .fetch_sub(1, Ordering::AcqRel)
         .saturating_sub(1);
     if left == 0 {
-        // SAFETY: the object came from Box::into_raw in `DropSource::into_com` and this was the last
-        // reference.
+        // SAFETY: the object came from Box::into_raw in `DropSource::into_com` and this was
+        // the last reference.
         drop(unsafe { Box::from_raw(this.cast::<DropSource>()) });
     }
     left
 }
 
-/// `IDropSource::QueryContinueDrag`: Escape cancels; when the button comes up, the drop goes
-/// through only over Explorer or the desktop, so no other app ever gets the marker.
+/// `IDropSource::QueryContinueDrag`: Escape cancels; when the button comes up, PenSSH decides
+/// where the rows go from what is under the pointer, and cancels the drop, so Explorer never
+/// gets the marker.
 ///
 /// @param this the object.
 /// @param escape_pressed true when Escape was pressed.
 /// @param key_state the mouse buttons and keys held (MK_*).
-/// @return S_OK to go on, DRAGDROP_S_DROP or DRAGDROP_S_CANCEL.
+/// @return S_OK to go on, or DRAGDROP_S_CANCEL.
 unsafe extern "system" fn source_query_continue_drag(
     this: *mut c_void,
     escape_pressed: BOOL,
     key_state: u32,
 ) -> HRESULT {
-    // SAFETY: `this` is a live DropSource.
-    let source = unsafe { &*this.cast::<DropSource>() };
     if escape_pressed != 0 {
-        source.escaped.set(true);
         return DRAGDROP_S_CANCEL;
     }
     if key_state & LEFT_BUTTON != 0 {
         return S_OK;
     }
-    let place = place_under_pointer();
-    source.place.set(Some(place));
-    if place == DropPlace::Shell {
-        DRAGDROP_S_DROP
-    } else {
-        DRAGDROP_S_CANCEL
+    let decided = decide_under_pointer();
+    // SAFETY: `this` is a live DropSource.
+    let source = unsafe { &*this.cast::<DropSource>() };
+    if let Ok(mut slot) = source.decided.try_borrow_mut() {
+        *slot = Some(decided);
     }
+    DRAGDROP_S_CANCEL
 }
 
 /// `IDropSource::GiveFeedback`: the "no" cursor over PenSSH's own windows, where a drop does
@@ -730,7 +1223,8 @@ unsafe extern "system" fn source_query_continue_drag(
 ///
 /// @return S_OK when the cursor was set, DRAGDROP_S_USEDEFAULTCURSORS otherwise.
 unsafe extern "system" fn source_give_feedback(_this: *mut c_void, _effect: u32) -> HRESULT {
-    if place_under_pointer() != DropPlace::Penssh {
+    let over_penssh = window_under_pointer().is_some_and(|under| under.place == DropPlace::Penssh);
+    if !over_penssh {
         return DRAGDROP_S_USEDEFAULTCURSORS;
     }
     // SAFETY: loads a system cursor; no module handle is needed for it.
@@ -743,261 +1237,30 @@ unsafe extern "system" fn source_give_feedback(_this: *mut c_void, _effect: u32)
     S_OK
 }
 
-// ------------------------------------------------------------------ the shell watch
-
-thread_local! {
-    /// Paths the shell reported, with the watch window they came to. The watch window lives on
-    /// the UI thread, so its window procedure runs there too.
-    static CHANGES: RefCell<Vec<(usize, PathBuf)>> = const { RefCell::new(Vec::new()) };
-}
-
-/// A hidden message-only window registered for the shell's change notifications of every
-/// folder. Dropping it ends the registration and destroys the window.
-struct Watch {
-    window: HWND,
-    registration: u32,
-}
-
-impl Watch {
-    /// Makes the window and registers it with the shell.
-    ///
-    /// @return the watch, or None when Windows refused.
-    fn start() -> Option<Watch> {
-        let class = wide(WATCH_CLASS);
-        // SAFETY: a null name gives this exe's module handle.
-        let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
-        let description = WNDCLASSW {
-            style: 0,
-            lpfnWndProc: Some(watch_procedure),
-            cbClsExtra: 0,
-            cbWndExtra: 0,
-            hInstance: instance,
-            hIcon: std::ptr::null_mut(),
-            hCursor: std::ptr::null_mut(),
-            hbrBackground: std::ptr::null_mut(),
-            lpszMenuName: std::ptr::null(),
-            lpszClassName: class.as_ptr(),
-        };
-        // SAFETY: the description and its class name live for the whole call.
-        let atom = unsafe { RegisterClassW(&raw const description) };
-        // SAFETY: GetLastError takes no arguments.
-        if atom == 0 && unsafe { GetLastError() } != ERROR_CLASS_ALREADY_EXISTS {
-            return None;
-        }
-        // SAFETY: the class is registered; HWND_MESSAGE makes a window that is never shown.
-        let window = unsafe {
-            CreateWindowExW(
-                0,
-                class.as_ptr(),
-                std::ptr::null(),
-                0,
-                0,
-                0,
-                0,
-                0,
-                HWND_MESSAGE,
-                std::ptr::null_mut(),
-                instance,
-                std::ptr::null(),
-            )
-        };
-        if window.is_null() {
-            return None;
-        }
-        // The empty item list is the desktop, the root of the shell's namespace: with
-        // `fRecursive` every folder below it is watched.
-        let root = ITEMIDLIST {
-            mkid: SHITEMID { cb: 0, abID: [0] },
-        };
-        let entry = SHChangeNotifyEntry {
-            pidl: (&raw const root).cast_mut(),
-            fRecursive: 1,
-        };
-        let events =
-            SHCNE_CREATE | SHCNE_MKDIR | SHCNE_UPDATEDIR | SHCNE_UPDATEITEM | SHCNE_RENAMEITEM;
-        let events = i32::try_from(events).unwrap_or(0);
-        let mut registration = 0;
-        for sources in [
-            SHCNRF_ShellLevel | SHCNRF_InterruptLevel | SHCNRF_NewDelivery,
-            SHCNRF_ShellLevel | SHCNRF_NewDelivery,
-        ] {
-            // SAFETY: the window is ours and the entry lives for the whole call (the shell
-            // copies it).
-            registration = unsafe {
-                SHChangeNotifyRegister(window, sources, events, WATCH_MESSAGE, 1, &raw const entry)
-            };
-            if registration != 0 {
-                break;
-            }
-        }
-        if registration == 0 {
-            // SAFETY: the window was made above on this thread.
-            unsafe { DestroyWindow(window) };
-            return None;
-        }
-        Some(Watch {
-            window,
-            registration,
-        })
-    }
-
-    /// Takes the paths reported to this watch since the last call.
-    ///
-    /// @return the paths.
-    fn take(&self) -> Vec<PathBuf> {
-        let own = self.window as usize;
-        CHANGES.with(|changes| {
-            let Ok(mut changes) = changes.try_borrow_mut() else {
-                return Vec::new();
-            };
-            let (mine, others): (Vec<_>, Vec<_>) =
-                changes.drain(..).partition(|(window, _)| *window == own);
-            *changes = others;
-            mine.into_iter().map(|(_, path)| path).collect()
-        })
-    }
-}
-
-impl Drop for Watch {
-    fn drop(&mut self) {
-        // SAFETY: the registration was made in `start` and is ended once.
-        unsafe { SHChangeNotifyDeregister(self.registration) };
-        // SAFETY: the window was made in `start` on this thread and is destroyed once.
-        unsafe { DestroyWindow(self.window) };
-        // Reports that were posted but not taken are of no use any more.
-        let _ = self.take();
-    }
-}
-
-/// The window procedure of the watch window: keeps the paths of each change notification.
-///
-/// @param window the watch window.
-/// @param message the message.
-/// @param wparam the notification's lock handle (SHCNRF_NewDelivery).
-/// @param lparam the id of the process that sent it.
-/// @return 0 for a notification, the default answer otherwise.
-unsafe extern "system" fn watch_procedure(
-    window: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    if message != WATCH_MESSAGE {
-        // SAFETY: the default procedure with the message's own arguments.
-        return unsafe { DefWindowProcW(window, message, wparam, lparam) };
-    }
-    let paths = notification_paths(wparam, lparam);
-    let own = window as usize;
-    CHANGES.with(|changes| {
-        if let Ok(mut changes) = changes.try_borrow_mut() {
-            changes.extend(paths.into_iter().map(|path| (own, path)));
-        }
-    });
-    0
-}
-
-/// Reads the one or two items of a change notification as paths.
-///
-/// @param wparam the notification's lock handle.
-/// @param lparam the id of the process that sent it.
-/// @return the paths of the items that are on a disk.
-fn notification_paths(wparam: WPARAM, lparam: LPARAM) -> Vec<PathBuf> {
-    let mut items: *mut *mut ITEMIDLIST = std::ptr::null_mut();
-    let mut event = 0_i32;
-    let process = u32::try_from(lparam).unwrap_or(0);
-    // SAFETY: the handle and process id came with the message; `items` and `event` receive the
-    // notification's two item lists and its event.
-    let lock = unsafe {
-        SHChangeNotification_Lock(wparam as HANDLE, process, &raw mut items, &raw mut event)
-    };
-    if lock.is_null() {
-        return Vec::new();
-    }
-    let mut paths = Vec::new();
-    if !items.is_null() {
-        // SAFETY: a locked notification has an array of two item list pointers.
-        let pair = unsafe { std::slice::from_raw_parts(items, 2) };
-        paths.extend(pair.iter().filter_map(|item| path_of(*item)));
-    }
-    // SAFETY: the lock was taken above and is given back once.
-    unsafe { SHChangeNotification_Unlock(lock) };
-    paths
-}
-
-/// Turns a shell item list into a path on a disk.
-///
-/// @param item the item list, or null.
-/// @return the path, or None for a virtual item.
-fn path_of(item: *mut ITEMIDLIST) -> Option<PathBuf> {
-    if item.is_null() {
-        return None;
-    }
-    let mut buffer = vec![0_u16; LONGEST_PATH];
-    let capacity = u32::try_from(buffer.len()).unwrap_or(0);
-    // SAFETY: the item list is valid while the notification is locked; the buffer holds
-    // `capacity` UTF-16 units.
-    let found =
-        unsafe { SHGetPathFromIDListEx(item, buffer.as_mut_ptr(), capacity, GPFIDL_DEFAULT) };
-    if found == 0 {
-        return None;
-    }
-    let length = buffer.iter().position(|unit| *unit == 0).unwrap_or(0);
-    if length == 0 {
-        return None;
-    }
-    Some(PathBuf::from(OsString::from_wide(buffer.get(..length)?)))
-}
-
-/// Turns text into a NUL-terminated UTF-16 string.
-///
-/// @param text the text.
-/// @return the wide string.
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{DROP_FILES_SIZE, drop_files, outcome};
-    use crate::sftp::explorer_drag::{DragOutcome, DropPlace};
-    use std::path::Path;
+    use super::{DROP_FILES_SIZE, Variant, drop_files, outcome};
+    use crate::sftp::explorer_drag::DragOutcome;
+    use std::path::{Path, PathBuf};
     use windows_sys::Win32::Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, E_UNEXPECTED};
-    use windows_sys::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_NONE};
 
     #[test]
-    fn a_copy_over_explorer_is_the_only_drop_that_counts() {
-        let shell = Some(DropPlace::Shell);
+    fn the_decision_made_at_the_button_up_is_the_outcome() {
+        let folder = DragOutcome::Download(PathBuf::from(r"D:\Photos"));
+        assert_eq!(outcome(DRAGDROP_S_CANCEL, Some(folder.clone())), folder);
         assert_eq!(
-            outcome(DRAGDROP_S_DROP, DROPEFFECT_COPY, shell, false),
-            DragOutcome::Copied
+            outcome(DRAGDROP_S_CANCEL, Some(DragOutcome::Picker)),
+            DragOutcome::Picker
         );
-        // Explorer took the drop without copying.
-        assert_eq!(
-            outcome(DRAGDROP_S_DROP, DROPEFFECT_NONE, shell, false),
-            DragOutcome::Refused
-        );
-        // Released over Explorer, which showed "no" (This PC): OLE cancels.
-        assert_eq!(
-            outcome(DRAGDROP_S_CANCEL, DROPEFFECT_NONE, shell, false),
-            DragOutcome::Refused
-        );
+        // Escape: nothing was decided.
+        assert_eq!(outcome(DRAGDROP_S_CANCEL, None), DragOutcome::Nothing);
     }
 
     #[test]
-    fn cancelled_drags_tell_where_the_button_came_up() {
-        assert_eq!(
-            outcome(DRAGDROP_S_CANCEL, 0, Some(DropPlace::Penssh), false),
-            DragOutcome::OnPenssh
-        );
-        assert_eq!(
-            outcome(DRAGDROP_S_CANCEL, 0, Some(DropPlace::Elsewhere), false),
-            DragOutcome::Elsewhere
-        );
-        assert_eq!(
-            outcome(DRAGDROP_S_CANCEL, 0, None, true),
-            DragOutcome::Escaped
-        );
-        assert_eq!(outcome(E_UNEXPECTED, 0, None, false), DragOutcome::Failed);
+    fn a_drop_that_went_through_or_an_error_is_a_failure() {
+        let folder = DragOutcome::Download(PathBuf::from(r"D:\Photos"));
+        assert_eq!(outcome(DRAGDROP_S_DROP, Some(folder)), DragOutcome::Failed);
+        assert_eq!(outcome(E_UNEXPECTED, None), DragOutcome::Failed);
     }
 
     #[test]
@@ -1014,5 +1277,13 @@ mod tests {
         let mut expected: Vec<u16> = r"C:\T\ab".encode_utf16().collect();
         expected.extend([0, 0]);
         assert_eq!(units, expected);
+    }
+
+    #[test]
+    fn a_variant_is_24_bytes_with_the_number_first() {
+        assert_eq!(std::mem::size_of::<Variant>(), 24);
+        let variant = Variant::number(7);
+        assert_eq!(variant.kind, 3);
+        assert_eq!(variant.value, 7);
     }
 }

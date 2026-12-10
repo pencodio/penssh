@@ -486,57 +486,22 @@ impl Drop for EmptyFolder {
 /// What the stand-in for Explorer saw and does.
 #[derive(Default)]
 struct FakeExplorer {
-    /// False makes `watch` fail, as when Windows reports no changes.
-    watch_refused: bool,
-    watching: bool,
     /// How the drag ends.
     outcome: Option<DragOutcome>,
-    /// Where Explorer copies the dragged file on a Copied drop, and how it reports the copy.
-    copy_into: Option<PathBuf>,
-    /// The copy is reported with a `\\?\` path, as a folder without a drive letter.
-    report_without_letter: bool,
     drags: usize,
-    /// The dragged file, as it was during the drag.
-    dragged: Option<PathBuf>,
-    reports: Vec<PathBuf>,
+    /// The dragged file, and whether it was there during the drag.
+    dragged: Option<(PathBuf, bool)>,
 }
 
 /// The stand-in for Explorer the window drags to.
 struct FakeShell(Rc<RefCell<FakeExplorer>>);
 
 impl Shell for FakeShell {
-    fn watch(&mut self) -> bool {
-        let mut explorer = self.0.borrow_mut();
-        explorer.watching = !explorer.watch_refused;
-        explorer.watching
-    }
-
     fn drag(&mut self, file: &Path) -> DragOutcome {
         let mut explorer = self.0.borrow_mut();
         explorer.drags += 1;
-        explorer.dragged = Some(file.to_path_buf());
-        let outcome = explorer.outcome.unwrap_or(DragOutcome::Escaped);
-        if outcome == DragOutcome::Copied
-            && let Some(folder) = explorer.copy_into.clone()
-        {
-            let copy = folder.join(file.file_name().unwrap());
-            std::fs::copy(file, &copy).unwrap();
-            let reported = if explorer.report_without_letter {
-                PathBuf::from(format!(r"\\?\{}", copy.display()))
-            } else {
-                copy
-            };
-            explorer.reports.push(reported);
-        }
-        outcome
-    }
-
-    fn changed(&mut self) -> Vec<PathBuf> {
-        std::mem::take(&mut self.0.borrow_mut().reports)
-    }
-
-    fn stop_watching(&mut self) {
-        self.0.borrow_mut().watching = false;
+        explorer.dragged = Some((file.to_path_buf(), file.is_file()));
+        explorer.outcome.clone().unwrap_or(DragOutcome::Nothing)
     }
 }
 
@@ -560,6 +525,17 @@ fn drag_out_window(
     harness
 }
 
+/// A stand-in for Explorer whose drags end one way.
+///
+/// @param outcome how the drags end.
+/// @return the stand-in's state.
+fn explorer_that(outcome: DragOutcome) -> Rc<RefCell<FakeExplorer>> {
+    Rc::new(RefCell::new(FakeExplorer {
+        outcome: Some(outcome),
+        ..FakeExplorer::default()
+    }))
+}
+
 /// The names in a folder.
 ///
 /// @param folder the folder.
@@ -580,71 +556,54 @@ fn last_log(window: &SftpWindow) -> Option<String> {
 }
 
 #[test]
-fn rows_dropped_on_an_explorer_folder_are_downloaded_there_and_the_marker_is_removed() {
+fn rows_dropped_on_an_explorer_folder_are_downloaded_there() {
     let temp = EmptyFolder::new();
     let target = EmptyFolder::new();
-    std::fs::write(target.0.join("keep.txt"), b"x").unwrap();
-    let explorer = Rc::new(RefCell::new(FakeExplorer {
-        outcome: Some(DragOutcome::Copied),
-        copy_into: Some(target.0.clone()),
-        ..FakeExplorer::default()
-    }));
+    let explorer = explorer_that(DragOutcome::Download(target.0.clone()));
     let mut harness = drag_out_window(&explorer, &temp.0);
     harness.state_mut().bottom_tab = 1;
     drag_rows(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW, false);
-    harness.run_steps(STEPS);
 
     assert_eq!(explorer.borrow().drags, 1);
-    let dragged = explorer.borrow().dragged.clone().unwrap();
+    let (dragged, existed) = explorer.borrow().dragged.clone().unwrap();
     assert!(dragged.starts_with(&temp.0), "{dragged:?}");
+    assert!(existed, "the marker is there while it is dragged");
     assert_eq!(queue_names(harness.state()), ["composer.json"]);
     assert_eq!(harness.state().bottom_tab(), 0);
     assert_eq!(
         last_log(harness.state()),
         Some(format!("Download composer.json to {}", target.0.display()))
     );
-    // Only what was there before is left in the target and nothing in the temp folder.
-    assert_eq!(names_in(&target.0), ["keep.txt"]);
+    // Nothing is left in the temp folder, and nothing was put in the target.
     assert!(names_in(&temp.0).is_empty(), "{:?}", names_in(&temp.0));
-    assert!(!harness.state().drop_pending());
-    assert!(!explorer.borrow().watching);
+    assert!(names_in(&target.0).is_empty());
     assert!(!harness.state().drag_active());
 }
 
 #[test]
-fn a_drop_on_another_app_or_a_refused_drop_asks_with_the_folder_picker() {
-    for outcome in [DragOutcome::Elsewhere, DragOutcome::Refused] {
-        let temp = EmptyFolder::new();
-        let picked = EmptyFolder::new();
-        let explorer = Rc::new(RefCell::new(FakeExplorer {
-            outcome: Some(outcome),
-            ..FakeExplorer::default()
-        }));
-        let mut harness = drag_out_window(&explorer, &temp.0);
-        harness
-            .state_mut()
-            .set_picked_folder(Some(picked.0.clone()));
-        drag_rows(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW, false);
+fn a_drop_where_no_folder_is_found_asks_with_the_folder_picker() {
+    let temp = EmptyFolder::new();
+    let picked = EmptyFolder::new();
+    let explorer = explorer_that(DragOutcome::Picker);
+    let mut harness = drag_out_window(&explorer, &temp.0);
+    harness
+        .state_mut()
+        .set_picked_folder(Some(picked.0.clone()));
+    drag_rows(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW, false);
 
-        assert_eq!(harness.state().pickers_opened(), 1, "{outcome:?}");
-        assert_eq!(queue_names(harness.state()), ["composer.json"]);
-        assert_eq!(
-            last_log(harness.state()),
-            Some(format!("Download composer.json to {}", picked.0.display()))
-        );
-        assert!(names_in(&temp.0).is_empty());
-        assert!(!harness.state().drop_pending());
-        assert!(!explorer.borrow().watching);
-    }
+    assert_eq!(harness.state().pickers_opened(), 1);
+    assert_eq!(queue_names(harness.state()), ["composer.json"]);
+    assert_eq!(
+        last_log(harness.state()),
+        Some(format!("Download composer.json to {}", picked.0.display()))
+    );
+    assert!(names_in(&temp.0).is_empty());
 }
 
 #[test]
 fn cancelling_the_picker_after_a_drop_elsewhere_downloads_nothing() {
     let temp = EmptyFolder::new();
-    let explorer = Rc::new(RefCell::new(FakeExplorer {
-        outcome: Some(DragOutcome::Elsewhere),
-        ..FakeExplorer::default()
-    }));
+    let explorer = explorer_that(DragOutcome::Picker);
     let mut harness = drag_out_window(&explorer, &temp.0);
     drag_rows(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW, false);
     assert_eq!(harness.state().pickers_opened(), 1);
@@ -653,13 +612,10 @@ fn cancelling_the_picker_after_a_drop_elsewhere_downloads_nothing() {
 }
 
 #[test]
-fn escape_or_a_drop_back_on_penssh_does_nothing() {
-    for outcome in [DragOutcome::Escaped, DragOutcome::OnPenssh] {
+fn escape_a_drop_back_on_penssh_or_a_failed_drag_does_nothing() {
+    for outcome in [DragOutcome::Nothing, DragOutcome::Failed] {
         let temp = EmptyFolder::new();
-        let explorer = Rc::new(RefCell::new(FakeExplorer {
-            outcome: Some(outcome),
-            ..FakeExplorer::default()
-        }));
+        let explorer = explorer_that(outcome.clone());
         let mut harness = drag_out_window(&explorer, &temp.0);
         drag_rows(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW, false);
 
@@ -667,19 +623,37 @@ fn escape_or_a_drop_back_on_penssh_does_nothing() {
         assert_eq!(harness.state().pickers_opened(), 0);
         assert!(harness.state().snapshot().queue.is_empty());
         assert!(names_in(&temp.0).is_empty());
-        assert!(!harness.state().drop_pending());
-        assert!(!explorer.borrow().watching);
         assert!(!harness.state().drag_active());
     }
 }
 
 #[test]
+fn a_new_drag_out_works_right_after_the_last_one() {
+    let temp = EmptyFolder::new();
+    let first = EmptyFolder::new();
+    let second = EmptyFolder::new();
+    let explorer = explorer_that(DragOutcome::Picker);
+    let mut harness = drag_out_window(&explorer, &temp.0);
+    drag_rows(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW, false);
+    explorer.borrow_mut().outcome = Some(DragOutcome::Download(first.0.clone()));
+    click_at(&mut harness, REMOTE_FILE_ROW, PointerButton::Primary);
+    drag_rows(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW, false);
+    explorer.borrow_mut().outcome = Some(DragOutcome::Download(second.0.clone()));
+    click_at(&mut harness, REMOTE_FILE_ROW, PointerButton::Primary);
+    drag_rows(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW, false);
+    assert_eq!(explorer.borrow().drags, 3);
+    assert_eq!(queue_names(harness.state()).len(), 2);
+    assert_eq!(
+        last_log(harness.state()),
+        Some(format!("Download composer.json to {}", second.0.display()))
+    );
+}
+
+#[test]
 fn no_drag_out_while_not_connected() {
     let temp = EmptyFolder::new();
-    let explorer = Rc::new(RefCell::new(FakeExplorer {
-        outcome: Some(DragOutcome::Copied),
-        ..FakeExplorer::default()
-    }));
+    let target = EmptyFolder::new();
+    let explorer = explorer_that(DragOutcome::Download(target.0.clone()));
     let mut harness = drag_out_window(&explorer, &temp.0);
     harness.state_mut().change_snapshot(|snapshot| {
         snapshot.connection = ConnectionState::Failed {
@@ -689,17 +663,15 @@ fn no_drag_out_while_not_connected() {
     harness.run_steps(STEPS);
     drag_rows(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW, false);
     assert_eq!(explorer.borrow().drags, 0);
-    assert!(!explorer.borrow().watching);
     assert!(names_in(&temp.0).is_empty());
+    assert!(harness.state().snapshot().queue.is_empty());
 }
 
 #[test]
 fn local_rows_dragged_out_of_the_window_start_no_drag_to_explorer() {
     let temp = EmptyFolder::new();
-    let explorer = Rc::new(RefCell::new(FakeExplorer {
-        outcome: Some(DragOutcome::Copied),
-        ..FakeExplorer::default()
-    }));
+    let target = EmptyFolder::new();
+    let explorer = explorer_that(DragOutcome::Download(target.0.clone()));
     let mut harness = drag_out_window(&explorer, &temp.0);
     drag_rows(
         &mut harness,
@@ -712,33 +684,13 @@ fn local_rows_dragged_out_of_the_window_start_no_drag_to_explorer() {
 }
 
 #[test]
-fn without_shell_reports_no_drag_out_starts_and_no_marker_is_left() {
-    let temp = EmptyFolder::new();
-    let explorer = Rc::new(RefCell::new(FakeExplorer {
-        watch_refused: true,
-        outcome: Some(DragOutcome::Copied),
-        ..FakeExplorer::default()
-    }));
-    let mut harness = drag_out_window(&explorer, &temp.0);
-    drag_rows(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW, false);
-    assert_eq!(explorer.borrow().drags, 0);
-    assert!(names_in(&temp.0).is_empty());
-    assert!(harness.state().snapshot().queue.is_empty());
-}
-
-#[test]
 fn a_drop_on_a_folder_without_a_drive_letter_shows_the_error_banner() {
     let temp = EmptyFolder::new();
-    let target = EmptyFolder::new();
-    let explorer = Rc::new(RefCell::new(FakeExplorer {
-        outcome: Some(DragOutcome::Copied),
-        copy_into: Some(target.0.clone()),
-        report_without_letter: true,
-        ..FakeExplorer::default()
-    }));
+    let explorer = explorer_that(DragOutcome::Download(PathBuf::from(
+        r"\\server\share\photos",
+    )));
     let mut harness = drag_out_window(&explorer, &temp.0);
     drag_rows(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW, false);
-    harness.run_steps(STEPS);
     assert!(harness.state().snapshot().queue.is_empty());
     let error = harness.state().snapshot().error.clone();
     assert_eq!(
@@ -748,7 +700,6 @@ fn a_drop_on_a_folder_without_a_drive_letter_shows_the_error_banner() {
             "Pick a folder on a drive with a letter.".to_owned()
         ))
     );
-    assert!(names_in(&target.0).is_empty());
     assert!(names_in(&temp.0).is_empty());
 }
 

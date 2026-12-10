@@ -15,7 +15,7 @@ use std::time::Instant;
 
 use eframe::egui::{self, Color32, Event, FontId, Key, Pos2, Rect, ScrollArea, Sense, Ui, Vec2};
 use penssh_core::agent::{AgentKeys, Notify};
-use penssh_core::drag_marker::Marker;
+use penssh_core::drag_out::Marker;
 use penssh_core::engine::Engine;
 use penssh_core::entry::{Entry, EntryKind};
 #[cfg(any(test, feature = "design-preview"))]
@@ -33,7 +33,7 @@ use penssh_core::transfer::conflict::ClashAnswer;
 use penssh_core::transfer::queue::{self, QueueRow, QueueSummary};
 
 use crate::main_window::quit::BusyWindow;
-use crate::sftp::explorer_drag::{self, AfterDrag, DropStep, PendingDrop, Shell};
+use crate::sftp::explorer_drag::{DragOutcome, Shell};
 use crate::sftp::explorer_drop;
 use crate::sftp::pane::{KeyOutcome, Opened, Pane, group_thousands};
 use crate::sftp::pane_view::{self, PaneEvent, PaneLook, PaneView};
@@ -190,13 +190,11 @@ pub struct SftpWindow {
     explorer_hint: Option<String>,
     /// A pointer position in physical screen pixels used instead of `GetCursorPos` (tests).
     fixed_screen_pointer: Option<(i32, i32)>,
-    /// Dragging remote rows out to Explorer: the OLE drag and the shell's change reports.
+    /// Dragging remote rows out to Explorer: the OLE drag and finding the drop folder.
     shell: Box<dyn Shell>,
     /// The folder the drag's marker file is made in (this PenSSH's temp folder); None means
     /// no drag out of the window.
     drag_temp: Option<PathBuf>,
-    /// A drop on Explorer or the desktop whose marker is not found and removed yet.
-    pending_drop: Option<PendingDrop>,
     /// How often the folder picker of "Download to…" opened (tests, which cannot show it).
     #[cfg(test)]
     pickers_opened: usize,
@@ -269,9 +267,8 @@ impl SftpWindow {
             #[cfg(test)]
             explorer_hint: None,
             fixed_screen_pointer: None,
-            shell: Box::new(WindowsShell::default()),
+            shell: Box::new(WindowsShell),
             drag_temp: None,
-            pending_drop: None,
             #[cfg(test)]
             pickers_opened: 0,
             #[cfg(test)]
@@ -561,7 +558,6 @@ impl SftpWindow {
         // A dialog that opens now (a file-exists question) ends a drag before it can drop.
         self.follow_file_exists();
         self.drag_and_drop(ui);
-        self.follow_drop(ui.ctx());
         self.explorer_drop(ui);
         self.show_dialog(ui.ctx());
         self.show_menu(ui.ctx());
@@ -1735,20 +1731,19 @@ impl SftpWindow {
     // ------------------------------------------------------------------ dragging out to Explorer
 
     /// Tells whether remote rows dragged out of the window may start a drag to Explorer: only
-    /// while a download could start, with a temp folder for the marker, and not while an
-    /// earlier drop is still followed.
+    /// while a download could start, and with a temp folder for the marker.
     ///
     /// @return true when the drag out may start.
     fn can_drag_out(&self) -> bool {
-        self.transfer_blocker(false).is_none()
-            && self.drag_temp.is_some()
-            && self.pending_drop.is_none()
+        self.transfer_blocker(false).is_none() && self.drag_temp.is_some()
     }
 
     /// Drags the remote selection out to Explorer (docs/spec.md, Milestone 7, "Dragging to
-    /// Explorer"; `explorer_drag.rs`): drags a marker file with OLE, then follows a drop on
-    /// Explorer or the desktop, opens the folder picker after a drop elsewhere, or does nothing
-    /// after Escape or a drop back on PenSSH. Blocks until the user drops, like a dialog.
+    /// Explorer"; `explorer_drag.rs`): drags a marker file with OLE and, when the user drops,
+    /// downloads into the folder under the pointer, opens the folder picker where there is no
+    /// folder, or does nothing after Escape or a drop back on PenSSH. The drop itself is always
+    /// cancelled, so Explorer copies nothing; the marker goes when the drag ends. Blocks until
+    /// the user drops, like a dialog.
     ///
     /// @param ctx the egui context.
     fn drag_out(&mut self, ctx: &egui::Context) {
@@ -1762,51 +1757,14 @@ impl SftpWindow {
         let Ok(marker) = Marker::create(&temp) else {
             return;
         };
-        if !self.shell.watch() {
-            return;
-        }
         let outcome = self.shell.drag(marker.path());
+        drop(marker);
         ctx.request_repaint();
-        match explorer_drag::after_drag(outcome) {
-            AfterDrag::Follow => {
-                self.pending_drop =
-                    Some(PendingDrop::new(marker, from, names, what, Instant::now()));
-                ctx.request_repaint_after(explorer_drag::LOOK_EVERY);
-            }
-            AfterDrag::Picker => {
-                self.shell.stop_watching();
-                drop(marker);
-                self.pick_folder_for(from, names, &what);
-            }
-            AfterDrag::Nothing => self.shell.stop_watching(),
+        match outcome {
+            DragOutcome::Download(folder) => self.download_to(from, names, &what, &folder),
+            DragOutcome::Picker => self.pick_folder_for(from, names, &what),
+            DragOutcome::Nothing | DragOutcome::Failed => {}
         }
-    }
-
-    /// Follows a drop on Explorer or the desktop: downloads the rows once the marker's copy
-    /// shows where they were dropped, opens the folder picker when it does not show in time, and
-    /// stops listening to the shell once the copy is removed.
-    ///
-    /// @param ctx the egui context.
-    fn follow_drop(&mut self, ctx: &egui::Context) {
-        let Some(pending) = self.pending_drop.as_mut() else {
-            return;
-        };
-        let changed = self.shell.changed();
-        let step = pending.step(Instant::now(), &changed);
-        let from = pending.from.clone();
-        let names = pending.names.clone();
-        let what = pending.what.clone();
-        match step {
-            DropStep::Waiting => {}
-            DropStep::Download(folder) => self.download_to(from, names, &what, &folder),
-            DropStep::Picker => self.pick_folder_for(from, names, &what),
-            DropStep::Finished => {
-                self.pending_drop = None;
-                self.shell.stop_watching();
-                return;
-            }
-        }
-        ctx.request_repaint_after(explorer_drag::LOOK_EVERY);
     }
 
     /// Downloads remote rows into a local folder and shows the Queue tab, or shows the error
@@ -2993,14 +2951,6 @@ impl SftpWindow {
     #[cfg(test)]
     pub fn pickers_opened(&self) -> usize {
         self.pickers_opened
-    }
-
-    /// Tells whether a drop on Explorer is still followed (tests).
-    ///
-    /// @return true while the marker's copy is not found and removed.
-    #[cfg(test)]
-    pub fn drop_pending(&self) -> bool {
-        self.pending_drop.is_some()
     }
 
     /// Tells whether the user answered Close window in the 2.10 dialog (tests).
