@@ -125,6 +125,9 @@ impl PensshApp {
             return true;
         }
         let mut window = SftpWindow::with_fixtures("web-01");
+        // Remote rows can be dragged out to Explorer in the preview too; the fixture downloads
+        // only add Queue rows.
+        window.allow_drag_out(std::env::temp_dir());
         if !window.show_screen(ctx, screen) {
             return false;
         }

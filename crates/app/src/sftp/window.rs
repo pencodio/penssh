@@ -9,12 +9,13 @@
 //! The work runs in core (`penssh_core::sftp`): the window reads its snapshot each frame (rows
 //! of the Queue tab, the open file-exists question, the counts of work left) and sends commands.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
 use eframe::egui::{self, Color32, Event, FontId, Key, Pos2, Rect, ScrollArea, Sense, Ui, Vec2};
 use penssh_core::agent::{AgentKeys, Notify};
+use penssh_core::drag_marker::Marker;
 use penssh_core::engine::Engine;
 use penssh_core::entry::{Entry, EntryKind};
 #[cfg(any(test, feature = "design-preview"))]
@@ -32,6 +33,7 @@ use penssh_core::transfer::conflict::ClashAnswer;
 use penssh_core::transfer::queue::{self, QueueRow, QueueSummary};
 
 use crate::main_window::quit::BusyWindow;
+use crate::sftp::explorer_drag::{self, AfterDrag, DropStep, PendingDrop, Shell};
 use crate::sftp::explorer_drop;
 use crate::sftp::pane::{KeyOutcome, Opened, Pane, group_thousands};
 use crate::sftp::pane_view::{self, PaneEvent, PaneLook, PaneView};
@@ -44,6 +46,7 @@ use crate::ui::icons::Icon;
 use crate::ui::menu::{Menu, MenuItem, MenuOutcome};
 use crate::ui::pen::{self, Button, ButtonKind, ButtonSize, InputStyle, Segment};
 use crate::ui::theme::theme;
+use crate::win::drag_out::WindowsShell;
 
 /// The height of the bottom panel with its border (`.bottom`).
 const BOTTOM_HEIGHT: f32 = 172.0;
@@ -187,6 +190,19 @@ pub struct SftpWindow {
     explorer_hint: Option<String>,
     /// A pointer position in physical screen pixels used instead of `GetCursorPos` (tests).
     fixed_screen_pointer: Option<(i32, i32)>,
+    /// Dragging remote rows out to Explorer: the OLE drag and the shell's change reports.
+    shell: Box<dyn Shell>,
+    /// The folder the drag's marker file is made in (this PenSSH's temp folder); None means
+    /// no drag out of the window.
+    drag_temp: Option<PathBuf>,
+    /// A drop on Explorer or the desktop whose marker is not found and removed yet.
+    pending_drop: Option<PendingDrop>,
+    /// How often the folder picker of "Download to…" opened (tests, which cannot show it).
+    #[cfg(test)]
+    pickers_opened: usize,
+    /// The folder the picker answers in tests, or None for Cancel.
+    #[cfg(test)]
+    picked_folder: Option<PathBuf>,
     /// The prompt the open host key or password dialog answers.
     prompt: Option<OpenPrompt>,
     save_host_key: bool,
@@ -253,6 +269,13 @@ impl SftpWindow {
             #[cfg(test)]
             explorer_hint: None,
             fixed_screen_pointer: None,
+            shell: Box::new(WindowsShell::default()),
+            drag_temp: None,
+            pending_drop: None,
+            #[cfg(test)]
+            pickers_opened: 0,
+            #[cfg(test)]
+            picked_folder: None,
             prompt: None,
             save_host_key: true,
             asked_serial: None,
@@ -298,7 +321,9 @@ impl SftpWindow {
         let title = plan.title.clone();
         let target = plan.target.clone();
         let handle = SftpHandle::start(engine, plan, agent, Settings::for_user(engine), notify);
-        SftpWindow::around(&title, Some(target), handle, true)
+        let mut window = SftpWindow::around(&title, Some(target), handle, true);
+        window.drag_temp = engine.edit_temp();
+        window
     }
 
     /// An SFTP window that could not start connecting: banner 2.1d with the reason.
@@ -536,6 +561,7 @@ impl SftpWindow {
         // A dialog that opens now (a file-exists question) ends a drag before it can drop.
         self.follow_file_exists();
         self.drag_and_drop(ui);
+        self.follow_drop(ui.ctx());
         self.explorer_drop(ui);
         self.show_dialog(ui.ctx());
         self.show_menu(ui.ctx());
@@ -1560,6 +1586,17 @@ impl SftpWindow {
         let pointer = drag
             .pos
             .or_else(|| ctx.input(|input| input.pointer.latest_pos()));
+        let left_window = pointer.is_none_or(|pos| !ui.max_rect().contains(pos));
+        if !drag.from_local
+            && drag.pos.is_none()
+            && left_window
+            && ctx.input(|input| input.pointer.primary_down())
+            && self.can_drag_out()
+        {
+            self.drag = None;
+            self.drag_out(&ctx);
+            return;
+        }
         let target = if drag.from_local {
             self.remote_view.rect
         } else {
@@ -1695,6 +1732,110 @@ impl SftpWindow {
         self.bottom_tab = 0;
     }
 
+    // ------------------------------------------------------------------ dragging out to Explorer
+
+    /// Tells whether remote rows dragged out of the window may start a drag to Explorer: only
+    /// while a download could start, with a temp folder for the marker, and not while an
+    /// earlier drop is still followed.
+    ///
+    /// @return true when the drag out may start.
+    fn can_drag_out(&self) -> bool {
+        self.transfer_blocker(false).is_none()
+            && self.drag_temp.is_some()
+            && self.pending_drop.is_none()
+    }
+
+    /// Drags the remote selection out to Explorer (docs/spec.md, Milestone 7, "Dragging to
+    /// Explorer"; `explorer_drag.rs`): drags a marker file with OLE, then follows a drop on
+    /// Explorer or the desktop, opens the folder picker after a drop elsewhere, or does nothing
+    /// after Escape or a drop back on PenSSH. Blocks until the user drops, like a dialog.
+    ///
+    /// @param ctx the egui context.
+    fn drag_out(&mut self, ctx: &egui::Context) {
+        let Some(temp) = self.drag_temp.clone() else {
+            return;
+        };
+        let entries = self.remote.selected_entries();
+        let what = describe(&entries);
+        let names: Vec<String> = entries.iter().map(|entry| entry.name.clone()).collect();
+        let from = self.remote.folder();
+        let Ok(marker) = Marker::create(&temp) else {
+            return;
+        };
+        if !self.shell.watch() {
+            return;
+        }
+        let outcome = self.shell.drag(marker.path());
+        ctx.request_repaint();
+        match explorer_drag::after_drag(outcome) {
+            AfterDrag::Follow => {
+                self.pending_drop =
+                    Some(PendingDrop::new(marker, from, names, what, Instant::now()));
+                ctx.request_repaint_after(explorer_drag::LOOK_EVERY);
+            }
+            AfterDrag::Picker => {
+                self.shell.stop_watching();
+                drop(marker);
+                self.pick_folder_for(from, names, &what);
+            }
+            AfterDrag::Nothing => self.shell.stop_watching(),
+        }
+    }
+
+    /// Follows a drop on Explorer or the desktop: downloads the rows once the marker's copy
+    /// shows where they were dropped, opens the folder picker when it does not show in time, and
+    /// stops listening to the shell once the copy is removed.
+    ///
+    /// @param ctx the egui context.
+    fn follow_drop(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.pending_drop.as_mut() else {
+            return;
+        };
+        let changed = self.shell.changed();
+        let step = pending.step(Instant::now(), &changed);
+        let from = pending.from.clone();
+        let names = pending.names.clone();
+        let what = pending.what.clone();
+        match step {
+            DropStep::Waiting => {}
+            DropStep::Download(folder) => self.download_to(from, names, &what, &folder),
+            DropStep::Picker => self.pick_folder_for(from, names, &what),
+            DropStep::Finished => {
+                self.pending_drop = None;
+                self.shell.stop_watching();
+                return;
+            }
+        }
+        ctx.request_repaint_after(explorer_drag::LOOK_EVERY);
+    }
+
+    /// Downloads remote rows into a local folder and shows the Queue tab, or shows the error
+    /// banner when that cannot be done (a folder without a drive letter, not connected). Core
+    /// logs the "Download … to …" line.
+    ///
+    /// @param from the remote folder of the rows.
+    /// @param names the rows.
+    /// @param what the rows described, for the banner: "3 files".
+    /// @param folder the local folder.
+    fn download_to(&mut self, from: Folder, names: Vec<String>, what: &str, folder: &Path) {
+        let Some(to) = Folder::from_local_path(folder) else {
+            self.handle.send(SftpCommand::ReportError {
+                title: "Could not download to that folder.".to_owned(),
+                reason: "Pick a folder on a drive with a letter.".to_owned(),
+            });
+            return;
+        };
+        if !self.connected() {
+            self.handle.send(SftpCommand::ReportError {
+                title: format!("Could not download {what}."),
+                reason: "Not connected.".to_owned(),
+            });
+            return;
+        }
+        self.handle.send(SftpCommand::Download { from, names, to });
+        self.bottom_tab = 0;
+    }
+
     // ------------------------------------------------------------------ starting transfers
 
     /// Gives a pane to read.
@@ -1764,20 +1905,38 @@ impl SftpWindow {
         if self.transfer_blocker(false).is_some() {
             return;
         }
-        let mut picker = rfd::FileDialog::new().set_title("Download to");
-        let start = PathBuf::from(self.local.path_text());
-        if start.is_dir() {
-            picker = picker.set_directory(start);
+        let entries = self.remote.selected_entries();
+        let what = describe(&entries);
+        let names = entries.iter().map(|entry| entry.name.clone()).collect();
+        let from = self.remote.folder();
+        self.pick_folder_for(from, names, &what);
+    }
+
+    /// Asks for a local folder with the Windows folder picker (starting in the local pane's
+    /// folder) and downloads remote rows into it. Cancelling the picker does nothing.
+    ///
+    /// @param from the remote folder of the rows.
+    /// @param names the rows.
+    /// @param what the rows described: "3 files".
+    fn pick_folder_for(&mut self, from: Folder, names: Vec<String>, what: &str) {
+        #[cfg(test)]
+        {
+            self.pickers_opened += 1;
+            if let Some(path) = self.picked_folder.clone() {
+                self.download_to(from, names, what, &path);
+            }
         }
-        let Some(path) = picker.pick_folder() else {
-            return;
-        };
-        match Folder::from_local_path(&path) {
-            Some(folder) => self.start_transfer(false, Some(folder)),
-            None => self.handle.send(SftpCommand::ReportError {
-                title: "Could not download to that folder.".to_owned(),
-                reason: "Pick a folder on a drive with a letter.".to_owned(),
-            }),
+        #[cfg(not(test))]
+        {
+            let mut picker = rfd::FileDialog::new().set_title("Download to");
+            let start = PathBuf::from(self.local.path_text());
+            if start.is_dir() {
+                picker = picker.set_directory(start);
+            }
+            let Some(path) = picker.pick_folder() else {
+                return;
+            };
+            self.download_to(from, names, what, &path);
         }
     }
 
@@ -2800,6 +2959,48 @@ impl SftpWindow {
     #[cfg(test)]
     pub fn drag_active(&self) -> bool {
         self.drag.is_some()
+    }
+
+    /// Lets remote rows be dragged out to Explorer, with the marker made in a temp folder.
+    /// Real windows get this PenSSH's temp folder when they connect; the design preview uses
+    /// the user's temp folder.
+    ///
+    /// @param temp the folder to make the marker in.
+    #[cfg(any(test, feature = "design-preview"))]
+    pub fn allow_drag_out(&mut self, temp: PathBuf) {
+        self.drag_temp = Some(temp);
+    }
+
+    /// Puts a stand-in for Explorer in place of the real shell (tests).
+    ///
+    /// @param shell the stand-in.
+    #[cfg(test)]
+    pub fn set_shell(&mut self, shell: Box<dyn Shell>) {
+        self.shell = shell;
+    }
+
+    /// Sets what the folder picker answers (tests).
+    ///
+    /// @param folder the picked folder, or None for Cancel.
+    #[cfg(test)]
+    pub fn set_picked_folder(&mut self, folder: Option<PathBuf>) {
+        self.picked_folder = folder;
+    }
+
+    /// Tells how often the folder picker opened (tests).
+    ///
+    /// @return the count.
+    #[cfg(test)]
+    pub fn pickers_opened(&self) -> usize {
+        self.pickers_opened
+    }
+
+    /// Tells whether a drop on Explorer is still followed (tests).
+    ///
+    /// @return true while the marker's copy is not found and removed.
+    #[cfg(test)]
+    pub fn drop_pending(&self) -> bool {
+        self.pending_drop.is_some()
     }
 
     /// Tells whether the user answered Close window in the 2.10 dialog (tests).

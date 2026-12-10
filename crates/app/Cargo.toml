@@ -11,7 +11,23 @@ publish.workspace = true
 penssh-core.workspace = true
 eframe.workspace = true
 egui_extras.workspace = true
-windows-sys.workspace = true
+# Dragging remote rows out to Explorer (docs/spec.md, Milestone 7, "Dragging to Explorer"): the
+# OLE drag with PenSSH's own data object and drop source (Ole, Com, StructuredStorage and Gdi for
+# STGMEDIUM, Memory for the file list), the window under the pointer (Threading,
+# KeyboardAndMouse) and the shell's change notifications on a message-only window (Shell,
+# LibraryLoader).
+windows-sys = { workspace = true, features = [
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+] }
 rfd.workspace = true
 
 [features]

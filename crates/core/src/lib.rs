@@ -5,6 +5,7 @@
 //! See `docs/brief.md` for the plan.
 
 pub mod agent;
+pub mod drag_marker;
 pub mod engine;
 pub mod entry;
 pub mod errors;
