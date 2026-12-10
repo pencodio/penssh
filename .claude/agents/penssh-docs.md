@@ -31,8 +31,10 @@ Rules:
   password, passphrase, key, host name or user name from the owner's machine; use the example
   names of the fixtures (web-01.example.com, deploy, …).
 - Screenshots come only from the design-preview mode (`.\design\render.ps1 <screen>`, or
-  `cargo run -p penssh --features design-preview -- --preview <screen> --screenshot <png>`),
-  never from the owner's real data. Run cargo from PowerShell, never from Git Bash.
+  `powershell -ExecutionPolicy Bypass -File scripts\build.ps1 run -p penssh --features
+  design-preview -- --preview <screen> --screenshot <png>`), never from the owner's real data.
+- Build and run only through `scripts\build.ps1` (it keeps target\ small afterwards), never
+  cargo directly, and from PowerShell, never from Git Bash.
 - Do not run the test suite and never connect to the test servers; you change no code.
 - Never stop PenSSH processes by name; stop only a process you started, by its PID.
 - Another agent may be coding at the same time: stage only the files you wrote

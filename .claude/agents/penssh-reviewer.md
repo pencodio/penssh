@@ -36,7 +36,9 @@ How:
      brief and must pass `cargo deny` (licences, fonts); say which entry in `deny.toml` it
      needs. In `crates/core`, `unwrap`/`expect`/indexing that can panic on data from a server,
      a file or the user is an important finding.
-  9. Real bugs only after that: panics on user data, races, wrong error handling, resource
+  9. Build hygiene: a new script that runs cargo calls `scripts\clean-target.ps1` at its end,
+     like `scripts\build.ps1` does.
+  10. Real bugs only after that: panics on user data, races, wrong error handling, resource
      leaks. No style nits beyond the rules above.
 - Each finding must point at a file and line and give a concrete failing case. Drop anything
   you cannot back with the code.

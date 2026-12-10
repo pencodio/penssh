@@ -13,6 +13,15 @@ Rules:
   decisions. If a choice comes up that the brief and spec do not settle, stop and report it
   instead of guessing.
 - Run cargo from PowerShell, never from Git Bash (there `cargo` is a broken rustup shim).
+- Build, test and run only through `scripts\build.ps1`. It keeps target\debug and target\tmp
+  small afterwards (`scripts\clean-target.ps1`). Use
+  `powershell -ExecutionPolicy Bypass -File scripts\build.ps1 <cargo arguments>`, for example
+  `... build.ps1 test --workspace --all-features`,
+  `... build.ps1 clippy --workspace --all-targets --all-features -- -D warnings`,
+  `... build.ps1 build -p penssh --features design-preview`.
+  Only `cargo fmt` and `cargo deny` (they build nothing) may run directly.
+- A new script that runs cargo calls `scripts\clean-target.ps1` at its end, like
+  `scripts\build.ps1` does.
 - Search with `rg --no-ignore`, excluding target, node_modules and .git.
 - `crates/core` owns SSH, SFTP, files, secrets, the key agent and processes; `crates/app` only
   shows state and sends commands.
@@ -38,9 +47,10 @@ Rules:
   panicking index on data from a server, a file or the user.
 - Write everything in the repo (code, comments, docs, commit messages) in English.
 - Before finishing:
-  - `cargo fmt --all`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`,
-    `cargo clippy --workspace -- -D warnings`, `cargo test --workspace --all-features`.
-  - UI work: `cargo build -p penssh --features design-preview`, then
+  - `cargo fmt --all`, then through build.ps1:
+    `clippy --workspace --all-targets --all-features -- -D warnings`,
+    `clippy --workspace -- -D warnings`, `test --workspace --all-features`.
+  - UI work: build.ps1 `build -p penssh --features design-preview`, then
     `.\design\render.ps1 <screen> …` renders the mockup and the app to
     `target\preview\<screen>-mockup.png` and `<screen>-app.png`. Look at both images and fix
     layout, text and colour differences.

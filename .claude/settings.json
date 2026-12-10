@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pwsh -NoProfile -File \"$CLAUDE_PROJECT_DIR/scripts/clean-target.ps1\" -FromHook",
+            "timeout": 600,
+            "statusMessage": "Checking target\\debug and target\\tmp size"
+          }
+        ]
+      }
+    ]
+  }
+}
