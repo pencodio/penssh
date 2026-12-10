@@ -831,6 +831,24 @@ screens.push({
   })
 });
 
+screens.push({
+  number: '1.4b', file: '1.4b-about-no-notices.html', title: 'About PenSSH, notices file missing', size: [900, 600],
+  description: 'About dialog after Third-party licences was clicked and THIRD-PARTY-NOTICES.html is not next to penssh.exe (a build run from the source, or the exe copied alone).',
+  css: MAIN_CSS,
+  body: mainWindow({
+    page: 'hosts', search: '', menuOpen: false,
+    overlay: dialog({
+      title: 'PenSSH',
+      icon: logo(44),
+      iconBg: 'transparent',
+      body: aboutBody +
+        '<div class="note note-warn" style="font-size:12px">' + icon('warn', 16, '#7A5200') +
+        '<div>THIRD-PARTY-NOTICES.html is not next to penssh.exe. It comes in the release zip.</div></div>',
+      foot: '<span style="flex:1"></span><span class="btn btn-p">Close</span>'
+    })
+  })
+});
+
 var quitBody =
   '<div>Transfers in these SFTP windows have not finished:</div>' +
   '<div class="code" style="display:flex;flex-direction:column;gap:2px">web-01: 3 transfers, 1 file open for editing<br>storage: 1 transfer</div>' +

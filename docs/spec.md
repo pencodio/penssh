@@ -1154,3 +1154,248 @@ Plain types: `Rect { x, y, width, height }` (i32 pixels), `Size { width, height 
   SFTP windows, maximize one, quit, start again; kill PenSSH in Task Manager after a move and
   start again; with a second monitor of another scale, leave a window there, unplug the
   monitor, start again.
+
+## Milestone 8: release
+
+After this milestone a tagged commit turns into a draft GitHub Release with a portable zip that a
+user can download, unpack and run, with every licence notice the brief asks for, and every push
+is checked on Windows by CI. Nothing about SSH, SFTP or the UI changes, except the About
+dialog's two links, which start to work. Left for later: an installer (if the owner wants one),
+code signing (decided 2026-12-09: none), automatic updates, winget or Scoop manifests.
+
+The tooling was written on 2026-12-09 (commit 79ecf08) but never run: `.github/workflows/ci.yml`,
+`.github/workflows/release.yml`, `about.toml`, `about.hbs`, `scripts/package.ps1` and the
+checklist `docs/release.md`. This milestone checks it, fixes what is wrong, and runs everything
+that can run without GitHub. Creating the GitHub repository, adding the remote and pushing stay
+with the owner (`docs/release.md`, step 1).
+
+### Decisions
+
+- **Portable zip only** for the first release (owner to confirm). PenSSH keeps its data in
+  `%APPDATA%\penssh` and `%LOCALAPPDATA%\penssh` and needs no registry entries, services or
+  admin rights, so unpacking anywhere and running is enough; removing it is deleting the folder.
+  An installer can come later without changing the app.
+- **One version number, from Cargo**: `version` in `[workspace.package]` of the root
+  `Cargo.toml` (`Cargo.toml:6`, now `0.1.0`). It reaches:
+  - the About dialog through `env!("CARGO_PKG_VERSION")` (`crates/app/src/main_window/mod.rs:830`);
+  - the exe's Properties > Details (FileVersion, ProductVersion), which winresource fills from
+    `CARGO_PKG_VERSION` by itself (`winresource-0.1.34/lib.rs:186`, `:190`);
+    `crates/app/build.rs:16` sets only the icon, the names and the copyright;
+  - the zip's name (`scripts/package.ps1`) and the tag, which must be `v` plus that version
+    (checked in `release.yml`).
+  No `--version` switch: a release build is a GUI program without a console
+  (`crates/app/src/main.rs:6`), so it could print nothing visible.
+- **Changelog in `CHANGELOG.md`**, written by hand for users, one section per version, newest
+  first. The draft's release notes come from that section, not from GitHub's generated list of
+  commits.
+- **No code signing** (decided 2026-12-09). The README says how to get past SmartScreen.
+- **CI calls cargo directly**, not `scripts/build.ps1`: a runner starts empty every time, so
+  `scripts/clean-target.ps1` has nothing to clean. The `CLAUDE.md` rule (scripts that run cargo
+  call the cleanup) is for scripts run on the owner's PC; `docs/release.md` names workflows as
+  the exception.
+- **Release zips are built by CI only.** A zip built locally is for the dry run and is never
+  uploaded by hand.
+- **Third-party notices are a file next to the exe**, `THIRD-PARTY-NOTICES.html`, made by
+  cargo-about when packaging, not compiled into the exe (the build would then need cargo-about
+  and network access).
+
+### What the zip holds
+
+`dist\penssh-<version>-windows-x64.zip`, with one top folder of the same name (as
+`Compress-Archive -Path <folder>` makes it, `scripts/package.ps1:65`):
+
+```
+penssh-0.1.0-windows-x64\
+  penssh.exe                     release build, x86_64-pc-windows-msvc, no design-preview
+  README.md
+  CHANGELOG.md
+  LICENSE                        penssh's MIT licence
+  LICENSES\e-sh-MIT.txt          e-sh's licence word for word (docs/brief.md, Licence and credit)
+  LICENSES\Noto-fonts-OFL.txt    copy of crates\app\assets\fonts\OFL.txt (the fonts in the exe)
+  THIRD-PARTY-NOTICES.html       every crate compiled into penssh.exe, with its licence text
+  docs\guide\                    the user guide (*.md and images\), so README's links work
+```
+
+- Next to the zip: `<zip name>.sha256` with one line `<lowercase hex>  <zip name>`
+  (`scripts/package.ps1:67`), the format `sha256sum -c` reads.
+- The Noto fonts are compiled into the exe (`crates/app/src/ui/fonts.rs:38`, `:43`, `:48`) and
+  the SIL OFL 1.1 asks that its text goes with them. cargo-about does not see them (not a
+  crate), and today `scripts/package.ps1:63` copies only `LICENSES\`, which lacks the OFL.
+- `docs\guide\` is about 1 MB. README.md links to `docs/guide/*.md` relatively; the same paths
+  in the zip keep the links working.
+- Never in the zip: anything from `%APPDATA%`, `%LOCALAPPDATA%`, `~/.ssh` or `dist\`; debug
+  symbols (the release profile strips them, `Cargo.toml:109`).
+
+### Third-party notices (cargo-about)
+
+- Installed with `cargo install cargo-about --locked` on the owner's PC and by
+  `taiki-e/install-action` in `release.yml`. Checked against cargo-about's source on GitHub
+  (`src/cargo-about/generate.rs`, `src/licenses/config.rs`, 2026-12-10): `generate` takes the
+  template as a positional argument and has `--fail` (non-zero exit when a crate's licence cannot
+  be read or clarified), `--locked`, `-o/--output-file`, `-m/--manifest-path`, `--workspace`
+  and `--target`; `about.toml` keys are `accepted`, `targets`, `ignore-build-dependencies`,
+  `ignore-dev-dependencies`, `private`, and one table per crate for clarifications. So the
+  command at `scripts/package.ps1:57` is right, with one change: it gets
+  `--manifest-path crates/app/Cargo.toml`, so the notices list exactly what `penssh.exe` is
+  built from (the root `Cargo.toml` is a virtual workspace manifest).
+- `about.toml`:
+  - adds `private = { ignore = true }`: PenSSH's own crates (`publish = false`) are not third
+    party (as `[licenses.private]` in `deny.toml`);
+  - `accepted` stays equal to `licenses.allow` in `deny.toml` (`about.toml:2` says so);
+  - when `--fail` stops on a crate (a licence file it cannot match, for example ring 0.17.14,
+    `Apache-2.0 AND ISC` with three licence files), add a `[<crate>.clarify]` table with the
+    expression and the file with its checksum, and a comment saying why. Never widen
+    `accepted` to get past it.
+- `about.hbs`:
+  - the intro names all three extra files: `LICENSE`, `LICENSES/e-sh-MIT.txt` and
+    `LICENSES/Noto-fonts-OFL.txt` (`about.hbs:15` names only the first two);
+  - anchors are unique: one licence id can appear several times (one entry per distinct text),
+    so `id="{{id}}"` (`about.hbs:27`) repeats; only the first entry of each kind
+    (`first_of_kind`) gets the id the overview links to;
+  - the heading says the PenSSH version: the template has a `@VERSION@` marker that
+    `package.ps1` replaces after generating.
+
+### CI (`.github/workflows/ci.yml`)
+
+- Triggers: `push` to branches only (`branches: ["**"]`, so a tag push does not run it twice),
+  `pull_request`, and `workflow_call` (so `release.yml` runs it first).
+  `concurrency: ci-${{ github.ref }}`, `cancel-in-progress: true`.
+- Job `check`, `windows-latest`:
+  - `actions/checkout`.
+  - Toolchain: `rustup toolchain install` without an argument, which installs the active
+    toolchain, the one `rust-toolchain.toml` pins with its targets and components (rustup 1.29.3
+    help: "Install or update the given toolchains, or by default the active toolchain"); then
+    `rustc --version` for the log. This replaces `rustup show active-toolchain` (`ci.yml:24`,
+    `release.yml:24`), which current rustup no longer uses to install anything.
+  - `Swatinem/rust-cache`.
+  - `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --all-features --locked
+    -- -D warnings`; `cargo test --workspace --all-features --locked`.
+  - The `#[ignore]` real-server tests never run in CI; CI knows no server, key or password.
+  - A test that fails only on the runner (no interactive desktop, Credential Manager or pipe
+    names behaving differently) is fixed to run there, or, if it truly needs the owner's PC,
+    marked `#[ignore = "<reason>"]` like the real-server tests. Only the first CI run shows
+    which, if any.
+- Job `deny`, **`ubuntu-latest`**: `EmbarkStudios/cargo-deny-action` is a Docker action
+  (`runs.using: docker` in its `action.yml`), and Docker actions do not run on Windows runners,
+  so `ci.yml:38` (`windows-latest`) cannot work. `deny.toml` filters the graph to
+  `x86_64-pc-windows-msvc` (`deny.toml:6`), so the result is the same on Linux. Arguments as
+  now: `check`, with the action's default `--all-features` (`deny.toml:7` agrees).
+- `permissions: contents: read` (already there), no secrets.
+- Action versions: GitHub's own (`actions/checkout`) by major tag; third-party ones
+  (`Swatinem/rust-cache`, `EmbarkStudios/cargo-deny-action`, `taiki-e/install-action`) by full
+  commit SHA with the version in a comment (`@<sha> # v2.x.y`), because the release job has
+  write access (owner to confirm).
+
+### Release (`.github/workflows/release.yml`)
+
+- Trigger: a pushed tag `v*`. `concurrency: release`, never cancelled.
+- Job `ci`: `uses: ./.github/workflows/ci.yml`.
+- Job `release`, `windows-latest`, `needs: ci`, `permissions: contents: write`:
+  1. Checkout, toolchain and cache as in CI; cargo-about through `taiki-e/install-action`.
+  2. The tag must be `v` + the Cargo version, else "Tag <tag> does not match Cargo.toml version
+     <version>" (as at `release.yml:35`).
+  3. `./scripts/release-notes.ps1 -Version <version> -Output dist/release-notes.md` (fails
+     before the long build when the changelog is not ready).
+  4. `cargo build --release --locked -p penssh --target x86_64-pc-windows-msvc` (as at
+     `release.yml:42`).
+  5. `./scripts/package.ps1`, then `./scripts/check-package.ps1`.
+  6. `gh release create <tag> <zip> <zip>.sha256 --draft --title "PenSSH <version>"
+     --notes-file dist/release-notes.md` (replaces `--generate-notes`, `release.yml:55`). Only
+     `GITHUB_TOKEN`.
+- The owner reads the draft, downloads and runs the zip, and publishes by hand.
+- Pushing the same tag again fails at `gh release create` (the draft exists); the owner deletes
+  the draft and the tag first. Not worked around.
+
+### Changelog and release notes
+
+- `CHANGELOG.md` at the root, `# Changelog`, then one `## <version> - <YYYY-MM-DD>` section per
+  release, newest first. While a version is in work its heading is `## <version> - unreleased`;
+  the date goes in when tagging. Written for users (what they can do), not commit titles. The
+  0.1.0 section says "First release." and lists what milestones 4 to 7 built, in the README's
+  words.
+- New `scripts/release-notes.ps1 -Version <v> [-Output <file>]`: prints, or writes, the lines
+  between `## <v> - ` and the next `## `, without the heading. Errors (exit code 1, one line on
+  stderr): "CHANGELOG.md has no section for <v>", "The section for <v> is still marked
+  unreleased", "The section for <v> is empty". It runs no cargo.
+
+### Package scripts
+
+- `scripts/package.ps1` (exists) changes: the cargo-about manifest path and `@VERSION@`
+  above; copies `CHANGELOG.md`, `docs\guide\` (as `docs\guide\`) and
+  `crates\app\assets\fonts\OFL.txt` (as `LICENSES\Noto-fonts-OFL.txt`); fails with
+  "penssh.exe is older than the sources. Build it again: scripts\build.ps1" when the exe is
+  older than `Cargo.lock` or the newest file under `crates\` (a stale exe is the likely dry-run
+  mistake). It runs cargo (`cargo about`), so it calls `scripts\clean-target.ps1` at its end,
+  per `CLAUDE.md`.
+- New `scripts/check-package.ps1 [-Zip <path>] [-Launch]`, the smoke test, run locally and in
+  `release.yml`. Default zip: the one `package.ps1` makes for the Cargo version. Unpacks into a
+  new folder under `target\tmp\`, deleted at the end, and checks:
+  - the file list is exactly the one in "What the zip holds" (nothing missing, nothing extra);
+  - the `.sha256` file matches the zip;
+  - `penssh.exe`'s `VersionInfo.FileVersion` starts with the Cargo version;
+  - `THIRD-PARTY-NOTICES.html` names `eframe`, `egui`, `russh`, `tokio` and `ring`, does not
+    name `penssh-core` or `egui_kittest` (a dev-dependency), contains no `{{` or `@VERSION@`,
+    and contains the version;
+  - `LICENSES\e-sh-MIT.txt` contains "Copyright (c) 2026 Nexetry", and
+    `LICENSES\Noto-fonts-OFL.txt` contains "SIL Open Font License";
+  - `-Launch` (local only, never in CI): starts the unpacked `penssh.exe`, waits 5 s, checks the
+    process still runs and its main window title is "PenSSH", then closes it with
+    `CloseMainWindow()` and waits for it to exit. It warns first when another `penssh.exe` runs
+    (the agent pipe is per user, so the test copy shows "agent not running"; not a failure).
+  Each failed check prints `FAIL: <what>`; the script ends with `OK` (exit 0) or exit code 1.
+  It runs no cargo.
+
+### About dialog links (screens 1.4, 1.4b)
+
+`about_dialog` (`crates/app/src/main_window/mod.rs:812`) draws "Third-party licences" and
+"github.com/trananhmanh89/penssh" as plain coloured text (`mod.rs:851`, `:854`); screen 1.4
+shows them as links. They become links:
+
+- Both: pointing-hand cursor and underline on hover; one click acts once.
+- "Third-party licences": looks for `THIRD-PARTY-NOTICES.html` in the folder of the running exe
+  (`std::env::current_exe()`). Found: opens it with its Windows app through
+  `penssh_core::local::open_with_app` (`crates/core/src/local.rs:476`). Missing: a warning note
+  under the links (screen 1.4b): "THIRD-PARTY-NOTICES.html is not next to penssh.exe. It comes
+  in the release zip." (A `cargo run` build, or an exe copied alone.)
+- "github.com/trananhmanh89/penssh": opens `https://github.com/trananhmanh89/penssh` in the
+  default browser through a new core function `penssh_core::local::open_url(url)`
+  (`ShellExecuteExW`, verb "open", `SEE_MASK_FLAG_NO_UI`); it accepts only `https://` URLs.
+  The app passes only this fixed URL.
+- Both calls block (`open_with_app`'s doc says so) and run on a short-lived thread, never on the
+  UI thread. A failure shows the same warning note with "Could not open <file or URL>:
+  <reason>".
+- The note goes when the dialog closes. Escape and Close behave as now.
+- Preview: screen `1.4b` (About with the missing-file note) next to `"1.4"` (`mod.rs:420`).
+
+### README and docs
+
+- README gets a "Download" section first: the zip from the GitHub Releases page, optional
+  SHA-256 check (`Get-FileHash <zip>`), unpack anywhere, run `penssh.exe`. SmartScreen: PenSSH
+  is not signed, so Windows may say "Windows protected your PC"; choose "More info", then "Run
+  anyway". Requirements: Windows 10 or 11 x64; OpenSSH Client for terminals (link to the guide
+  page). Where PenSSH keeps its data (`%APPDATA%\penssh`, `%LOCALAPPDATA%\penssh`, passwords in
+  Credential Manager as `penssh/<id>`) and how to remove it. The "Status: under development"
+  line goes; "Build" uses `scripts\build.ps1`.
+- `docs/release.md` is rewritten to match: the local dry run first, then the GitHub steps, then
+  "next release" (bump `Cargo.toml`, build so `Cargo.lock` follows, add the changelog section,
+  commit, tag).
+
+### Secrets
+
+Nothing here handles secrets. CI and the release use only `GITHUB_TOKEN`; no repository secrets
+are created. `check-package.ps1`'s exact file list keeps anything of the owner's (`%APPDATA%`,
+`~/.ssh`, Credential Manager) out of the zip.
+
+### Tests
+
+- Unit (core): `open_url` rejects a non-`https://` URL without calling Windows.
+- UI tests (`crates/app/src/ui_tests.rs`, next to `the_help_menu_opens_about`, `:1207`): the
+  links are found by label; clicking "Third-party licences" in the fixture app shows the 1.4b
+  note when the file is missing; Close removes it. Opening is a fake in the fixture app (like
+  the terminal launches the UI tests record, `ui_tests.rs:1335`), so no test starts a browser.
+- Preview: `design/render.ps1 1.4b` against the mockup.
+- Scripts, run locally: `release-notes.ps1` on temporary changelogs with a good, a missing, an
+  unreleased and an empty section; `package.ps1` then `check-package.ps1 -Launch` on a fresh
+  release build.
+- CI is checked by the owner after the first push: both jobs green.
+- No real-server tests: nothing here talks to a server.

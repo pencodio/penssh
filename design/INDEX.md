@@ -27,6 +27,7 @@ The files in `screens/` are built by `build-screens.js`. Change the script, then
 | 1.3c | Unlock key after a wrong passphrase | [`screens/1.3c-unlock-wrong.html`](screens/1.3c-unlock-wrong.html) | `crates/app/src/main_window/keys.rs`, `crates/app/src/ui/dialog.rs` |
 | 1.3d | Keys when the agent is not running: red agent card, the note gives the reason | [`screens/1.3d-keys-agent-down.html`](screens/1.3d-keys-agent-down.html) | `crates/app/src/main_window/keys.rs`, `crates/app/src/main_window/mod.rs` |
 | 1.4 | About dialog | [`screens/1.4-about.html`](screens/1.4-about.html) | `crates/app/src/main_window.rs`, `crates/app/src/ui/dialog.rs` |
+| 1.4b | About after Third-party licences was clicked and THIRD-PARTY-NOTICES.html is not next to penssh.exe | [`screens/1.4b-about-no-notices.html`](screens/1.4b-about-no-notices.html) | `crates/app/src/main_window/mod.rs`, `crates/app/src/ui/dialog.rs` |
 | 1.5 | Quit while SFTP windows have unfinished transfers or files open for editing (Cancel is the default) | [`screens/1.5-quit-busy.html`](screens/1.5-quit-busy.html) | `crates/app/src/main_window/quit.rs`, `crates/app/src/main_window/mod.rs`, `crates/app/src/ui/dialog.rs` |
 
 ## SFTP window (1100×640)
