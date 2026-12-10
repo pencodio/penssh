@@ -61,7 +61,7 @@ Follow the approach of `E:\pendevo` (read its `CLAUDE.md`, `Cargo.toml`, `design
 3. **Terminal**: no built-in terminal. "New terminal" runs `ssh <Host>` in Windows Terminal
    (`wt.exe`), `pwsh` or Windows PowerShell (`powershell`), one window per server. A default in
    the settings, overridable per profile. Login is automatic through the built-in agent
-   (`SSH_AUTH_SOCK`); for password hosts, later through `SSH_ASKPASS` (see below).
+   (`-o IdentityAgent=<pipe>`); for password hosts, later through `SSH_ASKPASS` (see below).
 
 Also in the prototype screens (fake data, no real actions):
 
@@ -165,7 +165,8 @@ big).
   - Served on a named pipe `\\.\pipe\penssh-agent-<user>` with russh's `agent::server::serve`.
     The pipe gets an explicit security descriptor that allows only the current user (the default
     pipe DACL lets Everyone read).
-  - Terminals get `SSH_AUTH_SOCK` pointing to that pipe; SFTP windows use the key in memory
+  - Terminals get `-o IdentityAgent=<pipe>` on the ssh command line (not `SSH_AUTH_SOCK`,
+    which Windows Terminal tabs may not inherit); SFTP windows use the key in memory
     directly. No change to `~/.ssh/config`.
   - No Keys screen; the status bar shows the unlocked keys and Lock all.
   - Later: a "Rotate key" helper (add the new public key to the servers, test, remove the old one
