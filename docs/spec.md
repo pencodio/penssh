@@ -115,6 +115,21 @@ selected and saved at once.
   without it." The look-up runs each time (a user may install it while PenSSH runs) and is
   cheap. SFTP windows never need `ssh.exe`. The user guide has a short "Installing OpenSSH
   Client" section.
+- **Check at start** (owner request, 2026-12-10): core also looks for `ssh.exe` when PenSSH
+  starts (off the UI thread). When it is missing, the Hosts page shows the same banner at once,
+  with a button **Install OpenSSH Client**. The x hides it until the next start (opening a
+  terminal still shows it again).
+- **Install button**: core starts an elevated Windows PowerShell (`ShellExecuteExW` with the
+  `runas` verb, so Windows shows its UAC prompt) running
+  `Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0`, hidden window, and waits for
+  it. While it runs the button reads "Installing…" (off) with a spinner; the banner text stays.
+  Then core looks for `ssh.exe` again: found → the banner closes and a green note "OpenSSH
+  Client is installed." shows in its place for 5 s; still missing → the banner says bold "OpenSSH
+  Client could not be installed." with the reason (UAC declined: "Windows did not give
+  permission."; exit code not 0: "Windows could not add the feature (it may need Windows Update
+  or be blocked by your organisation)."), then the manual steps from above, and the button
+  becomes "Try again". The install can take a minute or more; PenSSH stays usable. Mockups:
+  1.1d (banner with the button), 1.1e (installing), 1.1f (failed).
 
 ### Error banner (screen 1.1c)
 
