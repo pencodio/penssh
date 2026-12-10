@@ -644,18 +644,28 @@ fn paint_state_box(ui: &Ui, rect: Rect, state: BoxState) {
 ///
 /// @param ui where to draw.
 /// @param rect the box.
+/// @param click_area where a click counts (the box and its label).
 /// @param state what it shows.
 /// @param name what it is called for screen readers and tests ("Owner Read").
 /// @return the response; `clicked()` is the click.
-pub fn tristate_box(ui: &mut Ui, rect: Rect, state: BoxState, name: &str) -> Response {
+pub fn tristate_box(
+    ui: &mut Ui,
+    rect: Rect,
+    click_area: Rect,
+    state: BoxState,
+    name: &str,
+) -> Response {
     paint_state_box(ui, rect, state);
     let response = ui.interact(
-        rect.expand(4.0),
+        click_area,
         ui.scope_id().with(("state-box", name)),
         Sense::click(),
     );
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::CheckBox, true, state == BoxState::On, name)
+    response.widget_info(|| match state {
+        BoxState::On => egui::WidgetInfo::selected(egui::Role::CheckBox, true, true, name),
+        BoxState::Off => egui::WidgetInfo::selected(egui::Role::CheckBox, true, false, name),
+        // No selected value: screen readers announce a mixed check box.
+        BoxState::Mixed => egui::WidgetInfo::labeled(egui::Role::CheckBox, true, name),
     });
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -925,13 +935,17 @@ pub fn text_input(
             .max_rect(edit_rect)
             .layout(Layout::left_to_right(Align::Center)),
     );
+    let mut hint_text = egui::RichText::new(hint).color(theme.disabled);
+    if style.mono {
+        hint_text = hint_text.font(font.clone());
+    }
     let edit = TextEdit::singleline(text)
         .id(id)
         .frame(Frame::NONE)
         .margin(Margin::ZERO)
         .font(font)
         .text_color(theme.ink)
-        .hint_text(egui::RichText::new(hint).color(theme.disabled))
+        .hint_text(hint_text)
         .desired_width(edit_rect.width())
         .password(style.password);
     child.add(edit)

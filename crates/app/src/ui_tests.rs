@@ -4016,3 +4016,76 @@ fn files_and_folders_changes_the_selected_folders_too() {
         Some("rw-r--rw-")
     );
 }
+
+#[test]
+fn enter_on_a_focused_box_toggles_that_box_and_does_not_send_a_change() {
+    let mut harness = sftp_screen("2.12b");
+    let log_before = harness.state().snapshot().log.len();
+    // A box of the grid.
+    harness.get_by_label("Owner Execute").focus();
+    harness.run_steps(STEPS);
+    harness.key_press(Key::Enter);
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), Some(SftpDialog::Permissions));
+    let state = harness
+        .state()
+        .permissions_state()
+        .map(|dialog| dialog.boxes()[2]);
+    assert_eq!(state, Some(BitBox::Ticked));
+    assert_eq!(harness.state().snapshot().log.len(), log_before);
+    assert_eq!(
+        remote_mode(harness.state(), "index.php").as_deref(),
+        Some("rw-r--r--")
+    );
+
+    // A box under the grid, reached by Tab like the others: Enter toggles it only.
+    harness.get_by_label("Sticky").focus();
+    harness.run_steps(STEPS);
+    harness.key_press(Key::Enter);
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), Some(SftpDialog::Permissions));
+    let state = harness
+        .state()
+        .permissions_state()
+        .map(|dialog| dialog.boxes()[11]);
+    assert_eq!(state, Some(BitBox::Ticked));
+    assert_eq!(harness.state().snapshot().log.len(), log_before);
+    assert_eq!(
+        remote_mode(harness.state(), "html").as_deref(),
+        Some("rwxr-xr-x")
+    );
+}
+
+#[test]
+fn enter_in_the_octal_field_is_change() {
+    let mut harness = sftp_screen("2.12");
+    type_octal(&mut harness, OCTAL_FIELD, "640");
+    harness.key_press(Key::Enter);
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog(), None);
+    assert_eq!(
+        remote_mode(harness.state(), "index.php").as_deref(),
+        Some("rw-r-----")
+    );
+}
+
+#[test]
+fn a_dash_box_is_announced_as_mixed() {
+    use eframe::egui::accesskit::Toggled;
+    let harness = sftp_screen("2.12b");
+    let dash = harness
+        .get_by_label("Owner Execute")
+        .accesskit_node()
+        .toggled();
+    assert_eq!(dash, Some(Toggled::Mixed));
+    let ticked = harness
+        .get_by_label("Owner Read")
+        .accesskit_node()
+        .toggled();
+    assert_eq!(ticked, Some(Toggled::True));
+    let empty = harness
+        .get_by_label("Others Write")
+        .accesskit_node()
+        .toggled();
+    assert_eq!(empty, Some(Toggled::False));
+}

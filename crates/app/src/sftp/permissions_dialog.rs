@@ -88,6 +88,9 @@ pub struct PermissionsDialog {
     modes: Vec<u32>,
     /// Some item has unknown bits or is a link, so Change cannot tell that nothing changes.
     uncertain: bool,
+    /// The id of the Octal text box, seen while drawing: Enter means Change only when it or
+    /// nothing has the keyboard (Enter on a focused box toggles that box).
+    octal_id: Option<egui::Id>,
 }
 
 impl PermissionsDialog {
@@ -149,6 +152,7 @@ impl PermissionsDialog {
             scope: Scope::FilesAndFolders,
             modes,
             uncertain,
+            octal_id: None,
         };
         dialog.rewrite_octal();
         Some(dialog)
@@ -414,7 +418,9 @@ pub fn show(ctx: &egui::Context, id: egui::Id, dialog: &mut PermissionsDialog) -
             });
         },
     );
-    if ctx.input(|input| input.key_pressed(Key::Enter)) && valid {
+    let focused = ctx.memory(|memory| memory.focused());
+    let enter_means_change = focused.is_none() || focused == dialog.octal_id;
+    if ctx.input(|input| input.key_pressed(Key::Enter)) && valid && enter_means_change {
         changed = true;
     }
     if cancelled || escape {
@@ -479,7 +485,8 @@ fn draw_grid(ui: &mut Ui, dialog: &mut PermissionsDialog) {
                     "{name} {}",
                     COLUMN_NAMES.get(column).copied().unwrap_or_default()
                 );
-                if pen::tristate_box(ui, rect, box_state(state), &label).clicked() {
+                if pen::tristate_box(ui, rect, rect.expand(4.0), box_state(state), &label).clicked()
+                {
                     dialog.click_box(index);
                 }
             }
@@ -520,15 +527,10 @@ fn draw_special(ui: &mut Ui, dialog: &mut PermissionsDialog) {
             theme.body(13.0),
             theme.ink,
         );
-        let label_click = ui
-            .interact(
-                label,
-                ui.scope_id().with(("special-label", index)),
-                Sense::click(),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let box_click = pen::tristate_box(ui, box_rect, box_state(state), name);
-        if box_click.clicked() || label_click.clicked() {
+        // One tab stop and one click area for the box and its label.
+        let click_area = box_rect.union(label).expand2(Vec2::new(0.0, 4.0));
+        let box_click = pen::tristate_box(ui, box_rect, click_area, box_state(state), name);
+        if box_click.clicked() {
             dialog.click_box(index);
         }
         x = label.right() + 18.0;
@@ -551,6 +553,7 @@ fn draw_octal(ui: &mut Ui, dialog: &mut PermissionsDialog) {
             ..InputStyle::default()
         };
         let response = pen::text_input(ui, "octal", &mut text, "mixed", 120.0, style);
+        dialog.octal_id = Some(response.id);
         if response.changed() {
             dialog.type_octal(&text);
         }
