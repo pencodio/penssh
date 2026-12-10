@@ -328,13 +328,29 @@ fn text(error: &Error) -> String {
     errors::sftp_text(error)
 }
 
-/// Tells a status answer of the server from a broken listing channel.
+/// Tells a status answer of the server, or a request that timed out (an error for that listing
+/// only), from a broken listing channel.
 ///
 /// @param error the error of a listing request.
 /// @return the failure.
 fn raw_failure(error: Error) -> RawFailure {
     RawFailure {
         reason: text(&error),
-        channel: !matches!(error, Error::Status(_)),
+        channel: !matches!(error, Error::Status(_) | Error::Timeout),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use russh_sftp::client::error::Error;
+
+    use super::raw_failure;
+
+    #[test]
+    fn only_a_broken_channel_counts_as_one() {
+        let timed_out = raw_failure(Error::Timeout);
+        assert!(!timed_out.channel);
+        assert_eq!(timed_out.reason, crate::errors::TIMED_OUT);
+        assert!(raw_failure(Error::UnexpectedBehavior("session closed".to_owned())).channel);
     }
 }

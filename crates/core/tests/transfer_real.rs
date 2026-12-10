@@ -2216,3 +2216,48 @@ fn a_recursive_change_keeps_every_folder_readable() {
         ["755", "755", "755", "755", "755", "755"]
     );
 }
+
+#[test]
+#[ignore = "needs ~/.ssh/servers_rsa, ssh.exe and the cayhost-buondua server"]
+fn a_folder_the_owner_cannot_enter_is_reported_not_skipped() {
+    let mut window = open_window(None, true);
+    let remote = window.remote.clone();
+    let root = remote.text();
+    remote_shell(&format!(
+        "cd '{root}' && mkdir -p site/closed && touch site/closed/inside.txt && \
+         chmod 600 site/closed/inside.txt && chmod 755 site && chmod 600 site/closed"
+    ));
+    let _clean_up = CleanUp {
+        command: format!("chmod -R u+rwx '{root}/site'"),
+    };
+    list_remote(&mut window, &remote);
+    send(
+        &mut window,
+        SftpCommand::ChangePermissions {
+            folder: remote.clone(),
+            names: vec!["site".to_owned()],
+            change: ModeChange {
+                set: 0o002,
+                clear: 0,
+            },
+            recursive: Some(Scope::FilesAndFolders),
+        },
+    );
+    let snapshot = wait_for(&window.handle, 120, "the change's error", |snapshot| {
+        snapshot.permissions.is_none() && snapshot.error.is_some()
+    });
+    let banner = snapshot.error.clone().unwrap();
+    assert_eq!(
+        banner.title,
+        "Could not change the permissions of 1 of 2 items."
+    );
+    assert_eq!(banner.reason, "Permission denied.");
+    let closed = format!("{root}/site/closed");
+    assert!(logged(&snapshot, &format!("{closed}: Permission denied.")));
+    assert_eq!(
+        remote_shell(&format!(
+            "chmod u+x '{closed}' && stat -c %a '{closed}/inside.txt'"
+        )),
+        "600"
+    );
+}

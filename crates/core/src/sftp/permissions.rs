@@ -5,7 +5,7 @@
 //! permissions field, over a whole folder tree when asked, with up to [`MAX_IN_FLIGHT`]
 //! requests in flight and never through a link.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -413,8 +413,12 @@ impl ChmodOutcome {
                 "Skipped the link {name}: the permissions of links are not changed."
             ));
         }
+        // One line per item: a folder that could not be read nor changed shows its first reason.
+        let mut logged: HashSet<&str> = HashSet::new();
         for (path, reason) in &self.failures {
-            messages.errors.push(format!("{path}: {reason}"));
+            if logged.insert(path.as_str()) {
+                messages.errors.push(format!("{path}: {reason}"));
+            }
         }
         let one_name = self.first.as_ref().map(|(name, _)| name.as_str());
         match self.failures.first() {
@@ -580,10 +584,10 @@ struct Walk<S: ChmodSession> {
     outcome: ChmodOutcome,
     done: usize,
     pending: VecDeque<Pending>,
-    /// Folders to read now.
-    folders: VecDeque<String>,
-    /// Folders read once their own `setstat` is answered.
-    read_after_set: HashSet<String>,
+    /// Folders to read now, with their bits at that time when known.
+    folders: VecDeque<(String, Option<u32>)>,
+    /// Folders read once their own `setstat` is answered, with their old and new bits.
+    read_after_set: HashMap<String, (u32, u32)>,
     /// Folder `setstat`s sent at the end, with the depth of each folder.
     last: Vec<(usize, Pending)>,
 }
@@ -610,7 +614,7 @@ impl<S: ChmodSession> Walk<S> {
             Ok(old) => old,
             Err(reason) => {
                 if enter {
-                    self.folders.push_back(path.clone());
+                    self.folders.push_back((path.clone(), None));
                 }
                 self.fail(path, reason);
                 return;
@@ -623,7 +627,7 @@ impl<S: ChmodSession> Walk<S> {
         if mode == old & MODE_BITS {
             self.done += 1;
             if enter {
-                self.folders.push_back(path);
+                self.folders.push_back((path, Some(old)));
             }
             return;
         }
@@ -634,10 +638,10 @@ impl<S: ChmodSession> Walk<S> {
         if !enter {
             self.pending.push_back(pending);
         } else if mode & OWNER_READ_ENTER == OWNER_READ_ENTER {
-            self.read_after_set.insert(path);
+            self.read_after_set.insert(path, (old, mode));
             self.pending.push_back(pending);
         } else {
-            self.folders.push_back(path.clone());
+            self.folders.push_back((path.clone(), Some(old)));
             self.last.push((depth(&path), pending));
         }
     }
@@ -691,7 +695,7 @@ impl<S: ChmodSession> Walk<S> {
                     if scope.includes(EntryKind::Folder) {
                         self.consider(path, item.name, item.mode, true).await;
                     } else {
-                        self.folders.push_back(path);
+                        self.folders.push_back((path, item.mode));
                     }
                 }
                 EntryKind::File => {
@@ -722,6 +726,8 @@ impl<S: ChmodSession> Walk<S> {
 
 /// The owner's read and execute bits: with both, the owner can list a folder.
 const OWNER_READ_ENTER: u32 = 0o500;
+/// The owner's execute bit: without it the names in a folder cannot be looked at.
+const OWNER_ENTER: u32 = 0o100;
 
 /// How deep a path is: its number of `/`.
 ///
@@ -753,7 +759,7 @@ pub async fn change<S: ChmodSession>(
         done: 0,
         pending: VecDeque::new(),
         folders: VecDeque::new(),
-        read_after_set: HashSet::new(),
+        read_after_set: HashMap::new(),
         last: Vec::new(),
     };
     for item in request.items {
@@ -777,7 +783,7 @@ pub async fn change<S: ChmodSession>(
         if walk.scope.is_none_or(|scope| scope.includes(kind)) {
             walk.consider(path, item.name, mode, enter).await;
         } else if enter {
-            walk.folders.push_back(path);
+            walk.folders.push_back((path, mode));
         }
     }
 
@@ -795,8 +801,15 @@ pub async fn change<S: ChmodSession>(
             });
         }
         if reading.is_empty()
-            && let Some(folder) = walk.folders.pop_front()
+            && let Some((folder, mode)) = walk.folders.pop_front()
         {
+            // The owner cannot enter it: OpenSSH would list it empty (each name's lstat fails),
+            // which must not pass for a folder with nothing inside.
+            if mode.is_some_and(|bits| bits & OWNER_ENTER == 0) {
+                walk.folder_read(folder, Err(errors::PERMISSION_DENIED.to_owned()))
+                    .await;
+                continue;
+            }
             let session = Arc::clone(&walk.session);
             reading.spawn(async move {
                 let listing = session.read_folder(&folder).await;
@@ -824,8 +837,9 @@ pub async fn change<S: ChmodSession>(
                 walk.done += 1;
                 match joined {
                     Ok((pending, result)) => {
-                        if walk.read_after_set.remove(&pending.path) {
-                            walk.folders.push_back(pending.path.clone());
+                        if let Some((old, new)) = walk.read_after_set.remove(&pending.path) {
+                            let now = if result.is_ok() { new } else { old };
+                            walk.folders.push_back((pending.path.clone(), Some(now)));
                         }
                         if let Err(reason) = result {
                             walk.outcome.failures.push((pending.path, reason));
@@ -1453,6 +1467,50 @@ mod tests {
         assert_eq!(
             outcome.messages("/w").banner.map(|(title, _)| title),
             Some("Could not change the permissions of 1 of 3 items.".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_folder_the_owner_cannot_enter_is_a_failure_not_an_empty_success() {
+        use EntryKind::{File, Folder};
+        let make_tree = || {
+            FakeTree::new(&[
+                ("/w/site", Folder, 0o755),
+                ("/w/site/closed", Folder, 0o600),
+                ("/w/site/closed/inside.txt", File, 0o600),
+            ])
+        };
+        let request = ChmodRequest {
+            folder: "/w".to_owned(),
+            items: vec![item("site", Folder, 0o755)],
+            change: ModeChange {
+                set: 0o002,
+                clear: 0,
+            },
+            recursive: Some(Scope::FilesAndFolders),
+        };
+        let tree = std::sync::Arc::new(make_tree());
+        let (outcome, _) = run(&tree, request.clone());
+        // It got its own bit, but nothing inside could be reached.
+        assert_eq!(tree.mode("/w/site/closed"), 0o602);
+        assert_eq!(tree.mode("/w/site/closed/inside.txt"), 0o600);
+        assert_eq!(outcome.total, 2);
+        assert_eq!(
+            outcome.failures,
+            [("/w/site/closed".to_owned(), "Permission denied.".to_owned())]
+        );
+
+        // Not read and not changed either: still one item and one Log line.
+        let mut refusing = make_tree();
+        refusing.refuse = vec!["/w/site/closed".to_owned()];
+        let tree = std::sync::Arc::new(refusing);
+        let (outcome, _) = run(&tree, request);
+        assert_eq!(outcome.failures.len(), 2);
+        let messages = outcome.messages("/w");
+        assert_eq!(messages.errors, ["/w/site/closed: Permission denied."]);
+        assert_eq!(
+            messages.banner.map(|(title, _)| title),
+            Some("Could not change the permissions of 1 of 2 items.".to_owned())
         );
     }
 
