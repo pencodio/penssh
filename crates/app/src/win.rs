@@ -13,3 +13,15 @@ pub fn cursor_position() -> Option<(i32, i32)> {
     let ok = unsafe { GetCursorPos(&raw mut point) };
     (ok != 0).then_some((point.x, point.y))
 }
+
+/// The handle of the foreground window: the main window while
+/// someone clicks a button in it. Used as the owner of the UAC prompt, so it opens in front of the app.
+///
+/// @return the window handle as a number, or 0 when there is none.
+pub fn active_window() -> usize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    // SAFETY: GetForegroundWindow takes no arguments and only reads the window manager state.
+    let window = unsafe { GetForegroundWindow() };
+    window as usize
+}

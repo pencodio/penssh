@@ -7,7 +7,10 @@
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use penssh_core::openssh::{InstallOutcome, OpenSshTools};
-use penssh_core::terminal::{SSH_INSTALL_STEPS, SSH_MISSING_TITLE};
+use penssh_core::terminal::{
+    self, SSH_INSTALL_STEPS, SSH_MISSING_TITLE, SshFound, TerminalCommand, TerminalError,
+    TerminalKind,
+};
 
 use super::Banner;
 
@@ -34,6 +37,23 @@ pub struct BannerButton {
     pub busy: bool,
 }
 
+/// A terminal waiting for the look-up of `ssh.exe`, which runs off the UI thread.
+struct PendingTerminal {
+    /// The profile or host name: the window title.
+    name: String,
+    kind: TerminalKind,
+    ssh_args: Vec<String>,
+    answer: Receiver<Option<SshFound>>,
+}
+
+/// A terminal whose look-up for `ssh.exe` ended.
+pub struct ReadyTerminal {
+    /// The profile or host name, for error messages.
+    pub name: String,
+    /// What to start, or `SshMissing` when `ssh.exe` was not found.
+    pub command: Result<TerminalCommand, TerminalError>,
+}
+
 /// The state of the ssh-missing banner and the install behind it.
 pub struct SshSetup {
     tools: OpenSshTools,
@@ -42,7 +62,9 @@ pub struct SshSetup {
     /// The x was pressed: the banner stays hidden until the next terminal asks for ssh.
     hidden: bool,
     /// The answer of the check at start.
-    check: Option<Receiver<bool>>,
+    check: Option<Receiver<Option<SshFound>>>,
+    /// The terminals asked for, each waiting for its own look-up.
+    pending: Vec<PendingTerminal>,
     /// The end of the install.
     install: Option<Receiver<InstallOutcome>>,
     /// Until when the green note shows (egui time).
@@ -60,6 +82,7 @@ impl SshSetup {
             phase: None,
             hidden: false,
             check: None,
+            pending: Vec::new(),
             install: None,
             installed_until: None,
         }
@@ -67,14 +90,55 @@ impl SshSetup {
 
     /// Looks for `ssh.exe` off the UI thread; `poll` takes the answer.
     pub fn start_check(&mut self) {
-        self.check = Some(self.tools.check_in_background());
+        self.check = Some(self.tools.find_in_background());
     }
 
-    /// Whether `ssh.exe` is there right now (a cheap look-up, each time).
+    /// Asks for a terminal: `ssh.exe` is looked for off the UI thread, once for this terminal, and
+    /// `take_ready_terminals` hands the command over when the answer is in.
     ///
-    /// @return true when a terminal can open.
-    pub fn is_installed(&self) -> bool {
-        self.tools.is_installed()
+    /// @param name the profile or host name: the window title.
+    /// @param kind the terminal program.
+    /// @param ssh_args the arguments after `ssh`.
+    pub fn ask_terminal(&mut self, name: &str, kind: TerminalKind, ssh_args: Vec<String>) {
+        self.pending.push(PendingTerminal {
+            name: name.to_owned(),
+            kind,
+            ssh_args,
+            answer: self.tools.find_in_background(),
+        });
+    }
+
+    /// Takes the terminals whose look-up ended. A missing `ssh.exe` also shows the banner.
+    ///
+    /// @return the terminals to start or to report.
+    pub fn take_ready_terminals(&mut self) -> Vec<ReadyTerminal> {
+        let mut ready = Vec::new();
+        let mut waiting = Vec::new();
+        for terminal in std::mem::take(&mut self.pending) {
+            let found = match terminal.answer.try_recv() {
+                Ok(found) => found,
+                Err(TryRecvError::Empty) => {
+                    waiting.push(terminal);
+                    continue;
+                }
+                Err(TryRecvError::Disconnected) => None,
+            };
+            let command = terminal::command_for(
+                found.as_ref(),
+                terminal.kind,
+                &terminal.name,
+                &terminal.ssh_args,
+            );
+            if command.is_err() {
+                self.show_missing();
+            }
+            ready.push(ReadyTerminal {
+                name: terminal.name,
+                command,
+            });
+        }
+        self.pending = waiting;
+        ready
     }
 
     /// Takes the answers of the background work.
@@ -86,7 +150,7 @@ impl SshSetup {
             match check.try_recv() {
                 Ok(found) => {
                     self.check = None;
-                    if !found && self.phase.is_none() {
+                    if found.is_none() && self.phase.is_none() {
                         self.phase = Some(SshPhase::Missing);
                         self.hidden = false;
                     }
@@ -109,7 +173,10 @@ impl SshSetup {
         if self.installed_until.is_some_and(|until| now >= until) {
             self.installed_until = None;
         }
-        self.check.is_some() || self.install.is_some() || self.installed_until.is_some()
+        self.check.is_some()
+            || !self.pending.is_empty()
+            || self.install.is_some()
+            || self.installed_until.is_some()
     }
 
     /// Records how the install ended.
@@ -138,13 +205,15 @@ impl SshSetup {
     }
 
     /// The Install OpenSSH Client / Try again button: starts the elevated install.
-    pub fn start_install(&mut self) {
+    ///
+    /// @param owner the handle of the main window, so the UAC prompt opens in front of it.
+    pub fn start_install(&mut self, owner: usize) {
         if self.phase == Some(SshPhase::Installing) {
             return;
         }
         self.phase = Some(SshPhase::Installing);
         self.installed_until = None;
-        self.install = Some(self.tools.install_in_background());
+        self.install = Some(self.tools.install_in_background(owner));
     }
 
     /// The x of the banner.
@@ -225,6 +294,7 @@ impl SshSetup {
 mod tests {
     use super::{SshPhase, SshSetup};
     use penssh_core::openssh::{LaunchResult, OpenSshTools, REASON_DECLINED, REASON_FAILED};
+    use penssh_core::terminal::{SshFound, TerminalError, TerminalKind};
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -236,11 +306,12 @@ mod tests {
         let for_find = Arc::clone(&present);
         OpenSshTools::new(
             Arc::new(move || {
-                for_find
-                    .load(Ordering::SeqCst)
-                    .then(|| PathBuf::from("ssh.exe"))
+                for_find.load(Ordering::SeqCst).then(|| SshFound {
+                    path: PathBuf::from("ssh.exe"),
+                    on_path: true,
+                })
             }),
-            Arc::new(move || {
+            Arc::new(move |_owner| {
                 if installs {
                     present.store(true, Ordering::SeqCst);
                 }
@@ -296,7 +367,7 @@ mod tests {
     fn a_working_install_closes_the_banner_and_shows_the_note_for_five_seconds() {
         let mut setup = SshSetup::new(tools(false, true, LaunchResult::Exited(0)));
         setup.show_missing();
-        setup.start_install();
+        setup.start_install(0);
         let (_, button) = setup.banner().expect("the banner stays while it runs");
         assert_eq!(button.label, "Installing…");
         assert!(button.busy);
@@ -314,7 +385,7 @@ mod tests {
     fn a_declined_prompt_gives_the_failure_banner_and_try_again() {
         let mut setup = SshSetup::new(tools(false, false, LaunchResult::Declined));
         setup.show_missing();
-        setup.start_install();
+        setup.start_install(0);
         settle(&mut setup, 0.0);
         assert_eq!(setup.phase(), Some(SshPhase::Failed(REASON_DECLINED)));
         let (banner, button) = setup.banner().expect("the failure shows");
@@ -333,12 +404,12 @@ mod tests {
     fn a_failed_install_gives_the_windows_reason_and_can_be_tried_again() {
         let mut setup = SshSetup::new(tools(false, false, LaunchResult::Exited(1)));
         setup.show_missing();
-        setup.start_install();
+        setup.start_install(0);
         settle(&mut setup, 0.0);
         assert_eq!(setup.phase(), Some(SshPhase::Failed(REASON_FAILED)));
         let (banner, _) = setup.banner().expect("the failure shows");
         assert!(banner.detail.starts_with(REASON_FAILED));
-        setup.start_install();
+        setup.start_install(0);
         assert_eq!(setup.phase(), Some(SshPhase::Installing));
         settle(&mut setup, 0.0);
         assert_eq!(setup.phase(), Some(SshPhase::Failed(REASON_FAILED)));
@@ -348,9 +419,49 @@ mod tests {
     fn dismissing_while_installing_still_shows_the_failure() {
         let mut setup = SshSetup::new(tools(false, false, LaunchResult::Exited(1)));
         setup.show_missing();
-        setup.start_install();
+        setup.start_install(0);
         setup.dismiss();
         settle(&mut setup, 0.0);
+        assert!(setup.banner().is_some());
+    }
+
+    #[test]
+    fn a_terminal_waits_for_its_own_look_up_and_gets_the_ssh_program() {
+        let mut setup = SshSetup::new(tools(true, false, LaunchResult::Exited(0)));
+        setup.ask_terminal(
+            "web-01",
+            TerminalKind::Powershell,
+            vec!["web-01".to_owned()],
+        );
+        let started = Instant::now();
+        let mut ready = Vec::new();
+        while ready.is_empty() && started.elapsed() < Duration::from_secs(5) {
+            ready = setup.take_ready_terminals();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let [terminal] = ready.as_slice() else {
+            panic!("one terminal expected");
+        };
+        let command = terminal.command.as_ref().expect("a command");
+        assert_eq!(command.program, "powershell.exe");
+        assert!(command.args[3].contains("& ssh 'web-01'"));
+        assert!(setup.banner().is_none());
+    }
+
+    #[test]
+    fn a_terminal_without_ssh_gets_no_command_and_shows_the_banner() {
+        let mut setup = SshSetup::new(tools(false, false, LaunchResult::Exited(0)));
+        setup.ask_terminal("web-01", TerminalKind::Pwsh, vec!["web-01".to_owned()]);
+        let started = Instant::now();
+        let mut ready = Vec::new();
+        while ready.is_empty() && started.elapsed() < Duration::from_secs(5) {
+            ready = setup.take_ready_terminals();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let [terminal] = ready.as_slice() else {
+            panic!("one terminal expected");
+        };
+        assert!(matches!(terminal.command, Err(TerminalError::SshMissing)));
         assert!(setup.banner().is_some());
     }
 }

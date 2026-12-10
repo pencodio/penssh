@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use penssh_core::agent::AgentCommand;
 use penssh_core::fixtures;
 use penssh_core::openssh::{LaunchResult, OpenSshTools};
+use penssh_core::terminal::SshFound;
 use penssh_core::transfer::Direction;
 use penssh_core::transfer::conflict::{ClashAnswer, FileExistsQuestion};
 use penssh_core::transfer::queue::{RowButton, RowState};
@@ -903,7 +904,7 @@ fn import_and_terminal_buttons() {
     assert_eq!(imported.key_file, "~/.ssh/ops_rsa");
 
     harness.get_all_by_label("Terminal").next().unwrap().click();
-    harness.run_steps(STEPS);
+    run_until(&mut harness, |window| !window.launched.is_empty());
     let launched = &harness.state().launched;
     assert_eq!(launched.len(), 1);
     assert_eq!(launched[0].program, "wt.exe");
@@ -1009,7 +1010,7 @@ fn terminals_skip_the_agent_when_it_does_not_run() {
     harness.state_mut().page = Page::Hosts;
     harness.run_steps(STEPS);
     harness.get_all_by_label("Terminal").next().unwrap().click();
-    harness.run_steps(STEPS);
+    run_until(&mut harness, |window| !window.launched.is_empty());
     let args = &harness.state().launched[0].args;
     assert!(!args.iter().any(|arg| arg.starts_with("IdentityAgent=")));
 }
@@ -1927,7 +1928,7 @@ fn the_changed_on_the_server_choices_map_to_core_answers() {
 
 /// A main window whose `ssh.exe` is missing, with a fake install.
 ///
-/// @param result what the fake elevated PowerShell does.
+/// @param result what the fake elevated dism.exe does.
 /// @param installs whether a finished install leaves `ssh.exe` behind.
 /// @param runs counts how often the install was launched.
 /// @param release when set, the fake install waits until it turns true.
@@ -1942,11 +1943,12 @@ fn ssh_window(
     let for_find = Arc::clone(&present);
     let tools = OpenSshTools::new(
         Arc::new(move || {
-            for_find
-                .load(Ordering::SeqCst)
-                .then(|| PathBuf::from("ssh.exe"))
+            for_find.load(Ordering::SeqCst).then(|| SshFound {
+                path: PathBuf::from("ssh.exe"),
+                on_path: true,
+            })
         }),
-        Arc::new(move || {
+        Arc::new(move |_owner| {
             runs.fetch_add(1, Ordering::SeqCst);
             if let Some(release) = &release {
                 while !release.load(Ordering::SeqCst) {
@@ -2002,7 +2004,7 @@ fn a_terminal_without_ssh_opens_nothing_and_shows_the_banner() {
     let mut harness = ssh_window(LaunchResult::Exited(0), false, Arc::default(), None);
     harness.run_steps(STEPS);
     harness.get_all_by_label("Terminal").next().unwrap().click();
-    harness.run_steps(STEPS);
+    run_until(&mut harness, |window| window.ssh_banner().is_some());
     assert!(harness.state().launched.is_empty());
     let (banner, _) = harness.state().ssh_banner().expect("the banner shows");
     assert_eq!(banner.title, "ssh.exe was not found.");

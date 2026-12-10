@@ -64,15 +64,31 @@ pub fn default_terminal() -> TerminalKind {
         .unwrap_or(TerminalKind::Powershell)
 }
 
-/// Looks for a program in the folders of `PATH`.
+/// Looks for a program in the folders of `PATH`. Empty and relative entries are skipped, so a
+/// file in the working folder never counts.
 ///
 /// @param program the file name with its extension: "wt.exe".
 /// @return the full path of the first match.
 pub fn find_on_path(program: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
+    find_on_path_with(&path, program, &|candidate| candidate.is_file())
+}
+
+/// `find_on_path` with the value of `PATH` and the disk passed in.
+///
+/// @param path_var the value of `PATH`.
+/// @param program the file name with its extension.
+/// @param is_file tells whether a path is a file.
+/// @return the full path of the first match in an absolute folder.
+fn find_on_path_with(
+    path_var: &OsStr,
+    program: &str,
+    is_file: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    std::env::split_paths(path_var)
+        .filter(|folder| folder.is_absolute())
         .map(|folder| folder.join(program))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| is_file(candidate))
 }
 
 /// What to run for one terminal window.
@@ -160,9 +176,15 @@ fn identity_agent_args(agent_pipe: Option<&str>) -> Vec<String> {
 ///
 /// @param kind the terminal.
 /// @param title the window or tab title: the profile or host name.
+/// @param ssh_program "ssh" when `ssh.exe` is on `PATH`, else the full path of the one found.
 /// @param ssh_args the arguments after `ssh`.
 /// @return the program and its arguments.
-pub fn command(kind: TerminalKind, title: &str, ssh_args: &[String]) -> TerminalCommand {
+pub fn command(
+    kind: TerminalKind,
+    title: &str,
+    ssh_program: &str,
+    ssh_args: &[String],
+) -> TerminalCommand {
     let args = match kind {
         TerminalKind::WindowsTerminal => {
             // wt.exe splits its command line at `;` into several commands; `\;` is a plain `;`.
@@ -170,14 +192,19 @@ pub fn command(kind: TerminalKind, title: &str, ssh_args: &[String]) -> Terminal
                 "new-tab".to_owned(),
                 "--title".to_owned(),
                 wt_escape(title),
-                "ssh".to_owned(),
+                wt_escape(ssh_program),
             ];
             args.extend(ssh_args.iter().map(|arg| wt_escape(arg)));
             args
         }
         TerminalKind::Pwsh | TerminalKind::Powershell => {
+            let program = if ssh_program == PLAIN_SSH {
+                PLAIN_SSH.to_owned()
+            } else {
+                powershell_quote(ssh_program)
+            };
             let mut script = format!(
-                "$Host.UI.RawUI.WindowTitle = {}; & ssh",
+                "$Host.UI.RawUI.WindowTitle = {}; & {program}",
                 powershell_quote(title)
             );
             for arg in ssh_args {
@@ -199,42 +226,87 @@ pub fn command(kind: TerminalKind, title: &str, ssh_args: &[String]) -> Terminal
     }
 }
 
-/// Looks for `ssh.exe` the way a terminal will: in the folders of `PATH`, then in
-/// `%SystemRoot%\System32\OpenSSH`, where the Windows OpenSSH Client installs it.
-///
-/// @param path_var the value of `PATH`, if set.
-/// @param system_root the value of `SystemRoot`, if set.
-/// @param is_file tells whether a path is a file; the real one asks the disk.
-/// @return the full path of `ssh.exe`, or None when it is missing.
-pub fn find_ssh_with(
-    path_var: Option<&OsStr>,
-    system_root: Option<&OsStr>,
-    is_file: &dyn Fn(&Path) -> bool,
-) -> Option<PathBuf> {
-    if let Some(path_var) = path_var {
-        let found = std::env::split_paths(path_var)
-            .map(|folder| folder.join("ssh.exe"))
-            .find(|candidate| is_file(candidate));
-        if found.is_some() {
-            return found;
-        }
-    }
-    let installed = Path::new(system_root?)
-        .join("System32")
-        .join("OpenSSH")
-        .join("ssh.exe");
-    is_file(&installed).then_some(installed)
+/// The program name that finds `ssh.exe` through `PATH`.
+pub const PLAIN_SSH: &str = "ssh";
+
+/// Where `ssh.exe` was found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshFound {
+    /// The full path of `ssh.exe`.
+    pub path: PathBuf,
+    /// It is in a folder of `PATH`, so a terminal finds it by the name `ssh`.
+    pub on_path: bool,
 }
 
-/// Looks for `ssh.exe` on this machine, each time it is called.
+impl SshFound {
+    /// What a terminal runs: plain `ssh` when it is on `PATH`, else the full path.
+    ///
+    /// @return the program text.
+    pub fn program(&self) -> String {
+        if self.on_path {
+            PLAIN_SSH.to_owned()
+        } else {
+            self.path.display().to_string()
+        }
+    }
+}
+
+/// Looks for `ssh.exe` the way a terminal will: in the absolute folders of `PATH`, then in
+/// `System32\OpenSSH` of the Windows folder, where the OpenSSH Client installs it.
 ///
-/// @return the full path of `ssh.exe`, or None when it is missing.
-pub fn find_ssh() -> Option<PathBuf> {
+/// @param path_var the value of `PATH`, if set.
+/// @param system_dir the System32 folder, if known; ignored when it is not absolute.
+/// @param is_file tells whether a path is a file; the real one asks the disk.
+/// @return where `ssh.exe` is, or None when it is missing.
+pub fn find_ssh_with(
+    path_var: Option<&OsStr>,
+    system_dir: Option<&Path>,
+    is_file: &dyn Fn(&Path) -> bool,
+) -> Option<SshFound> {
+    if let Some(path_var) = path_var
+        && let Some(path) = find_on_path_with(path_var, "ssh.exe", is_file)
+    {
+        return Some(SshFound {
+            path,
+            on_path: true,
+        });
+    }
+    let system_dir = system_dir.filter(|folder| folder.is_absolute())?;
+    let installed = system_dir.join("OpenSSH").join("ssh.exe");
+    is_file(&installed).then_some(SshFound {
+        path: installed,
+        on_path: false,
+    })
+}
+
+/// Looks for `ssh.exe` on this machine, each time it is called. It asks the disk, so run it off
+/// the UI thread.
+///
+/// @return where `ssh.exe` is, or None when it is missing.
+pub fn find_ssh() -> Option<SshFound> {
     find_ssh_with(
         std::env::var_os("PATH").as_deref(),
-        std::env::var_os("SystemRoot").as_deref(),
+        system_directory().as_deref(),
         &|candidate| candidate.is_file(),
     )
+}
+
+/// The System32 folder, from Windows (not from an environment variable a user could change).
+///
+/// @return the folder, or None when Windows does not say.
+pub fn system_directory() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+
+    let mut buffer = [0u16; 520];
+    let capacity = u32::try_from(buffer.len()).unwrap_or(0);
+    // SAFETY: the buffer is valid for `capacity` UTF-16 units, which is what we pass.
+    let length = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), capacity) };
+    let length = usize::try_from(length).ok()?;
+    if length == 0 || length >= buffer.len() {
+        return None;
+    }
+    Some(PathBuf::from(OsString::from_wide(buffer.get(..length)?)))
 }
 
 /// The bold first sentence of the banner when `ssh.exe` is missing.
@@ -243,36 +315,28 @@ pub const SSH_MISSING_TITLE: &str = "ssh.exe was not found.";
 /// How to install the OpenSSH Client by hand; the end of every ssh-missing banner.
 pub const SSH_INSTALL_STEPS: &str = "Terminals need the OpenSSH Client of Windows. Install it in Settings > System > Optional features > Add a feature > OpenSSH Client, or run in an admin PowerShell: Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0. SFTP windows work without it.";
 
-/// Starts a terminal command in a window of its own, after checking that `ssh.exe` exists.
+/// Builds the command that opens `ssh` in a terminal, once `ssh.exe` was looked for.
 ///
-/// @param command the command from `command`.
-/// @return an error when `ssh.exe` is missing or the program cannot start.
-pub fn spawn(command: &TerminalCommand) -> Result<(), TerminalError> {
-    spawn_with(command, &find_ssh, &start_process)
+/// @param found the result of the look-up (`find_ssh`, run off the UI thread).
+/// @param kind the terminal.
+/// @param title the window or tab title.
+/// @param ssh_args the arguments after `ssh`.
+/// @return the command, or `SshMissing` when `ssh.exe` was not found, so no terminal opens.
+pub fn command_for(
+    found: Option<&SshFound>,
+    kind: TerminalKind,
+    title: &str,
+    ssh_args: &[String],
+) -> Result<TerminalCommand, TerminalError> {
+    let found = found.ok_or(TerminalError::SshMissing)?;
+    Ok(command(kind, title, &found.program(), ssh_args))
 }
 
-/// `spawn` with the `ssh.exe` look-up and the process start passed in, so tests need neither.
+/// Starts a terminal command in a window of its own.
 ///
-/// @param command the command from `command`.
-/// @param find_ssh the look-up for `ssh.exe`.
-/// @param start starts the terminal program; not called when `ssh.exe` is missing.
-/// @return an error when `ssh.exe` is missing or the program cannot start.
-fn spawn_with(
-    command: &TerminalCommand,
-    find_ssh: &dyn Fn() -> Option<PathBuf>,
-    start: &dyn Fn(&TerminalCommand) -> Result<(), TerminalError>,
-) -> Result<(), TerminalError> {
-    if find_ssh().is_none() {
-        return Err(TerminalError::SshMissing);
-    }
-    start(command)
-}
-
-/// Starts the terminal program.
-///
-/// @param command the command from `command`.
+/// @param command the command from `command_for`.
 /// @return an error when the program cannot start.
-fn start_process(command: &TerminalCommand) -> Result<(), TerminalError> {
+pub fn spawn(command: &TerminalCommand) -> Result<(), TerminalError> {
     use std::os::windows::process::CommandExt;
 
     // A new console window for PowerShell; wt.exe opens its own window and ignores it.
@@ -336,11 +400,10 @@ fn powershell_quote(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        SSH_INSTALL_STEPS, TerminalCommand, TerminalError, TerminalKind, command, find_ssh_with,
-        spawn_with, ssh_args_for_config_host, ssh_args_for_profile,
+        SSH_INSTALL_STEPS, SshFound, TerminalError, TerminalKind, command, command_for,
+        find_on_path_with, find_ssh_with, ssh_args_for_config_host, ssh_args_for_profile,
     };
     use crate::profiles::{Login, Profile};
-    use std::cell::Cell;
     use std::ffi::OsStr;
     use std::path::{Path, PathBuf};
 
@@ -355,10 +418,13 @@ mod tests {
         let is_file = disk(&[r"C:\Tools\ssh.exe", r"C:\Windows\System32\OpenSSH\ssh.exe"]);
         let found = find_ssh_with(
             Some(OsStr::new(r"C:\Other;C:\Tools")),
-            Some(OsStr::new(r"C:\Windows")),
+            Some(Path::new(r"C:\Windows\System32")),
             &is_file,
-        );
-        assert_eq!(found, Some(PathBuf::from(r"C:\Tools\ssh.exe")));
+        )
+        .expect("found");
+        assert_eq!(found.path, PathBuf::from(r"C:\Tools\ssh.exe"));
+        assert!(found.on_path);
+        assert_eq!(found.program(), "ssh");
     }
 
     #[test]
@@ -366,52 +432,91 @@ mod tests {
         let is_file = disk(&[r"C:\Windows\System32\OpenSSH\ssh.exe"]);
         let found = find_ssh_with(
             Some(OsStr::new(r"C:\Other")),
-            Some(OsStr::new(r"C:\Windows")),
+            Some(Path::new(r"C:\Windows\System32")),
             &is_file,
-        );
+        )
+        .expect("found");
         assert_eq!(
-            found,
-            Some(PathBuf::from(r"C:\Windows\System32\OpenSSH\ssh.exe"))
+            found.path,
+            PathBuf::from(r"C:\Windows\System32\OpenSSH\ssh.exe")
+        );
+        assert!(!found.on_path);
+        assert_eq!(found.program(), r"C:\Windows\System32\OpenSSH\ssh.exe");
+    }
+
+    #[test]
+    fn empty_and_relative_path_entries_never_count() {
+        let is_file = disk(&[
+            r"ssh.exe",
+            r".\ssh.exe",
+            r"bin\ssh.exe",
+            r"System32\OpenSSH\ssh.exe",
+        ]);
+        let path_var = OsStr::new(r";.;bin");
+        assert_eq!(find_on_path_with(path_var, "ssh.exe", &is_file), None);
+        assert_eq!(
+            find_ssh_with(Some(path_var), Some(Path::new("System32")), &is_file),
+            None
         );
     }
 
     #[test]
-    fn a_missing_ssh_gives_the_banner_text_and_no_terminal() {
+    fn a_missing_ssh_gives_the_banner_text_and_no_command() {
         let is_file = disk(&[]);
         let missing = find_ssh_with(
             Some(OsStr::new(r"C:\Other")),
-            Some(OsStr::new(r"C:\Windows")),
+            Some(Path::new(r"C:\Windows\System32")),
             &is_file,
         );
         assert_eq!(missing, None);
         assert_eq!(find_ssh_with(None, None, &is_file), None);
-
-        let started = Cell::new(false);
-        let built = command(TerminalKind::Powershell, "web-01", &["web-01".to_owned()]);
-        let result = spawn_with(&built, &|| None, &|_: &TerminalCommand| {
-            started.set(true);
-            Ok(())
-        });
-        let error = result.expect_err("a missing ssh.exe must fail");
+        let error = command_for(
+            None,
+            TerminalKind::Powershell,
+            "web-01",
+            &["web-01".to_owned()],
+        )
+        .expect_err("no command without ssh.exe");
         assert!(matches!(error, TerminalError::SshMissing));
-        assert!(!started.get(), "no terminal may open without ssh.exe");
         assert_eq!(error.to_string(), SSH_INSTALL_STEPS);
     }
 
     #[test]
-    fn a_found_ssh_starts_the_terminal() {
-        let started = Cell::new(false);
-        let built = command(TerminalKind::Powershell, "web-01", &["web-01".to_owned()]);
-        let result = spawn_with(
-            &built,
-            &|| Some(PathBuf::from(r"C:\Tools\ssh.exe")),
-            &|_: &TerminalCommand| {
-                started.set(true);
-                Ok(())
-            },
+    fn ssh_on_path_runs_as_plain_ssh_and_the_fallback_by_full_path() {
+        let on_path = SshFound {
+            path: PathBuf::from(r"C:\Tools\ssh.exe"),
+            on_path: true,
+        };
+        let fallback = SshFound {
+            path: PathBuf::from(r"C:\Windows\System32\OpenSSH\ssh.exe"),
+            on_path: false,
+        };
+        let args = ["web-01".to_owned()];
+        let wt = command_for(Some(&on_path), TerminalKind::WindowsTerminal, "web", &args)
+            .expect("command");
+        assert_eq!(wt.args, ["new-tab", "--title", "web", "ssh", "web-01"]);
+        let wt = command_for(Some(&fallback), TerminalKind::WindowsTerminal, "web", &args)
+            .expect("command");
+        assert_eq!(
+            wt.args,
+            [
+                "new-tab",
+                "--title",
+                "web",
+                r"C:\Windows\System32\OpenSSH\ssh.exe",
+                "web-01"
+            ]
         );
-        assert!(result.is_ok());
-        assert!(started.get());
+        let pwsh = command_for(Some(&on_path), TerminalKind::Pwsh, "web", &args).expect("command");
+        assert_eq!(
+            pwsh.args[3],
+            "$Host.UI.RawUI.WindowTitle = 'web'; & ssh 'web-01'"
+        );
+        let pwsh = command_for(Some(&fallback), TerminalKind::Pwsh, "web", &args).expect("command");
+        assert_eq!(
+            pwsh.args[3],
+            r"$Host.UI.RawUI.WindowTitle = 'web'; & 'C:\Windows\System32\OpenSSH\ssh.exe' 'web-01'"
+        );
     }
 
     fn profile(login: Login) -> Profile {
@@ -490,6 +595,7 @@ mod tests {
         let built = command(
             TerminalKind::WindowsTerminal,
             "web;01",
+            "ssh",
             &["web-01".to_owned()],
         );
         assert_eq!(built.program, "wt.exe");
@@ -504,6 +610,7 @@ mod tests {
         let built = command(
             TerminalKind::Pwsh,
             "Bob's box",
+            "ssh",
             &["-p".to_owned(), "2222".to_owned(), "bob@box".to_owned()],
         );
         assert_eq!(built.program, "pwsh.exe");

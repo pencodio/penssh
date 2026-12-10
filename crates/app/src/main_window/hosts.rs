@@ -204,9 +204,8 @@ impl MainWindow {
             home.as_deref(),
             self.agent_view.serving_pipe(),
         );
-        let command = terminal::command(kind, &profile.name, &args);
         let name = profile.name.clone();
-        self.start_terminal(&name, command);
+        self.ssh.ask_terminal(&name, kind, args);
     }
 
     /// Opens `ssh <name>` for a host of `~/.ssh/config` in the default terminal.
@@ -218,8 +217,7 @@ impl MainWindow {
         };
         let name = host.name.clone();
         let args = terminal::ssh_args_for_config_host(&name, self.agent_view.serving_pipe());
-        let command = terminal::command(self.default_terminal, &name, &args);
-        self.start_terminal(&name, command);
+        self.ssh.ask_terminal(&name, self.default_terminal, args);
     }
 
     /// Opens a terminal for what an SFTP window shows (its Open terminal button).
@@ -273,24 +271,24 @@ impl MainWindow {
         }
     }
 
-    /// Starts a terminal, or only records it while showing fixtures.
+    /// Starts a terminal whose `ssh.exe` look-up ended, or only records it while showing fixtures.
+    /// A missing `ssh.exe` already showed its banner.
     ///
     /// @param name the profile or host name, for the error banner.
-    /// @param command what to run.
-    fn start_terminal(&mut self, name: &str, command: TerminalCommand) {
-        if !self.ssh.is_installed() {
-            self.ssh.show_missing();
+    /// @param command what to run, or why it cannot be.
+    pub(super) fn run_terminal(
+        &mut self,
+        name: &str,
+        command: Result<TerminalCommand, terminal::TerminalError>,
+    ) {
+        let Ok(command) = command else {
             return;
-        }
+        };
         if matches!(self.source, Source::Fixtures) {
             self.launched.push(command);
             return;
         }
         if let Err(error) = terminal::spawn(&command) {
-            if matches!(error, terminal::TerminalError::SshMissing) {
-                self.ssh.show_missing();
-                return;
-            }
             self.banner = Some(Banner {
                 title: format!("Could not open a terminal for {name}."),
                 detail: error.to_string(),
@@ -351,7 +349,7 @@ impl MainWindow {
                 self.ssh.dismiss();
             }
             if events.button_clicked {
-                self.ssh.start_install();
+                self.ssh.start_install(crate::win::active_window());
             }
             content.min.y += events.height + 12.0;
         } else if let Some(text) = self.ssh.installed_note() {
@@ -493,11 +491,14 @@ impl MainWindow {
             Icon::Download
         };
         let button_widget = button.map(|button| {
-            Button::primary(button.label)
-                .icon(button_icon)
-                .icon_size(14.0)
+            let widget = Button::primary(button.label)
                 .size(ButtonSize::Small)
-                .enabled(!button.busy)
+                .enabled(!button.busy);
+            if button.busy {
+                widget
+            } else {
+                widget.icon(button_icon).icon_size(14.0)
+            }
         });
         let button_width = button_widget
             .as_ref()

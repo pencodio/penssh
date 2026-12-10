@@ -101,8 +101,13 @@ enum Source {
 #[cfg(any(test, feature = "design-preview"))]
 fn fixture_ssh_tools() -> OpenSshTools {
     OpenSshTools::new(
-        std::sync::Arc::new(|| Some(PathBuf::from("ssh.exe"))),
-        std::sync::Arc::new(|| penssh_core::openssh::LaunchResult::Exited(0)),
+        std::sync::Arc::new(|| {
+            Some(penssh_core::terminal::SshFound {
+                path: PathBuf::from("ssh.exe"),
+                on_path: true,
+            })
+        }),
+        std::sync::Arc::new(|_owner| penssh_core::openssh::LaunchResult::Exited(0)),
     )
 }
 
@@ -522,6 +527,9 @@ impl MainWindow {
         let now = ctx.input(|input| input.time);
         if self.ssh.poll(now) {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        for terminal in self.ssh.take_ready_terminals() {
+            self.run_terminal(&terminal.name, terminal.command);
         }
     }
 

@@ -6,9 +6,11 @@
 //! allow (UAC). Both the look-up and the launcher can be replaced, so tests never start a real
 //! install.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
+
+use crate::terminal::SshFound;
 
 /// Why the banner says the install did not work: the user said no to the UAC prompt.
 pub const REASON_DECLINED: &str = "Windows did not give permission.";
@@ -55,10 +57,11 @@ impl InstallOutcome {
 }
 
 /// Looks for `ssh.exe` and returns where it is.
-pub type FindSsh = Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>;
+pub type FindSsh = Arc<dyn Fn() -> Option<SshFound> + Send + Sync>;
 
-/// Runs the elevated install and waits for it.
-pub type LaunchInstall = Arc<dyn Fn() -> LaunchResult + Send + Sync>;
+/// Runs the elevated install and waits for it. The argument is the handle of the window that
+/// owns the UAC prompt (0 for none).
+pub type LaunchInstall = Arc<dyn Fn(usize) -> LaunchResult + Send + Sync>;
 
 /// The look-up for `ssh.exe` and the install launcher, in one place the app can swap in tests.
 #[derive(Clone)]
@@ -87,50 +90,46 @@ impl OpenSshTools {
         OpenSshTools { find, launch }
     }
 
-    /// Whether `ssh.exe` is there now.
+    /// Looks for `ssh.exe` on a thread of its own, so the UI never waits for the disk (an offline
+    /// network folder in `PATH` can take a long time).
     ///
-    /// @return true when it was found.
-    pub fn is_installed(&self) -> bool {
-        (self.find)().is_some()
-    }
-
-    /// Looks for `ssh.exe` on a thread of its own, so the UI never waits for the disk.
-    ///
-    /// @return the answer, when it comes: true when `ssh.exe` is there.
-    pub fn check_in_background(&self) -> Receiver<bool> {
+    /// @return the answer, when it comes: where `ssh.exe` is, or None.
+    pub fn find_in_background(&self) -> Receiver<Option<SshFound>> {
         let (sender, receiver) = mpsc::channel();
         let find = Arc::clone(&self.find);
         // When the thread cannot start, the sender is dropped and the receiver reports it.
         let _ = std::thread::Builder::new()
-            .name("ssh-check".to_owned())
+            .name("ssh-find".to_owned())
             .spawn(move || {
-                let _ = sender.send(find().is_some());
+                let _ = sender.send(find());
             });
         receiver
     }
 
     /// Runs the install on a thread of its own and looks for `ssh.exe` again at the end.
     ///
+    /// @param owner the handle of the window that owns the UAC prompt, so it opens in front.
     /// @return how it ended, when it did.
-    pub fn install_in_background(&self) -> Receiver<InstallOutcome> {
+    pub fn install_in_background(&self, owner: usize) -> Receiver<InstallOutcome> {
         let (sender, receiver) = mpsc::channel();
         let tools = self.clone();
         let _ = std::thread::Builder::new()
             .name("ssh-install".to_owned())
             .spawn(move || {
-                let _ = sender.send(tools.install());
+                let _ = sender.send(tools.install(owner));
             });
         receiver
     }
 
     /// Runs the install and waits for it.
     ///
+    /// @param owner the handle of the window that owns the UAC prompt (0 for none).
     /// @return how it ended.
-    pub fn install(&self) -> InstallOutcome {
-        match (self.launch)() {
+    pub fn install(&self, owner: usize) -> InstallOutcome {
+        match (self.launch)(owner) {
             LaunchResult::Declined => InstallOutcome::Declined,
             LaunchResult::Exited(_) | LaunchResult::CouldNotStart => {
-                if self.is_installed() {
+                if (self.find)().is_some() {
                     InstallOutcome::Installed
                 } else {
                     InstallOutcome::Failed
@@ -144,8 +143,10 @@ impl OpenSshTools {
 /// (`ShellExecuteExW` with the verb "runas", so Windows shows its UAC prompt). Blocks for a
 /// minute or more: run it on a thread of its own.
 ///
+/// @param owner the handle of the window that owns the UAC prompt (0 for none), because a
+///   worker thread has no window and the prompt could open behind the app.
 /// @return how the process ended.
-fn launch_elevated_install() -> LaunchResult {
+fn launch_elevated_install(owner: usize) -> LaunchResult {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
         GetExitCodeProcess, INFINITE, WaitForSingleObject,
@@ -160,13 +161,16 @@ fn launch_elevated_install() -> LaunchResult {
     const ERROR_CANCELLED: i32 = 1223;
 
     let _apartment = crate::local::ComApartment::start().ok();
-    let program = dism_path();
-    let file = wide(&program);
+    let Some(program) = dism_path_in(crate::terminal::system_directory().as_deref()) else {
+        return LaunchResult::CouldNotStart;
+    };
+    let file = wide(&program.display().to_string());
     let verb = wide("runas");
     let parameters = wide(INSTALL_ARGUMENTS);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: u32::try_from(std::mem::size_of::<SHELLEXECUTEINFOW>()).unwrap_or(0),
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        hwnd: std::ptr::without_provenance_mut(owner),
         lpVerb: verb.as_ptr(),
         lpFile: file.as_ptr(),
         lpParameters: parameters.as_ptr(),
@@ -202,16 +206,15 @@ fn launch_elevated_install() -> LaunchResult {
     LaunchResult::Exited(code)
 }
 
-/// The full path of `dism.exe`, from `%SystemRoot%`, never looked up on `PATH`.
+/// The full path of `dism.exe` in the System32 folder that Windows reports, never looked up on
+/// `PATH` or built from an environment variable.
 ///
-/// @return the path; `C:\Windows` when `SystemRoot` is not set.
-fn dism_path() -> String {
-    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-    PathBuf::from(root)
-        .join("System32")
-        .join("dism.exe")
-        .display()
-        .to_string()
+/// @param system_dir the System32 folder, if known.
+/// @return the path, or None when the folder is unknown or not absolute (a relative path would be
+///   resolved from the working folder).
+fn dism_path_in(system_dir: Option<&Path>) -> Option<PathBuf> {
+    let folder = system_dir.filter(|folder| folder.is_absolute())?;
+    Some(folder.join("dism.exe"))
 }
 
 /// Turns text into a NUL-terminated UTF-16 string.
@@ -224,8 +227,11 @@ fn wide(text: &str) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
-    use super::{InstallOutcome, LaunchResult, OpenSshTools, REASON_DECLINED, REASON_FAILED};
-    use std::path::PathBuf;
+    use super::{
+        InstallOutcome, LaunchResult, OpenSshTools, REASON_DECLINED, REASON_FAILED, dism_path_in,
+    };
+    use crate::terminal::SshFound;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -235,11 +241,12 @@ mod tests {
         let present_for_find = Arc::clone(&present);
         OpenSshTools::new(
             Arc::new(move || {
-                present_for_find
-                    .load(Ordering::SeqCst)
-                    .then(|| PathBuf::from(r"C:\Windows\System32\OpenSSH\ssh.exe"))
+                present_for_find.load(Ordering::SeqCst).then(|| SshFound {
+                    path: PathBuf::from(r"C:\Windows\System32\OpenSSH\ssh.exe"),
+                    on_path: false,
+                })
             }),
-            Arc::new(move || {
+            Arc::new(move |_owner| {
                 if installs {
                     present.store(true, Ordering::SeqCst);
                 }
@@ -249,27 +256,27 @@ mod tests {
     }
 
     #[test]
-    fn the_start_check_reports_a_missing_ssh() {
+    fn the_look_up_runs_off_the_calling_thread_and_reports_a_missing_ssh() {
         let missing = tools(false, false, LaunchResult::Exited(0));
-        assert_eq!(missing.check_in_background().recv(), Ok(false));
+        assert_eq!(missing.find_in_background().recv(), Ok(None));
         let present = tools(true, false, LaunchResult::Exited(0));
-        assert_eq!(present.check_in_background().recv(), Ok(true));
+        let found = present.find_in_background().recv().expect("answer");
+        assert!(found.is_some());
     }
 
     #[test]
     fn an_install_that_adds_ssh_succeeds() {
         let tools = tools(false, true, LaunchResult::Exited(0));
         assert_eq!(
-            tools.install_in_background().recv(),
+            tools.install_in_background(0).recv(),
             Ok(InstallOutcome::Installed)
         );
-        assert!(tools.is_installed());
     }
 
     #[test]
     fn a_declined_uac_prompt_is_reported() {
         let tools = tools(false, false, LaunchResult::Declined);
-        let outcome = tools.install();
+        let outcome = tools.install(0);
         assert_eq!(outcome, InstallOutcome::Declined);
         assert_eq!(outcome.reason(), Some(REASON_DECLINED));
     }
@@ -277,26 +284,41 @@ mod tests {
     #[test]
     fn a_failed_exit_or_a_missing_ssh_is_a_failure() {
         let failed = tools(false, false, LaunchResult::Exited(1));
-        let outcome = failed.install();
+        let outcome = failed.install(0);
         assert_eq!(outcome, InstallOutcome::Failed);
         assert_eq!(outcome.reason(), Some(REASON_FAILED));
         let not_started = tools(false, false, LaunchResult::CouldNotStart);
-        assert_eq!(not_started.install(), InstallOutcome::Failed);
+        assert_eq!(not_started.install(0), InstallOutcome::Failed);
         assert_eq!(InstallOutcome::Installed.reason(), None);
     }
 
     #[test]
-    fn the_launcher_runs_once_per_install() {
+    fn the_launcher_gets_the_owner_window_and_runs_once_per_install() {
         let runs = Arc::new(AtomicUsize::new(0));
+        let owner_seen = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&runs);
+        let seen = Arc::clone(&owner_seen);
         let tools = OpenSshTools::new(
             Arc::new(|| None),
-            Arc::new(move || {
+            Arc::new(move |owner| {
                 counted.fetch_add(1, Ordering::SeqCst);
+                seen.store(owner, Ordering::SeqCst);
                 LaunchResult::Exited(1)
             }),
         );
-        tools.install();
+        tools.install(4242);
         assert_eq!(runs.load(Ordering::SeqCst), 1);
+        assert_eq!(owner_seen.load(Ordering::SeqCst), 4242);
+    }
+
+    #[test]
+    fn dism_is_only_run_from_an_absolute_system_folder() {
+        assert_eq!(
+            dism_path_in(Some(Path::new(r"C:\Windows\System32"))),
+            Some(PathBuf::from(r"C:\Windows\System32\dism.exe"))
+        );
+        assert_eq!(dism_path_in(Some(Path::new(""))), None);
+        assert_eq!(dism_path_in(Some(Path::new("Windows\\System32"))), None);
+        assert_eq!(dism_path_in(None), None);
     }
 }
