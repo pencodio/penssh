@@ -104,6 +104,17 @@ selected and saved at once.
   that reads them; the field checks above keep `;`, quotes and spaces out of host, user and
   ProxyJump.
 - If the program cannot start, the error banner says which terminal and why (screen 1.1c).
+- **ssh.exe missing** (added 2026-12-10, owner request): OpenSSH Client is an optional Windows
+  feature and can be missing (Windows 10 before 1809, removed by the user or a policy, older
+  Windows Server). Before opening a terminal, core looks for `ssh.exe` the way the terminal
+  will: on `PATH`, then `%SystemRoot%\System32\OpenSSH\ssh.exe`. When it is not found, no
+  terminal opens and the error banner (a new state of 1.1c, mockup "1.1d ssh missing") says:
+  bold "ssh.exe was not found." then "Terminals need the OpenSSH Client of Windows. Install it in
+  Settings > System > Optional features > Add a feature > OpenSSH Client, or run in an admin
+  PowerShell: Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0. SFTP windows work
+  without it." The look-up runs each time (a user may install it while PenSSH runs) and is
+  cheap. SFTP windows never need `ssh.exe`. The user guide has a short "Installing OpenSSH
+  Client" section.
 
 ### Error banner (screen 1.1c)
 
