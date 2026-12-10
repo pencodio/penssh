@@ -31,7 +31,8 @@ Rules:
   a comment naming the design screens it draws.
 - Secrets (passwords, passphrases, decrypted keys) never go to files, logs, the Log tab,
   command lines or environment variables.
-- e-sh (`E:\e-sh`) is reference only. A file that borrows its code starts with the credit line
+- e-sh (`github.com/trananhmanh89/e-sh`, no local copy; clone it to a temp folder only if a
+  step needs it) is reference only. A file that borrows its code starts with the credit line
   from docs/brief.md ("Licence and credit").
 - Follow the code style of the repo: clear names, no arrow-style shorthand where a plain
   function reads better, a docblock with every param and the return value.

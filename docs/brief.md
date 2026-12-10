@@ -4,9 +4,10 @@ penssh is a **Windows-only SSH profile manager and two-pane SFTP client written 
 egui UI**. It manages profiles, opens terminals through Windows Terminal / PowerShell with
 automatic login, and uploads fast.
 
-It reuses parts of e-sh (github.com/Nexetry/e-sh, MIT, egui). A private copy of e-sh lives at
-`E:\e-sh` (remote `trananhmanh89/e-sh`, private): read it for reference, never build penssh from it
-and never change it for penssh's sake.
+It reuses parts of e-sh (github.com/Nexetry/e-sh, MIT, egui). The owner's private fork is
+`github.com/trananhmanh89/e-sh` (the local copy at `E:\e-sh` was removed on 2026-12-10; clone the
+fork to a temporary folder if you need to read it): read it for reference, never build penssh
+from it and never change it for penssh's sake.
 
 Start with a **UI-only prototype** (no real connections) so the user can approve the look first.
 
@@ -97,8 +98,8 @@ big).
 
 ## Later milestones (not in the prototype)
 
-- SSH/SFTP with `russh` + `russh-sftp`, borrowing from e-sh (`E:\e-sh\src\proto\ssh.rs`,
-  `E:\e-sh\src\proto\sftp.rs`, `E:\e-sh\src\core\connection.rs`).
+- SSH/SFTP with `russh` + `russh-sftp`, borrowing from e-sh (`src/proto/ssh.rs`,
+  `src/proto/sftp.rs`, `src/core/connection.rs` in the fork).
 - Fast upload. e-sh uploads a folder one file at a time and awaits every 64 KB write, which is
   slow over ~200 ms latency. Instead:
   - Files of at most 1 MiB, when a row has at least 50 of them, go in tar batches (built in Rust,

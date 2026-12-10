@@ -11,7 +11,7 @@ Rules that matter most:
   shows state and sends commands.
 - Design first: mockup in `design/screens/`, values in `design/tokens.json`, then the Rust
   UI code. Each window and UI file starts with a comment naming the design screens it draws.
-- e-sh at `E:\e-sh` is reference only. Code borrowed from it starts with the e-sh credit line
+- e-sh (`github.com/trananhmanh89/e-sh`, no local copy) is reference only. Code borrowed from it starts with the e-sh credit line
   from the brief ("Licence and credit").
 - Secrets (passwords, passphrases, decrypted keys) never go to files, logs, the Log tab, command
   lines or environment variables.
