@@ -1677,6 +1677,13 @@ Cancel, Discard or a mismatch.
   recursive walk reads folders one at a time with `read_dir` (as Delete does,
   `sftp/remote.rs:95`), never enters links, skips them silently, and keeps up to 64 `setstat`
   requests in flight on the window's first session.
+- **Folder order** (as built, 264df59): a folder whose new owner bits keep `r-x` is changed
+  first and read after the server answers (so a recursive 0755 repairs a tree left at 0644); any
+  other folder is read with its old bits and changed at the end, deepest level first. The rule
+  uses the owner bits only, because only the owner (or root) can chmod. A folder that can be
+  neither read nor changed counts once in the banner. Long names are trusted only when the size,
+  month, day and time fields sit where `ls -l` puts them; otherwise the row shows uid and gid. A
+  broken listing channel is reopened once, then the first session lists.
 - **While it runs**: the remote pane footer shows the small spinner (`PaneSnapshot::busy`,
   `sftp/mod.rs:174`) and, for more than one item, "Changing permissions… <done> of <n> items",
   with "+" after <n> while folders are still being read (2.12c). The pane stays usable;
