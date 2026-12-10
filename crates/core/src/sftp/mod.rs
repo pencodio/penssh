@@ -368,8 +368,8 @@ pub enum SftpCommand {
     /// Resume all (the Queue tab's header).
     ResumeAll,
     /// Cut the connection as if the network dropped it (real-server tests of resuming; the app
-    /// never sends it).
-    #[doc(hidden)]
+    /// never sends it; only with the `test-hooks` feature).
+    #[cfg(feature = "test-hooks")]
     DropConnectionForTests,
     /// Retry a failed queue row.
     RetryRow { row: RowId },

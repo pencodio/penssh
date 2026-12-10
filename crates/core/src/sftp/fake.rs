@@ -272,6 +272,7 @@ impl Fake {
                 }
                 set_rows(snapshot, rows);
             }
+            #[cfg(feature = "test-hooks")]
             SftpCommand::DropConnectionForTests => {}
             SftpCommand::RetryRow { row } => {
                 let mut rows = (*snapshot.queue).clone();
@@ -397,6 +398,7 @@ impl Fake {
             files_done: 0,
             files_total: 0,
             files_known: true,
+            waiting_for_connection: false,
         });
         set_rows(snapshot, rows);
     }
@@ -459,6 +461,7 @@ impl Fake {
                 files_done: 0,
                 files_total: if folder { 0 } else { 1 },
                 files_known: !folder,
+                waiting_for_connection: false,
             });
         }
         let what = match names {

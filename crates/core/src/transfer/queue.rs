@@ -118,6 +118,9 @@ pub struct QueueRow {
     pub files_total: usize,
     /// The number of files is known (Checking has ended, or the row is one file).
     pub files_known: bool,
+    /// Paused because the connection is lost, not by the user: Resume is off ("Waiting for the
+    /// connection") until it comes back.
+    pub waiting_for_connection: bool,
 }
 
 /// The summary next to the Queue tab: "1 of 5 done · 1 failed", a bar, "38 % · 14.6 MB/s · about
@@ -2802,6 +2805,7 @@ impl Queue {
             files_done: if files_known { row.files_done() } else { 0 },
             files_total: if files_known { files_total } else { 0 },
             files_known,
+            waiting_for_connection: state == RowState::Paused && !row.user_paused,
         }
     }
 }
@@ -4654,6 +4658,10 @@ mod tests {
     }
 
     /// A part file record for a test.
+    ///
+    /// @param path the part file.
+    /// @param size the source size it was made for.
+    /// @return the record.
     fn part(path: &str, size: u64) -> PartFile {
         PartFile {
             path: path.to_owned(),
@@ -4770,6 +4778,14 @@ mod tests {
         queue.set_online(false);
         let rows = queue.rows(now);
         assert!(rows.iter().all(|row| row.state == RowState::Paused));
+        assert!(
+            !rows[0].waiting_for_connection,
+            "the user's pause can be resumed"
+        );
+        assert!(
+            rows[1].waiting_for_connection,
+            "Resume is off until the connection is back"
+        );
         // While the connection is lost the summary says "paused" instead of a count.
         let summary = summarize(&rows, true).expect("a summary");
         assert!(!summary.counts.contains("paused"), "{}", summary.counts);
@@ -4917,6 +4933,10 @@ mod tests {
     }
 
     /// Starts a queue's files (no folder steps).
+    ///
+    /// @param queue the queue.
+    /// @param now the time.
+    /// @return the file jobs started.
     fn start_files(queue: &mut Queue, now: Instant) -> Vec<FileJob> {
         files(&queue.next_work(now))
     }

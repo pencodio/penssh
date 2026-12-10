@@ -315,6 +315,10 @@ mod tests {
             .collect()
     }
 
+    /// The record of an upload part file of a source of a size, made at a fixed time.
+    ///
+    /// @param size the source size the part was made for.
+    /// @return the record.
     fn record(size: u64) -> PartFile {
         PartFile {
             path: "/home/a/.penssh-tmp/x.penssh-part".to_owned(),
@@ -323,6 +327,10 @@ mod tests {
         }
     }
 
+    /// Runs a future to its end on a one-thread runtime.
+    ///
+    /// @param future the future.
+    /// @return its output.
     fn run<T>(future: impl Future<Output = T>) -> T {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()

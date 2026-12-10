@@ -35,3 +35,12 @@ windows-sys = { workspace = true, features = [
 
 [lints]
 workspace = true
+
+[features]
+# `SftpCommand::DropConnectionForTests`, which cuts a window's connection on purpose so the real
+# transfer tests can check resuming. Never part of a release build.
+test-hooks = []
+
+[[test]]
+name = "transfer_real"
+required-features = ["test-hooks"]

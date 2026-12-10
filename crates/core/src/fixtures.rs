@@ -489,6 +489,7 @@ fn queue_row(
         files_done: usize::from(matches!(state, RowState::Done | RowState::Editing)),
         files_total: 1,
         files_known: true,
+        waiting_for_connection: false,
     }
 }
 
@@ -533,6 +534,7 @@ pub fn queue_2_1b(paused: bool) -> (Vec<QueueRow>, QueueSummary) {
             &status,
         );
         transfer.note.clone_into(&mut row.note);
+        row.waiting_for_connection = paused && state == RowState::Paused;
         if transfer.name.starts_with("Holiday/") {
             row.files_done = 37;
             row.files_total = 128;

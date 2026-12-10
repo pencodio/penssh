@@ -395,11 +395,20 @@ async fn send(
     start: u64,
 ) -> Result<(), String> {
     let mut remote = if start > 0 {
-        // Going on: the part file is opened for writing only, never truncated.
-        let mut remote = sftp
-            .open_with_flags(part, OpenFlags::WRITE)
-            .await
-            .map_err(|error| errors::sftp_text(&error))?;
+        // Going on: the part file is opened for writing only, never truncated. A part that was
+        // complete and got the copied read-only bits before a stop is made writable first.
+        let opened = match sftp.open_with_flags(part, OpenFlags::WRITE).await {
+            Ok(opened) => Ok(opened),
+            Err(_) => {
+                let writable = FileAttributes {
+                    permissions: Some(0o600),
+                    ..FileAttributes::empty()
+                };
+                let _ = sftp.set_metadata(part, writable).await;
+                sftp.open_with_flags(part, OpenFlags::WRITE).await
+            }
+        };
+        let mut remote = opened.map_err(|error| errors::sftp_text(&error))?;
         remote
             .seek(SeekFrom::Start(start))
             .await
@@ -424,16 +433,6 @@ async fn send(
         });
         created
     };
-    if let Some(bits) = permissions {
-        let attributes = FileAttributes {
-            permissions: Some(bits),
-            ..FileAttributes::empty()
-        };
-        remote
-            .set_metadata(attributes)
-            .await
-            .map_err(|error| errors::sftp_text(&error))?;
-    }
     let mut source = tokio::fs::File::open(&job.source)
         .await
         .map_err(|error| errors::io_text(&error))?;
@@ -463,10 +462,14 @@ async fn send(
         .shutdown()
         .await
         .map_err(|error| errors::io_text(&error))?;
-    if let Some(time) = sftp_time(job.modified) {
+    // The copied permission bits come last: a read-only mode set at the start would keep
+    // the part file from being opened for writing again when the upload goes on.
+    let time = sftp_time(job.modified);
+    if time.is_some() || permissions.is_some() {
         let attributes = FileAttributes {
-            atime: Some(time),
-            mtime: Some(time),
+            permissions,
+            atime: time,
+            mtime: time,
             ..FileAttributes::empty()
         };
         sftp.set_metadata(part, attributes)
@@ -619,6 +622,21 @@ pub async fn download(sftp: &SftpSession, job: &FileJob, protect: &Protect) -> F
     }
 }
 
+/// Moves the part file of an earlier try to the part name of this one when the file got another
+/// name since (Keep both after the destination changed), or deletes it when that name is taken,
+/// so no part file is left behind. Blocks.
+///
+/// @param earlier the part file the earlier try recorded.
+/// @param part this try's part file.
+fn adopt_earlier_part(earlier: &Path, part: &Path) {
+    if earlier == part || !earlier.is_file() {
+        return;
+    }
+    if part.exists() || std::fs::rename(earlier, part).is_err() {
+        let _ = std::fs::remove_file(earlier);
+    }
+}
+
 /// The check before a download goes on from its part file on this PC: notes where it goes on
 /// from, or notes a part that does not match (the new part file replaces it).
 ///
@@ -641,7 +659,9 @@ async fn download_start(
     let modified = attributes.mtime.map(i64::from);
     let part_size = {
         let part = part.to_path_buf();
+        let earlier = PathBuf::from(&recorded.path);
         tokio::task::spawn_blocking(move || {
+            adopt_earlier_part(&earlier, &part);
             std::fs::metadata(&part)
                 .ok()
                 .filter(std::fs::Metadata::is_file)
@@ -877,13 +897,17 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        Protect, download_part_name, recheck_outcome, temp_part_path, unprotected, upload_part_name,
+        Protect, adopt_earlier_part, download_part_name, recheck_outcome, temp_part_path,
+        unprotected, upload_part_name,
     };
     use crate::transfer::Direction;
     use crate::transfer::conflict::DestEntry;
     use crate::transfer::queue::{FileJob, FileOutcome};
 
     /// A restarted file whose overwrite was agreed for a 1-byte file of time 900.
+    ///
+    /// @param overwrite whether the overwrite was agreed.
+    /// @return the job.
     fn restarted(overwrite: bool) -> FileJob {
         FileJob {
             job: 1,
@@ -903,6 +927,11 @@ mod tests {
         }
     }
 
+    /// The file `a.jpg` the destination has.
+    ///
+    /// @param size its size.
+    /// @param modified its modified time.
+    /// @return the entry.
     fn there(size: u64, modified: i64) -> DestEntry {
         DestEntry {
             name: "a.jpg".to_owned(),
@@ -979,5 +1008,29 @@ mod tests {
             temp_part_path("/home/a/.penssh-tmp"),
             "each part file is new"
         );
+    }
+
+    #[test]
+    fn a_renamed_download_takes_over_or_deletes_the_earlier_part_file() {
+        let folder = std::env::temp_dir().join(format!(
+            "penssh-adopt-test-{}",
+            crate::profiles::new_id(&[])
+        ));
+        std::fs::create_dir_all(&folder).unwrap();
+        let earlier = folder.join("a.jpg.penssh-part");
+        let renamed = folder.join("a (1).jpg.penssh-part");
+        std::fs::write(&earlier, b"half").unwrap();
+        adopt_earlier_part(&earlier, &renamed);
+        assert!(!earlier.exists());
+        assert_eq!(std::fs::read(&renamed).unwrap(), b"half");
+        // The new name has a part file already: the earlier one goes.
+        std::fs::write(&earlier, b"old").unwrap();
+        adopt_earlier_part(&earlier, &renamed);
+        assert!(!earlier.exists());
+        assert_eq!(std::fs::read(&renamed).unwrap(), b"half");
+        // The same name: nothing moves.
+        adopt_earlier_part(&renamed, &renamed);
+        assert!(renamed.exists());
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

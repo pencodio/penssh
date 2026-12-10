@@ -1,9 +1,10 @@
-//! Real transfers (docs/spec.md, Milestones 7 and 9, Tests) through a whole SFTP window's task, the way
-//! the app drives it: commands in, snapshots out.
+//! Real transfers (docs/spec.md, Milestones 7 and 9, Tests) through a whole SFTP window's task,
+//! the way the app drives it: commands in, snapshots out.
 //!
-//! Run with `cargo test -p penssh-core --test transfer_real -- --ignored --test-threads=1
-//! --nocapture`. The tests unlock `~/.ssh/servers_rsa` in the built-in agent and connect to
-//! `cayhost-buondua` from `~/.ssh/config`. They work only in `~/tmp/penssh-test-<random>` on
+//! Run with `cargo test -p penssh-core --features test-hooks --test transfer_real -- --ignored
+//! --test-threads=1 --nocapture`. The tests unlock `~/.ssh/servers_rsa` in the built-in agent and
+//! connect to `cayhost-buondua` from `~/.ssh/config`. They work only in
+//! `~/tmp/penssh-test-<random>` on
 //! the server and in a temporary local folder, which they create and remove, and they use a
 //! temporary `known_hosts` file and no Credential Manager.
 
@@ -1700,4 +1701,75 @@ fn pause_resume_a_changed_part_and_cancel_of_a_paused_row() {
     let listed = list_remote(&mut window, &remote);
     let names: Vec<&str> = listed.iter().map(|entry| entry.name.as_str()).collect();
     assert_eq!(names, ["big.bin"]);
+}
+
+#[test]
+#[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
+fn an_overwrite_of_a_read_only_file_goes_on_after_a_pause() {
+    let mut window = open_window(None, true);
+    let before = temp_leftovers();
+    let big = window.local.join("big.bin");
+    write_file(&big, BIG, OLD_TIME);
+    let remote = window.remote.clone();
+    send(
+        &mut window,
+        SftpCommand::Upload {
+            paths: vec![big.clone()],
+            to: remote.clone(),
+        },
+    );
+    wait_done(&window, 600);
+    clear_finished(&mut window);
+    let target = format!("{}/big.bin", remote.text());
+    remote_shell(&format!("chmod 444 '{target}'"));
+    set_time(&big, OLD_TIME + 10);
+
+    send(
+        &mut window,
+        SftpCommand::Upload {
+            paths: vec![big],
+            to: remote.clone(),
+        },
+    );
+    let asked = wait_for(&window.handle, 60, "the file-exists question", |snapshot| {
+        snapshot.file_exists.is_some()
+    });
+    let question = asked.file_exists.unwrap();
+    send(
+        &mut window,
+        SftpCommand::AnswerFileExists {
+            serial: question.serial,
+            answer: ClashAnswer::Overwrite,
+            same_for_others: false,
+        },
+    );
+    let running = wait_running_past(&window, BIG as u64 / 3);
+    let row = running.queue[0].id;
+    send(&mut window, SftpCommand::PauseRow { row });
+    wait_for(&window.handle, 10, "the row to pause", |snapshot| {
+        snapshot
+            .queue
+            .first()
+            .is_some_and(|row| row.state == RowState::Paused)
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    send(&mut window, SftpCommand::ResumeRow { row });
+    wait_done(&window, 600);
+    let done = log_lines_with(&window, "Done big.bin");
+    assert!(
+        done.iter().any(|line| line.contains("(resumed at")),
+        "the part file opened again for writing: {done:?}"
+    );
+    assert!(
+        window.handle.snapshot().file_exists.is_none(),
+        "the agreed overwrite is not asked again"
+    );
+    assert_eq!(remote_shell(&format!("stat -c %a '{target}'")), "444");
+    let listed = list_remote(&mut window, &remote);
+    let uploaded = entry(&listed, "big.bin");
+    assert_eq!(
+        (uploaded.size, uploaded.modified),
+        (BIG as u64, Some(OLD_SIGNED + 10))
+    );
+    assert!(upload_parts(&window, &before, "big.bin").is_empty());
 }

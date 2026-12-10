@@ -433,6 +433,7 @@ impl Core {
             SftpCommand::ResumeRow { row } => self.transfers.resume(row),
             SftpCommand::PauseAll => self.transfers.pause_all(),
             SftpCommand::ResumeAll => self.transfers.resume_all(),
+            #[cfg(feature = "test-hooks")]
             SftpCommand::DropConnectionForTests => {
                 if let Some(destination) = self.live.as_ref().and_then(|live| live.handles.last()) {
                     let destination = destination.clone();
