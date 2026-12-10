@@ -112,8 +112,10 @@ selected and saved at once.
   bold "ssh.exe was not found." then "Terminals need the OpenSSH Client of Windows. Install it in
   Settings > System > Optional features > Add a feature > OpenSSH Client, or run in an admin
   PowerShell: Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0. SFTP windows work
-  without it." The look-up runs each time (a user may install it while PenSSH runs) and is
-  cheap. SFTP windows never need `ssh.exe`. The user guide has a short "Installing OpenSSH
+  without it." The look-up runs each time (a user may install it while PenSSH runs), off the UI
+  thread, and skips empty or relative `PATH` entries. When `ssh.exe` is found only in
+  `System32\OpenSSH` (not on `PATH`), the terminal command uses its full path instead of `ssh`.
+  System32 comes from `GetSystemDirectoryW`, never from `%SystemRoot%` alone. SFTP windows never need `ssh.exe`. The user guide has a short "Installing OpenSSH
   Client" section.
 - **Check at start** (owner request, 2026-12-10): core also looks for `ssh.exe` when PenSSH
   starts (off the UI thread). When it is missing, the Hosts page shows the same banner at once,
