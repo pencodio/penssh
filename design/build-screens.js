@@ -284,11 +284,17 @@ var REMOTE_ROWS = [
  *   'queue', 'log'), banner (HTML or ''), overlay (HTML drawn above everything or ''), queue
  *   (optional jobs and summary for queuePanel), remoteRows and remoteFoot (optional: a remote
  *   pane with other rows or another footer), rights (milestone 9: the remote pane has the
- *   Permissions and Owner columns), bookmarks (milestone 9: both panes have the Bookmarks button;
- *   'remote' draws the remote one pressed).
+ *   Permissions and Owner columns; on unless false), bookmarks (milestone 9: both panes have the
+ *   Bookmarks button, on unless false; 'remote' draws the remote one pressed).
  * @returns {string} HTML of the window.
  */
 function sftpWindow(o) {
+  if (o.rights === undefined) {
+    o.rights = true;
+  }
+  if (o.bookmarks === undefined) {
+    o.bookmarks = true;
+  }
   var connected = o.status === 'connected';
   var remoteOff = connected ? '' : ' btn-off';
   var statusHtml;
@@ -792,7 +798,7 @@ screens.push({
     search: '',
     overlay: dialog({
       title: 'New profile', subtitle: 'Saved in %APPDATA%\\penssh\\profiles.toml, with no passwords.',
-      body: profileForm({ name: 'web-02', host: '', port: '22x', user: 'deploy', hostError: 'Enter a host name or address.', portError: 'The port is a number from 1 to 65535.', key: { error: 'Import the key file this server accepts.' } }), width: 500,
+      body: profileForm({ name: 'web-03', host: '', port: '22x', user: 'deploy', hostError: 'Enter a host name or address.', portError: 'The port is a number from 1 to 65535.', key: { error: 'Import the key file this server accepts.' } }), width: 500,
       foot: '<span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Save</span>'
     })
   })
