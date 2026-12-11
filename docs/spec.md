@@ -3256,21 +3256,35 @@ reads and sends.
 - **Add to ~/.ssh/config** (`include::add_include`) opens the file for reading and writing
   while other programs may only read it (tried again for half a second while another program
   writes it), puts the two lines first as "Add to ~/.ssh/config" says and writes it in place.
-  No backup is made: no byte of the user's file changes. A new `~/.ssh` gets an inherited ACL
-  for the current user, SYSTEM and Administrators, a new `config` the same ACL.
+  The user's text stays as it was, but every byte of it moves down by the two lines, so the
+  write is guarded: the file is first made as long as the new text (a full disk fails before
+  any byte changes), and when writing fails later the old text is written back. Before the
+  change the old text is copied to `~/.ssh/config.penssh-old` (ACL for the current user,
+  SYSTEM and Administrators) and the copy is deleted afterwards; it stays only when PenSSH is
+  killed halfway or the old text could not be written back. A copy left by such an earlier try
+  is never overwritten: Add refuses until the user deleted it. A new `~/.ssh` gets an
+  inherited ACL for the current user, SYSTEM and Administrators (removed again when the ACL
+  cannot be set), a new `config` the same ACL. An `Include` through `*` or `?` (not `[…]`)
+  that matches the generated config counts as set up.
 - **PATH** (`user_path`): entries are split on `;` outside double quotes; an entry names the
   `cli` folder in any case, with or without a `\` at the end or quotes, and with `%VAR%`
   expanded in a `REG_EXPAND_SZ` value. Add writes nothing when an entry names it already and
   appends without a doubled `;`; Remove takes out every entry that names it and keeps the
-  others as written. Each write is followed by `WM_SETTINGCHANGE` "Environment"
-  (`SendMessageTimeoutW`, `SMTO_ABORTIFHUNG`, 5 s). Tests use `MemoryEnvironment` and a test
-  key `HKCU\Software\penssh-test-<id>\Environment`, never the user's PATH or `~/.ssh/config`.
+  others as written. The value is read again just before the write; when another program
+  changed it meanwhile, the edit starts again from the new value (three tries). A value longer
+  than 32767 characters is not written. Each write is followed by `WM_SETTINGCHANGE`
+  "Environment" (`SendMessageTimeoutW`, `SMTO_ABORTIFHUNG`, 5 s), sent from a thread of its
+  own so the row does not wait for slow windows. Tests use `MemoryEnvironment` and a test key
+  `HKCU\Software\penssh-test-<id>\Environment`, never the user's PATH or `~/.ssh/config`.
 - Words the spec left open, chosen in step 5 (each the `<reason>` of the red line): "the file
   is read-only", "another program is writing it; try again in a moment", "the file is saved as
   UTF-16, which ssh does not read", "the path of PenSSH's ssh config (<path>) has characters
   ssh reads as a pattern" (`"`, `[`, `]`, `*`, `?`), "the user folder or LOCALAPPDATA is not
-  known"; for PATH "the Path value in HKCU\Environment is not text" (or "is not valid
-  text"); other reasons are the system's, in lower case.
+  known", "~/.ssh/config.penssh-old is left from an earlier try; check it, then delete it",
+  and after a failed write-back "<reason>; its old text is in ~/.ssh/config.penssh-old"; for
+  PATH "the Path value in HKCU\Environment is not text" (or "is not valid text"), "it would be
+  longer than 32767 characters" and "another program keeps changing it; try again in a
+  moment"; other reasons are the system's, in lower case.
 - A folder that moved (a portable PenSSH unzipped elsewhere) is a new folder: its row shows
   "Not on PATH", and Add leaves the old folder's entry in place.
 

@@ -259,12 +259,52 @@ pub fn folder_on_path(environment: &dyn UserEnvironment, folder: &Path) -> bool 
 /// @return the error text for the dialog: "PATH could not be changed: <reason>."
 pub fn add_folder(environment: &dyn UserEnvironment, folder: &Path) -> Result<(), String> {
     let variable = |name: &str| environment.variable(name);
-    let value = environment.read_path().map_err(failed)?;
-    if let Some(new) = with_folder(value.as_ref(), folder, &variable) {
+    change_path(environment, &|value| with_folder(value, folder, &variable))
+}
+
+/// The longest PATH Windows hands to programs, in UTF-16 units (the limit of an environment
+/// variable).
+pub const LONGEST_PATH: usize = 32_767;
+
+/// How many times [`change_path`] reads the value again when another program changed it in
+/// between.
+const CHANGE_ATTEMPTS: u32 = 3;
+
+/// Reads the `Path` value, makes the new one, reads the value once more just before writing and
+/// starts again when another program changed it meanwhile; then writes and announces the change.
+///
+/// @param environment the user's environment.
+/// @param change makes the new value, or None when nothing is to be written.
+/// @return the error text: "PATH could not be changed: <reason>."
+fn change_path(
+    environment: &dyn UserEnvironment,
+    change: &dyn Fn(Option<&PathValue>) -> Option<PathValue>,
+) -> Result<(), String> {
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let value = environment.read_path().map_err(failed)?;
+        let Some(new) = change(value.as_ref()) else {
+            return Ok(());
+        };
+        if new.text.encode_utf16().count() > LONGEST_PATH {
+            return Err(failed(format!(
+                "it would be longer than {LONGEST_PATH} characters"
+            )));
+        }
+        let now = environment.read_path().map_err(failed)?;
+        if now != value && attempt < CHANGE_ATTEMPTS {
+            continue;
+        }
+        if now != value {
+            return Err(failed(
+                "another program keeps changing it; try again in a moment".to_owned(),
+            ));
+        }
         environment.write_path(&new).map_err(failed)?;
         environment.announce_change();
+        return Ok(());
     }
-    Ok(())
 }
 
 /// Takes the folder out of the user's PATH (Settings, "Remove from PATH") and tells Windows.
@@ -275,12 +315,9 @@ pub fn add_folder(environment: &dyn UserEnvironment, folder: &Path) -> Result<()
 /// @return the error text: "PATH could not be changed: <reason>."
 pub fn remove_folder(environment: &dyn UserEnvironment, folder: &Path) -> Result<(), String> {
     let variable = |name: &str| environment.variable(name);
-    let value = environment.read_path().map_err(failed)?;
-    if let Some(new) = without_folder(value.as_ref(), folder, &variable) {
-        environment.write_path(&new).map_err(failed)?;
-        environment.announce_change();
-    }
-    Ok(())
+    change_path(environment, &|value| {
+        without_folder(value, folder, &variable)
+    })
 }
 
 /// The error text for a reason.
@@ -441,21 +478,29 @@ impl UserEnvironment for RegistryEnvironment {
         if !self.announce {
             return;
         }
-        let area = crate::secrets::wide("Environment");
-        let mut result: usize = 0;
-        // SAFETY: `area` is NUL-terminated and lives for the call; a hung window is skipped
-        // after 5 s.
-        unsafe {
-            SendMessageTimeoutW(
-                HWND_BROADCAST,
-                WM_SETTINGCHANGE,
-                0,
-                area.as_ptr() as isize,
-                SMTO_ABORTIFHUNG,
-                5000,
-                &raw mut result,
-            );
-        }
+        // On a thread of its own: each slow window may take up to 5 s, and the row should not
+        // wait for them.
+        let announced = std::thread::Builder::new()
+            .name("penssh-path-announce".to_owned())
+            .spawn(|| {
+                let area = crate::secrets::wide("Environment");
+                let mut result: usize = 0;
+                // SAFETY: `area` is NUL-terminated and lives for the call; a hung window is
+                // skipped after 5 s.
+                unsafe {
+                    SendMessageTimeoutW(
+                        HWND_BROADCAST,
+                        WM_SETTINGCHANGE,
+                        0,
+                        area.as_ptr() as isize,
+                        SMTO_ABORTIFHUNG,
+                        5000,
+                        &raw mut result,
+                    );
+                }
+            });
+        // Without a thread the PATH is still changed; programs started later see it anyway.
+        drop(announced);
     }
 
     fn variable(&self, name: &str) -> Option<String> {
@@ -474,6 +519,8 @@ pub struct MemoryEnvironment {
     pub write_error: Option<String>,
     /// How many changes were announced.
     pub announced: Mutex<u32>,
+    /// Values another program writes, one right after each read (tests of a change meanwhile).
+    pub writes_by_others: Mutex<Vec<PathValue>>,
 }
 
 impl MemoryEnvironment {
@@ -511,7 +558,21 @@ impl MemoryEnvironment {
 
 impl UserEnvironment for MemoryEnvironment {
     fn read_path(&self) -> Result<Option<PathValue>, String> {
-        Ok(self.path_now())
+        let now = self.path_now();
+        let other = match self.writes_by_others.lock() {
+            Ok(mut writes) => (!writes.is_empty()).then(|| writes.remove(0)),
+            Err(poisoned) => {
+                let mut writes = poisoned.into_inner();
+                (!writes.is_empty()).then(|| writes.remove(0))
+            }
+        };
+        if let Some(other) = other {
+            match self.path.lock() {
+                Ok(mut path) => *path = Some(other),
+                Err(poisoned) => *poisoned.into_inner() = Some(other),
+            }
+        }
+        Ok(now)
     }
 
     fn write_path(&self, value: &PathValue) -> Result<(), String> {
@@ -676,15 +737,53 @@ mod tests {
         assert_eq!(environment.announced_now(), 0);
     }
 
+    #[test]
+    fn a_path_too_long_for_windows_is_not_written() {
+        let long = "C:\\x;".repeat(super::LONGEST_PATH / 5);
+        let environment = MemoryEnvironment::with_path(Some(value(&long, true)));
+        assert_eq!(
+            add_folder(&environment, Path::new(FOLDER)),
+            Err("PATH could not be changed: it would be longer than 32767 characters.".to_owned())
+        );
+        assert_eq!(environment.path_now(), Some(value(&long, true)));
+        assert_eq!(environment.announced_now(), 0);
+    }
+
+    #[test]
+    fn a_change_by_another_program_meanwhile_is_kept() {
+        let environment = MemoryEnvironment::with_path(Some(value(r"C:\Tools", true)));
+        // Another program adds D:\Other right after PenSSH's first read.
+        environment
+            .writes_by_others
+            .lock()
+            .unwrap()
+            .push(value(r"C:\Tools;D:\Other", true));
+        add_folder(&environment, Path::new(FOLDER)).unwrap();
+        assert_eq!(
+            environment.path_now(),
+            Some(value(&format!(r"C:\Tools;D:\Other;{FOLDER}"), true))
+        );
+    }
+
+    /// Deletes this test's own registry key, also when an assert fails.
+    struct TestKey(String);
+
+    impl Drop for TestKey {
+        fn drop(&mut self) {
+            use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteTreeW};
+
+            let name = crate::secrets::wide(&self.0);
+            // SAFETY: the name is NUL-terminated; the key is this test's own.
+            unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, name.as_ptr()) };
+        }
+    }
+
     /// The only test that writes the registry: a key of its own under HKCU, deleted after.
     #[test]
     fn the_registry_keeps_the_text_and_type_in_a_test_key() {
-        use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteTreeW};
-
-        let key = format!(
-            r"Software\penssh-test-{}\Environment",
-            crate::profiles::new_id(&[])
-        );
+        let parent = format!(r"Software\penssh-test-{}", crate::profiles::new_id(&[]));
+        let _cleanup = TestKey(parent.clone());
+        let key = format!(r"{parent}\Environment");
         let environment = RegistryEnvironment::test_key(&key);
         assert_eq!(environment.read_path(), Ok(None));
         let folder = Path::new(FOLDER);
@@ -707,9 +806,5 @@ mod tests {
         let long = format!("{};{FOLDER}", "C:\\x".repeat(2000));
         environment.write_path(&value(&long, true)).unwrap();
         assert!(folder_on_path(&environment, folder));
-        let parent = key.trim_end_matches(r"\Environment").to_owned();
-        let parent = crate::secrets::wide(&parent);
-        // SAFETY: the name is NUL-terminated; the key is this test's own.
-        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, parent.as_ptr()) };
     }
 }

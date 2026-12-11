@@ -52,12 +52,56 @@ pub fn text_includes(text: &str, generated: &Path, home: &Path) -> bool {
         }
         let found = words(value)
             .iter()
-            .any(|word| comparable(&include_path(word, home)) == wanted);
+            .any(|word| pattern_matches(&comparable(&include_path(word, home)), &wanted));
         if found {
             return true;
         }
     }
     false
+}
+
+/// Tells whether an `Include` path, which may hold ssh's wildcards, names a file: `*` stands for
+/// any letters and `?` for one, neither across a `\`. (`[…]` classes are not followed: such an
+/// Include counts as not naming the file.)
+///
+/// @param pattern the Include's path in its comparable form.
+/// @param path the file's path in its comparable form.
+/// @return true when it matches.
+fn pattern_matches(pattern: &str, path: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let path: Vec<char> = path.chars().collect();
+    matches_from(&pattern, &path)
+}
+
+/// [`pattern_matches`] on letters.
+///
+/// @param pattern the rest of the pattern.
+/// @param path the rest of the path.
+/// @return true when it matches.
+fn matches_from(pattern: &[char], path: &[char]) -> bool {
+    match pattern.split_first() {
+        None => path.is_empty(),
+        Some(('*', rest)) => {
+            let mut taken = 0;
+            loop {
+                if matches_from(rest, path.get(taken..).unwrap_or(&[])) {
+                    return true;
+                }
+                match path.get(taken) {
+                    Some('\\') | None => return false,
+                    Some(_) => taken += 1,
+                }
+            }
+        }
+        Some(('?', rest)) => match path.split_first() {
+            Some((letter, path_rest)) if *letter != '\\' => matches_from(rest, path_rest),
+            _ => false,
+        },
+        Some((letter, rest)) => match path.split_first() {
+            Some((other, path_rest)) if other == letter => matches_from(rest, path_rest),
+            _ => false,
+        },
+    }
 }
 
 /// Splits a config line into its keyword and value: `Keyword value` or `Keyword=value`.
@@ -272,7 +316,7 @@ fn add_include_lines(
     generated: &Path,
     home: &Path,
 ) -> Result<IncludeAdded, String> {
-    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::io::Read;
 
     let lines = include_lines(generated, home)?;
     let (mut file, created) = open_or_create(config_file)?;
@@ -282,17 +326,152 @@ fn add_include_lines(
     let Some(new) = bytes_with_include(&old, &lines, generated, home)? else {
         return Ok(IncludeAdded::AlreadyThere);
     };
-    let length = u64::try_from(new.len()).unwrap_or(u64::MAX);
-    file.seek(SeekFrom::Start(0))
-        .and_then(|_| file.write_all(&new))
-        .and_then(|()| file.set_len(length))
-        .and_then(|()| file.sync_all())
-        .map_err(|error| crate::errors::io_reason(&error))?;
+    let copy = if old.is_empty() {
+        None
+    } else {
+        Some(keep_old_copy(config_file, &old)?)
+    };
+    match replace_contents(&mut file, &old, &new) {
+        Ok(()) => {}
+        Err(failure) => {
+            let reason = crate::errors::io_reason(&failure.error);
+            if failure.restored || copy.is_none() {
+                if let Some(copy) = copy {
+                    // Best effort: the file has its old text again.
+                    let _ = std::fs::remove_file(copy);
+                }
+                return Err(reason);
+            }
+            return Err(format!(
+                "{reason}; its old text is in ~/.ssh/{}",
+                old_copy_name(config_file)
+            ));
+        }
+    }
+    if let Some(copy) = copy {
+        // Best effort: the change is written; the copy is only for a crash halfway.
+        let _ = std::fs::remove_file(copy);
+    }
     if created {
         Ok(IncludeAdded::Created)
     } else {
         Ok(IncludeAdded::Added)
     }
+}
+
+/// The end of the name of the copy of the old text, next to `~/.ssh/config`.
+pub const OLD_COPY_SUFFIX: &str = ".penssh-old";
+
+/// The name of the copy of the old text: `config.penssh-old`.
+///
+/// @param config_file the file.
+/// @return the file name.
+fn old_copy_name(config_file: &Path) -> String {
+    let name = config_file.file_name().map_or_else(
+        || "config".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    format!("{name}{OLD_COPY_SUFFIX}")
+}
+
+/// Writes the old text to `config.penssh-old` next to the file, with an ACL for the current user,
+/// SYSTEM and Administrators, so that a PenSSH killed halfway through the change leaves the
+/// user's text behind. A copy left by such an earlier try is never overwritten.
+///
+/// @param config_file the file.
+/// @param old the file's bytes before the change.
+/// @return the copy's path, or the reason.
+fn keep_old_copy(config_file: &Path, old: &[u8]) -> Result<PathBuf, String> {
+    use std::io::Write;
+
+    let copy = config_file.with_file_name(old_copy_name(config_file));
+    let made = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&copy);
+    let mut file = match made {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(format!(
+                "~/.ssh/{} is left from an earlier try; check it, then delete it",
+                old_copy_name(config_file)
+            ));
+        }
+        Err(error) => return Err(crate::errors::io_reason(&error)),
+    };
+    let written = crate::agent::security::restrict_to_user_system_admins(&copy)
+        .and_then(|()| file.write_all(old))
+        .and_then(|()| file.sync_all());
+    if let Err(error) = written {
+        drop(file);
+        // Best effort: nothing was changed yet.
+        let _ = std::fs::remove_file(&copy);
+        return Err(crate::errors::io_reason(&error));
+    }
+    Ok(copy)
+}
+
+/// A file whose whole content can be replaced: the real file, or a fake in tests.
+trait Contents: std::io::Write + std::io::Seek {
+    /// Sets the file's length.
+    ///
+    /// @param length the new length in bytes.
+    /// @return the error, if any.
+    fn set_length(&mut self, length: u64) -> std::io::Result<()>;
+
+    /// Waits until the written bytes are on the disk.
+    ///
+    /// @return the error, if any.
+    fn flush_to_disk(&mut self) -> std::io::Result<()>;
+}
+
+impl Contents for std::fs::File {
+    fn set_length(&mut self, length: u64) -> std::io::Result<()> {
+        self.set_len(length)
+    }
+
+    fn flush_to_disk(&mut self) -> std::io::Result<()> {
+        self.sync_all()
+    }
+}
+
+/// Why [`replace_contents`] failed.
+#[derive(Debug)]
+struct ReplaceFailure {
+    /// The error of the change.
+    error: std::io::Error,
+    /// True when the old bytes were written back.
+    restored: bool,
+}
+
+/// Replaces a file's content in place. The file is first made as long as the new content, so a
+/// full disk fails before any byte changes; when writing fails later, the old content is written
+/// back.
+///
+/// @param file the open file.
+/// @param old its content now.
+/// @param new the new content.
+/// @return the failure, if any.
+fn replace_contents(file: &mut dyn Contents, old: &[u8], new: &[u8]) -> Result<(), ReplaceFailure> {
+    let changed = write_whole(file, new);
+    let Err(error) = changed else {
+        return Ok(());
+    };
+    let restored = write_whole(file, old).is_ok();
+    Err(ReplaceFailure { error, restored })
+}
+
+/// Writes the whole content of a file: its length first, then the bytes from the start.
+///
+/// @param file the open file.
+/// @param bytes the content.
+/// @return the error, if any.
+fn write_whole(file: &mut dyn Contents, bytes: &[u8]) -> std::io::Result<()> {
+    let length = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    file.set_length(length)?;
+    file.seek(std::io::SeekFrom::Start(0))?;
+    file.write_all(bytes)?;
+    file.flush_to_disk()
 }
 
 /// Opens `~/.ssh/config` for reading and writing, so that others may only read it meanwhile,
@@ -340,11 +519,11 @@ fn open_or_create(config_file: &Path) -> Result<(std::fs::File, bool), String> {
 fn create_config_file(config_file: &Path) -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
 
-    if let Some(folder) = config_file.parent()
-        && !folder.exists()
-    {
-        std::fs::create_dir_all(folder)?;
-        crate::agent::security::restrict_folder_to_user_system_admins(folder)?;
+    if let Some(folder) = config_file.parent() {
+        make_folder(
+            folder,
+            &crate::agent::security::restrict_folder_to_user_system_admins,
+        )?;
     }
     let file = std::fs::OpenOptions::new()
         .read(true)
@@ -352,8 +531,35 @@ fn create_config_file(config_file: &Path) -> std::io::Result<std::fs::File> {
         .create_new(true)
         .share_mode(SHARE_READ_ONLY)
         .open(config_file)?;
-    crate::agent::security::restrict_to_user_system_admins(config_file)?;
+    if let Err(error) = crate::agent::security::restrict_to_user_system_admins(config_file) {
+        drop(file);
+        // Best effort: an empty file without its ACL would be taken as the user's own next time.
+        let _ = std::fs::remove_file(config_file);
+        return Err(error);
+    }
     Ok(file)
+}
+
+/// Makes `~/.ssh` when it is missing and gives it its ACL. When the ACL cannot be set, the new
+/// folder is removed again, so the next try makes it anew instead of taking it as the user's.
+///
+/// @param folder the folder.
+/// @param restrict sets the folder's ACL.
+/// @return the error, if any.
+fn make_folder(
+    folder: &Path,
+    restrict: &dyn Fn(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    if folder.exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(folder)?;
+    if let Err(error) = restrict(folder) {
+        // Best effort: the folder was made just now and is empty.
+        let _ = std::fs::remove_dir(folder);
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// The reason an existing `~/.ssh/config` could not be opened for writing.
@@ -402,6 +608,160 @@ mod tests {
         ] {
             assert!(includes(text), "{text}");
         }
+    }
+
+    #[test]
+    fn an_include_through_wildcards_counts() {
+        for text in [
+            "Include ~/AppData/Local/penssh/*\n",
+            "Include ~/AppData/Local/*/ssh_?onfig\n",
+            "Include C:/Users/dev/AppData/Local/penssh/ssh*\n",
+        ] {
+            assert!(includes(text), "{text}");
+        }
+        for text in [
+            // `*` does not cross a folder.
+            "Include ~/AppData/*\n",
+            "Include ~/AppData/Local/penssh/ssh_config?\n",
+            "Include ~/AppData/Local/other/*\n",
+        ] {
+            assert!(!includes(text), "{text}");
+        }
+    }
+
+    /// A file in memory whose writes or growth can fail.
+    struct FakeFile {
+        bytes: Vec<u8>,
+        position: usize,
+        /// The next write fails after this many more bytes (once).
+        fail_after: Option<usize>,
+        /// Growing the file fails (a full disk).
+        disk_full: bool,
+    }
+
+    impl std::io::Write for FakeFile {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            let mut buffer = buffer;
+            if let Some(left) = self.fail_after {
+                if left == 0 {
+                    self.fail_after = None;
+                    return Err(std::io::Error::other("the device is not ready"));
+                }
+                buffer = &buffer[..buffer.len().min(left)];
+                self.fail_after = Some(left - buffer.len());
+            }
+            let end = self.position + buffer.len();
+            if self.bytes.len() < end {
+                self.bytes.resize(end, 0);
+            }
+            self.bytes[self.position..end].copy_from_slice(buffer);
+            self.position = end;
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl std::io::Seek for FakeFile {
+        fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+            let std::io::SeekFrom::Start(at) = to else {
+                panic!("only seeks from the start");
+            };
+            self.position = usize::try_from(at).unwrap();
+            Ok(at)
+        }
+    }
+
+    impl super::Contents for FakeFile {
+        fn set_length(&mut self, length: u64) -> std::io::Result<()> {
+            let length = usize::try_from(length).unwrap();
+            if self.disk_full && length > self.bytes.len() {
+                return Err(std::io::Error::other(
+                    "there is not enough space on the disk",
+                ));
+            }
+            self.bytes.resize(length, 0);
+            Ok(())
+        }
+
+        fn flush_to_disk(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn fake(old: &[u8]) -> FakeFile {
+        FakeFile {
+            bytes: old.to_vec(),
+            position: 0,
+            fail_after: None,
+            disk_full: false,
+        }
+    }
+
+    #[test]
+    fn a_change_that_fails_halfway_puts_the_old_text_back() {
+        let old = b"Host web\n  User deploy\n";
+        let new = with_include(old).unwrap();
+        // Written whole.
+        let mut file = fake(old);
+        super::replace_contents(&mut file, old, &new).unwrap();
+        assert_eq!(file.bytes, new);
+        // A write error after a few bytes: the old text is back.
+        let mut file = fake(old);
+        file.fail_after = Some(10);
+        let failure = super::replace_contents(&mut file, old, &new).unwrap_err();
+        assert!(failure.restored);
+        assert_eq!(failure.error.to_string(), "the device is not ready");
+        assert_eq!(file.bytes, old);
+        // A full disk fails before any byte changes.
+        let mut file = fake(old);
+        file.disk_full = true;
+        let failure = super::replace_contents(&mut file, old, &new).unwrap_err();
+        assert!(failure.restored);
+        assert_eq!(file.bytes, old);
+    }
+
+    #[test]
+    fn a_copy_left_by_an_earlier_try_stops_the_change() {
+        let home = Home::new();
+        std::fs::create_dir_all(home.folder.join(".ssh")).unwrap();
+        std::fs::write(home.config(), "Host web\n").unwrap();
+        let copy = home.folder.join(".ssh").join("config.penssh-old");
+        std::fs::write(&copy, "Host older\n").unwrap();
+        assert_eq!(
+            home.add(),
+            Err("~/.ssh/config could not be changed: ~/.ssh/config.penssh-old is left from an earlier try; check it, then delete it.".to_owned())
+        );
+        assert_eq!(
+            std::fs::read_to_string(home.config()).unwrap(),
+            "Host web\n"
+        );
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "Host older\n");
+        std::fs::remove_file(&copy).unwrap();
+        assert_eq!(home.add(), Ok(IncludeAdded::Added));
+        assert!(!copy.exists());
+    }
+
+    #[test]
+    fn a_new_folder_whose_acl_fails_is_removed_again() {
+        let home = Home::new();
+        let folder = home.folder.join(".ssh");
+        let failed = super::make_folder(&folder, &|_folder: &Path| {
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        });
+        assert!(failed.is_err());
+        assert!(!folder.exists());
+        // The next try makes it and sets its ACL.
+        let restricted = std::cell::Cell::new(false);
+        super::make_folder(&folder, &|_folder: &Path| {
+            restricted.set(true);
+            Ok(())
+        })
+        .unwrap();
+        assert!(folder.is_dir());
+        assert!(restricted.get());
     }
 
     #[test]
