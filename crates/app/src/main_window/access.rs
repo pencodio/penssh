@@ -331,6 +331,8 @@ impl MainWindow {
             card: card.id,
             scope,
             passphrase,
+            // The password cards (1.8c) are drawn in the next step.
+            password: None,
             remember,
         });
     }

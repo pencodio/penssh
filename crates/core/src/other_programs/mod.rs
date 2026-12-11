@@ -11,6 +11,7 @@ pub mod alias;
 pub mod control;
 pub mod gate;
 pub mod generated_config;
+pub mod include;
 pub mod process;
 pub mod signer;
 pub mod system_ssh;
@@ -58,6 +59,8 @@ pub struct OtherProgramsSetup {
     pub toast_icon: Option<&'static [u8]>,
     /// The waits of access control.
     pub access_times: AccessTimes,
+    /// Where saved passwords and passphrases are: Credential Manager, or memory in tests.
+    pub secrets: Arc<dyn crate::secrets::SecretStore>,
 }
 
 impl OtherProgramsSetup {
@@ -76,6 +79,7 @@ impl OtherProgramsSetup {
             known_hosts_command: penssh_command(),
             toast_icon: None,
             access_times: AccessTimes::default(),
+            secrets: Arc::new(crate::secrets::CredentialManager),
         }
     }
 
@@ -226,6 +230,7 @@ impl OtherPrograms {
                 toasts,
                 front: front.clone(),
                 notify: notify.clone(),
+                secrets: setup.secrets.clone(),
             },
             engine.handle().clone(),
         );
@@ -239,6 +244,7 @@ impl OtherPrograms {
             agent: agent.view,
             ssh_config: setup.config_file.clone(),
             known_hosts: known_hosts.clone(),
+            home: setup.home.clone(),
             version: env!("CARGO_PKG_VERSION").to_owned(),
             pid: std::process::id(),
             front: front.clone(),
@@ -468,6 +474,7 @@ mod tests {
             known_hosts_command: None,
             toast_icon: None,
             access_times: super::access::AccessTimes::default(),
+            secrets: Arc::new(crate::secrets::MemorySecrets::default()),
         };
         let engine = Engine::start().unwrap();
         let agent = AgentLink::fixed(AgentSnapshot::starting("a", "b"));

@@ -85,6 +85,9 @@ pub enum AccessResult {
     Locked,
     /// Too many requests wait already.
     Busy,
+    /// The password prompt of an allowed program (screen 1.8f) got no password: no answer, or
+    /// Cancel.
+    NoPassword,
 }
 
 /// A profile as a card shows it.
@@ -115,10 +118,13 @@ pub struct KeyRef {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CardKind {
     /// May this program use this profile? (screens 1.8, 1.8b; with a passphrase field when
-    /// `needs_passphrase`.)
+    /// `needs_passphrase`; 1.8c for a password, with a Password field when `needs_password`.)
     Access,
     /// The program is allowed, but its key is locked: only the unlock prompt (screen 1.8d).
     Unlock,
+    /// The program is allowed, but no password is saved, or the server did not accept the last
+    /// one (`password_rejected`): only the password prompt (screen 1.8f).
+    Password,
 }
 
 /// The program as a card shows it.
@@ -151,11 +157,18 @@ pub struct AccessCard {
     /// The profile, or every profile the key could be for ("web-01 or shop-staging"); the
     /// grant covers each of them.
     pub profiles: Vec<ProfileRef>,
-    /// The key it wants.
+    /// The key it wants; None when it wants the profile's password ("It wants the password of
+    /// this profile.").
     pub key: Option<KeyRef>,
     /// The key is locked and no saved passphrase works: the card has a Passphrase field, and
     /// its Allow buttons unlock first (screen 1.8b).
     pub needs_passphrase: bool,
+    /// No password is saved for the profile: the access card (1.8c) has a Password field,
+    /// Remember and its hint, and its Allow buttons are off while the field is empty.
+    pub needs_password: bool,
+    /// The server did not accept the password this ssh got before: the red line "The server
+    /// did not accept the password. Type it again." (screen 1.8f).
+    pub password_rejected: bool,
     /// The last passphrase was wrong: "Wrong passphrase. Try again."
     pub wrong_passphrase: bool,
     /// A passphrase is being checked.
@@ -170,11 +183,17 @@ pub struct AccessCard {
 }
 
 impl AccessCard {
-    /// The card's title: "Allow access to web-01 (deploy)".
+    /// The card's title: "Allow access to web-01 (deploy)"; for the password prompt (1.8f)
+    /// "Password for web-01".
     ///
     /// @return the title.
     pub fn title(&self) -> String {
-        format!("Allow access to {}", profiles_title(&self.profiles))
+        match self.kind {
+            CardKind::Password => format!("Password for {}", profile_names(&self.profiles)),
+            CardKind::Access | CardKind::Unlock => {
+                format!("Allow access to {}", profiles_title(&self.profiles))
+            }
+        }
     }
 }
 
@@ -238,6 +257,9 @@ pub struct GrantView {
     pub profile: String,
     /// `13:41` for a grant that ends then; None until PenSSH closes.
     pub until: Option<String>,
+    /// An Allow once that covers the program's next connection only (given for `penssh request`,
+    /// or after the program stopped waiting).
+    pub once: bool,
 }
 
 /// One line of the Program access log (screen 1.9).
@@ -320,12 +342,15 @@ impl AccessView {
 #[derive(Debug, Clone)]
 pub enum AccessCommand {
     /// One of a card's Allow buttons. A card with a passphrase field unlocks first with
-    /// `passphrase` (the buttons are off while it is empty).
+    /// `passphrase`; a card with a password field (1.8c) passes the typed `password`, which
+    /// the program's ssh gets (the buttons are off while the field is empty).
     Allow {
         card: u64,
         scope: AllowScope,
         passphrase: Option<Secret>,
-        /// "Remember in Windows Credential Manager".
+        password: Option<Secret>,
+        /// "Remember in Windows Credential Manager": a passphrase is saved once it works, a
+        /// password at once.
         remember: bool,
     },
     /// A card's Deny.
@@ -338,6 +363,15 @@ pub enum AccessCommand {
     },
     /// Cancel (or Escape) in the unlock prompt (screen 1.8d).
     CancelUnlock { card: u64 },
+    /// "Log in" in the password prompt of an allowed program (screen 1.8f); Remember saves the
+    /// password at once (replacing the saved one).
+    LogIn {
+        card: u64,
+        password: Secret,
+        remember: bool,
+    },
+    /// Cancel (or Escape) in the password prompt (screen 1.8f).
+    CancelPassword { card: u64 },
     /// "Trust and connect" or "Replace the saved key" in a host key dialog.
     TrustHostKey {
         card: u64,
@@ -379,6 +413,8 @@ pub enum SshOutcome {
     Locked { key: String },
     /// Exit 10: "The host key of <host> was not trusted in PenSSH."
     HostKeyNotTrusted { host: String },
+    /// Exit 11: "PenSSH is waiting for the user to type the password of <profile>."
+    NoPassword { profile: String },
 }
 
 /// What the toast should do after a change (docs/spec.md, "The toast").
@@ -457,6 +493,31 @@ struct Grant {
     until: GrantUntil,
 }
 
+/// A password typed in a card, kept in memory for the ssh it is for (docs/spec.md, "Secrets"):
+/// the requests that wait on the card, or, when none waits (a `penssh request`, or a program
+/// that stopped waiting), the next connection of that program and profile within 10 minutes.
+/// It is wiped when used up, at its time, or at Lock all.
+struct KeptPassword {
+    program_key: String,
+    profile_id: String,
+    password: Secret,
+    /// How many requests may still take it.
+    uses: usize,
+    until: Instant,
+}
+
+/// What became of the password requests of one `ssh.exe` (docs/spec.md, the second-request
+/// rule): a second request after a password was given means the server refused it; a second
+/// request after one that failed fails the same way at once, so ssh's further prompts never
+/// wait for the user again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasswordAsk {
+    /// A password was given to it.
+    Given,
+    /// Its request ended without a password.
+    Failed(AccessResult),
+}
+
 /// A card's Deny, which refuses the same program and profile for a while without a card.
 struct Denial {
     program_key: String,
@@ -498,6 +559,10 @@ pub struct CardRequest<'a> {
     pub key: Option<KeyRef>,
     pub command: Option<String>,
     pub needs_passphrase: bool,
+    /// A password card (1.8c) without a saved password: it gets a Password field.
+    pub needs_password: bool,
+    /// The password prompt (1.8f) after the server refused the last password.
+    pub password_rejected: bool,
     pub from_request: bool,
     /// The program's signer, when the cache knows it already.
     pub signer: Option<Signer>,
@@ -525,6 +590,10 @@ pub struct AccessState {
     ssh: HashMap<u32, SshNote>,
     /// The results of `penssh request` tickets, by ticket.
     tickets: HashMap<u64, (Option<AccessResult>, Instant)>,
+    /// Passwords typed in cards, until their ssh takes them.
+    kept_passwords: Vec<KeptPassword>,
+    /// What became of each `ssh.exe`'s password requests, and when.
+    password_asks: HashMap<u32, (PasswordAsk, Instant)>,
     /// The prompts the toast last showed, and its text.
     toast_count: usize,
     toast_text: Option<String>,
@@ -577,6 +646,8 @@ impl AccessState {
             hidden: false,
             ssh: HashMap::new(),
             tickets: HashMap::new(),
+            kept_passwords: Vec::new(),
+            password_asks: HashMap::new(),
             toast_count: 0,
             toast_text: None,
             toast_off_logged: false,
@@ -666,6 +737,40 @@ impl AccessState {
         profiles: &[ProfileRef],
         now: Instant,
     ) -> GrantCheck {
+        self.grants_for(program_key, profiles, now, true)
+    }
+
+    /// [`AccessState::check_grants`] without using up an Allow once grant: for `penssh status
+    /// <host>` and `penssh request`, which connect to nothing, so the next connection still
+    /// finds the grant.
+    ///
+    /// @param program_key the program's grant key.
+    /// @param profiles the profiles the request could be for; all must be covered.
+    /// @param now the current time.
+    /// @return denied a moment ago, allowed (with the log text), or not allowed.
+    pub fn peek_grants(
+        &mut self,
+        program_key: &str,
+        profiles: &[ProfileRef],
+        now: Instant,
+    ) -> GrantCheck {
+        self.grants_for(program_key, profiles, now, false)
+    }
+
+    /// The check behind [`AccessState::check_grants`] and [`AccessState::peek_grants`].
+    ///
+    /// @param program_key the program's grant key.
+    /// @param profiles the profiles; all must be covered.
+    /// @param now the current time.
+    /// @param use_once true to use up the Allow once grants that cover them.
+    /// @return denied a moment ago, allowed (with the log text), or not allowed.
+    fn grants_for(
+        &mut self,
+        program_key: &str,
+        profiles: &[ProfileRef],
+        now: Instant,
+        use_once: bool,
+    ) -> GrantCheck {
         self.drop_old(now);
         let denied = self
             .denials
@@ -703,8 +808,10 @@ impl AccessState {
             });
         }
         once_used.sort_unstable();
-        for index in once_used.into_iter().rev() {
-            self.grants.remove(index);
+        if use_once {
+            for index in once_used.into_iter().rev() {
+                self.grants.remove(index);
+            }
         }
         texts.dedup();
         GrantCheck::Allowed(texts.join("; "))
@@ -746,6 +853,9 @@ impl AccessState {
             card.last_arrival = now;
             card.view.requests = card.waiters.len();
             card.view.stopped_waiting = false;
+            if request.password_rejected {
+                card.view.password_rejected = true;
+            }
             if card.view.command.is_none() {
                 card.view.command = request.command;
             }
@@ -781,6 +891,8 @@ impl AccessState {
                 profiles: request.profiles,
                 key: request.key,
                 needs_passphrase: request.needs_passphrase,
+                needs_password: request.needs_password,
+                password_rejected: request.password_rejected,
                 wrong_passphrase: false,
                 checking: false,
                 requests: 1,
@@ -832,11 +944,157 @@ impl AccessState {
             found.reply = None;
         }
         state.view.stopped_waiting = state.live() == 0;
-        if state.view.kind == CardKind::Unlock || state.view.needs_passphrase {
-            AccessResult::Locked
-        } else {
-            AccessResult::NoAnswer
+        card_timeout_result(&state.view)
+    }
+
+    /// What a password card needs before its Allow can be answered.
+    ///
+    /// @param card the card.
+    /// @return its kind, whether it has a Password field (1.8c) and its profile id, or None
+    ///   when the card is gone or asks for a key.
+    pub fn card_password(&self, card: u64) -> Option<(CardKind, bool, String)> {
+        let state = self.cards.iter().find(|state| state.view.id == card)?;
+        if state.view.key.is_some() {
+            return None;
         }
+        let profile = state.view.profiles.first()?;
+        Some((
+            state.view.kind,
+            state.view.needs_password,
+            profile.id.clone(),
+        ))
+    }
+
+    /// Keeps a password typed in a card for the requests it answers: each live request that
+    /// takes passwords, and the next connection of that program and profile when none waits
+    /// (`penssh request`, or a program that stopped waiting).
+    ///
+    /// @param card the card.
+    /// @param password the typed password.
+    /// @param now the current time.
+    pub fn keep_password_for_card(&mut self, card: u64, password: Secret, now: Instant) {
+        let Some(state) = self.cards.iter().find(|state| state.view.id == card) else {
+            return;
+        };
+        let Some(profile) = state.view.profiles.first() else {
+            return;
+        };
+        let takers = state
+            .waiters
+            .iter()
+            .filter(|waiter| waiter.reply.is_some() && !waiter.from_request)
+            .count();
+        let for_next = takers == 0 || state.waiters.iter().any(|waiter| waiter.from_request);
+        let uses = takers + usize::from(for_next);
+        let program_key = state.program_key.clone();
+        let profile_id = profile.id.clone();
+        self.kept_passwords
+            .retain(|kept| !(kept.program_key == program_key && kept.profile_id == profile_id));
+        self.kept_passwords.push(KeptPassword {
+            program_key,
+            profile_id,
+            password,
+            uses,
+            until: now + self.times.once,
+        });
+    }
+
+    /// Takes a kept password for a request of a program.
+    ///
+    /// @param program_key the program's grant key.
+    /// @param profile_id the profile.
+    /// @param now the current time.
+    /// @return the password, when one is kept and not used up.
+    pub fn take_password(
+        &mut self,
+        program_key: &str,
+        profile_id: &str,
+        now: Instant,
+    ) -> Option<Secret> {
+        self.drop_old(now);
+        let index = self
+            .kept_passwords
+            .iter()
+            .position(|kept| kept.program_key == program_key && kept.profile_id == profile_id)?;
+        let kept = self.kept_passwords.get_mut(index)?;
+        kept.uses = kept.uses.saturating_sub(1);
+        let password = kept.password.clone();
+        if kept.uses == 0 {
+            self.kept_passwords.remove(index);
+        }
+        Some(password)
+    }
+
+    /// Tells whether a password is kept for a program and profile.
+    ///
+    /// @param program_key the program's grant key.
+    /// @param profile_id the profile.
+    /// @param now the current time.
+    /// @return true when one is kept.
+    pub fn has_kept_password(&mut self, program_key: &str, profile_id: &str, now: Instant) -> bool {
+        self.drop_old(now);
+        self.kept_passwords
+            .iter()
+            .any(|kept| kept.program_key == program_key && kept.profile_id == profile_id)
+    }
+
+    /// Drops a kept password: the server did not accept it.
+    ///
+    /// @param program_key the program's grant key.
+    /// @param profile_id the profile.
+    pub fn drop_kept_password(&mut self, program_key: &str, profile_id: &str) {
+        self.kept_passwords
+            .retain(|kept| !(kept.program_key == program_key && kept.profile_id == profile_id));
+    }
+
+    /// What became of the earlier password requests of an `ssh.exe`.
+    ///
+    /// @param ssh_pid its process id.
+    /// @param now the current time.
+    /// @return the last one, if any.
+    pub fn password_ask(&mut self, ssh_pid: u32, now: Instant) -> Option<PasswordAsk> {
+        self.drop_old(now);
+        self.password_asks.get(&ssh_pid).map(|(ask, _)| *ask)
+    }
+
+    /// Notes what became of a password request of an `ssh.exe`.
+    ///
+    /// @param ssh_pid its process id.
+    /// @param ask given, or how it failed.
+    /// @param now the current time.
+    pub fn note_password_ask(&mut self, ssh_pid: u32, ask: PasswordAsk, now: Instant) {
+        self.password_asks.insert(ssh_pid, (ask, now));
+    }
+
+    /// "Log in" in the password prompt (1.8f): answers its requests; their password was kept
+    /// with [`AccessState::keep_password_for_card`] first.
+    ///
+    /// @param card the card.
+    pub fn log_in(&mut self, card: u64) {
+        let Some(state) = self.finish_card(card, AccessResult::Allowed) else {
+            return;
+        };
+        self.log(
+            &state.view.program.name,
+            &profile_names(&state.view.profiles),
+            "password",
+            "password typed",
+        );
+    }
+
+    /// Cancel in the password prompt (1.8f): its requests get no password.
+    ///
+    /// @param card the card.
+    pub fn cancel_password(&mut self, card: u64) {
+        let Some(state) = self.finish_card(card, AccessResult::NoPassword) else {
+            return;
+        };
+        self.log(
+            &state.view.program.name,
+            &profile_names(&state.view.profiles),
+            "password",
+            "cancelled",
+        );
     }
 
     /// What a card needs before its Allow can be answered.
@@ -949,6 +1207,7 @@ impl AccessState {
         }
         let result = match (state.view.kind, scope) {
             (CardKind::Unlock, _) => "unlocked".to_owned(),
+            (CardKind::Password, _) => "password typed".to_owned(),
             (CardKind::Access, AllowScope::Once) => "allowed once".to_owned(),
             (CardKind::Access, AllowScope::Hour) => "allowed for 1 hour".to_owned(),
             (CardKind::Access, AllowScope::UntilClose) => "allowed until PenSSH closes".to_owned(),
@@ -1305,9 +1564,10 @@ impl AccessState {
         self.hidden = hidden;
     }
 
-    /// Lock all: every grant ends.
+    /// Lock all: every grant ends, and every kept password is wiped.
     pub fn end_grants(&mut self) {
         self.grants.clear();
+        self.kept_passwords.clear();
     }
 
     /// Clear in the Program access log.
@@ -1331,6 +1591,10 @@ impl AccessState {
             .retain(|_, note| now.saturating_duration_since(note.noted) < keep);
         self.tickets
             .retain(|_, (_, at)| now.saturating_duration_since(*at) < keep);
+        self.password_asks
+            .retain(|_, (_, at)| now.saturating_duration_since(*at) < keep);
+        // A kept password that ran out is wiped as it is dropped.
+        self.kept_passwords.retain(|kept| kept.until > now);
     }
 
     /// The timer: drops what is over, and takes away the cards and dialogs whose 10 minutes
@@ -1406,6 +1670,7 @@ impl AccessState {
                         GrantUntil::At(_, text) => Some(text.clone()),
                         GrantUntil::Once(_) | GrantUntil::Close => None,
                     },
+                    once: matches!(grant.until, GrantUntil::Once(_)),
                 })
                 .collect(),
         }
@@ -1461,6 +1726,22 @@ impl AccessState {
     }
 }
 
+/// How a card's request ends when its wait is over: a key card that asks for a passphrase
+/// leaves the key locked, the password prompt (1.8f) leaves the ssh without a password, and
+/// the rest got no answer.
+///
+/// @param view the card.
+/// @return Locked, NoPassword or NoAnswer.
+fn card_timeout_result(view: &AccessCard) -> AccessResult {
+    if view.kind == CardKind::Unlock || view.needs_passphrase {
+        AccessResult::Locked
+    } else if view.kind == CardKind::Password {
+        AccessResult::NoPassword
+    } else {
+        AccessResult::NoAnswer
+    }
+}
+
 /// What a finished card means for the `penssh ssh` that started an ssh.
 ///
 /// @param view the card.
@@ -1472,16 +1753,18 @@ fn outcome_for(view: &AccessCard, result: AccessResult) -> Option<SshOutcome> {
         .key
         .as_ref()
         .map_or_else(String::new, |key| key.name.clone());
+    let result = match result {
+        AccessResult::NoAnswer => card_timeout_result(view),
+        other => other,
+    };
     match result {
         AccessResult::Denied => Some(SshOutcome::Denied {
             program: view.program.name.clone(),
             profile,
         }),
-        AccessResult::NoAnswer if view.needs_passphrase || view.kind == CardKind::Unlock => {
-            Some(SshOutcome::Locked { key })
-        }
         AccessResult::NoAnswer => Some(SshOutcome::NoAnswer { profile }),
         AccessResult::Locked => Some(SshOutcome::Locked { key }),
+        AccessResult::NoPassword => Some(SshOutcome::NoPassword { profile }),
         AccessResult::Allowed | AccessResult::Busy => None,
     }
 }
@@ -1509,6 +1792,7 @@ pub fn outcome_of(
         AccessResult::Locked => Some(SshOutcome::Locked {
             key: key.to_owned(),
         }),
+        AccessResult::NoPassword => Some(SshOutcome::NoPassword { profile }),
         AccessResult::Allowed | AccessResult::Busy => None,
     }
 }
@@ -1517,9 +1801,10 @@ pub fn outcome_of(
 mod tests {
     use super::{
         AccessResult, AccessState, AccessTimes, AllowScope, CardKind, CardRequest, GrantCheck,
-        HostKeyDecision, KeyRef, ProfileRef, SshOutcome, ToastAction,
+        HostKeyDecision, KeyRef, PasswordAsk, ProfileRef, SshOutcome, ToastAction,
     };
     use crate::other_programs::process::{ChainLink, Program, Requester};
+    use crate::secrets::Secret;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
@@ -1583,6 +1868,8 @@ mod tests {
             key: Some(key("SHA256:a")),
             command: None,
             needs_passphrase,
+            needs_password: false,
+            password_rejected: false,
             from_request: false,
             signer: None,
         }
@@ -1686,6 +1973,111 @@ mod tests {
             GrantCheck::NotAllowed
         );
         assert!(state.view().grants.is_empty());
+    }
+
+    #[test]
+    fn a_typed_password_is_kept_for_its_requests_only_and_lock_all_wipes_it() {
+        let mut state = AccessState::new(AccessTimes::default());
+        let now = Instant::now();
+        let asking = requester(CLAUDE, Some(100));
+        let db = vec![profile("db", "root")];
+        let password_card = |needs_password: bool| CardRequest {
+            key: None,
+            needs_password,
+            ..card_request(&asking, db.clone(), CardKind::Access, false)
+        };
+
+        // One request waits: the password is kept for it alone.
+        let mut opened = state.open_card(password_card(true), now);
+        let view = state.view();
+        assert!(view.cards[0].needs_password);
+        assert_eq!(
+            state.card_password(opened.card),
+            Some((CardKind::Access, true, "id-db".to_owned()))
+        );
+        state.keep_password_for_card(opened.card, Secret::from("typed"), now);
+        state.allow(opened.card, AllowScope::Once, now);
+        assert_eq!(opened.answer.try_recv().unwrap(), AccessResult::Allowed);
+        assert_eq!(state.log_lines()[0].result, "allowed once");
+        assert!(state.has_kept_password(&claude_key(), "id-db", now));
+        let taken = state.take_password(&claude_key(), "id-db", now).unwrap();
+        assert_eq!(taken.expose(), "typed");
+        assert!(state.take_password(&claude_key(), "id-db", now).is_none());
+
+        // An Allow once of `penssh request` is not used up by looking at it.
+        let mut opened = state.open_card(
+            CardRequest {
+                from_request: true,
+                ..password_card(true)
+            },
+            now,
+        );
+        state.keep_password_for_card(opened.card, Secret::from("typed"), now);
+        state.allow(opened.card, AllowScope::Once, now);
+        assert_eq!(opened.answer.try_recv().unwrap(), AccessResult::Allowed);
+        for _ in 0..2 {
+            assert!(matches!(
+                state.peek_grants(&claude_key(), &db, now),
+                GrantCheck::Allowed(_)
+            ));
+        }
+        // It covers the next connection, for ten minutes at most.
+        assert!(state.has_kept_password(&claude_key(), "id-db", now));
+        assert!(!state.has_kept_password(
+            &claude_key(),
+            "id-db",
+            now + AccessTimes::default().once + Duration::from_secs(1)
+        ));
+
+        // Lock all wipes kept passwords with the grants.
+        let opened = state.open_card(
+            CardRequest {
+                from_request: true,
+                ..password_card(true)
+            },
+            now,
+        );
+        state.keep_password_for_card(opened.card, Secret::from("typed"), now);
+        state.allow(opened.card, AllowScope::UntilClose, now);
+        state.end_grants();
+        assert!(!state.has_kept_password(&claude_key(), "id-db", now));
+
+        // The password prompt: Cancel is no password, and so is no answer.
+        let mut opened = state.open_card(
+            CardRequest {
+                kind: CardKind::Password,
+                password_rejected: true,
+                ..password_card(false)
+            },
+            now,
+        );
+        assert_eq!(state.view().cards[0].title(), "Password for db");
+        assert!(state.view().cards[0].password_rejected);
+        state.cancel_password(opened.card);
+        assert_eq!(opened.answer.try_recv().unwrap(), AccessResult::NoPassword);
+        assert_eq!(state.log_lines()[0].result, "cancelled");
+        let opened = state.open_card(
+            CardRequest {
+                kind: CardKind::Password,
+                ..password_card(false)
+            },
+            now,
+        );
+        assert_eq!(
+            state.stop_waiting(opened.card, opened.waiter),
+            AccessResult::NoPassword
+        );
+        // A key card is not a password card.
+        let opened = state.open_card(
+            card_request(&asking, db.clone(), CardKind::Access, false),
+            now,
+        );
+        assert_eq!(state.card_password(opened.card), None);
+
+        // What became of an ssh's password request is kept a while.
+        state.note_password_ask(100, PasswordAsk::Given, now);
+        assert_eq!(state.password_ask(100, now), Some(PasswordAsk::Given));
+        assert_eq!(state.password_ask(101, now), None);
     }
 
     #[test]

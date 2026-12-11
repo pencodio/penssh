@@ -13,10 +13,19 @@ publish.workspace = true
 name = "penssh-cli"
 path = "src/main.rs"
 
+# The SSH_ASKPASS helper of password profiles: ssh runs it, it asks PenSSH for the password and
+# writes it to its standard output (docs/spec.md, Milestone 11, "penssh and penssh-askpass").
+# Shipped as cli\penssh-askpass.exe next to cli\penssh.exe.
+[[bin]]
+name = "penssh-askpass"
+path = "src/askpass.rs"
+
 [dependencies]
 penssh-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Copies of a password in penssh-askpass are wiped.
+zeroize.workspace = true
 # Ctrl+C and Ctrl+Break are left to ssh while it runs (SetConsoleCtrlHandler); penssh open lets
 # PenSSH take the foreground (AllowSetForegroundWindow); the start lock is a named mutex.
 windows-sys = { workspace = true, features = [

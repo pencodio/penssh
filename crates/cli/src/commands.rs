@@ -31,7 +31,7 @@ pub struct Command {
 /// Every command, in the order of the help.
 pub const COMMANDS: [&Command; 7] = [
     &crate::list::COMMAND,
-    &crate::later::STATUS,
+    &crate::status::COMMAND,
     &crate::request::COMMAND,
     &crate::ssh::COMMAND,
     &crate::open::COMMAND,

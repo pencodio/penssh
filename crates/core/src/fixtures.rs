@@ -1155,6 +1155,8 @@ pub fn access_card_web_01(id: u64) -> AccessCard {
         )],
         key: Some(fixture_card_key()),
         needs_passphrase: false,
+        needs_password: false,
+        password_rejected: false,
         wrong_passphrase: false,
         checking: false,
         requests: 1,
@@ -1211,6 +1213,8 @@ pub fn access_card_storage(id: u64) -> AccessCard {
             type_label: Some("RSA 4096".to_owned()),
         }),
         needs_passphrase: true,
+        needs_password: false,
+        password_rejected: false,
         wrong_passphrase: false,
         checking: false,
         requests: 1,
@@ -1311,6 +1315,7 @@ pub fn grant_web_01() -> GrantView {
         program_path: Some(r"C:\Users\dev\.local\bin\claude.exe".to_owned()),
         profile: "web-01".to_owned(),
         until: Some("13:41".to_owned()),
+        once: false,
     }
 }
 

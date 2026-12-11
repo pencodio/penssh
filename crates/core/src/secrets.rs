@@ -30,11 +30,26 @@ impl Secret {
         secret
     }
 
+    /// Makes a secret of text that is already owned, without copying it.
+    ///
+    /// @param text the text; it is wiped when the secret is dropped.
+    /// @return the secret.
+    pub fn new(text: String) -> Secret {
+        Secret(Zeroizing::new(text))
+    }
+
     /// The secret text.
     ///
     /// @return the text.
     pub fn expose(&self) -> &str {
         &self.0
+    }
+
+    /// Tells whether the secret is empty.
+    ///
+    /// @return true for "".
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 }
 
@@ -183,6 +198,73 @@ pub fn delete(target: &str) -> Result<(), SecretError> {
     Ok(())
 }
 
+/// Where secrets are kept: Windows Credential Manager, or memory in tests and fixtures.
+pub trait SecretStore: Send + Sync + fmt::Debug {
+    /// Reads a stored secret.
+    ///
+    /// @param target the target name.
+    /// @return the secret, None when there is none, or an error when the store refused.
+    fn read(&self, target: &str) -> Result<Option<Secret>, SecretError>;
+
+    /// Stores a secret, replacing the one with the same target.
+    ///
+    /// @param target the target name.
+    /// @param secret the secret.
+    /// @return an error when the store refused.
+    fn write(&self, target: &str, secret: &Secret) -> Result<(), SecretError>;
+
+    /// Tells whether a secret is stored, without keeping it.
+    ///
+    /// @param target the target name.
+    /// @return true when one is stored; false also when the store refused.
+    fn exists(&self, target: &str) -> bool {
+        matches!(self.read(target), Ok(Some(_)))
+    }
+}
+
+/// Windows Credential Manager, through [`read`] and [`write`].
+#[derive(Debug)]
+pub struct CredentialManager;
+
+impl SecretStore for CredentialManager {
+    fn read(&self, target: &str) -> Result<Option<Secret>, SecretError> {
+        read(target)
+    }
+
+    fn write(&self, target: &str, secret: &Secret) -> Result<(), SecretError> {
+        write(target, secret)
+    }
+}
+
+/// Secrets in memory, for tests and fixtures: nothing reaches Credential Manager.
+#[derive(Debug, Default)]
+pub struct MemorySecrets {
+    secrets: std::sync::Mutex<std::collections::HashMap<String, Secret>>,
+}
+
+impl MemorySecrets {
+    /// Locks the map.
+    ///
+    /// @return the guard.
+    fn map(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, Secret>> {
+        match self.secrets.lock() {
+            Ok(map) => map,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+}
+
+impl SecretStore for MemorySecrets {
+    fn read(&self, target: &str) -> Result<Option<Secret>, SecretError> {
+        Ok(self.map().get(target).cloned())
+    }
+
+    fn write(&self, target: &str, secret: &Secret) -> Result<(), SecretError> {
+        self.map().insert(target.to_owned(), secret.clone());
+        Ok(())
+    }
+}
+
 /// The error of the last failed Win32 call.
 ///
 /// @param target the target name, for the message.
@@ -206,7 +288,26 @@ pub(crate) fn wide(text: &str) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Secret, delete, read, write};
+    use super::{MemorySecrets, Secret, SecretStore, delete, read, write};
+
+    #[test]
+    fn the_memory_store_keeps_what_it_is_given() {
+        let store = MemorySecrets::default();
+        assert!(!store.exists("penssh/id-db"));
+        store
+            .write("penssh/id-db", &Secret::new("first".to_owned()))
+            .unwrap();
+        store
+            .write("penssh/id-db", &Secret::from("second"))
+            .unwrap();
+        assert!(store.exists("penssh/id-db"));
+        assert_eq!(
+            store.read("penssh/id-db").unwrap().unwrap().expose(),
+            "second"
+        );
+        assert!(!Secret::from("x").is_empty());
+        assert!(Secret::default().is_empty());
+    }
 
     #[test]
     fn a_secret_never_prints() {

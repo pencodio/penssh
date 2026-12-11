@@ -16,10 +16,11 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer};
+use zeroize::Zeroizing;
 
 use super::access::{AccessResult, HostKeyDecision, SshOutcome};
 use super::alias;
-use super::gate::{AccessStart, Gate, ProfileHostKey, SshWatch};
+use super::gate::{AccessStart, Gate, PasswordReply, ProfileHostKey, SshWatch};
 use crate::agent::security::PipeSecurity;
 use crate::agent::{AgentView, KeyState, Notify};
 use crate::profiles::{Login, Profile};
@@ -78,6 +79,13 @@ pub enum ControlRequest {
     CheckHostKey { host: String },
     /// Bring PenSSH's main window to the front (`penssh open`).
     Open,
+    /// `penssh-askpass`: the password of a profile for the ssh that runs it (the profile id
+    /// from `PENSSH_PROFILE`). Answered with `password` or `password_refused`, after the user
+    /// was asked when needed.
+    Password { profile: String },
+    /// `penssh status <host>`: what the asking program needs before it can use the profile.
+    /// It never opens a prompt.
+    HostStatus { host: String },
 }
 
 /// The answer to a `penssh host-key` whose host is not a plain host name or address.
@@ -115,6 +123,16 @@ pub enum ControlAnswer {
     SshOutcome { outcome: Option<SshOutcome> },
     /// The main window was asked to come to the front.
     Opened,
+    /// The password for `penssh-askpass`, the only answer that holds a secret.
+    Password { password: PasswordText },
+    /// No password for `penssh-askpass`, and why.
+    PasswordRefused {
+        reason: PasswordRefusal,
+        /// The profile's name (its id when PenSSH does not know it).
+        profile: String,
+    },
+    /// What the asking program needs before it can use a profile (`penssh status <host>`).
+    HostStatus(HostStatusAnswer),
     /// PenSSH understood the request but does not answer it yet.
     NotSupported { message: String },
     /// The request could not be read.
@@ -135,6 +153,149 @@ pub struct StatusAnswer {
     /// The active grants.
     #[serde(default)]
     pub allowed: Vec<AllowedAnswer>,
+    /// Whether `~/.ssh/config` includes the generated config; None when it cannot be read.
+    #[serde(default)]
+    pub included: Option<bool>,
+}
+
+/// What a program needs before it can use a profile (`penssh status <host>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostStatusAnswer {
+    /// The profile's alias.
+    pub host: String,
+    /// The program the user would be asked about: `claude.exe`.
+    pub program: String,
+    /// What the user must do first; empty when the program can connect now.
+    pub needs: Vec<HostNeed>,
+    /// The key's name, for "key <name> is locked".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+/// One thing the user must do before a program can use a profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostNeed {
+    /// Allow the program.
+    Approval,
+    /// Unlock the profile's key.
+    Unlock,
+    /// Type the profile's password (none is saved).
+    Password,
+}
+
+/// Why `penssh-askpass` gets no password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PasswordRefusal {
+    /// The user denied the program (or did so a moment ago).
+    Denied,
+    /// The user did not answer the access prompt in time.
+    NoAnswer,
+    /// Too many requests wait already.
+    Busy,
+    /// No password: the password prompt got none, or none could be read.
+    NoPassword,
+    /// No password profile has that id.
+    NoProfile,
+}
+
+/// A password on its way from PenSSH to `penssh-askpass`. In JSON it is the hex of its UTF-8
+/// bytes, so the JSON reader never copies it through an escape buffer; every copy is wiped when
+/// dropped, and it never prints.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PasswordText(zeroize::Zeroizing<Vec<u8>>);
+
+impl PasswordText {
+    /// Makes the text of a password.
+    ///
+    /// @param password the password.
+    /// @return the text.
+    pub fn new(password: &crate::secrets::Secret) -> PasswordText {
+        PasswordText(zeroize::Zeroizing::new(
+            password.expose().as_bytes().to_vec(),
+        ))
+    }
+
+    /// The password's UTF-8 bytes.
+    ///
+    /// @return the bytes.
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for PasswordText {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("PasswordText(hidden)")
+    }
+}
+
+/// The hex digits, lower case.
+const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+
+impl Serialize for PasswordText {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut hex = zeroize::Zeroizing::new(String::with_capacity(self.0.len() * 2));
+        for byte in self.0.iter() {
+            hex.push(char::from(HEX_DIGITS[usize::from(byte >> 4)]));
+            hex.push(char::from(HEX_DIGITS[usize::from(byte & 0x0f)]));
+        }
+        serializer.serialize_str(&hex)
+    }
+}
+
+/// The value of one hex digit.
+///
+/// @param digit the digit's byte.
+/// @return 0 to 15, or None when it is not a hex digit.
+fn hex_value(digit: u8) -> Option<u8> {
+    match digit {
+        b'0'..=b'9' => Some(digit - b'0'),
+        b'a'..=b'f' => Some(digit - b'a' + 10),
+        b'A'..=b'F' => Some(digit - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Reads a [`PasswordText`] from its hex.
+struct PasswordTextVisitor;
+
+impl serde::de::Visitor<'_> for PasswordTextVisitor {
+    type Value = PasswordText;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the hex of a password")
+    }
+
+    fn visit_str<E: serde::de::Error>(self, hex: &str) -> Result<PasswordText, E> {
+        let digits = hex.as_bytes();
+        let (pairs, rest) = digits.as_chunks::<2>();
+        if !rest.is_empty() {
+            return Err(E::custom("the password's hex has an odd length"));
+        }
+        let mut bytes = zeroize::Zeroizing::new(Vec::with_capacity(pairs.len()));
+        for [high, low] in pairs {
+            let (Some(high), Some(low)) = (hex_value(*high), hex_value(*low)) else {
+                return Err(E::custom(
+                    "the password's hex has a character that is not hex",
+                ));
+            };
+            bytes.push((high << 4) | low);
+        }
+        Ok(PasswordText(bytes))
+    }
+
+    fn visit_string<E: serde::de::Error>(self, hex: String) -> Result<PasswordText, E> {
+        let hex = zeroize::Zeroizing::new(hex);
+        self.visit_str(&hex)
+    }
+}
+
+impl<'de> Deserialize<'de> for PasswordText {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<PasswordText, D::Error> {
+        deserializer.deserialize_str(PasswordTextVisitor)
+    }
 }
 
 /// One active grant in the status.
@@ -144,8 +305,11 @@ pub struct AllowedAnswer {
     pub program: String,
     /// The profile's name.
     pub profile: String,
-    /// `13:41`, or None until PenSSH closes.
+    /// `13:41`, or None until PenSSH closes (or for an Allow once).
     pub until: Option<String>,
+    /// It covers the program's next connection only (an Allow once).
+    #[serde(default)]
+    pub once: bool,
 }
 
 /// How a `penssh request` stands.
@@ -177,6 +341,8 @@ pub enum AccessAnswerResult {
     Locked,
     /// Too many requests wait already.
     Busy,
+    /// The password prompt got no password (no answer, or Cancel).
+    NoPassword,
 }
 
 impl AccessAnswerResult {
@@ -191,6 +357,7 @@ impl AccessAnswerResult {
             AccessResult::NoAnswer => AccessAnswerResult::NoAnswer,
             AccessResult::Locked => AccessAnswerResult::Locked,
             AccessResult::Busy => AccessAnswerResult::Busy,
+            AccessResult::NoPassword => AccessAnswerResult::NoPassword,
         }
     }
 }
@@ -294,7 +461,8 @@ pub async fn write_message<W: AsyncWrite + Unpin>(
     }
     let length = u32::try_from(message.len())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the message is too long"))?;
-    let mut frame = Vec::with_capacity(4 + message.len());
+    // The answer to `penssh-askpass` holds a password: the frame is wiped like the message.
+    let mut frame = Zeroizing::new(Vec::with_capacity(4 + message.len()));
     frame.extend_from_slice(&length.to_le_bytes());
     frame.extend_from_slice(message);
     writer.write_all(&frame).await?;
@@ -304,8 +472,11 @@ pub async fn write_message<W: AsyncWrite + Unpin>(
 /// Reads one message written by [`write_message`].
 ///
 /// @param reader the stream.
-/// @return the JSON bytes, or why they could not be read.
-pub async fn read_message<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Vec<u8>, FrameError> {
+/// @return the JSON bytes (wiped when dropped: an answer may hold a password), or why they
+///   could not be read.
+pub async fn read_message<R: AsyncRead + Unpin>(
+    reader: &mut R,
+) -> Result<Zeroizing<Vec<u8>>, FrameError> {
     let mut length = [0_u8; 4];
     reader
         .read_exact(&mut length)
@@ -315,12 +486,40 @@ pub async fn read_message<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Vec<u8
     if length > MAX_MESSAGE {
         return Err(FrameError::TooLong(length));
     }
-    let mut message = vec![0_u8; length];
+    let mut message = Zeroizing::new(vec![0_u8; length]);
     reader
         .read_exact(&mut message)
         .await
         .map_err(FrameError::Io)?;
     Ok(message)
+}
+
+/// Counts the bytes written to it.
+struct ByteCount(usize);
+
+impl io::Write for ByteCount {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Writes a value as JSON into a buffer that is wiped when dropped. The buffer gets its full
+/// size first, so it never grows and leaves no unwiped copy behind (the answer to
+/// `penssh-askpass` holds a password).
+///
+/// @param value the value.
+/// @return the JSON bytes, or the serializer's error.
+pub fn wiped_json<T: Serialize>(value: &T) -> serde_json::Result<Zeroizing<Vec<u8>>> {
+    let mut count = ByteCount(0);
+    serde_json::to_writer(&mut count, value)?;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(count.0));
+    serde_json::to_writer(&mut *bytes, value)?;
+    Ok(bytes)
 }
 
 /// What the control pipe answers from: the profiles, the agent and the files of PenSSH.
@@ -334,6 +533,9 @@ pub struct ControlState {
     pub ssh_config: Option<PathBuf>,
     /// `~/.ssh/known_hosts`.
     pub known_hosts: Option<PathBuf>,
+    /// The user folder, for `~/.ssh/config` and its `Include` lines (the status's
+    /// `included`); None leaves `included` unknown.
+    pub home: Option<PathBuf>,
     /// The app's version.
     pub version: String,
     /// The app's process id.
@@ -398,7 +600,9 @@ impl ControlState {
             ControlRequest::AccessWait { .. }
             | ControlRequest::SshStarted { .. }
             | ControlRequest::CheckHostKey { .. }
-            | ControlRequest::SshOutcome { .. } => ControlAnswer::NotSupported {
+            | ControlRequest::SshOutcome { .. }
+            | ControlRequest::Password { .. }
+            | ControlRequest::HostStatus { .. } => ControlAnswer::NotSupported {
                 message: NOT_SUPPORTED_YET.to_owned(),
             },
             ControlRequest::HostKey {
@@ -458,10 +662,15 @@ impl ControlState {
                             program: grant.program,
                             profile: grant.profile,
                             until: grant.until,
+                            once: grant.once,
                         })
                         .collect()
                 })
                 .unwrap_or_default(),
+            included: match (self.ssh_config.as_deref(), self.home.as_deref()) {
+                (Some(generated), Some(home)) => super::include::included(generated, home),
+                _ => None,
+            },
         }
     }
 
@@ -637,6 +846,29 @@ impl ControlState {
                 };
                 ControlAnswer::HostKey { result, line }
             }
+            ControlRequest::Password { profile } => match gate.password(client, &profile).await {
+                PasswordReply::Password(password) => ControlAnswer::Password {
+                    password: PasswordText::new(&password),
+                },
+                PasswordReply::Refused { reason, profile } => {
+                    ControlAnswer::PasswordRefused { reason, profile }
+                }
+            },
+            ControlRequest::HostStatus { host } => {
+                let profile = match self.answer_blocking(ControlRequest::Profile { host }).await {
+                    ControlAnswer::Profile(profile) => profile,
+                    other => return other,
+                };
+                match gate.host_status(client, &profile.id).await {
+                    Some(status) => ControlAnswer::HostStatus(HostStatusAnswer {
+                        host: profile.host,
+                        program: status.program,
+                        needs: status.needs,
+                        key: status.key,
+                    }),
+                    None => ControlAnswer::NoProfile { host: profile.host },
+                }
+            }
             other => self.answer_blocking(other).await,
         }
     }
@@ -721,7 +953,7 @@ pub async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(
             message: format!("The request could not be read: {error}"),
         },
     };
-    let Ok(bytes) = serde_json::to_vec(&answer) else {
+    let Ok(bytes) = wiped_json(&answer) else {
         return;
     };
     // The client may be gone already; nothing to do then.
@@ -928,6 +1160,7 @@ mod tests {
                 r"C:\Users\dev\AppData\Local\penssh\ssh_config",
             )),
             known_hosts,
+            home: None,
             version: "0.2.0".to_owned(),
             pid: 4812,
             front: FrontRequests::new(Arc::new(|| {})),
@@ -1011,6 +1244,85 @@ mod tests {
     }
 
     #[test]
+    fn password_and_status_messages_are_tagged_json_and_the_password_is_hex() {
+        use super::{
+            AllowedAnswer, HostNeed, HostStatusAnswer, PasswordRefusal, PasswordText, wiped_json,
+        };
+        use crate::secrets::Secret;
+
+        let request: ControlRequest =
+            serde_json::from_str(r#"{"request":"password","profile":"id-db"}"#).unwrap();
+        assert_eq!(
+            request,
+            ControlRequest::Password {
+                profile: "id-db".to_owned()
+            }
+        );
+        let request: ControlRequest =
+            serde_json::from_str(r#"{"request":"host_status","host":"web-01"}"#).unwrap();
+        assert_eq!(
+            request,
+            ControlRequest::HostStatus {
+                host: "web-01".to_owned()
+            }
+        );
+
+        // The password goes as the hex of its UTF-8 bytes, quotes and all.
+        let password = ControlAnswer::Password {
+            password: PasswordText::new(&Secret::from("p\u{e4}ss\"1")),
+        };
+        let bytes = wiped_json(&password).unwrap();
+        assert_eq!(
+            std::str::from_utf8(&bytes).unwrap(),
+            r#"{"answer":"password","password":"70c3a473732231"}"#
+        );
+        assert_eq!(serde_json::to_vec(&password).unwrap(), *bytes);
+        let back: ControlAnswer = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(back, password);
+        match back {
+            ControlAnswer::Password { password } => {
+                assert_eq!(password.bytes(), "p\u{e4}ss\"1".as_bytes());
+                assert_eq!(format!("{password:?}"), "PasswordText(hidden)");
+            }
+            other => panic!("{other:?}"),
+        }
+        for broken in [r#""7""#, r#""zz""#, "12"] {
+            let text = format!(r#"{{"answer":"password","password":{broken}}}"#);
+            assert!(
+                serde_json::from_str::<ControlAnswer>(&text).is_err(),
+                "{text}"
+            );
+        }
+
+        let refused = ControlAnswer::PasswordRefused {
+            reason: PasswordRefusal::NoPassword,
+            profile: "db".to_owned(),
+        };
+        assert_eq!(
+            serde_json::to_string(&refused).unwrap(),
+            r#"{"answer":"password_refused","reason":"no_password","profile":"db"}"#
+        );
+        let host = ControlAnswer::HostStatus(HostStatusAnswer {
+            host: "web-01".to_owned(),
+            program: "claude.exe".to_owned(),
+            needs: vec![HostNeed::Approval, HostNeed::Unlock, HostNeed::Password],
+            key: None,
+        });
+        let text = serde_json::to_string(&host).unwrap();
+        assert_eq!(
+            text,
+            r#"{"answer":"host_status","host":"web-01","program":"claude.exe","needs":["approval","unlock","password"]}"#
+        );
+        assert_eq!(serde_json::from_str::<ControlAnswer>(&text).unwrap(), host);
+
+        // A status from an older PenSSH has no `included` or `once`.
+        let grant: AllowedAnswer =
+            serde_json::from_str(r#"{"program":"claude.exe","profile":"db","until":null}"#)
+                .unwrap();
+        assert!(!grant.once);
+    }
+
+    #[test]
     fn open_asks_the_app_to_come_to_the_front_once() {
         assert_eq!(
             serde_json::to_string(&ControlRequest::Open).unwrap(),
@@ -1041,7 +1353,7 @@ mod tests {
             let (mut client, mut server) = tokio::io::duplex(4 * MAX_MESSAGE);
             let largest = vec![b'x'; MAX_MESSAGE];
             write_message(&mut client, &largest).await.unwrap();
-            assert_eq!(read_message(&mut server).await.unwrap(), largest);
+            assert_eq!(*read_message(&mut server).await.unwrap(), largest);
 
             // Over the limit: nothing is written.
             let too_long = vec![b'x'; MAX_MESSAGE + 1];

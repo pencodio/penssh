@@ -3164,6 +3164,36 @@ needs; the UI only reads and sends.
   finds; owner, 2026-12-11: accepted, as `StrictHostKeyChecking=yes` still refuses an unknown
   key).
 
+### Core API for the password screens (step 4)
+
+Step 4's core part adds passwords (`access.rs`, `gate.rs`); the UI draws 1.8c and 1.8f from it.
+- **AccessCard** gets `needs_password` (1.8c: an `Access` card with the Password field and
+  Remember with its hint; the Allow buttons are off while the field is empty) and
+  `password_rejected` (the red line of 1.8f). A new `kind`, `CardKind::Password`, is screen
+  1.8f; its `title()` is "Password for <profile>". A password card has `key: None`; 1.8c with
+  a saved password is a plain 1.8 card with "It wants the password of this profile.".
+- **Send**: `Allow { …, password: Option<Secret>, remember }` (1.8c passes the typed password;
+  `remember` saves it in Credential Manager at once, replacing a saved one), `LogIn { card,
+  password: Secret, remember }` (1.8f's "Log in"; an empty password is ignored) and
+  `CancelPassword { card }` (1.8f's Cancel and Escape). Key cards send `password: None`.
+- The text fields use step 3's layout-independent ids, and the UI wipes the typed password
+  once it is sent, as for passphrases.
+- `GrantView` gets `once` (an Allow once of `penssh request` waiting for the next connection).
+- Words the spec left open, chosen in step 4: log results "password typed" (1.8f), "no
+  password", "cancelled" and "password not saved: <reason>"; `penssh ssh` and `penssh request`
+  say, exit 11, "PenSSH is waiting for the user to type the password of <profile>. Ask the user
+  to type it in PenSSH, then retry."; `penssh ssh` without `penssh-askpass.exe` next to it,
+  exit 6, "penssh-askpass.exe was not found next to the penssh command, so password profiles
+  cannot log in. Download PenSSH again."; askpass without `PENSSH_PROFILE`: "penssh-askpass:
+  PENSSH_PROFILE is not set: ssh was not started by "penssh ssh"."; `penssh status` says
+  "none" for no keys or grants, "(no time limit)", "until PenSSH closes", "for its next
+  connection", "(not included in ~/.ssh/config)" and "ssh config: none (LOCALAPPDATA is not
+  set)".
+- After a password request of an `ssh.exe` failed (Deny, no answer, Cancel), its later requests
+  fail the same way at once, so ssh's further prompts never wait again. Lock all also wipes the
+  passwords kept for the next connection. `penssh request` and `penssh status <host>` look at
+  an Allow once without using it up.
+
 ### Settings dialog (screens 1.7, 1.7c, 1.7f)
 
 M10's dialog (`MainWindow::settings_dialog`, `crates/app/src/main_window/settings.rs:196`),

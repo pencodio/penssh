@@ -82,6 +82,36 @@ pub fn check_profile(context: &Context, profile: &Profile) -> Result<(), Failure
         .map_err(|reason| cannot_log_in(profile, &reason))
 }
 
+/// The failure when `penssh-askpass.exe` is not next to the `penssh` command.
+pub const NO_ASKPASS: &str = "penssh-askpass.exe was not found next to the penssh command, so password profiles cannot log in. Download PenSSH again.";
+
+/// The variables ssh gets in its environment for a password profile (docs/spec.md, "`penssh
+/// ssh`"): ssh asks `penssh-askpass` for the password, which asks PenSSH for it. None of them is
+/// a secret; the password itself reaches ssh only through the helper's standard output.
+///
+/// @param context the command's context.
+/// @param profile the profile.
+/// @return `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE=force` and `PENSSH_PROFILE` for a password
+///   profile, nothing for a key profile, or the exit 6 failure when the helper is missing.
+pub fn askpass_env(context: &Context, profile: &Profile) -> Result<Vec<(String, String)>, Failure> {
+    if profile.login != Login::Password {
+        return Ok(Vec::new());
+    }
+    let helper = context
+        .places
+        .askpass_exe
+        .as_ref()
+        .filter(|path| path.is_file());
+    let Some(helper) = helper else {
+        return Err(Failure::new(Exit::CannotLogIn, NO_ASKPASS));
+    };
+    Ok(vec![
+        ("SSH_ASKPASS".to_owned(), helper.display().to_string()),
+        ("SSH_ASKPASS_REQUIRE".to_owned(), "force".to_owned()),
+        ("PENSSH_PROFILE".to_owned(), profile.id.clone()),
+    ])
+}
+
 /// Runs ssh for a profile.
 ///
 /// @param context the command's context.
@@ -103,6 +133,7 @@ fn run_ssh(context: &mut Context, args: &[String]) -> Outcome {
         ));
     };
     check_profile(context, &profile)?;
+    let askpass = askpass_env(context, &profile)?;
     let Some(ssh) = context.places.system_ssh.clone() else {
         return Err(Failure::new(Exit::NoSsh, NO_SSH));
     };
@@ -153,7 +184,7 @@ fn run_ssh(context: &mut Context, args: &[String]) -> Outcome {
     let _ = context.out.flush();
     let run = context
         .system
-        .run_ssh(&ssh, &ssh_args, &watch)
+        .run_ssh(&ssh, &ssh_args, &askpass, &watch)
         .map_err(|error| {
             Failure::new(
                 Exit::NoSsh,
@@ -293,6 +324,12 @@ pub fn outcome_failure(outcome: &SshOutcome) -> Failure {
                 "The host key of {host} was not trusted in PenSSH. Ask the user to check it in PenSSH, then retry."
             ),
         ),
+        SshOutcome::NoPassword { profile } => Failure::new(
+            Exit::NoAnswer,
+            format!(
+                "PenSSH is waiting for the user to type the password of {profile}. Ask the user to type it in PenSSH, then retry."
+            ),
+        ),
     }
 }
 
@@ -326,7 +363,7 @@ pub const WATCH_TIME: Duration = Duration::from_secs(7 * 24 * 3600);
 
 #[cfg(test)]
 mod tests {
-    use super::NO_SSH;
+    use super::{NO_ASKPASS, NO_SSH};
     use crate::running::{NOT_STARTED, STARTING};
     use crate::test_support::{Call, TestSetup, profile};
     use penssh_core::other_programs::control::ControlRequest;
@@ -388,6 +425,57 @@ mod tests {
         );
         // PenSSH ran, so it was only asked.
         assert!(!calls.iter().any(|call| matches!(call, Call::StartApp(..))));
+    }
+
+    #[test]
+    fn a_password_profile_gets_the_askpass_helper_in_ssh_environment_only() {
+        let setup = TestSetup::new("ssh-password");
+        let key = setup.write_key("servers_ed25519");
+        setup.write_profiles(&[
+            profile("db", Login::Password, ""),
+            profile("web-01", Login::Key, &key),
+        ]);
+        setup.system.set_running(true);
+        let result = setup.run(&["ssh", "db", "uptime"]);
+        assert_eq!(result.code, 0, "{}", result.err);
+        let helper = setup
+            .places_command_exe()
+            .with_file_name("penssh-askpass.exe");
+        assert_eq!(
+            setup.system.ssh_env(),
+            [
+                ("SSH_ASKPASS".to_owned(), helper.display().to_string()),
+                ("SSH_ASKPASS_REQUIRE".to_owned(), "force".to_owned()),
+                ("PENSSH_PROFILE".to_owned(), "id-db".to_owned()),
+            ]
+        );
+        let calls = setup.system.calls();
+        let Some(Call::Ssh(_, args)) = calls.last() else {
+            panic!("ssh did not run: {calls:?}");
+        };
+        // No BatchMode: ssh must run the helper. Nothing about the helper is on the command line.
+        assert!(
+            !args.iter().any(|arg| arg.contains("BatchMode")),
+            "{args:?}"
+        );
+        assert!(!args.iter().any(|arg| arg.contains("askpass")), "{args:?}");
+
+        // A key profile gets no variables.
+        let result = setup.run(&["ssh", "web-01", "true"]);
+        assert_eq!(result.code, 0, "{}", result.err);
+        assert!(setup.system.ssh_env().is_empty());
+
+        // Without the helper, a password profile cannot log in: exit 6, ssh does not run.
+        std::fs::remove_file(&helper).unwrap();
+        let before = setup.system.calls().len();
+        let result = setup.run(&["ssh", "db"]);
+        assert_eq!(result.code, 6);
+        assert_eq!(result.err, format!("penssh: {NO_ASKPASS}\n"));
+        assert!(
+            !setup.system.calls()[before..]
+                .iter()
+                .any(|call| matches!(call, Call::Ssh(..)))
+        );
     }
 
     #[test]
@@ -594,6 +682,13 @@ mod tests {
                 },
                 10,
                 "The host key of web-01.example.com:22 was not trusted in PenSSH. Ask the user to check it in PenSSH, then retry.",
+            ),
+            (
+                SshOutcome::NoPassword {
+                    profile: "web-01".to_owned(),
+                },
+                11,
+                "PenSSH is waiting for the user to type the password of web-01. Ask the user to type it in PenSSH, then retry.",
             ),
         ];
         for (outcome, code, line) in cases {

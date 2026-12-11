@@ -8,7 +8,6 @@ use penssh_core::other_programs::alias;
 use penssh_core::other_programs::control::{
     ACCESS_WAIT_TIME, AccessAnswer, AccessAnswerResult, ControlAnswer, ControlError, ControlRequest,
 };
-use penssh_core::profiles::Login;
 use serde::Serialize;
 
 use crate::commands::{Audience, Command, unknown_option};
@@ -80,12 +79,6 @@ fn run_request(context: &mut Context, args: &[String]) -> Outcome {
         ));
     };
     crate::ssh::check_profile(context, &profile)?;
-    if profile.login == Login::Password {
-        return Err(Failure::new(
-            Exit::WrongArguments,
-            "\"penssh request\" for password profiles is not available in this version of penssh yet.",
-        ));
-    }
     let first = ask(
         context,
         &ControlRequest::Access {
@@ -118,6 +111,14 @@ fn run_request(context: &mut Context, args: &[String]) -> Outcome {
             })),
         ),
         AccessAnswerResult::Busy => (false, "no_answer", Some(Failure::new(Exit::NoAnswer, BUSY))),
+        // The password prompt (1.8f) got no password: the user did not answer, or cancelled.
+        AccessAnswerResult::NoPassword => (
+            false,
+            "no_answer",
+            Some(crate::ssh::outcome_failure(&SshOutcome::NoPassword {
+                profile: first.profile,
+            })),
+        ),
         AccessAnswerResult::NoAnswer | AccessAnswerResult::Waiting => (
             false,
             "no_answer",
@@ -281,6 +282,12 @@ mod tests {
                 "PenSSH is waiting for the user to unlock key servers_ed25519. Ask the user to unlock it in PenSSH, then retry.",
             ),
             (AccessAnswerResult::Busy, 11, "no_answer", BUSY),
+            (
+                AccessAnswerResult::NoPassword,
+                11,
+                "no_answer",
+                "PenSSH is waiting for the user to type the password of web-01. Ask the user to type it in PenSSH, then retry.",
+            ),
         ];
         for (answer, code, word, line) in cases {
             setup
@@ -300,6 +307,32 @@ mod tests {
             assert_eq!(value["ready"], false);
             assert_eq!(value["result"], word);
         }
+    }
+
+    #[test]
+    fn a_password_profile_is_asked_for_like_a_key_profile() {
+        let setup = setup("request-password");
+        setup
+            .system
+            .push_answer(ControlAnswer::Access(AccessAnswer {
+                result: AccessAnswerResult::Ready,
+                ticket: None,
+                program: "claude.exe".to_owned(),
+                profile: "db".to_owned(),
+                key: None,
+            }));
+        let result = setup.run(&["request", "db"]);
+        assert_eq!(result.code, 0, "{}", result.err);
+        assert_eq!(
+            result.err,
+            "penssh: db is ready. Connect with \"penssh ssh db\".\n"
+        );
+        assert_eq!(
+            setup.system.calls(),
+            [Call::Ask(ControlRequest::Access {
+                host: "db".to_owned()
+            })]
+        );
     }
 
     #[test]

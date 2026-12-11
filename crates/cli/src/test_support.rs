@@ -54,6 +54,10 @@ struct FakeState {
     watched: Option<SshWatch>,
     /// What the extra `known_hosts` file of the last ssh run held while ssh ran.
     trusted_file: Option<String>,
+    /// The variables the last ssh run got in its environment.
+    ssh_env: Vec<(String, String)>,
+    /// The answer to `status`, when not the default one.
+    status: Option<StatusAnswer>,
     calls: Vec<Call>,
 }
 
@@ -114,6 +118,16 @@ impl FakeSystem {
         self.state.borrow().trusted_file.clone()
     }
 
+    /// The variables the last ssh run got in its environment.
+    pub fn ssh_env(&self) -> Vec<(String, String)> {
+        self.state.borrow().ssh_env.clone()
+    }
+
+    /// Sets the answer to every `status` request.
+    pub fn set_status(&self, status: StatusAnswer) {
+        self.state.borrow_mut().status = Some(status);
+    }
+
     /// The calls so far, in order.
     pub fn calls(&self) -> Vec<Call> {
         self.state.borrow().calls.clone()
@@ -132,13 +146,14 @@ impl System for FakeSystem {
         if !state.running {
             return Err(ControlError::NotRunning);
         }
-        let status = ControlAnswer::Status(StatusAnswer {
+        let status = ControlAnswer::Status(state.status.clone().unwrap_or(StatusAnswer {
             version: "0.2.0".to_owned(),
             pid: 4812,
             keys: Vec::new(),
             ssh_config: None,
             allowed: Vec::new(),
-        });
+            included: None,
+        }));
         Ok(match request {
             ControlRequest::Open => state.open_answer.clone().unwrap_or(ControlAnswer::Opened),
             ControlRequest::Status => status,
@@ -157,12 +172,19 @@ impl System for FakeSystem {
         Ok(())
     }
 
-    fn run_ssh(&self, ssh: &Path, args: &[String], watch: &SshWatch) -> io::Result<SshRun> {
+    fn run_ssh(
+        &self,
+        ssh: &Path,
+        args: &[String],
+        env: &[(String, String)],
+        watch: &SshWatch,
+    ) -> io::Result<SshRun> {
         let mut state = self.state.borrow_mut();
         state
             .calls
             .push(Call::Ssh(ssh.to_path_buf(), args.to_vec()));
         state.watched = Some(watch.clone());
+        state.ssh_env = env.to_vec();
         // The file of a `UserKnownHostsFile` option: the last quoted path.
         state.trusted_file = args
             .iter()
@@ -233,6 +255,9 @@ impl TestSetup {
         std::fs::create_dir_all(folder.join("roaming").join("penssh")).unwrap();
         let public_dir = folder.join("local").join("penssh").join("public");
         std::fs::create_dir_all(&public_dir).unwrap();
+        // The askpass helper next to the command, for password profiles of `penssh ssh`.
+        std::fs::create_dir_all(folder.join("cli")).unwrap();
+        std::fs::write(folder.join("cli").join("penssh-askpass.exe"), b"").unwrap();
         let places = Places {
             profiles_file: Some(folder.join("roaming").join("penssh").join("profiles.toml")),
             key_sources: KeySources {
@@ -249,6 +274,7 @@ impl TestSetup {
             system_ssh: Some(folder.join("System32").join("OpenSSH").join("ssh.exe")),
             app_exe: Some(folder.join("penssh.exe")),
             command_exe: Some(folder.join("cli").join("penssh.exe")),
+            askpass_exe: Some(folder.join("cli").join("penssh-askpass.exe")),
             start_mutex: r"Local\penssh-start-test".to_owned(),
             start_wait: Duration::from_millis(50),
         };
@@ -296,6 +322,10 @@ impl TestSetup {
 
     pub fn app_exe(&self) -> PathBuf {
         self.places.borrow().app_exe.clone().unwrap()
+    }
+
+    pub fn home(&self) -> PathBuf {
+        self.places.borrow().home.clone().unwrap()
     }
 
     pub fn places_command_exe(&self) -> PathBuf {

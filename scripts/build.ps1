@@ -1,7 +1,8 @@
 # Runs cargo, then keeps target\debug, target\release and target\tmp under their size limits
 # (scripts\clean-target.ps1). Run it from anywhere:
 #   powershell -ExecutionPolicy Bypass -File scripts\build.ps1
-#       builds the release exes: cargo build --release -p penssh -p penssh-cli
+#       builds the release exes: cargo build --release -p penssh -p penssh-cli (penssh-cli
+#       builds penssh-cli.exe and penssh-askpass.exe)
 #   powershell -ExecutionPolicy Bypass -File scripts\build.ps1 <cargo arguments>
 #       any cargo command, for example: test --workspace --all-features
 #                                       build -p penssh --features design-preview

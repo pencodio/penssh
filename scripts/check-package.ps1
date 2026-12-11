@@ -6,10 +6,11 @@
 .DESCRIPTION
     Unpacks the zip into a new folder under target\tmp (deleted at the end) and checks: the file
     list is exactly the one in docs/spec.md "What the zip holds" plus the penssh command
-    cli\penssh.exe (Milestone 11), the .sha256 file matches, the exe's FileVersion starts with
-    the Cargo version, "cli\penssh.exe --version" prints "penssh <Cargo version>", the
-    third-party notices name the crates that must be there and none that must not, and the two
-    licence files hold their key text.
+    cli\penssh.exe and cli\penssh-askpass.exe (Milestone 11), the .sha256 file matches, the
+    exe's FileVersion starts with the Cargo version, "cli\penssh.exe --version" prints
+    "penssh <Cargo version>", cli\penssh-askpass.exe refuses a prompt that is not a password
+    prompt, the third-party notices name the crates that must be there and none that must not,
+    and the two licence files hold their key text.
     It runs no cargo.
 
 .PARAMETER Zip
@@ -78,7 +79,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 # The file list: exactly these files, with docs\guide taken from the repo.
 $expected = New-Object System.Collections.Generic.List[string]
 foreach ($file in @(
-        "penssh.exe", "cli/penssh.exe", "README.md", "CHANGELOG.md", "LICENSE",
+        "penssh.exe", "cli/penssh.exe", "cli/penssh-askpass.exe", "README.md", "CHANGELOG.md", "LICENSE",
         "LICENSES/e-sh-MIT.txt", "LICENSES/Noto-fonts-OFL.txt", "THIRD-PARTY-NOTICES.html")) {
     $expected.Add("$name/$file")
 }
@@ -145,6 +146,25 @@ try {
         $cliVersion = (& $cliExe --version | Out-String).Trim()
         if ($LASTEXITCODE -ne 0 -or $cliVersion -ne "penssh $version") {
             Add-Failure "cli\penssh.exe --version printed '$cliVersion' (exit $LASTEXITCODE), expected 'penssh $version'"
+        }
+    }
+
+    # The askpass helper refuses a host key question at once, without asking any PenSSH.
+    $askpassExe = Join-Path $folder "cli\penssh-askpass.exe"
+    if (Test-Path $askpassExe) {
+        $start = New-Object System.Diagnostics.ProcessStartInfo
+        $start.FileName = $askpassExe
+        $start.Arguments = '"Are you sure you want to continue connecting (yes/no)? "'
+        $start.UseShellExecute = $false
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $askpass = [System.Diagnostics.Process]::Start($start)
+        $askpassOut = $askpass.StandardOutput.ReadToEnd()
+        $askpassErr = $askpass.StandardError.ReadToEnd().Trim()
+        $askpass.WaitForExit()
+        $refusal = "penssh-askpass: PenSSH answers only password prompts."
+        if ($askpass.ExitCode -ne 1 -or $askpassOut -ne "" -or $askpassErr -ne $refusal) {
+            Add-Failure "cli\penssh-askpass.exe printed '$askpassErr' (exit $($askpass.ExitCode)) for a host key question, expected '$refusal' and exit 1"
         }
     }
 

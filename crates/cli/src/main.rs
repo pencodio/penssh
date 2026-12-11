@@ -10,7 +10,6 @@ mod commands;
 mod context;
 mod exit;
 mod host_key;
-mod later;
 mod list;
 mod open;
 mod output;
@@ -19,6 +18,7 @@ mod request;
 mod running;
 mod ssh;
 mod ssh_args;
+mod status;
 #[cfg(test)]
 mod test_support;
 
@@ -78,9 +78,20 @@ impl System for RealSystem {
         start(flags | CREATE_BREAKAWAY_FROM_JOB).or_else(|_| start(flags))
     }
 
-    fn run_ssh(&self, ssh: &Path, args: &[String], watch: &SshWatch) -> io::Result<SshRun> {
+    fn run_ssh(
+        &self,
+        ssh: &Path,
+        args: &[String],
+        env: &[(String, String)],
+        watch: &SshWatch,
+    ) -> io::Result<SshRun> {
         leave_console_keys_to_ssh();
-        let mut child = std::process::Command::new(ssh).args(args).spawn()?;
+        let mut command = std::process::Command::new(ssh);
+        command.args(args);
+        for (name, value) in env {
+            command.env(name, value);
+        }
+        let mut child = command.spawn()?;
         let pid = child.id();
         let watch = watch.clone();
         // The watch ends with this process; it only prints one line.

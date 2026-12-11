@@ -14,6 +14,9 @@ use penssh_core::profiles::{Login, Profile};
 /// The program under test.
 const PENSSH: &str = env!("CARGO_BIN_EXE_penssh-cli");
 
+/// The askpass helper, copied next to the command where a test needs a package folder.
+const ASKPASS: &str = env!("CARGO_BIN_EXE_penssh-askpass");
+
 /// A plain ED25519 test key (the agent's test key of penssh-core).
 const TEST_KEY: &str = include_str!("../../core/src/agent/test_keys/ed25519_plain");
 
@@ -88,6 +91,7 @@ impl TestUser {
             agent: AgentView::fixed(AgentSnapshot::starting("agent", "terminal")),
             ssh_config: None,
             known_hosts: None,
+            home: None,
             version: "0.2.0".to_owned(),
             pid: std::process::id(),
             front: FrontRequests::new(Arc::new(|| {})),
@@ -252,6 +256,7 @@ fn ssh_ends_with_3_when_penssh_cannot_be_started() {
     std::fs::create_dir_all(&cli).unwrap();
     let copy = cli.join("penssh.exe");
     std::fs::copy(PENSSH, &copy).unwrap();
+    std::fs::copy(ASKPASS, cli.join("penssh-askpass.exe")).unwrap();
     let output = user.command(&copy, &["ssh", "db"]).output().unwrap();
     assert_eq!(output.status.code(), Some(3));
     assert_eq!(

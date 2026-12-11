@@ -14,6 +14,9 @@ use penssh_core::profiles::store::KeySources;
 /// pipe.
 pub const START_WAIT: Duration = Duration::from_secs(15);
 
+/// The askpass helper's file name, next to the `penssh` command.
+pub const ASKPASS_FILE: &str = "penssh-askpass.exe";
+
 /// The files, folders, pipes and programs of this Windows user.
 #[derive(Debug, Clone)]
 pub struct Places {
@@ -37,6 +40,9 @@ pub struct Places {
     pub app_exe: Option<PathBuf>,
     /// This `penssh` command, by its full path, for ssh's `KnownHostsCommand`; None when unknown.
     pub command_exe: Option<PathBuf>,
+    /// `penssh-askpass.exe` next to this command, for the password profiles of `penssh ssh`;
+    /// None when this command's own path is unknown.
+    pub askpass_exe: Option<PathBuf>,
     /// The named mutex held while PenSSH is started: `Local\penssh-start-<user>`.
     pub start_mutex: String,
     /// How long to wait for a started PenSSH: [`START_WAIT`].
@@ -60,6 +66,10 @@ impl Places {
             agent_pipe: penssh_core::agent::pipe::pipe_name(),
             system_ssh: penssh_core::other_programs::system_ssh::find(),
             app_exe,
+            askpass_exe: command_exe
+                .as_deref()
+                .and_then(Path::parent)
+                .map(|folder| folder.join(ASKPASS_FILE)),
             command_exe,
             start_mutex: penssh_core::pipe_names::start_mutex(),
             start_wait: START_WAIT,
@@ -135,9 +145,17 @@ pub trait System {
     ///
     /// @param ssh the ssh program, by its full path.
     /// @param args its arguments.
+    /// @param env variables added to ssh's environment only (never a secret): the askpass
+    ///   helper of a password profile.
     /// @param watch what PenSSH is told about it.
     /// @return ssh's exit code and process id, or an error when it could not be started.
-    fn run_ssh(&self, ssh: &Path, args: &[String], watch: &SshWatch) -> io::Result<SshRun>;
+    fn run_ssh(
+        &self,
+        ssh: &Path,
+        args: &[String],
+        env: &[(String, String)],
+        watch: &SshWatch,
+    ) -> io::Result<SshRun>;
 
     /// The version of an ssh program (`ssh -V`).
     ///

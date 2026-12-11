@@ -17,16 +17,17 @@ use tokio::sync::oneshot;
 
 use super::access::{
     AccessCommand, AccessResult, AccessState, AccessTimes, AccessView, CardKind, CardRequest,
-    GrantCheck, HostKeyDecision, KeyRef, LogLine, MAX_WAITING, ProfileRef, SshOutcome, outcome_of,
-    profile_names,
+    GrantCheck, HostKeyDecision, KeyRef, LogLine, MAX_WAITING, PasswordAsk, ProfileRef, SshOutcome,
+    outcome_of, profile_names,
 };
 use super::alias;
-use super::control::FrontRequests;
+use super::control::{FrontRequests, HostNeed, PasswordRefusal};
 use super::process::{Requester, SystemProcesses};
 use super::signer::{Signer, SignerCache};
 use super::toast::ToastSink;
 use crate::agent::{AgentKeys, AgentView, Notify, ProgramUnlock};
 use crate::profiles::{Login, Profile};
+use crate::secrets::{Secret, SecretStore};
 use crate::ssh::host_keys::{self, HostKeyStatus};
 
 /// How often the timer looks at grants, cards and keys unlocked elsewhere.
@@ -111,6 +112,8 @@ pub struct GateSetup {
     pub front: FrontRequests,
     /// Wakes the UI after a change.
     pub notify: Notify,
+    /// Where saved passwords and passphrases are: Credential Manager, or memory in tests.
+    pub secrets: Arc<dyn SecretStore>,
 }
 
 /// A key that a profile uses, with its public part.
@@ -178,6 +181,65 @@ pub enum AccessStart {
     Done(AccessReport),
     /// A prompt is open; ask again with the ticket.
     Waiting { ticket: u64, report: AccessReport },
+}
+
+/// What a request asks access control for (see [`Gate::access`]).
+struct AccessAsk<'a> {
+    /// Who asks.
+    requester: &'a Requester,
+    /// The profiles it is for; each must be covered.
+    profiles: Vec<ProfileRef>,
+    /// The key, or None for the profile's password.
+    key: Option<KeyRef>,
+    /// The remote command `penssh ssh` told.
+    command: Option<String>,
+    /// `penssh request`: an Allow once covers the next connection, and checking leaves it.
+    from_request: bool,
+    /// Told when a prompt opens (`penssh request`).
+    opened: Option<oneshot::Sender<()>>,
+    /// For a password: one is kept for this program or saved, so none has to be typed.
+    password_ready: bool,
+    /// For a password: the server refused the one this ssh got; the password prompt opens again.
+    password_rejected: bool,
+}
+
+/// What `penssh-askpass` gets.
+#[derive(Debug)]
+pub enum PasswordReply {
+    /// The password for ssh.
+    Password(Secret),
+    /// No password, and why.
+    Refused {
+        reason: PasswordRefusal,
+        /// The profile's name (its id when it is not known).
+        profile: String,
+    },
+}
+
+/// What a program needs before it can use a profile (`penssh status <host>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostStatus {
+    /// The program's exe name.
+    pub program: String,
+    /// What the user must do first; empty when it can connect now.
+    pub needs: Vec<HostNeed>,
+    /// The key's name, for a key profile.
+    pub key: Option<String>,
+}
+
+/// Why `penssh-askpass` gets no password, for how a request ended.
+///
+/// @param result how it ended (not Allowed).
+/// @return the reason.
+fn refusal_of(result: AccessResult) -> PasswordRefusal {
+    match result {
+        AccessResult::Denied => PasswordRefusal::Denied,
+        AccessResult::NoAnswer => PasswordRefusal::NoAnswer,
+        AccessResult::Busy => PasswordRefusal::Busy,
+        AccessResult::Allowed | AccessResult::Locked | AccessResult::NoPassword => {
+            PasswordRefusal::NoPassword
+        }
+    }
 }
 
 /// What `penssh ssh` learns about its `ssh.exe` while it runs.
@@ -466,7 +528,16 @@ impl Gate {
             return false;
         }
         let report = self
-            .access(&requester, profiles, Some(key.key), command, false, None)
+            .access(AccessAsk {
+                requester: &requester,
+                profiles,
+                key: Some(key.key),
+                command,
+                from_request: false,
+                opened: None,
+                password_ready: false,
+                password_rejected: false,
+            })
             .await;
         report.result == AccessResult::Allowed
     }
@@ -545,22 +616,19 @@ impl Gate {
 
     /// The heart of access control: grants, denials, quiet unlocks, the card and the wait.
     ///
-    /// @param requester who asks.
-    /// @param profiles the profiles it is for (each must be covered).
-    /// @param key the key, None for a password.
-    /// @param command the remote command `penssh ssh` told.
-    /// @param from_request true for `penssh request`: Allow once covers the next connection.
-    /// @param opened told the ticket's card when a prompt opens (`penssh request`).
+    /// @param ask who asks, for which profiles, and for a key or the password.
     /// @return how it ended.
-    async fn access(
-        &self,
-        requester: &Requester,
-        profiles: Vec<ProfileRef>,
-        key: Option<KeyRef>,
-        command: Option<String>,
-        from_request: bool,
-        opened: Option<oneshot::Sender<()>>,
-    ) -> AccessReport {
+    async fn access(&self, ask: AccessAsk<'_>) -> AccessReport {
+        let AccessAsk {
+            requester,
+            profiles,
+            key,
+            command,
+            from_request,
+            opened,
+            password_ready,
+            password_rejected,
+        } = ask;
         let program_key = requester.program.grant_key();
         let program = requester.program.name.clone();
         let names = profile_names(&profiles);
@@ -584,44 +652,60 @@ impl Gate {
                 gate.state().set_ssh_outcome(requester.ssh_pid, outcome);
             }
         };
-        let check = self
-            .state()
-            .check_grants(&program_key, &profiles, Instant::now());
-        let kind = match check {
-            GrantCheck::DeniedRecently(ago) => {
-                self.state().log(
-                    &program,
-                    &names,
-                    &what,
-                    &format!("denied, asked {} s ago", ago.as_secs()),
-                );
-                note(self, AccessResult::Denied);
-                self.changed();
-                return report(AccessResult::Denied);
-            }
-            GrantCheck::Allowed(text) => {
-                let unlocked = match key.as_ref() {
-                    Some(key) => self.unlock_quietly(key).await,
-                    None => ProgramUnlock::Unlocked,
-                };
-                match unlocked {
-                    ProgramUnlock::Unlocked => {
-                        self.state().log(&program, &names, &what, &text);
-                        self.changed();
-                        return report(AccessResult::Allowed);
-                    }
-                    ProgramUnlock::Unreadable(_) => {
-                        self.state().log(&program, &names, &what, "key locked");
-                        note(self, AccessResult::Locked);
-                        self.changed();
-                        return report(AccessResult::Locked);
-                    }
-                    ProgramUnlock::NeedsPassphrase | ProgramUnlock::WrongPassphrase => {
-                        CardKind::Unlock
+        let kind = if password_rejected {
+            // The same ssh got a password a moment ago: it was allowed, and the server refused
+            // the password, so only the password prompt opens again.
+            CardKind::Password
+        } else {
+            // `penssh request` connects to nothing, so it leaves an Allow once to the connection.
+            let check = if from_request {
+                self.state()
+                    .peek_grants(&program_key, &profiles, Instant::now())
+            } else {
+                self.state()
+                    .check_grants(&program_key, &profiles, Instant::now())
+            };
+            match check {
+                GrantCheck::DeniedRecently(ago) => {
+                    self.state().log(
+                        &program,
+                        &names,
+                        &what,
+                        &format!("denied, asked {} s ago", ago.as_secs()),
+                    );
+                    note(self, AccessResult::Denied);
+                    self.changed();
+                    return report(AccessResult::Denied);
+                }
+                GrantCheck::Allowed(text) => {
+                    let unlocked = match key.as_ref() {
+                        Some(key) => self.unlock_quietly(key).await,
+                        None if password_ready => ProgramUnlock::Unlocked,
+                        None => ProgramUnlock::NeedsPassphrase,
+                    };
+                    match unlocked {
+                        ProgramUnlock::Unlocked => {
+                            self.state().log(&program, &names, &what, &text);
+                            self.changed();
+                            return report(AccessResult::Allowed);
+                        }
+                        ProgramUnlock::Unreadable(_) => {
+                            self.state().log(&program, &names, &what, "key locked");
+                            note(self, AccessResult::Locked);
+                            self.changed();
+                            return report(AccessResult::Locked);
+                        }
+                        ProgramUnlock::NeedsPassphrase | ProgramUnlock::WrongPassphrase => {
+                            if key.is_some() {
+                                CardKind::Unlock
+                            } else {
+                                CardKind::Password
+                            }
+                        }
                     }
                 }
+                GrantCheck::NotAllowed => CardKind::Access,
             }
-            GrantCheck::NotAllowed => CardKind::Access,
         };
         let needs_passphrase = match (kind, key.as_ref()) {
             (CardKind::Access, Some(key)) => match self.unlock_quietly(key).await {
@@ -636,6 +720,7 @@ impl Gate {
             },
             _ => false,
         };
+        let needs_password = kind == CardKind::Access && key.is_none() && !password_ready;
         if self.state().waiting_requests() >= MAX_WAITING {
             self.state()
                 .log(&program, &names, &what, "too many requests waiting");
@@ -655,6 +740,8 @@ impl Gate {
                 key: key.clone(),
                 command,
                 needs_passphrase,
+                needs_password,
+                password_rejected,
                 from_request,
                 signer: signer.clone(),
             },
@@ -703,36 +790,43 @@ impl Gate {
     }
 
     /// `penssh request <host>`: opens the prompt a connection would open, for the program that
-    /// runs the command, and tells at once whether one opened.
+    /// runs the command, and tells at once whether one opened. For a password profile that is
+    /// 1.8c (not allowed yet) or 1.8f (allowed, no saved password); a password typed there is
+    /// kept for the program's next connection.
     ///
     /// @param client the control pipe client's process id (the `penssh` command).
     /// @param profile_id the profile.
-    /// @return the end, or a ticket while a prompt is open; None when the profile is gone or is
-    ///   not a key profile.
+    /// @return the end, or a ticket while a prompt is open; None when the profile is gone.
     pub async fn request_access(&self, client: u32, profile_id: &str) -> Option<AccessStart> {
         let profile = self
             .profiles()
             .into_iter()
             .find(|profile| profile.id == profile_id)?;
-        if profile.login != Login::Key {
-            return None;
-        }
-        let catalog = self.catalog_async().await;
-        let key = catalog
-            .fingerprint_of(&profile.id)
-            .and_then(|fingerprint| catalog.by_fingerprint(fingerprint))
-            .map(|key| key.key.clone());
         let requester = self.requester(client).await;
-        let Some(key) = key else {
-            let name = crate::paths::expand_tilde(profile.key_file.trim(), None)
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned());
-            return Some(AccessStart::Done(AccessReport {
-                result: AccessResult::Locked,
-                program: requester.program.name.clone(),
-                profile: profile.name.clone(),
-                key: name,
-            }));
+        let (key, password_ready) = match profile.login {
+            Login::Key => {
+                let catalog = self.catalog_async().await;
+                let key = catalog
+                    .fingerprint_of(&profile.id)
+                    .and_then(|fingerprint| catalog.by_fingerprint(fingerprint))
+                    .map(|key| key.key.clone());
+                let Some(key) = key else {
+                    let name = crate::paths::expand_tilde(profile.key_file.trim(), None)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned());
+                    return Some(AccessStart::Done(AccessReport {
+                        result: AccessResult::Locked,
+                        program: requester.program.name.clone(),
+                        profile: profile.name.clone(),
+                        key: name,
+                    }));
+                };
+                (Some(key), false)
+            }
+            Login::Password => {
+                let ready = self.password_ready(&requester, &profile.id).await;
+                (None, ready)
+            }
         };
         let ticket = self.state().new_ticket(Instant::now());
         let (opened_sender, opened) = oneshot::channel();
@@ -742,30 +836,36 @@ impl Gate {
             result: AccessResult::NoAnswer,
             program: requester.program.name.clone(),
             profile: profile.name.clone(),
-            key: Some(key.name.clone()),
+            key: key.as_ref().map(|key| key.name.clone()),
         };
         let task = self.inner.runtime.spawn(async move {
             let report = if requester.own {
-                let result = if gate.unlock_quietly(&key).await == ProgramUnlock::Unlocked {
-                    AccessResult::Allowed
-                } else {
-                    AccessResult::Locked
+                let ready = match key.as_ref() {
+                    Some(key) => gate.unlock_quietly(key).await == ProgramUnlock::Unlocked,
+                    None => password_ready,
+                };
+                let result = match (ready, key.is_some()) {
+                    (true, _) => AccessResult::Allowed,
+                    (false, true) => AccessResult::Locked,
+                    (false, false) => AccessResult::NoPassword,
                 };
                 AccessReport {
                     result,
                     program: requester.program.name.clone(),
                     profile: profile.name.clone(),
-                    key: Some(key.name.clone()),
+                    key: key.as_ref().map(|key| key.name.clone()),
                 }
             } else {
-                gate.access(
-                    &requester,
+                gate.access(AccessAsk {
+                    requester: &requester,
                     profiles,
-                    Some(key),
-                    None,
-                    true,
-                    Some(opened_sender),
-                )
+                    key,
+                    command: None,
+                    from_request: true,
+                    opened: Some(opened_sender),
+                    password_ready,
+                    password_rejected: false,
+                })
                 .await
             };
             gate.state().finish_ticket(ticket, report.result);
@@ -775,6 +875,238 @@ impl Gate {
             finished = task => finished.ok().map(AccessStart::Done),
             Ok(()) = opened => Some(AccessStart::Waiting { ticket, report: waiting }),
         }
+    }
+
+    /// Tells whether a password profile's password is there without typing: kept for this
+    /// program, or saved in Credential Manager.
+    ///
+    /// @param requester who asks.
+    /// @param profile_id the profile.
+    /// @return true when it is.
+    async fn password_ready(&self, requester: &Requester, profile_id: &str) -> bool {
+        let kept = self.state().has_kept_password(
+            &requester.program.grant_key(),
+            profile_id,
+            Instant::now(),
+        );
+        kept || self.password_saved(profile_id).await
+    }
+
+    /// Tells whether a password is saved for a profile, off the async tasks.
+    ///
+    /// @param profile_id the profile.
+    /// @return true when Credential Manager has one.
+    async fn password_saved(&self, profile_id: &str) -> bool {
+        let secrets = self.inner.setup.secrets.clone();
+        let target = crate::ssh::plan::profile_password_target(profile_id);
+        tokio::task::spawn_blocking(move || secrets.exists(&target))
+            .await
+            .unwrap_or(false)
+    }
+
+    /// The password for a request that was allowed: the one kept for this program (typed in a
+    /// card), else the saved one.
+    ///
+    /// @param program_key the program's grant key.
+    /// @param profile_id the profile.
+    /// @return the password, or None when there is none.
+    async fn password_for(&self, program_key: &str, profile_id: &str) -> Option<Secret> {
+        let kept = self
+            .state()
+            .take_password(program_key, profile_id, Instant::now());
+        if kept.is_some() {
+            return kept;
+        }
+        let secrets = self.inner.setup.secrets.clone();
+        let target = crate::ssh::plan::profile_password_target(profile_id);
+        tokio::task::spawn_blocking(move || secrets.read(&target).ok().flatten())
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// `penssh-askpass`: the password of a password profile for the ssh that runs it
+    /// (docs/spec.md, "Passwords through penssh-askpass"). Asks the user when the program is
+    /// not allowed yet (1.8c) or no password is saved (1.8f), and waits for the answer. A second
+    /// request from an ssh that got a password means the server refused it: the password prompt
+    /// opens again with "The server did not accept the password." A second request after one
+    /// that failed fails the same way at once, so ssh's further prompts never wait again.
+    ///
+    /// @param client the control pipe client's process id (`penssh-askpass`).
+    /// @param profile_id the profile (`PENSSH_PROFILE`).
+    /// @return the password, or why there is none.
+    pub async fn password(&self, client: u32, profile_id: &str) -> PasswordReply {
+        let found = self
+            .profiles()
+            .into_iter()
+            .find(|profile| profile.id == profile_id && profile.login == Login::Password);
+        let Some(profile) = found else {
+            return PasswordReply::Refused {
+                reason: PasswordRefusal::NoProfile,
+                profile: profile_id.to_owned(),
+            };
+        };
+        let requester = self.requester(client).await;
+        let program_key = requester.program.grant_key();
+        let earlier = requester
+            .ssh_pid
+            .and_then(|pid| self.state().password_ask(pid, Instant::now()));
+        if let Some(PasswordAsk::Failed(result)) = earlier {
+            return PasswordReply::Refused {
+                reason: refusal_of(result),
+                profile: profile.name,
+            };
+        }
+        let rejected = earlier == Some(PasswordAsk::Given);
+        if rejected {
+            self.state().drop_kept_password(&program_key, &profile.id);
+        }
+        let ready = !rejected && self.password_ready(&requester, &profile.id).await;
+        let result = if requester.own {
+            // PenSSH's own: never asked.
+            if ready {
+                AccessResult::Allowed
+            } else {
+                AccessResult::NoPassword
+            }
+        } else {
+            self.access(AccessAsk {
+                requester: &requester,
+                profiles: vec![profile_ref(&profile)],
+                key: None,
+                command: None,
+                from_request: false,
+                opened: None,
+                password_ready: ready,
+                password_rejected: rejected,
+            })
+            .await
+            .result
+        };
+        let password = match result {
+            AccessResult::Allowed => self.password_for(&program_key, &profile.id).await,
+            _ => None,
+        };
+        let now = Instant::now();
+        match password {
+            Some(password) => {
+                if let Some(pid) = requester.ssh_pid {
+                    self.state().note_password_ask(pid, PasswordAsk::Given, now);
+                }
+                PasswordReply::Password(password)
+            }
+            None => {
+                let result = if result == AccessResult::Allowed {
+                    // Allowed, but the saved password is gone or cannot be read.
+                    self.state().log(
+                        &requester.program.name,
+                        &profile.name,
+                        "password",
+                        "no password",
+                    );
+                    self.state().set_ssh_outcome(
+                        requester.ssh_pid,
+                        SshOutcome::NoPassword {
+                            profile: profile.name.clone(),
+                        },
+                    );
+                    self.changed();
+                    AccessResult::NoPassword
+                } else {
+                    result
+                };
+                if let Some(pid) = requester.ssh_pid {
+                    self.state()
+                        .note_password_ask(pid, PasswordAsk::Failed(result), now);
+                }
+                PasswordReply::Refused {
+                    reason: refusal_of(result),
+                    profile: profile.name,
+                }
+            }
+        }
+    }
+
+    /// `penssh status <host>`: what the asking program needs before it can use a profile.
+    /// Nothing is unlocked and no prompt opens.
+    ///
+    /// @param client the control pipe client's process id (the `penssh` command).
+    /// @param profile_id the profile.
+    /// @return what it needs, or None when the profile is gone.
+    pub async fn host_status(&self, client: u32, profile_id: &str) -> Option<HostStatus> {
+        let profile = self
+            .profiles()
+            .into_iter()
+            .find(|profile| profile.id == profile_id)?;
+        let requester = self.requester(client).await;
+        let mut needs: Vec<HostNeed> = Vec::new();
+        if !requester.own {
+            let check = self.state().peek_grants(
+                &requester.program.grant_key(),
+                &[profile_ref(&profile)],
+                Instant::now(),
+            );
+            if !matches!(check, GrantCheck::Allowed(_)) {
+                needs.push(HostNeed::Approval);
+            }
+        }
+        let mut key_name: Option<String> = None;
+        match profile.login {
+            Login::Key => {
+                let catalog = self.catalog_async().await;
+                let key = catalog
+                    .fingerprint_of(&profile.id)
+                    .and_then(|fingerprint| catalog.by_fingerprint(fingerprint))
+                    .map(|key| key.key.clone());
+                match key {
+                    Some(key) => {
+                        key_name = Some(key.name.clone());
+                        if !self.opens_without_typing(&key).await {
+                            needs.push(HostNeed::Unlock);
+                        }
+                    }
+                    None => {
+                        // Its public part shows only once it is unlocked.
+                        key_name = crate::paths::expand_tilde(profile.key_file.trim(), None)
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned());
+                        needs.push(HostNeed::Unlock);
+                    }
+                }
+            }
+            Login::Password => {
+                if !self.password_ready(&requester, &profile.id).await {
+                    needs.push(HostNeed::Password);
+                }
+            }
+        }
+        Some(HostStatus {
+            program: requester.program.name,
+            needs,
+            key: key_name,
+        })
+    }
+
+    /// Tells whether a key signs without anyone typing its passphrase: it is unlocked, it has
+    /// no passphrase, or one is saved. Nothing is unlocked here.
+    ///
+    /// @param key the key.
+    /// @return true when it does.
+    async fn opens_without_typing(&self, key: &KeyRef) -> bool {
+        if self.inner.setup.keys.has_fingerprint(&key.fingerprint) {
+            return true;
+        }
+        let secrets = self.inner.setup.secrets.clone();
+        let file = key.file.clone();
+        let target = crate::secrets::key_target(&key.fingerprint);
+        tokio::task::spawn_blocking(move || {
+            let plain = crate::agent::keys::read_key_text(&file)
+                .and_then(|text| crate::agent::keys::inspect(&file, &text))
+                .is_ok_and(|info| !info.encrypted);
+            plain || secrets.exists(&target)
+        })
+        .await
+        .unwrap_or(false)
     }
 
     /// Waits for the result of a `penssh request` ticket.
@@ -992,13 +1324,26 @@ impl Gate {
                 card,
                 scope,
                 passphrase,
+                password,
                 remember,
             } => {
                 let gate = self.clone();
                 self.inner.runtime.spawn(async move {
-                    gate.allow(card, scope, passphrase, remember).await;
+                    gate.allow(card, scope, passphrase, password, remember)
+                        .await;
                 });
             }
+            AccessCommand::LogIn {
+                card,
+                password,
+                remember,
+            } => {
+                let gate = self.clone();
+                self.inner.runtime.spawn(async move {
+                    gate.log_in(card, password, remember).await;
+                });
+            }
+            AccessCommand::CancelPassword { card } => self.state().cancel_password(card),
             AccessCommand::Deny { card } => self.state().deny(card, now),
             AccessCommand::Unlock {
                 card,
@@ -1070,19 +1415,98 @@ impl Gate {
         }
     }
 
-    /// A card's Allow: unlocks first when the card has a passphrase field.
+    /// Keeps a password typed in a card for the requests it answers, and saves it at once when
+    /// Remember is ticked (PenSSH cannot see whether the login works).
+    ///
+    /// @param card the card.
+    /// @param profile_id the card's profile.
+    /// @param password the typed password.
+    /// @param remember save it in Credential Manager, replacing the saved one.
+    async fn keep_typed_password(
+        &self,
+        card: u64,
+        profile_id: &str,
+        password: Secret,
+        remember: bool,
+    ) {
+        if remember {
+            let secrets = self.inner.setup.secrets.clone();
+            let target = crate::ssh::plan::profile_password_target(profile_id);
+            let saved = password.clone();
+            let written = tokio::task::spawn_blocking(move || secrets.write(&target, &saved)).await;
+            let failure = match written {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(error.to_string()),
+                Err(_) => Some("PenSSH could not save it".to_owned()),
+            };
+            if let Some(error) = failure {
+                let view = self.state().view();
+                let card_view = view.cards.iter().find(|found| found.id == card);
+                if let Some(card_view) = card_view {
+                    self.state().log(
+                        &card_view.program.name,
+                        &profile_names(&card_view.profiles),
+                        "password",
+                        &format!("password not saved: {error}"),
+                    );
+                }
+            }
+        }
+        self.state()
+            .keep_password_for_card(card, password, Instant::now());
+    }
+
+    /// "Log in" in the password prompt (1.8f).
+    ///
+    /// @param card the card.
+    /// @param password the typed password; an empty one changes nothing.
+    /// @param remember save it in Credential Manager, replacing the saved one.
+    async fn log_in(&self, card: u64, password: Secret, remember: bool) {
+        let Some((kind, _, profile_id)) = self.state().card_password(card) else {
+            return;
+        };
+        if kind != CardKind::Password || password.is_empty() {
+            return;
+        }
+        self.keep_typed_password(card, &profile_id, password, remember)
+            .await;
+        self.state().log_in(card);
+        self.changed();
+    }
+
+    /// A card's Allow: unlocks first when the card has a passphrase field; a password card with
+    /// a Password field keeps the typed password for its requests.
     ///
     /// @param card the card.
     /// @param scope the button.
     /// @param passphrase the typed passphrase, for a card with a passphrase field.
-    /// @param remember store it in Credential Manager when it works.
+    /// @param password the typed password, for a card with a Password field.
+    /// @param remember store the passphrase in Credential Manager when it works, or the password
+    ///   at once.
     async fn allow(
         &self,
         card: u64,
         scope: super::access::AllowScope,
-        passphrase: Option<crate::secrets::Secret>,
+        passphrase: Option<Secret>,
+        password: Option<Secret>,
         remember: bool,
     ) {
+        let password_card = self.state().card_password(card);
+        if let Some((kind, needs_password, profile_id)) = password_card {
+            if kind != CardKind::Access {
+                return;
+            }
+            if needs_password {
+                let Some(password) = password.filter(|typed| !typed.is_empty()) else {
+                    return;
+                };
+                self.keep_typed_password(card, &profile_id, password, remember)
+                    .await;
+            }
+            self.state().allow(card, scope, Instant::now());
+            self.changed();
+            return;
+        }
         let Some((kind, needs_passphrase, key)) = self.state().card_key(card) else {
             return;
         };
@@ -1188,8 +1612,8 @@ async fn tick_loop(inner: Weak<Inner>) {
 #[cfg(test)]
 mod tests {
     use super::{
-        AccessStart, Gate, GateSetup, Processes, ProfileHostKey, SshWatch, known_hosts_host,
-        known_hosts_line,
+        AccessStart, Gate, GateSetup, PasswordReply, Processes, ProfileHostKey, SshWatch,
+        known_hosts_host, known_hosts_line,
     };
     use crate::agent::keys::tests::{ED25519_ENCRYPTED, ED25519_PLAIN};
     use crate::agent::list::LockAfter;
@@ -1200,13 +1624,13 @@ mod tests {
         AccessCommand, AccessResult, AccessTimes, AllowScope, CardKind, HostKeyDecision,
         SshOutcome, ToastAction,
     };
-    use crate::other_programs::control::FrontRequests;
+    use crate::other_programs::control::{FrontRequests, HostNeed, PasswordRefusal};
     use crate::other_programs::process::tests::FakeProcesses;
     use crate::other_programs::process::{Requester, walk};
     use crate::other_programs::signer::Signer;
     use crate::other_programs::toast::tests::RecordedToasts;
     use crate::profiles::{Login, Profile};
-    use crate::secrets::Secret;
+    use crate::secrets::{MemorySecrets, Secret, SecretStore};
     use russh::keys::ssh_key::{HashAlg, PrivateKey, PublicKey};
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
@@ -1259,9 +1683,22 @@ mod tests {
         table.add(210, 200, "penssh-cli.exe", 45);
         table.add(OWN, 1, "penssh.exe", 5);
         table.add(400, OWN, "ssh.exe", 50);
+        // penssh-askpass under the ssh of claude.exe (100), of a second ssh of claude.exe (130),
+        // of `penssh ssh` (200) and of PenSSH itself (400).
+        table.add(110, 100, "penssh-askpass.exe", 31);
+        table.add(111, 100, "penssh-askpass.exe", 32);
+        table.add(112, 100, "penssh-askpass.exe", 33);
+        table.add(113, 100, "penssh-askpass.exe", 34);
+        table.add(130, 90, "ssh.exe", 35);
+        table.add(140, 130, "penssh-askpass.exe", 36);
+        table.add(141, 130, "penssh-askpass.exe", 37);
+        table.add(220, 200, "penssh-askpass.exe", 46);
+        table.add(410, 400, "penssh-askpass.exe", 51);
+        table.add(402, OWN, "ssh.exe", 52);
+        table.add(412, 402, "penssh-askpass.exe", 53);
         FakeTable {
             table: Mutex::new(table),
-            running: Mutex::new(vec![100, 200, 300, 400]),
+            running: Mutex::new(vec![100, 130, 200, 300, 400]),
         }
     }
 
@@ -1280,6 +1717,14 @@ mod tests {
         }
     }
 
+    fn password_profile(name: &str) -> Profile {
+        Profile {
+            login: Login::Password,
+            key_file: String::new(),
+            ..profile(name, std::path::Path::new(""))
+        }
+    }
+
     struct Fixture {
         folder: PathBuf,
         engine: Engine,
@@ -1289,6 +1734,7 @@ mod tests {
         processes: Arc<FakeTable>,
         plain: Vec<u8>,
         locked: Vec<u8>,
+        secrets: Arc<MemorySecrets>,
     }
 
     impl Drop for Fixture {
@@ -1327,7 +1773,9 @@ mod tests {
             profile("web-01", &folder.join("plain")),
             profile("shop", &folder.join("plain")),
             profile("db", &folder.join("locked")),
+            password_profile("vault"),
         ];
+        let secrets = Arc::new(MemorySecrets::default());
         let toasts = RecordedToasts::default();
         let processes = Arc::new(table());
         let gate = Gate::start(
@@ -1349,6 +1797,7 @@ mod tests {
                 toasts: Arc::new(toasts.clone()),
                 front: FrontRequests::new(Arc::new(|| {})),
                 notify: Arc::new(|| {}),
+                secrets: secrets.clone(),
             },
             engine.handle().clone(),
         );
@@ -1361,6 +1810,7 @@ mod tests {
             processes,
             plain: blob(ED25519_PLAIN),
             locked: blob(ED25519_ENCRYPTED),
+            secrets,
         }
     }
 
@@ -1415,6 +1865,7 @@ mod tests {
             card,
             scope: AllowScope::Once,
             passphrase: None,
+            password: None,
             remember: false,
         });
     }
@@ -1512,6 +1963,7 @@ mod tests {
             card: card.id,
             scope: AllowScope::Hour,
             passphrase: None,
+            password: None,
             remember: false,
         });
         assert!(answer(&asked));
@@ -1550,6 +2002,7 @@ mod tests {
             card: card.id,
             scope: AllowScope::Once,
             passphrase: None,
+            password: None,
             remember: false,
         });
         wait_until("the late allow", || fixture.gate.view().cards.is_empty());
@@ -1570,6 +2023,7 @@ mod tests {
             card: card.id,
             scope: AllowScope::Hour,
             passphrase: Some(Secret::from("nope")),
+            password: None,
             remember: false,
         });
         wait_until("the wrong passphrase", || {
@@ -1584,6 +2038,7 @@ mod tests {
             card: card.id,
             scope: AllowScope::Hour,
             passphrase: Some(Secret::from("correct horse")),
+            password: None,
             remember: false,
         });
         assert!(answer(&asked));
@@ -1692,6 +2147,7 @@ mod tests {
             card: card.id,
             scope: AllowScope::Once,
             passphrase: None,
+            password: None,
             remember: false,
         });
         let gate = fixture.gate.clone();
@@ -1721,6 +2177,7 @@ mod tests {
             card: card.id,
             scope: AllowScope::UntilClose,
             passphrase: None,
+            password: None,
             remember: false,
         });
         assert!(answer(&asked));
@@ -1740,6 +2197,303 @@ mod tests {
         assert!(
             answer(&spawn(&fixture, async move {
                 gate.request_access(190, "id-gone").await
+            }))
+            .is_none()
+        );
+    }
+
+    fn ask_password(fixture: &Fixture, client: u32) -> std::sync::mpsc::Receiver<PasswordReply> {
+        let gate = fixture.gate.clone();
+        spawn(
+            fixture,
+            async move { gate.password(client, "id-vault").await },
+        )
+    }
+
+    fn vault_target() -> String {
+        crate::ssh::plan::profile_password_target("id-vault")
+    }
+
+    fn saved(fixture: &Fixture) -> Option<String> {
+        fixture
+            .secrets
+            .read(&vault_target())
+            .unwrap()
+            .map(|secret| secret.expose().to_owned())
+    }
+
+    fn password_of(reply: PasswordReply) -> String {
+        match reply {
+            PasswordReply::Password(password) => password.expose().to_owned(),
+            other => panic!("no password: {other:?}"),
+        }
+    }
+
+    fn refusal_of(reply: PasswordReply) -> PasswordRefusal {
+        match reply {
+            PasswordReply::Refused { reason, profile } => {
+                assert_eq!(profile, "vault");
+                reason
+            }
+            other => panic!("a password was given: {other:?}"),
+        }
+    }
+
+    fn no_card(fixture: &Fixture) {
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(fixture.gate.view().cards.is_empty());
+    }
+
+    #[test]
+    fn a_saved_password_goes_to_an_allowed_program_and_a_refused_one_is_asked_again() {
+        let fixture = fixture(Duration::from_secs(60));
+        fixture
+            .secrets
+            .write(&vault_target(), &Secret::from("saved-password"))
+            .unwrap();
+        // Not allowed yet, a password saved: 1.8 without a Password field.
+        let asked = ask_password(&fixture, 110);
+        let card = first_card(&fixture);
+        assert_eq!(card.kind, CardKind::Access);
+        assert!(!card.needs_password);
+        assert!(!card.password_rejected);
+        assert_eq!(names(&card), ["vault"]);
+        assert_eq!(card.chain, "ssh.exe \u{2190} bash.exe \u{2190} claude.exe");
+        allow_once(&fixture, card.id);
+        assert_eq!(password_of(answer(&asked)), "saved-password");
+
+        // ssh asks again: the server refused it. The password prompt opens with the red line.
+        let asked = ask_password(&fixture, 111);
+        let card = first_card(&fixture);
+        assert_eq!(card.kind, CardKind::Password);
+        assert!(card.password_rejected);
+        assert_eq!(card.title(), "Password for vault");
+        // Allow does nothing on a password prompt, nor does an empty password.
+        allow_once(&fixture, card.id);
+        fixture.gate.command(AccessCommand::LogIn {
+            card: card.id,
+            password: Secret::from(""),
+            remember: false,
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(fixture.gate.view().cards.len(), 1);
+        fixture.gate.command(AccessCommand::LogIn {
+            card: card.id,
+            password: Secret::from("typed-password"),
+            remember: true,
+        });
+        assert_eq!(password_of(answer(&asked)), "typed-password");
+        // Remember replaced the saved password.
+        assert_eq!(saved(&fixture).as_deref(), Some("typed-password"));
+
+        // Cancel ends this ssh's asking: its next request fails at once, without a prompt.
+        let asked = ask_password(&fixture, 112);
+        let card = first_card(&fixture);
+        assert_eq!(card.kind, CardKind::Password);
+        fixture
+            .gate
+            .command(AccessCommand::CancelPassword { card: card.id });
+        assert_eq!(refusal_of(answer(&asked)), PasswordRefusal::NoPassword);
+        assert_eq!(
+            refusal_of(answer(&ask_password(&fixture, 113))),
+            PasswordRefusal::NoPassword
+        );
+        no_card(&fixture);
+        let results: Vec<String> = fixture
+            .gate
+            .log_lines()
+            .iter()
+            .map(|line| line.result.clone())
+            .collect();
+        assert!(
+            results.contains(&"password typed".to_owned()),
+            "{results:?}"
+        );
+        assert!(results.contains(&"cancelled".to_owned()), "{results:?}");
+        // The password never reaches the log.
+        assert!(
+            !format!("{:?}", fixture.gate.log_lines()).contains("password-"),
+            "{:?}",
+            fixture.gate.log_lines()
+        );
+    }
+
+    #[test]
+    fn a_program_types_the_password_in_the_card_and_remember_saves_it_at_once() {
+        let fixture = fixture(Duration::from_secs(60));
+        // Not allowed, nothing saved: 1.8c, the card has a Password field.
+        let asked = ask_password(&fixture, 140);
+        let card = first_card(&fixture);
+        assert_eq!(card.kind, CardKind::Access);
+        assert!(card.needs_password);
+        // Allow without a password does nothing.
+        allow_once(&fixture, card.id);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(fixture.gate.view().cards.len(), 1);
+        fixture.gate.command(AccessCommand::Allow {
+            card: card.id,
+            scope: AllowScope::UntilClose,
+            passphrase: None,
+            password: Some(Secret::from("typed-password")),
+            remember: true,
+        });
+        assert_eq!(password_of(answer(&asked)), "typed-password");
+        assert_eq!(saved(&fixture).as_deref(), Some("typed-password"));
+
+        // Allowed and saved now: the next ssh gets it without a card.
+        assert_eq!(
+            password_of(answer(&ask_password(&fixture, 110))),
+            "typed-password"
+        );
+        no_card(&fixture);
+    }
+
+    #[test]
+    fn a_denied_password_request_fails_again_at_once_for_the_same_ssh() {
+        let fixture = fixture(Duration::from_secs(60));
+        let asked = ask_password(&fixture, 140);
+        let card = first_card(&fixture);
+        fixture.gate.command(AccessCommand::Deny { card: card.id });
+        assert_eq!(refusal_of(answer(&asked)), PasswordRefusal::Denied);
+        assert_eq!(
+            refusal_of(answer(&ask_password(&fixture, 141))),
+            PasswordRefusal::Denied
+        );
+        no_card(&fixture);
+    }
+
+    #[test]
+    fn no_answer_to_the_password_prompt_is_no_password() {
+        let fixture = fixture(Duration::from_millis(300));
+        fixture
+            .secrets
+            .write(&vault_target(), &Secret::from("saved-password"))
+            .unwrap();
+        // Allowed until PenSSH closes, then the server refuses the password: 1.8f opens and
+        // nobody answers it.
+        let asked = ask_password(&fixture, 110);
+        let card = first_card(&fixture);
+        fixture.gate.command(AccessCommand::Allow {
+            card: card.id,
+            scope: AllowScope::UntilClose,
+            passphrase: None,
+            password: None,
+            remember: false,
+        });
+        assert_eq!(password_of(answer(&asked)), "saved-password");
+        let asked = ask_password(&fixture, 111);
+        assert_eq!(first_card(&fixture).kind, CardKind::Password);
+        assert_eq!(refusal_of(answer(&asked)), PasswordRefusal::NoPassword);
+    }
+
+    #[test]
+    fn penssh_itself_gets_only_a_saved_password_and_is_never_asked() {
+        let fixture = fixture(Duration::from_secs(60));
+        assert_eq!(
+            refusal_of(answer(&ask_password(&fixture, 410))),
+            PasswordRefusal::NoPassword
+        );
+        no_card(&fixture);
+        fixture
+            .secrets
+            .write(&vault_target(), &Secret::from("saved-password"))
+            .unwrap();
+        // Another ssh of PenSSH's own gets the saved password.
+        assert_eq!(
+            password_of(answer(&ask_password(&fixture, 412))),
+            "saved-password"
+        );
+        no_card(&fixture);
+        // A key profile is not a password profile.
+        let gate = fixture.gate.clone();
+        let reply = answer(&spawn(&fixture, async move {
+            gate.password(412, "id-web-01").await
+        }));
+        assert!(
+            matches!(
+                reply,
+                PasswordReply::Refused { reason: PasswordRefusal::NoProfile, ref profile }
+                    if profile == "id-web-01"
+            ),
+            "{reply:?}"
+        );
+    }
+
+    #[test]
+    fn penssh_request_keeps_a_typed_password_for_the_next_connection() {
+        let fixture = fixture(Duration::from_secs(60));
+        let gate = fixture.gate.clone();
+        let started = answer(&spawn(&fixture, async move {
+            gate.request_access(190, "id-vault").await
+        }));
+        let Some(AccessStart::Waiting { ticket, .. }) = started else {
+            panic!("{started:?}");
+        };
+        let card = first_card(&fixture);
+        assert!(card.needs_password);
+        fixture.gate.command(AccessCommand::Allow {
+            card: card.id,
+            scope: AllowScope::Once,
+            passphrase: None,
+            password: Some(Secret::from("typed-password")),
+            remember: false,
+        });
+        let gate = fixture.gate.clone();
+        let result = answer(&spawn(&fixture, async move {
+            gate.wait_ticket(ticket, Duration::from_secs(5)).await
+        }));
+        assert_eq!(result, AccessResult::Allowed);
+        assert_eq!(saved(&fixture), None);
+        // The next connection of claude.exe gets it, once, without a card.
+        assert_eq!(
+            password_of(answer(&ask_password(&fixture, 220))),
+            "typed-password"
+        );
+        no_card(&fixture);
+    }
+
+    #[test]
+    fn host_status_tells_what_a_program_needs_without_asking() {
+        let fixture = fixture(Duration::from_secs(60));
+        let status = |profile: &'static str| {
+            let gate = fixture.gate.clone();
+            answer(&spawn(&fixture, async move {
+                gate.host_status(190, profile).await
+            }))
+            .unwrap()
+        };
+        let vault = status("id-vault");
+        assert_eq!(vault.program, "claude.exe");
+        assert_eq!(vault.needs, [HostNeed::Approval, HostNeed::Password]);
+        assert_eq!(vault.key, None);
+        let web = status("id-web-01");
+        assert_eq!(web.needs, [HostNeed::Approval]);
+        assert_eq!(web.key.as_deref(), Some("plain"));
+        let db = status("id-db");
+        assert_eq!(db.needs, [HostNeed::Approval, HostNeed::Unlock]);
+        assert_eq!(db.key.as_deref(), Some("locked"));
+        no_card(&fixture);
+
+        // Allowed until PenSSH closes and the password saved: ready.
+        fixture
+            .secrets
+            .write(&vault_target(), &Secret::from("saved-password"))
+            .unwrap();
+        let asked = ask_password(&fixture, 110);
+        let card = first_card(&fixture);
+        fixture.gate.command(AccessCommand::Allow {
+            card: card.id,
+            scope: AllowScope::UntilClose,
+            passphrase: None,
+            password: None,
+            remember: false,
+        });
+        assert_eq!(password_of(answer(&asked)), "saved-password");
+        assert!(status("id-vault").needs.is_empty());
+        let gate = fixture.gate.clone();
+        assert!(
+            answer(&spawn(&fixture, async move {
+                gate.host_status(190, "id-gone").await
             }))
             .is_none()
         );

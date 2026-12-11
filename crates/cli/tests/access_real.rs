@@ -81,6 +81,7 @@ fn run_answering(
                     card: first.id,
                     scope,
                     passphrase: None,
+                    password: None,
                     remember: false,
                 },
                 Answer::Deny | Answer::Cancel | Answer::Trust => {
@@ -176,6 +177,7 @@ fn other_programs_are_asked_and_host_keys_shown_on_a_real_server() {
             deny_hold: Duration::from_secs(2),
             ..AccessTimes::default()
         },
+        secrets: Arc::new(penssh_core::secrets::MemorySecrets::default()),
     };
     let mut programs = OtherPrograms::start(&engine, agent.link(), setup, Arc::new(|| {}));
     programs.set_profiles(std::slice::from_ref(&profile));

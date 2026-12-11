@@ -4435,6 +4435,7 @@ fn other_programs_setup(
         known_hosts_command: None,
         toast_icon: None,
         access_times: penssh_core::other_programs::access::AccessTimes::default(),
+        secrets: std::sync::Arc::new(penssh_core::secrets::MemorySecrets::default()),
     }
 }
 
@@ -4616,6 +4617,7 @@ fn each_access_button_sends_its_own_answer() {
                         card: 1,
                         scope: sent,
                         passphrase: None,
+                        password: None,
                         remember: false,
                     },
                 ],
@@ -4654,6 +4656,7 @@ fn a_locked_key_prompt_unlocks_first_with_the_typed_passphrase() {
                 card: 1,
                 scope: AllowScope::Once,
                 passphrase: Some(passphrase),
+                password: None,
                 remember: true,
             },
         ] => assert_eq!(passphrase.expose(), "fixture-text"),
