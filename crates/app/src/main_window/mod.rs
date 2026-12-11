@@ -1,6 +1,6 @@
 // Design screens: 1.1, 1.1b, 1.1c, 1.1d, 1.1e, 1.1f, 1.1g, 1.1h (menu bar, window layout and status
 // bar, with the programs part of 1.8g and 1.9), 1.2, 1.2b, 1.2c (dialogs), 1.4, 1.4b, 1.5, 1.6, 1.6b,
-// 1.7, 1.7b (status bar); its
+// 1.7, 1.7b (status bar; 1.7c to 1.7f are in settings.rs); its
 // drop-down lists look like 2.6c.
 
 //! The main window: the menu bar, the Hosts page at the full width of the window, the status bar
@@ -19,6 +19,7 @@ mod hosts;
 mod key_field;
 pub mod quit;
 mod settings;
+mod settings_programs;
 mod ssh_setup;
 mod unfinished;
 mod unlock;
@@ -594,7 +595,7 @@ impl MainWindow {
                     snapshot.prompt = Some(fixtures::terminal_unlock_prompt(wrong));
                 });
             }
-            "1.7" => self.open_settings(),
+            "1.7" | "1.7c" | "1.7d" | "1.7e" | "1.7f" => self.show_settings_screen(screen),
             "1.7b" => {
                 self.agent.edit_fixed(|snapshot| {
                     snapshot.status = AgentStatus::NotRunning(

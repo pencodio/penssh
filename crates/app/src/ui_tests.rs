@@ -3246,7 +3246,7 @@ fn open_ssh_config_is_off_with_its_tooltip_when_the_file_is_missing() {
     harness.run_steps(STEPS * 4);
     assert!(
         harness
-            .query_by_label("There is no ~/.ssh/config file. PenSSH never creates or writes it.")
+            .query_by_label("There is no ~/.ssh/config file.")
             .is_some()
     );
     harness.get_by_label("Open ~/.ssh/config").click();
@@ -5481,4 +5481,368 @@ fn access_requests_come_before_a_password_prompt_and_a_new_one_keeps_the_keyboar
         },
     );
     assert_eq!(harness.ctx.memory(|memory| memory.focused()), focused);
+}
+
+/// Opens a Settings screen of Other programs with its fixed rows.
+///
+/// @param screen the screen number: 1.7, 1.7c, 1.7d, 1.7e or 1.7f.
+/// @return the harness.
+fn settings_screen(screen: &str) -> Harness<'static, MainWindow> {
+    let mut harness = main_window();
+    harness.state_mut().show_screen(screen);
+    harness.run_steps(STEPS);
+    harness
+}
+
+/// Changes what the fixed rows of an open Settings dialog show.
+///
+/// @param harness the main window.
+/// @param change what to change in the rows now shown.
+fn change_rows(
+    harness: &mut Harness<'_, MainWindow>,
+    change: impl FnOnce(&mut penssh_core::other_programs::settings_rows::RowsView),
+) {
+    let mut view = harness.state().settings_view();
+    change(&mut view);
+    let rows = penssh_core::other_programs::settings_rows::SettingsRows::fixed(view);
+    harness.state_mut().set_settings_rows(rows);
+    harness.run_steps(STEPS);
+}
+
+#[test]
+fn opening_settings_sends_check_to_the_rows() {
+    let mut harness = main_window();
+    harness.get_by_label("Settings").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog, Some(MainDialog::Settings));
+    assert_eq!(
+        harness.state().settings_rows_sent(),
+        &[penssh_core::other_programs::settings_rows::RowsCommand::Check]
+    );
+}
+
+#[test]
+fn every_settings_screen_of_other_programs_draws() {
+    for screen in ["1.7", "1.7c", "1.7d", "1.7e", "1.7f"] {
+        let mut harness = main_window();
+        assert!(harness.state_mut().show_screen(screen), "screen {screen}");
+        harness.run_steps(STEPS);
+        assert_eq!(harness.state().dialog, Some(MainDialog::Settings));
+    }
+}
+
+#[test]
+fn the_rows_of_other_programs_show_what_is_not_set_up() {
+    let harness = settings_screen("1.7");
+    assert!(
+        harness
+            .query_by_label("ssh <host> with the ssh of Windows")
+            .is_some()
+    );
+    assert!(harness.query_by_label("Not set up").is_some());
+    assert!(harness.query_by_label("Add to ~/.ssh/config…").is_some());
+    assert!(
+        harness
+            .query_by_label("The penssh command on PATH")
+            .is_some()
+    );
+    assert!(harness.query_by_label("Not on PATH").is_some());
+    assert!(harness.query_by_label("Add to PATH…").is_some());
+    assert!(harness.query_by_label("Remove from PATH").is_none());
+}
+
+#[test]
+fn the_rows_of_other_programs_show_what_is_set_up() {
+    let harness = settings_screen("1.7c");
+    assert!(
+        harness
+            .query_by_label("~/.ssh/config includes PenSSH's hosts")
+            .is_some()
+    );
+    assert!(harness.query_by_label("On PATH").is_some());
+    assert!(harness.query_by_label("Remove from PATH").is_some());
+    assert!(harness.query_by_label("Add to ~/.ssh/config…").is_none());
+    assert!(harness.query_by_label("Add to PATH…").is_none());
+}
+
+#[test]
+fn a_build_from_source_has_no_path_button() {
+    let harness = settings_screen("1.7f");
+    assert!(
+        harness
+            .query_by_label("Not available in this build")
+            .is_some()
+    );
+    assert!(harness.query_by_label("Add to PATH…").is_none());
+    assert!(harness.query_by_label("Remove from PATH").is_none());
+    // The ssh row is not affected.
+    assert!(harness.query_by_label("Add to ~/.ssh/config…").is_some());
+}
+
+#[test]
+fn rows_still_checking_have_no_buttons() {
+    use penssh_core::other_programs::settings_rows::{IncludeRow, PathRow};
+    let mut harness = settings_screen("1.7");
+    change_rows(&mut harness, |view| {
+        view.include = IncludeRow::Checking;
+        view.path = PathRow::Checking;
+    });
+    assert_eq!(harness.query_all_by_label("Checking…").count(), 2);
+    assert!(harness.query_by_label("Add to ~/.ssh/config…").is_none());
+    assert!(harness.query_by_label("Add to PATH…").is_none());
+}
+
+#[test]
+fn add_to_ssh_config_asks_first_and_sends_add_on_confirm() {
+    use penssh_core::other_programs::settings_rows::RowsCommand;
+    let mut harness = settings_screen("1.7");
+    harness.get_by_label("Add to ~/.ssh/config…").click();
+    harness.run_steps(STEPS);
+    assert!(harness.state().settings_confirm().is_some());
+    assert!(
+        harness
+            .query_by_label(
+                "PenSSH adds these two lines at the top of C:\\Users\\dev\\.ssh\\config and changes nothing else:"
+            )
+            .is_some()
+    );
+    // Nothing is edited until Add.
+    assert_eq!(
+        harness.state().settings_rows_sent(),
+        &[RowsCommand::ClearError]
+    );
+    harness.get_by_label("Add").click();
+    harness.run_steps(STEPS);
+    assert_eq!(
+        harness.state().settings_rows_sent(),
+        &[RowsCommand::ClearError, RowsCommand::AddInclude]
+    );
+    // The confirmation stays open until the row turns SetUp.
+    assert!(harness.state().settings_confirm().is_some());
+}
+
+#[test]
+fn the_ssh_config_confirmation_says_creates_when_there_is_no_file() {
+    use penssh_core::other_programs::settings_rows::IncludeRow;
+    let mut harness = settings_screen("1.7d");
+    change_rows(&mut harness, |view| {
+        view.include = IncludeRow::NotSetUp { file_exists: false };
+    });
+    assert!(
+        harness
+            .query_by_label("PenSSH creates C:\\Users\\dev\\.ssh\\config with these two lines:")
+            .is_some()
+    );
+}
+
+#[test]
+fn cancel_in_a_confirmation_closes_it_and_clears_the_error() {
+    use penssh_core::other_programs::settings_rows::RowsCommand;
+    let mut harness = settings_screen("1.7e");
+    // The Cancel of Settings is behind the confirmation: the last one is the confirmation's.
+    let cancel = harness
+        .query_all_by_label("Cancel")
+        .last()
+        .expect("a Cancel button");
+    cancel.click();
+    harness.run_steps(STEPS);
+    assert!(harness.state().settings_confirm().is_none());
+    assert_eq!(
+        harness.state().settings_rows_sent(),
+        &[RowsCommand::ClearError]
+    );
+    // Settings itself stays open.
+    assert_eq!(harness.state().dialog, Some(MainDialog::Settings));
+}
+
+#[test]
+fn escape_closes_the_confirmation_before_settings() {
+    let mut harness = settings_screen("1.7d");
+    harness.key_press(Key::Escape);
+    harness.run_steps(STEPS);
+    assert!(harness.state().settings_confirm().is_none());
+    assert_eq!(harness.state().dialog, Some(MainDialog::Settings));
+    harness.key_press(Key::Escape);
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog, None);
+}
+
+#[test]
+fn the_ssh_config_confirmation_closes_when_the_row_is_set_up() {
+    use penssh_core::other_programs::settings_rows::IncludeRow;
+    let mut harness = settings_screen("1.7d");
+    assert!(harness.state().settings_confirm().is_some());
+    change_rows(&mut harness, |view| view.include = IncludeRow::SetUp);
+    assert!(harness.state().settings_confirm().is_none());
+    assert_eq!(harness.state().dialog, Some(MainDialog::Settings));
+}
+
+#[test]
+fn the_path_confirmation_closes_when_the_row_is_on_path() {
+    use penssh_core::other_programs::settings_rows::PathRow;
+    let mut harness = settings_screen("1.7e");
+    assert!(harness.state().settings_confirm().is_some());
+    change_rows(&mut harness, |view| view.path = PathRow::OnPath);
+    assert!(harness.state().settings_confirm().is_none());
+}
+
+#[test]
+fn a_confirmation_stays_open_with_the_error_when_the_edit_failed() {
+    use penssh_core::other_programs::settings_rows::{IncludeRow, RowAction, RowError};
+    let mut harness = settings_screen("1.7d");
+    let text = "~/.ssh/config could not be changed: the file is read-only.";
+    change_rows(&mut harness, |view| {
+        view.error = Some(RowError {
+            action: RowAction::AddInclude,
+            text: text.to_owned(),
+        });
+    });
+    assert!(harness.state().settings_confirm().is_some());
+    assert_eq!(harness.query_all_by_label(text).count(), 1);
+    // Even a row that turned SetUp keeps the dialog while an error is there.
+    change_rows(&mut harness, |view| view.include = IncludeRow::SetUp);
+    assert!(harness.state().settings_confirm().is_some());
+}
+
+#[test]
+fn the_confirmation_buttons_are_off_while_its_edit_runs() {
+    use penssh_core::other_programs::settings_rows::RowAction;
+    let mut harness = settings_screen("1.7e");
+    assert!(!is_main_off(&harness, "Add to PATH"));
+    change_rows(&mut harness, |view| view.busy = Some(RowAction::AddToPath));
+    assert!(is_main_off(&harness, "Add to PATH"));
+    let cancel = harness
+        .query_all_by_label("Cancel")
+        .last()
+        .expect("a Cancel button");
+    assert!(cancel.accesskit_node().is_disabled());
+    harness.key_press(Key::Escape);
+    harness.run_steps(STEPS);
+    assert!(
+        harness.state().settings_confirm().is_some(),
+        "Escape does not cancel a running edit"
+    );
+}
+
+#[test]
+fn row_buttons_are_off_while_an_edit_runs() {
+    use penssh_core::other_programs::settings_rows::RowAction;
+    let mut harness = settings_screen("1.7");
+    assert!(!is_main_off(&harness, "Add to ~/.ssh/config…"));
+    assert!(!is_main_off(&harness, "Add to PATH…"));
+    change_rows(&mut harness, |view| view.busy = Some(RowAction::AddInclude));
+    assert!(is_main_off(&harness, "Add to ~/.ssh/config…"));
+    assert!(is_main_off(&harness, "Add to PATH…"));
+
+    let mut harness = settings_screen("1.7c");
+    change_rows(&mut harness, |view| {
+        view.busy = Some(RowAction::RemoveFromPath);
+    });
+    assert!(is_main_off(&harness, "Remove from PATH"));
+}
+
+#[test]
+fn remove_from_path_acts_at_once_and_a_failure_shows_under_the_row() {
+    use penssh_core::other_programs::settings_rows::{RowAction, RowError, RowsCommand};
+    let mut harness = settings_screen("1.7c");
+    harness.get_by_label("Remove from PATH").click();
+    harness.run_steps(STEPS);
+    assert_eq!(
+        harness.state().settings_rows_sent(),
+        &[RowsCommand::RemoveFromPath]
+    );
+    assert!(harness.state().settings_confirm().is_none());
+    let text = "PATH could not be changed: it would be longer than 32767 characters.";
+    assert!(harness.query_by_label(text).is_none());
+    change_rows(&mut harness, |view| {
+        view.error = Some(RowError {
+            action: RowAction::RemoveFromPath,
+            text: text.to_owned(),
+        });
+    });
+    assert_eq!(harness.query_all_by_label(text).count(), 1);
+}
+
+#[test]
+fn the_old_copy_left_line_shows_under_the_ssh_row() {
+    let mut harness = settings_screen("1.7");
+    let text = "~/.ssh/config.penssh-old is left from an earlier try; check it, then delete it.";
+    assert!(harness.query_by_label(text).is_none());
+    change_rows(&mut harness, |view| view.old_copy_left = true);
+    assert_eq!(harness.query_all_by_label(text).count(), 1);
+}
+
+#[test]
+fn a_moved_penssh_shows_the_old_folders_under_the_path_row() {
+    use penssh_core::other_programs::settings_rows::RowsCommand;
+    let mut harness = settings_screen("1.7c");
+    assert!(harness.query_by_label("Remove old folder").is_none());
+    change_rows(&mut harness, |view| {
+        view.old_path_folders = vec![
+            std::path::PathBuf::from("D:\\Old\\PenSSH\\cli"),
+            std::path::PathBuf::from("E:\\Other\\cli"),
+        ];
+    });
+    assert!(
+        harness
+            .query_by_label(
+                "PATH still has the folder of a moved PenSSH: D:\\Old\\PenSSH\\cli, E:\\Other\\cli"
+            )
+            .is_some()
+    );
+    harness.get_by_label("Remove old folder").click();
+    harness.run_steps(STEPS);
+    assert_eq!(
+        harness.state().settings_rows_sent(),
+        &[RowsCommand::RemoveOldFromPath]
+    );
+}
+
+#[test]
+fn the_moved_penssh_line_is_also_in_the_path_confirmation() {
+    use penssh_core::other_programs::settings_rows::RowsCommand;
+    let mut harness = settings_screen("1.7e");
+    assert_eq!(
+        harness
+            .query_all_by_label("PATH still has the folder of a moved PenSSH: D:\\Old\\PenSSH\\cli")
+            .count(),
+        1,
+        "the Settings dialog behind the confirmation does not draw it a second time"
+    );
+    harness.get_by_label("Remove old folder").click();
+    harness.run_steps(STEPS);
+    assert_eq!(
+        harness.state().settings_rows_sent(),
+        &[RowsCommand::RemoveOldFromPath]
+    );
+    // The confirmation stays: only Add or Cancel close it.
+    assert!(harness.state().settings_confirm().is_some());
+}
+
+#[test]
+fn remove_old_folder_is_off_while_it_runs_and_its_failure_shows_under_the_line() {
+    use penssh_core::other_programs::settings_rows::{RowAction, RowError};
+    let mut harness = settings_screen("1.7e");
+    assert!(!is_main_off(&harness, "Remove old folder"));
+    change_rows(&mut harness, |view| {
+        view.busy = Some(RowAction::RemoveOldFromPath);
+    });
+    assert!(is_main_off(&harness, "Remove old folder"));
+    let text =
+        "PATH could not be changed: another program keeps changing it; try again in a moment.";
+    change_rows(&mut harness, |view| {
+        view.busy = None;
+        view.error = Some(RowError {
+            action: RowAction::RemoveOldFromPath,
+            text: text.to_owned(),
+        });
+    });
+    assert!(!is_main_off(&harness, "Remove old folder"));
+    assert_eq!(harness.query_all_by_label(text).count(), 1);
+}
+
+#[test]
+fn settings_has_no_moved_penssh_line_without_old_folders() {
+    let harness = settings_screen("1.7");
+    assert!(harness.query_by_label("Remove old folder").is_none());
 }

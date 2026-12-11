@@ -1,17 +1,25 @@
-// Design screens: 1.7 (Settings dialog); its drop-down lists look like 2.6c.
+// Design screens: 1.7, 1.7c, 1.7d, 1.7e, 1.7f (Settings dialog and its Other programs section, in
+// settings_programs.rs); its drop-down lists look like 2.6c.
 
-//! The Settings dialog of the main window: the lock time of unlocked keys and the default
-//! terminal. The values are saved by core's `SettingsWriter` on a thread of its own; this file
-//! draws the dialog, hands the change over and waits for the answer without blocking the UI.
+//! The Settings dialog of the main window: the lock time of unlocked keys, the default
+//! terminal and the section Other programs. The values are saved by core's `SettingsWriter` on a
+//! thread of its own; this file draws the dialog, hands the change over and waits for the answer
+//! without blocking the UI.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use eframe::egui;
 use penssh_core::agent::{AgentCommand, LockAfter};
+use penssh_core::other_programs::settings_rows::RowsCommand;
+#[cfg(any(test, feature = "design-preview"))]
+use penssh_core::other_programs::settings_rows::{IncludeRow, PathRow, RowsView, SettingsRows};
 use penssh_core::settings::{SettingsChange, SettingsWriter};
 use penssh_core::terminal::TerminalKind;
+#[cfg(any(test, feature = "design-preview"))]
+use std::path::PathBuf;
 
+use super::settings_programs::{self, Confirm, SectionClicks};
 use super::{MainDialog, MainWindow, OpenList, field};
 use crate::ui::dialog::{self, Badge, Head};
 use crate::ui::icons::Icon;
@@ -33,6 +41,8 @@ pub struct SettingsDialog {
     pub error: Option<String>,
     /// A Save was sent and its answer has not come yet.
     pub saving: bool,
+    /// The confirmation open over the dialog (screens 1.7d and 1.7e).
+    pub confirm: Option<Confirm>,
 }
 
 impl SettingsDialog {
@@ -47,6 +57,7 @@ impl SettingsDialog {
             terminal,
             error: None,
             saving: false,
+            confirm: None,
         }
     }
 }
@@ -145,6 +156,8 @@ impl MainWindow {
     pub fn open_settings(&mut self) {
         self.settings_dialog =
             SettingsDialog::new(self.agent_view.lock_after, self.default_terminal);
+        // Both rows of Other programs are looked at again each time Settings opens.
+        self.programs.send_settings_rows(RowsCommand::Check);
         self.open_dialog(MainDialog::Settings);
     }
 
@@ -199,12 +212,17 @@ impl MainWindow {
         if self.dialog != Some(MainDialog::Settings) {
             return;
         }
+        let rows = self.programs.settings_rows();
+        self.close_done_confirm(&rows);
         let mut save = false;
         let mut close = false;
         let mut lock_box = None;
         let mut terminal_box = None;
         let state = &self.settings_dialog;
         let pipe_name = self.agent_view.pipe_name.clone();
+        let rows = self.programs.settings_rows();
+        let covered = state.confirm.is_some();
+        let mut section_clicks = SectionClicks::default();
         let head = Head {
             badge: Badge::Icon(Icon::Settings, theme.primary, theme.primary_tint),
             title: "Settings",
@@ -213,7 +231,7 @@ impl MainWindow {
         let escape = dialog::show(
             ctx,
             pen::id("settings-dialog"),
-            460.0,
+            560.0,
             &head,
             |ui| {
                 let full = ui.available_width();
@@ -242,6 +260,9 @@ impl MainWindow {
                         theme.body(12.0),
                         theme.muted,
                     );
+                });
+                field(ui, "Other programs", |ui| {
+                    section_clicks = settings_programs::section(ui, &rows, covered);
                 });
                 pen::note(
                     ui,
@@ -315,7 +336,10 @@ impl MainWindow {
         if save {
             self.save_settings();
         }
-        if close || (escape && self.menu.is_none() && !self.settings_dialog.saving) {
+        self.act_on_section(section_clicks);
+        self.show_confirm(ctx, &rows);
+        // Escape closes a confirmation first; it closes Settings only when none is open.
+        if close || (escape && !covered && self.menu.is_none() && !self.settings_dialog.saving) {
             self.dialog = None;
         }
     }
@@ -342,5 +366,79 @@ impl MainWindow {
                 items,
             ),
         ));
+    }
+}
+
+#[cfg(any(test, feature = "design-preview"))]
+impl MainWindow {
+    /// Puts the window in the state of a Settings screen, with fixed rows.
+    ///
+    /// @param screen the screen number: 1.7, 1.7c, 1.7d, 1.7e or 1.7f.
+    pub fn show_settings_screen(&mut self, screen: &str) {
+        let mut view = RowsView {
+            include: IncludeRow::NotSetUp { file_exists: true },
+            path: PathRow::NotOnPath,
+            busy: None,
+            error: None,
+            ssh_config_file: Some(PathBuf::from(r"C:\Users\dev\.ssh\config")),
+            include_lines: Some([
+                "# PenSSH profiles. Run \"penssh --help\" to learn more.".to_owned(),
+                "Include \"~/AppData/Local/penssh/ssh_config\"".to_owned(),
+            ]),
+            cli_folder: Some(PathBuf::from(r"C:\Users\dev\Apps\PenSSH\cli")),
+            old_copy_left: false,
+            old_path_folders: Vec::new(),
+        };
+        match screen {
+            "1.7c" => {
+                view.include = IncludeRow::SetUp;
+                view.path = PathRow::OnPath;
+            }
+            "1.7e" => view.old_path_folders = vec![PathBuf::from(r"D:\Old\PenSSH\cli")],
+            "1.7f" => {
+                view.path = PathRow::NotAvailable;
+                view.cli_folder = None;
+            }
+            _ => {}
+        }
+        self.open_settings();
+        self.programs.set_settings_rows(SettingsRows::fixed(view));
+        match screen {
+            "1.7d" => self.settings_dialog.confirm = Some(Confirm::AddInclude),
+            "1.7e" => self.settings_dialog.confirm = Some(Confirm::AddToPath),
+            _ => {}
+        }
+    }
+
+    /// Hands over fixed rows (tests).
+    ///
+    /// @param rows the rows.
+    #[cfg(test)]
+    pub fn set_settings_rows(&mut self, rows: SettingsRows) {
+        self.programs.set_settings_rows(rows);
+    }
+
+    /// What the fixed rows show now (tests).
+    ///
+    /// @return the view.
+    #[cfg(test)]
+    pub fn settings_view(&self) -> RowsView {
+        self.programs.settings_rows()
+    }
+
+    /// The commands the fixed rows got (tests).
+    ///
+    /// @return the commands in order.
+    #[cfg(test)]
+    pub fn settings_rows_sent(&self) -> &[RowsCommand] {
+        self.programs.settings_rows_sent()
+    }
+
+    /// The confirmation open over Settings (tests).
+    ///
+    /// @return the confirmation, if any.
+    #[cfg(test)]
+    pub fn settings_confirm(&self) -> Option<Confirm> {
+        self.settings_dialog.confirm
     }
 }

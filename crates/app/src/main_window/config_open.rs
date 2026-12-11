@@ -9,8 +9,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 /// The tooltip of the button and the menu line while the file does not exist.
-pub const MISSING_TOOLTIP: &str =
-    "There is no ~/.ssh/config file. PenSSH never creates or writes it.";
+pub const MISSING_TOOLTIP: &str = "There is no ~/.ssh/config file.";
 
 /// What `poll` found out.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
