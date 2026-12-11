@@ -197,8 +197,17 @@ pub fn known_hosts_command_option(command: &Path) -> String {
 pub fn trusted_known_hosts_option(file: &Path) -> String {
     format!(
         "UserKnownHostsFile=\"~/.ssh/known_hosts\" \"~/.ssh/known_hosts2\" {}",
-        penssh_core::other_programs::generated_config::quoted_full_path(file)
+        quoted_plain_path(file)
     )
+}
+
+/// A path in quotes with `/` and nothing doubled: for options that an older ssh does not
+/// expand `%` in. The caller keeps `%` and quotes out of the path.
+///
+/// @param path the path.
+/// @return `"C:/..."`.
+fn quoted_plain_path(path: &Path) -> String {
+    format!("\"{}\"", path.display().to_string().replace('\\', "/"))
 }
 
 /// Builds the arguments of the ssh of Windows: PenSSH's own options first, then the profile's
@@ -223,7 +232,14 @@ pub fn build(
     call: &SshCall,
     known_hosts_command: Option<&Path>,
 ) -> Vec<String> {
-    let mut args: Vec<String> = vec!["-o".to_owned(), "StrictHostKeyChecking=yes".to_owned()];
+    // CheckHostIP=no: an ssh older than 8.5 checks it by default and would add the address
+    // to ~/.ssh/known_hosts itself, also for a key the user trusted without saving.
+    let mut args: Vec<String> = vec![
+        "-o".to_owned(),
+        "StrictHostKeyChecking=yes".to_owned(),
+        "-o".to_owned(),
+        "CheckHostIP=no".to_owned(),
+    ];
     if let Some(command) = known_hosts_command {
         args.push("-o".to_owned());
         args.push(known_hosts_command_option(command));
@@ -432,6 +448,8 @@ mod tests {
                 "-o",
                 "StrictHostKeyChecking=yes",
                 "-o",
+                "CheckHostIP=no",
+                "-o",
                 "KnownHostsCommand=\"C:/Apps/Pen SSH/cli/penssh.exe\" host-key %I %H %p %t %K",
                 "-o",
                 "PreferredAuthentications=publickey",
@@ -466,6 +484,8 @@ mod tests {
             words(&[
                 "-o",
                 "StrictHostKeyChecking=yes",
+                "-o",
+                "CheckHostIP=no",
                 "-o",
                 "PreferredAuthentications=password,keyboard-interactive",
                 "db.example.com",

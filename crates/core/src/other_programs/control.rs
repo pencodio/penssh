@@ -241,6 +241,8 @@ pub enum HostKeyResult {
     /// Not checked (`check_host_key` only): a ProxyJump profile, or a host that could not be
     /// reached; ssh checks it as usual.
     NotChecked,
+    /// Not asked (`check_host_key` only): too many requests are waiting in PenSSH.
+    Busy,
 }
 
 /// Why a request to the control pipe got no answer.
@@ -625,6 +627,7 @@ impl ControlState {
                 let (result, line) = match gate.check_profile_host_key(client, &profile.id).await {
                     ProfileHostKey::Known => (HostKeyResult::Known, None),
                     ProfileHostKey::NotChecked => (HostKeyResult::NotChecked, None),
+                    ProfileHostKey::Busy => (HostKeyResult::Busy, None),
                     ProfileHostKey::Decided(HostKeyDecision::Trusted(line)) => {
                         (HostKeyResult::Trusted, Some(line))
                     }

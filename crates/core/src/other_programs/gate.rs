@@ -211,8 +211,11 @@ pub enum ProfileHostKey {
     Known,
     /// The user's answer in the host key dialog.
     Decided(HostKeyDecision),
-    /// Not checked: the profile is gone, has a ProxyJump, or its host could not be reached.
+    /// Not checked: the profile is gone, has a ProxyJump, its host could not be reached or is
+    /// not a plain host name or address.
     NotChecked,
+    /// Not asked: too many requests are waiting.
+    Busy,
 }
 
 /// A known_hosts line for a host key: `host key` for port 22, `[host]:port key` otherwise.
@@ -866,8 +869,30 @@ impl Gate {
         port: u16,
         key: &PublicKey,
     ) -> Option<HostKeyDecision> {
+        match self.check_host_key(client, ssh_host, port, key).await {
+            ProfileHostKey::Known => None,
+            ProfileHostKey::Decided(decision) => Some(decision),
+            ProfileHostKey::NotChecked | ProfileHostKey::Busy => Some(HostKeyDecision::NotTrusted),
+        }
+    }
+
+    /// The check behind [`Gate::host_key`], telling apart a host that is refused (not checked)
+    /// and a full queue (busy) from the user's answer.
+    ///
+    /// @param client the control pipe client's process id.
+    /// @param ssh_host the host as ssh passed it.
+    /// @param port the port.
+    /// @param key the server's key.
+    /// @return the result.
+    async fn check_host_key(
+        &self,
+        client: u32,
+        ssh_host: &str,
+        port: u16,
+        key: &PublicKey,
+    ) -> ProfileHostKey {
         let Some(host) = known_hosts_host(ssh_host, port) else {
-            return Some(HostKeyDecision::NotTrusted);
+            return ProfileHostKey::NotChecked;
         };
         let host = host.as_str();
         let known_hosts = self.inner.setup.known_hosts.clone();
@@ -879,7 +904,7 @@ impl Gate {
         .ok()
         .flatten();
         let saved_fingerprint = match status {
-            Some(Ok(HostKeyStatus::Known)) => return None,
+            Some(Ok(HostKeyStatus::Known)) => return ProfileHostKey::Known,
             Some(Ok(HostKeyStatus::Changed { saved })) => Some(host_keys::fingerprint(&saved)),
             Some(Ok(HostKeyStatus::Unknown) | Err(_)) | None => None,
         };
@@ -892,7 +917,7 @@ impl Gate {
                 "too many requests waiting",
             );
             self.changed();
-            return Some(HostKeyDecision::NotTrusted);
+            return ProfileHostKey::Busy;
         }
         let opened = self.state().open_host_key(
             &requester,
@@ -907,16 +932,18 @@ impl Gate {
             self.inner.setup.front.ask();
         }
         self.changed();
-        match tokio::time::timeout(self.inner.setup.times.wait, opened.answer).await {
-            Ok(Ok(decision)) => Some(decision),
-            Ok(Err(_)) => Some(HostKeyDecision::NotTrusted),
+        let decision = match tokio::time::timeout(self.inner.setup.times.wait, opened.answer).await
+        {
+            Ok(Ok(decision)) => decision,
+            Ok(Err(_)) => HostKeyDecision::NotTrusted,
             Err(_) => {
                 self.state()
                     .host_key_stop_waiting(opened.card, opened.waiter);
                 self.changed();
-                Some(HostKeyDecision::NotTrusted)
+                HostKeyDecision::NotTrusted
             }
-        }
+        };
+        ProfileHostKey::Decided(decision)
     }
 
     /// The host key check of `penssh ssh` for an ssh older than 8.5, which cannot run
@@ -952,10 +979,7 @@ impl Gate {
         } else {
             format!("[{host}]:{port}")
         };
-        match self.host_key(client, &ssh_host, port, &key).await {
-            None => ProfileHostKey::Known,
-            Some(decision) => ProfileHostKey::Decided(decision),
-        }
+        self.check_host_key(client, &ssh_host, port, &key).await
     }
 
     /// Carries out what the UI asked. Unlocks and file writes run on the engine thread.
@@ -1632,6 +1656,18 @@ mod tests {
             fixture.gate.log_lines()[0].result,
             "too many requests waiting"
         );
+        // A host key is not asked about either: busy, which `penssh ssh` tells apart from Cancel.
+        let host_key = |host: &'static str| {
+            let gate = fixture.gate.clone();
+            let key = PublicKey::from_openssh(HOST_KEY).unwrap();
+            answer(&spawn(&fixture, async move {
+                gate.check_host_key(210, host, 22, &key).await
+            }))
+        };
+        assert_eq!(host_key("web-01.example.com"), ProfileHostKey::Busy);
+        assert!(fixture.gate.view().host_keys.is_empty());
+        // A refused host is not checked at all.
+        assert_eq!(host_key("*"), ProfileHostKey::NotChecked);
         let card = first_card(&fixture);
         fixture.gate.command(AccessCommand::Deny { card: card.id });
         for asked in waiting {

@@ -3157,8 +3157,9 @@ needs; the UI only reads and sends.
 - With an ssh older than 8.5, `penssh ssh` sends `check_host_key` first: PenSSH reads the
   profile's host key by a key exchange (`ssh::server_key::read`) and shows the same dialogs. A
   key trusted without saving goes to a temporary file that only that ssh reads
-  (`UserKnownHostsFile` with ssh's two default files first); Cancel ends with exit 10 before ssh
-  starts. ProxyJump profiles and hosts that cannot be reached are not checked (ssh says what it
+  (`UserKnownHostsFile` with ssh's two default files first; every `penssh ssh` also sets
+  `CheckHostIP=no`, so an older ssh adds no address line); Cancel ends with exit 10 before ssh
+  starts, too many requests waiting with exit 11 and the busy line of `penssh request`. ProxyJump profiles and hosts that cannot be reached are not checked (ssh says what it
   finds).
 
 ### Settings dialog (screens 1.7, 1.7c, 1.7f)

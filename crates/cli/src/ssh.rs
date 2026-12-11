@@ -137,7 +137,7 @@ fn run_ssh(context: &mut Context, args: &[String]) -> Outcome {
     );
     if let Some(file) = trusted_file.as_ref() {
         ssh_args.splice(
-            2..2,
+            4..4,
             [
                 "-o".to_owned(),
                 crate::ssh_args::trusted_known_hosts_option(&file.0),
@@ -189,6 +189,22 @@ impl Drop for TrustedFile {
     }
 }
 
+/// A new path for the file with a trusted line. An older ssh may not expand `%` in
+/// `UserKnownHostsFile` and a newer one would, so a folder with `%` (or a quote, which the option
+/// cannot carry) is not used.
+///
+/// @param folder the temporary folder.
+/// @return the path, or None for such a folder.
+fn trusted_file_path(folder: &std::path::Path) -> Option<std::path::PathBuf> {
+    if folder.to_string_lossy().contains(['%', '"']) {
+        return None;
+    }
+    Some(folder.join(format!(
+        "penssh-known-hosts-{}",
+        penssh_core::profiles::new_id(&[])
+    )))
+}
+
 /// The host key check of `penssh ssh` for an ssh older than 8.5 (docs/spec.md, Milestone 11,
 /// "Host keys of other programs"): PenSSH reads the profile's host key and shows its dialog
 /// when the key is not in `known_hosts`.
@@ -197,7 +213,7 @@ impl Drop for TrustedFile {
 /// @param profile the profile.
 /// @param alias the profile's alias.
 /// @return the file with the trusted line when the user trusted the key, None when there is
-///   nothing to add, or exit 10 when the user did not trust it.
+///   nothing to add, exit 10 when the user did not trust it, or exit 11 when PenSSH is busy.
 fn check_host_key_first(
     context: &mut Context,
     profile: &Profile,
@@ -215,10 +231,11 @@ fn check_host_key_first(
             result: HostKeyResult::Trusted,
             line: Some(line),
         }) if !line.contains(['\r', '\n']) => {
-            let file = TrustedFile(std::env::temp_dir().join(format!(
-                "penssh-known-hosts-{}",
-                penssh_core::profiles::new_id(&[])
-            )));
+            // Without a usable path ssh stops at the unknown key with its own message.
+            let Some(path) = trusted_file_path(&std::env::temp_dir()) else {
+                return Ok(None);
+            };
+            let file = TrustedFile(path);
             match std::fs::write(&file.0, format!("{line}\n")) {
                 Ok(()) => Ok(Some(file)),
                 // ssh then stops at the unknown key with its own message.
@@ -231,6 +248,10 @@ fn check_host_key_first(
         }) => Err(outcome_failure(&SshOutcome::HostKeyNotTrusted {
             host: penssh_core::ssh::host_keys::host_text(profile.host.trim(), profile.port),
         })),
+        Ok(ControlAnswer::HostKey {
+            result: HostKeyResult::Busy,
+            ..
+        }) => Err(Failure::new(Exit::NoAnswer, crate::request::BUSY)),
         _ => Ok(None),
     }
 }
@@ -341,19 +362,21 @@ mod tests {
         );
         assert!(std::path::Path::new(identity).is_file());
         assert_eq!(
-            args[..6],
+            args[..8],
             [
                 "-o",
                 "StrictHostKeyChecking=yes",
+                "-o",
+                "CheckHostIP=no",
                 "-o",
                 "PreferredAuthentications=publickey",
                 "-o",
                 "BatchMode=yes"
             ]
         );
-        assert_eq!(args[6], "-o");
+        assert_eq!(args[8], "-o");
         assert_eq!(
-            args[7],
+            args[9],
             format!(
                 "IdentityAgent={}",
                 penssh_core::agent::pipe::identity_agent_value(&setup.agent_pipe())
@@ -502,10 +525,13 @@ mod tests {
             let Some(Call::Ssh(_, args)) = calls.last() else {
                 panic!("ssh did not run: {calls:?}");
             };
-            assert_eq!(args[..2], ["-o", "StrictHostKeyChecking=yes"]);
+            assert_eq!(
+                args[..4],
+                ["-o", "StrictHostKeyChecking=yes", "-o", "CheckHostIP=no"]
+            );
             let option = crate::ssh_args::known_hosts_command_option(&setup.places_command_exe());
             assert_eq!(
-                args.get(3) == Some(&option),
+                args.get(5) == Some(&option),
                 expected,
                 "{version:?}: {args:?}"
             );
@@ -639,6 +665,35 @@ mod tests {
     }
 
     #[test]
+    fn the_trusted_file_is_never_in_a_folder_with_a_percent_or_a_quote() {
+        let folder = std::path::Path::new(r"C:\Users\dev\AppData\Local\Temp");
+        let path = super::trusted_file_path(folder).unwrap();
+        assert_eq!(path.parent(), Some(folder));
+        assert!(
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("penssh-known-hosts-")
+        );
+        assert_ne!(super::trusted_file_path(folder), Some(path));
+        assert_eq!(
+            super::trusted_file_path(std::path::Path::new(r"C:\Users\100%dev\Temp")),
+            None
+        );
+        assert_eq!(
+            super::trusted_file_path(std::path::Path::new("C:\\Users\\a\"b\\Temp")),
+            None
+        );
+        // The option carries the path as it is: no `%%`.
+        assert_eq!(
+            crate::ssh_args::trusted_known_hosts_option(std::path::Path::new(
+                r"C:\Temp\penssh-known-hosts-1"
+            )),
+            "UserKnownHostsFile=\"~/.ssh/known_hosts\" \"~/.ssh/known_hosts2\" \"C:/Temp/penssh-known-hosts-1\""
+        );
+    }
+
+    #[test]
     fn an_old_ssh_has_penssh_check_the_host_key_before_it_starts() {
         use penssh_core::other_programs::control::{ControlAnswer, HostKeyResult};
         use penssh_core::other_programs::system_ssh::SshVersion;
@@ -667,17 +722,21 @@ mod tests {
         let Some(Call::Ssh(_, args)) = calls.last() else {
             panic!("ssh did not run: {calls:?}");
         };
-        assert_eq!(args[..2], ["-o", "StrictHostKeyChecking=yes"]);
-        assert_eq!(args[2], "-o");
+        // CheckHostIP=no: ssh adds no address line to known_hosts for a key trusted unsaved.
+        assert_eq!(
+            args[..4],
+            ["-o", "StrictHostKeyChecking=yes", "-o", "CheckHostIP=no"]
+        );
+        assert_eq!(args[4], "-o");
         assert!(
-            args[3].starts_with(
+            args[5].starts_with(
                 "UserKnownHostsFile=\"~/.ssh/known_hosts\" \"~/.ssh/known_hosts2\" \""
             ),
             "{args:?}"
         );
         assert!(!args.iter().any(|arg| arg.starts_with("KnownHostsCommand")));
         assert_eq!(setup.system.trusted_file(), Some(format!("{line}\n")));
-        let file = args[3].trim_end_matches('"').rsplit('"').next().unwrap();
+        let file = args[5].trim_end_matches('"').rsplit('"').next().unwrap();
         assert!(!std::path::Path::new(file).exists(), "{file}");
 
         // Not trusted: exit 10, ssh does not run.
@@ -692,6 +751,21 @@ mod tests {
             result.err,
             "penssh: The host key of web-01.example.com:22 was not trusted in PenSSH. Ask the user to check it in PenSSH, then retry.\n"
         );
+        assert!(
+            !setup.system.calls()[before..]
+                .iter()
+                .any(|call| matches!(call, Call::Ssh(..)))
+        );
+
+        // Too many requests waiting in PenSSH: exit 11, ssh does not run.
+        setup.system.push_answer(ControlAnswer::HostKey {
+            result: HostKeyResult::Busy,
+            line: None,
+        });
+        let before = setup.system.calls().len();
+        let result = setup.run(&["ssh", "web-01", "true"]);
+        assert_eq!(result.code, 11);
+        assert_eq!(result.err, format!("penssh: {}\n", crate::request::BUSY));
         assert!(
             !setup.system.calls()[before..]
                 .iter()
