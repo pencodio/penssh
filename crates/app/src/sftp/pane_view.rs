@@ -741,6 +741,9 @@ fn draw_list(
         egui::Layout::top_down(egui::Align::Min),
         ("list", pane.local),
         |ui| {
+            // show_rows counts the item spacing of this ui into every row, so it must be zero
+            // here too; otherwise it draws too few rows and leaves a gap at the bottom.
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
             scroll.show_rows(ui, row_height, rows.len(), |ui, range| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 for index in range {

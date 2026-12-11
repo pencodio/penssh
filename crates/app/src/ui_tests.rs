@@ -192,7 +192,7 @@ fn right_click_opens_a_menu_that_escape_closes() {
     // The fourth local row (a selected photo) on screen 2.1.
     click_at(
         &mut harness,
-        Pos2::new(150.0, 296.0),
+        Pos2::new(150.0, row_y(4)),
         PointerButton::Secondary,
     );
     assert!(harness.state().menu_open());
@@ -208,7 +208,7 @@ fn a_click_selects_one_row_and_ctrl_click_adds_one() {
     harness.run_steps(STEPS);
     click_at(
         &mut harness,
-        Pos2::new(150.0, 188.0),
+        Pos2::new(150.0, row_y(0)),
         PointerButton::Primary,
     );
     assert_eq!(selected(harness.state(), true), vec!["Holiday".to_owned()]);
@@ -216,7 +216,7 @@ fn a_click_selects_one_row_and_ctrl_click_adds_one() {
     harness.event(Event::ModifiersChanged(Modifiers::COMMAND));
     click_at(
         &mut harness,
-        Pos2::new(150.0, 215.0),
+        Pos2::new(150.0, row_y(1)),
         PointerButton::Primary,
     );
     harness.event(Event::ModifiersChanged(Modifiers::NONE));
@@ -280,9 +280,9 @@ fn drag_rows(harness: &mut Harness<'_, SftpWindow>, from: Pos2, to: Pos2, escape
 }
 
 /// The screen position of the local row of a selected photo (screen 2.1).
-const LOCAL_SELECTED_ROW: Pos2 = Pos2::new(150.0, 296.0);
+const LOCAL_SELECTED_ROW: Pos2 = Pos2::new(150.0, row_y(4));
 /// The screen position of the remote row of composer.json (screen 2.1).
-const REMOTE_FILE_ROW: Pos2 = Pos2::new(700.0, 350.0);
+const REMOTE_FILE_ROW: Pos2 = Pos2::new(700.0, row_y(6));
 
 #[test]
 fn upload_is_on_with_a_local_selection_and_download_waits_for_a_server_selection() {
@@ -401,7 +401,7 @@ fn dragging_local_rows_onto_the_remote_pane_starts_an_upload() {
     drag_rows(
         &mut harness,
         LOCAL_SELECTED_ROW,
-        Pos2::new(800.0, 323.0),
+        Pos2::new(800.0, row_y(5)),
         false,
     );
     assert_eq!(queue_names(harness.state()).len(), 3);
@@ -416,7 +416,7 @@ fn dragging_server_rows_onto_the_local_pane_starts_a_download() {
     drag_rows(
         &mut harness,
         REMOTE_FILE_ROW,
-        Pos2::new(200.0, 323.0),
+        Pos2::new(200.0, row_y(5)),
         false,
     );
     assert_eq!(queue_names(harness.state()), ["composer.json"]);
@@ -442,7 +442,7 @@ fn escape_cancels_a_drag_and_nothing_is_dropped() {
     drag_rows(
         &mut harness,
         LOCAL_SELECTED_ROW,
-        Pos2::new(800.0, 323.0),
+        Pos2::new(800.0, row_y(5)),
         true,
     );
     assert!(harness.state().snapshot().queue.is_empty());
@@ -2341,7 +2341,7 @@ fn close_window_lets_the_next_close_request_through() {
 fn a_dialog_that_opens_during_a_drag_ends_the_drag_without_a_drop() {
     let mut harness = sftp_screen("2.1b");
     let before = queue_ids(harness.state());
-    harness.drag_at(Pos2::new(150.0, 296.0));
+    harness.drag_at(Pos2::new(150.0, row_y(4)));
     harness.run_steps(1);
     for step in 1..=10_u8 {
         harness.hover_at(Pos2::new(150.0 + f32::from(step) * 65.0, 323.0));
@@ -2355,7 +2355,7 @@ fn a_dialog_that_opens_during_a_drag_ends_the_drag_without_a_drop() {
     harness.run_steps(STEPS);
     assert_eq!(harness.state().dialog(), Some(SftpDialog::FileExists));
     assert!(!harness.state().drag_active());
-    harness.drop_at(Pos2::new(800.0, 323.0));
+    harness.drop_at(Pos2::new(800.0, row_y(5)));
     harness.run_steps(STEPS);
     assert_eq!(queue_ids(harness.state()), before);
 }
@@ -3669,12 +3669,13 @@ const OWNER_HEAD: Pos2 = Pos2::new(1030.0, 158.0);
 /// The Octal field of screen 2.12.
 const OCTAL_FIELD: Pos2 = Pos2::new(410.0, 392.0);
 
-/// The centre of a remote row on screen 2.1; row 0 is "..", row 7 is index.php.
+/// The centre of a pane row on screen 2.1, in either pane; on the remote side row 0 is ".."
+/// and row 7 is index.php. Rows are 22 points high with a 1-point line on top.
 ///
 /// @param row the row index.
 /// @return the y position.
-fn remote_row_y(row: u16) -> f32 {
-    188.0 + 27.0 * f32::from(row)
+const fn row_y(row: u16) -> f32 {
+    186.0 + 23.0 * row as f32
 }
 
 /// The names of the remote rows in the order shown.
@@ -3774,16 +3775,16 @@ fn hovering_the_permissions_or_owner_cell_shows_owner_group_and_octal() {
     let mut harness = sftp_window();
     harness.run_steps(STEPS);
     // The Name cell has no such tooltip.
-    harness.hover_at(Pos2::new(650.0, remote_row_y(7)));
+    harness.hover_at(Pos2::new(650.0, row_y(7)));
     harness.run_steps(STEPS * 4);
     assert!(!has_tooltip(&harness, RIGHTS_TOOLTIP));
-    harness.hover_at(Pos2::new(1030.0, remote_row_y(7)));
+    harness.hover_at(Pos2::new(1030.0, row_y(7)));
     harness.run_steps(STEPS * 4);
     assert!(has_tooltip(&harness, RIGHTS_TOOLTIP));
     // The Permissions cell shows the same text.
-    harness.hover_at(Pos2::new(600.0, remote_row_y(7)));
+    harness.hover_at(Pos2::new(600.0, row_y(7)));
     harness.run_steps(STEPS);
-    harness.hover_at(Pos2::new(950.0, remote_row_y(7)));
+    harness.hover_at(Pos2::new(950.0, row_y(7)));
     harness.run_steps(STEPS * 4);
     assert!(has_tooltip(&harness, RIGHTS_TOOLTIP));
 }

@@ -130,7 +130,7 @@ pub const PENSSH: Theme = Theme {
     control_height: 32.0,
     small_control_height: 28.0,
     tiny_button_height: 24.0,
-    row_height: 26.0,
+    row_height: 22.0,
     list_header_height: 30.0,
     queue_row_height: 30.0,
     menu_item_height: 30.0,
