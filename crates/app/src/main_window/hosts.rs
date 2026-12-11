@@ -364,7 +364,7 @@ impl MainWindow {
         if self.open_edit_without_key(index) {
             return;
         }
-        if profile.login == Login::Key && self.agent_view.serving_pipe().is_some() {
+        if profile.login == Login::Key && self.agent_view.terminal_pipe().is_some() {
             let home = penssh_core::paths::home_dir();
             self.next_terminal_request += 1;
             let id = self.next_terminal_request;
@@ -406,7 +406,7 @@ impl MainWindow {
         let args = terminal::ssh_args_for_profile(
             profile,
             home.as_deref(),
-            self.agent_view.serving_pipe(),
+            self.agent_view.terminal_pipe(),
             public_file,
         );
         self.ssh.ask_terminal(&profile.name, kind, args);
@@ -462,7 +462,7 @@ impl MainWindow {
             return;
         };
         let name = host.name.clone();
-        let args = terminal::ssh_args_for_config_host(&name, self.agent_view.serving_pipe());
+        let args = terminal::ssh_args_for_config_host(&name, self.agent_view.terminal_pipe());
         self.ssh.ask_terminal(&name, self.default_terminal, args);
     }
 

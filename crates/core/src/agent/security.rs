@@ -184,6 +184,109 @@ impl Drop for PipeSecurity {
     }
 }
 
+/// Gives a file (or folder) a protected DACL that allows only the current user, SYSTEM and
+/// Administrators, as OpenSSH for Windows wants for its config files: it refuses a config that
+/// others can write. Inherited entries are dropped.
+///
+/// @param path the file.
+/// @return the Win32 error, if any.
+pub fn restrict_to_user_system_admins(path: &Path) -> io::Result<()> {
+    let sid = UserSid::current()?.to_sddl()?;
+    set_dacl(
+        path,
+        &format!("D:P(A;;FA;;;{sid})(A;;FA;;;SY)(A;;FA;;;BA)"),
+        true,
+    )
+}
+
+/// Replaces a file's DACL with the DACL of an SDDL text.
+///
+/// @param path the file or folder.
+/// @param sddl the security descriptor as text; only its DACL is used.
+/// @param protected true to stop inheriting entries from the folder above.
+/// @return the Win32 error, if any.
+fn set_dacl(path: &Path, sddl: &str, protected: bool) -> io::Result<()> {
+    use windows_sys::Win32::Security::Authorization::SetNamedSecurityInfoW;
+    use windows_sys::Win32::Security::{
+        GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION,
+        UNPROTECTED_DACL_SECURITY_INFORMATION,
+    };
+
+    let sddl = wide(sddl);
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: `sddl` is NUL-terminated; `descriptor` receives a LocalAlloc buffer freed below.
+    let converted = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &raw mut descriptor,
+            std::ptr::null_mut(),
+        )
+    };
+    if converted == 0 || descriptor.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let mut present = 0;
+    let mut defaulted = 0;
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    // SAFETY: `descriptor` is valid; `dacl` points into it and is used before it is freed.
+    let found = unsafe {
+        GetSecurityDescriptorDacl(
+            descriptor,
+            &raw mut present,
+            &raw mut dacl,
+            &raw mut defaulted,
+        )
+    };
+    let result = if found == 0 || present == 0 || dacl.is_null() {
+        Err(io::Error::other("the security descriptor has no DACL"))
+    } else {
+        let name = wide(&path.display().to_string());
+        let inheritance = if protected {
+            PROTECTED_DACL_SECURITY_INFORMATION
+        } else {
+            UNPROTECTED_DACL_SECURITY_INFORMATION
+        };
+        // SAFETY: `name` is NUL-terminated and `dacl` is valid while `descriptor` lives.
+        let status = unsafe {
+            SetNamedSecurityInfoW(
+                name.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | inheritance,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                dacl,
+                std::ptr::null(),
+            )
+        };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::from_raw_os_error(
+                i32::try_from(status).unwrap_or(i32::MAX),
+            ))
+        }
+    };
+    // SAFETY: `descriptor` came from ConvertStringSecurityDescriptorToSecurityDescriptorW and is
+    // freed once.
+    unsafe { LocalFree(descriptor) };
+    result
+}
+
+/// Lets everyone read and write a folder and what is made in it (tests of the ACL code).
+///
+/// @param folder the folder.
+/// @return the Win32 error, if any.
+#[cfg(test)]
+pub(crate) fn open_folder_to_everyone(folder: &Path) -> io::Result<()> {
+    let sid = UserSid::current()?.to_sddl()?;
+    set_dacl(
+        folder,
+        &format!("D:(A;OICI;FA;;;WD)(A;OICI;FA;;;{sid})"),
+        false,
+    )
+}
+
 /// Checks whether a file's DACL lets anyone other than its owner, the current user, SYSTEM and
 /// Administrators read it.
 ///

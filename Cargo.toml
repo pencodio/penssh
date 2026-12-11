@@ -30,6 +30,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Wind
 # profiles.toml, read and written by penssh-core.
 serde = { version = "1.0.229", features = ["derive"] }
 toml = { version = "1.2.3", features = ["preserve_order"] }
+# The control pipe's messages and the `penssh` command's `--json` output (docs/spec.md, Milestone 11).
+serde_json = "1.0"
 thiserror = "2.0.21"
 # The built-in key agent (docs/spec.md, Milestone 5): key files (OpenSSH, PPK v2/v3) and signing
 # through russh's ssh-key, ring instead of aws-lc-rs (which needs CMake and NASM on Windows).

@@ -27,6 +27,8 @@ use penssh_core::agent::{AgentCommand, AgentSnapshot, AgentStatus, KeyAgent, Loc
 #[cfg(any(test, feature = "design-preview"))]
 use penssh_core::fixtures;
 use penssh_core::openssh::OpenSshTools;
+use penssh_core::other_programs::OtherPrograms;
+use penssh_core::other_programs::generated_config::WRITE_FAILED_TITLE;
 use penssh_core::places::{Places, PlacesData};
 use penssh_core::profiles::ssh_config::SshConfig;
 use penssh_core::profiles::store::{KeySources, ProfileStore};
@@ -219,6 +221,9 @@ pub struct MainWindow {
     /// The last folders and bookmarks: the app's one store, handed to every SFTP window; one in
     /// memory for the fixtures.
     pub places: Places,
+    /// The control pipe and the generated ssh config for other programs; inactive for the
+    /// fixtures.
+    programs: OtherPrograms,
 }
 
 impl MainWindow {
@@ -359,6 +364,7 @@ impl MainWindow {
             terminal_requests: Vec::new(),
             next_terminal_request: 0,
             places: Places::in_memory(PlacesData::default()),
+            programs: OtherPrograms::inactive(),
         }
     }
 
@@ -628,6 +634,7 @@ impl MainWindow {
         ui.painter().rect_filled(whole, 0.0, theme.paper);
         let mut action = None;
         self.check_files(ui.ctx());
+        self.follow_other_programs();
         self.poll_ssh(ui.ctx());
         self.agent_view = self.agent.snapshot();
         self.follow_prompt(ui.ctx());
@@ -799,6 +806,40 @@ impl MainWindow {
         }
         if profiles_changed || config_changed {
             self.show_file_errors();
+        }
+    }
+
+    /// Uses the control pipe and the config writer for other programs (the app starts them on
+    /// the engine thread).
+    ///
+    /// @param programs the started handle.
+    pub fn set_other_programs(&mut self, programs: OtherPrograms) {
+        self.programs = programs;
+    }
+
+    /// How many profile lists the config writer for other programs has handled (tests).
+    ///
+    /// @return the count.
+    #[cfg(test)]
+    pub fn config_writes_handled(&self) -> u64 {
+        self.programs.config_writes_handled()
+    }
+
+    /// Hands the profiles to other programs (the control pipe and the generated ssh config,
+    /// written again when they changed) and shows a failed config write in the banner (1.1c),
+    /// once per reason, when the banner is free. A profile file that cannot be read hands over
+    /// nothing, so the generated config keeps its hosts.
+    fn follow_other_programs(&mut self) {
+        if self.store.load_error().is_none() {
+            self.programs.set_profiles(self.store.profiles());
+        }
+        if self.banner.is_none()
+            && let Some(error) = self.programs.take_config_error()
+        {
+            self.banner = Some(Banner {
+                title: WRITE_FAILED_TITLE.to_owned(),
+                detail: format!("{}: {}", error.path, error.reason),
+            });
         }
     }
 

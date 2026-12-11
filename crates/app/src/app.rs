@@ -8,6 +8,7 @@ use std::time::Instant;
 use eframe::egui;
 use penssh_core::agent::{AgentSnapshot, AgentStatus, KeyAgent, Notify};
 use penssh_core::engine::Engine;
+use penssh_core::other_programs::{OtherPrograms, OtherProgramsSetup};
 use penssh_core::places::Places;
 use penssh_core::ssh::plan::HostRef;
 use penssh_core::transfer::journal::Instances;
@@ -100,7 +101,9 @@ impl PensshApp {
                 (Some(engine), agent)
             }
             Err(error) => {
-                let mut snapshot = AgentSnapshot::starting(&penssh_core::agent::pipe::pipe_name());
+                let pipe = penssh_core::agent::pipe::pipe_name();
+                let terminal_pipe = penssh_core::pipe_names::terminal_pipe_for(&pipe);
+                let mut snapshot = AgentSnapshot::starting(&pipe, &terminal_pipe);
                 snapshot.status =
                     AgentStatus::NotRunning(format!("The engine thread did not start: {error}."));
                 (None, KeyAgent::fixed(snapshot))
@@ -123,6 +126,16 @@ impl PensshApp {
             },
             places,
         );
+        // The control pipe and the generated ssh config for other programs.
+        if let Some(engine) = engine.as_ref() {
+            let repaint = ctx.clone();
+            main.set_other_programs(OtherPrograms::start(
+                engine,
+                main.agent.view(),
+                OtherProgramsSetup::from_environment(),
+                Arc::new(move || repaint.request_repaint()),
+            ));
+        }
         // The journals of earlier runs are read on a thread of their own.
         let instances = engine
             .as_ref()

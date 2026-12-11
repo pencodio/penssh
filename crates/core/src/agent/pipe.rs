@@ -1,5 +1,7 @@
-//! The agent's named pipe: `\\.\pipe\penssh-agent-<Windows user name>`, open to the current user
-//! only, served by `server.rs`.
+//! The agent's named pipes, open to the current user only, served by `server.rs`: the pipe for
+//! other programs, `\\.\pipe\penssh-agent-<Windows user name>`, and the pipe of PenSSH's own
+//! terminals, the same name and 16 random hex digits (docs/spec.md, Milestone 11, "Two agent
+//! pipes").
 
 use std::io;
 
@@ -8,31 +10,25 @@ use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use super::security::PipeSecurity;
 use super::server::{KeyRing, serve_connection};
 
-/// The pipe name for the current Windows user.
+/// The agent pipe for other programs, for the current Windows user, with the test pipe suffix
+/// of a debug build (`pipe_names::test_pipe_suffix`). PenSSH's own terminals use another pipe
+/// (`pipe_names::terminal_pipe_for`).
 ///
 /// @return `\\.\pipe\penssh-agent-<user>`.
 pub fn pipe_name() -> String {
-    let user = std::env::var("USERNAME").unwrap_or_default();
-    pipe_name_for(&user)
+    crate::pipe_names::agent_pipe_for(
+        &crate::pipe_names::current_user(),
+        crate::pipe_names::test_pipe_suffix().as_deref(),
+    )
 }
 
-/// The pipe name for a Windows user name. Characters other than letters, digits, `-`, `_` and
-/// `.` become `_`, so the name survives ssh's option parsing.
+/// The agent pipe name for a Windows user name, without a test suffix. Characters other than
+/// letters, digits, `-`, `_` and `.` become `_`, so the name survives ssh's option parsing.
 ///
 /// @param user the Windows user name.
 /// @return `\\.\pipe\penssh-agent-<user>`.
 pub fn pipe_name_for(user: &str) -> String {
-    let safe: String = user
-        .chars()
-        .map(|character| {
-            if character.is_alphanumeric() || matches!(character, '-' | '_' | '.') {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    format!(r"\\.\pipe\{}-agent-{safe}", crate::APP_NAME)
+    crate::pipe_names::agent_pipe_for(user, None)
 }
 
 /// The value of ssh's `-o IdentityAgent=` for a pipe. ssh reads `\` as an escape in option
@@ -87,7 +83,7 @@ impl AgentPipe {
 /// @param security the current-user-only security attributes.
 /// @param first true for the first instance, which fails when the name is taken.
 /// @return the instance.
-fn create_instance(
+pub(crate) fn create_instance(
     name: &str,
     security: &PipeSecurity,
     first: bool,

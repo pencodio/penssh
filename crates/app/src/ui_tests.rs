@@ -1433,8 +1433,12 @@ fn import_and_terminal_buttons() {
     // ssh.exe gets the public file, so it signs with that key in the agent.
     assert!(args.contains(&public_file.display().to_string()));
     assert!(!args.iter().any(|arg| arg.ends_with("servers_ed25519")));
-    // The fixture agent runs, so ssh is pointed at its pipe.
-    assert!(args.contains(&r"IdentityAgent=\\\\.\\pipe\\penssh-agent-dev".to_owned()));
+    // The fixture agent runs, so ssh is pointed at the terminals' own pipe, never at the pipe
+    // for other programs (docs/spec.md, Milestone 11, "Two agent pipes").
+    assert!(
+        args.contains(&r"IdentityAgent=\\\\.\\pipe\\penssh-agent-dev-3f9a0c71d2e4b856".to_owned())
+    );
+    assert!(!args.contains(&r"IdentityAgent=\\\\.\\pipe\\penssh-agent-dev".to_owned()));
     assert_eq!(
         args.last().map(String::as_str),
         Some("deploy@web-01.example.com")
@@ -4406,4 +4410,93 @@ fn deleting_a_profile_removes_its_bookmarks_and_last_folders() {
     );
     // Other hosts keep theirs.
     assert_eq!(window.places.bookmarks(&other), vec!["/srv".to_owned()]);
+}
+
+/// Where other programs' files go in a test: a temporary folder with its own pipes.
+///
+/// @param folder the temporary folder, used as the user folder too.
+/// @param config_file the generated config's path.
+/// @return the setup.
+fn other_programs_setup(
+    folder: &Path,
+    config_file: PathBuf,
+) -> penssh_core::other_programs::OtherProgramsSetup {
+    let test_id = penssh_core::profiles::new_id(&[]);
+    penssh_core::other_programs::OtherProgramsSetup {
+        control_pipe: format!(r"\\.\pipe\penssh-test-control-{test_id}"),
+        agent_pipe: format!(r"\\.\pipe\penssh-test-agent-{test_id}"),
+        config_file: Some(config_file),
+        public_dir: Some(folder.join("public")),
+        home: Some(folder.to_path_buf()),
+        system_ssh: None,
+    }
+}
+
+#[test]
+fn the_profiles_go_to_the_generated_ssh_config_and_a_failed_write_shows_once() {
+    use penssh_core::other_programs::OtherPrograms;
+
+    let engine = penssh_core::engine::Engine::start().unwrap();
+    let folder = std::env::temp_dir().join(format!(
+        "penssh-test-ui-config-{}",
+        penssh_core::profiles::new_id(&[])
+    ));
+    let config = folder.join("ssh_config");
+    let mut harness = main_window();
+    let view = harness.state().agent.view();
+    harness.state_mut().set_other_programs(OtherPrograms::start(
+        &engine,
+        view,
+        other_programs_setup(&folder, config.clone()),
+        Arc::new(|| {}),
+    ));
+    let has_host = |host: &str| {
+        std::fs::read_to_string(&config).is_ok_and(|text| text.contains(&format!("Host {host}\n")))
+    };
+    run_until(&mut harness, |_| has_host("web-01"));
+    assert!(has_host("web-01"));
+    assert!(has_host("shop-staging"));
+    // A renamed profile is written again under its new alias.
+    let mut renamed = harness.state().store.profiles()[0].clone();
+    renamed.name = "Web 01 (new)".to_owned();
+    harness.state_mut().store.save_profile(renamed).unwrap();
+    run_until(&mut harness, |_| has_host("web-01-new"));
+    assert!(has_host("web-01-new"));
+    assert!(!has_host("web-01"));
+    assert_eq!(harness.state().banner, None);
+
+    // A folder where the file should be: the banner says so, once per reason.
+    let blocked = folder.join("blocked");
+    std::fs::create_dir_all(blocked.join("inside")).unwrap();
+    let mut harness = main_window();
+    let view = harness.state().agent.view();
+    harness.state_mut().set_other_programs(OtherPrograms::start(
+        &engine,
+        view,
+        other_programs_setup(&folder, blocked.clone()),
+        Arc::new(|| {}),
+    ));
+    run_until(&mut harness, |window| window.banner.is_some());
+    let banner = harness.state().banner.clone().unwrap();
+    assert_eq!(
+        banner.title,
+        "Could not write the ssh config for other programs."
+    );
+    assert!(
+        banner
+            .detail
+            .starts_with(&format!("{}: ", blocked.display())),
+        "{}",
+        banner.detail
+    );
+    harness.state_mut().banner = None;
+    let mut renamed = harness.state().store.profiles()[0].clone();
+    renamed.name = "web-02".to_owned();
+    harness.state_mut().store.save_profile(renamed).unwrap();
+    run_until(&mut harness, |window| window.config_writes_handled() >= 2);
+    assert_eq!(harness.state().config_writes_handled(), 2);
+    assert_eq!(harness.state().banner, None);
+    drop(harness);
+    drop(engine);
+    let _ = std::fs::remove_dir_all(folder);
 }

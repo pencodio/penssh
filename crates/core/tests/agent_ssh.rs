@@ -42,7 +42,7 @@ fn ssh_logs_in_through_the_agent_pipe() {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         let snapshot = agent.snapshot();
-        if snapshot.unlocked_count() == 1 && snapshot.serving_pipe().is_some() {
+        if snapshot.unlocked_count() == 1 && snapshot.terminal_pipe().is_some() {
             break;
         }
         assert!(

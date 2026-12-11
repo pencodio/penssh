@@ -417,6 +417,7 @@ pub fn agent_snapshot() -> AgentSnapshot {
         .push(crate::agent::keys::NO_PASSPHRASE_WARNING.to_owned());
     AgentSnapshot {
         pipe_name: r"\\.\pipe\penssh-agent-dev".to_owned(),
+        terminal_pipe_name: r"\\.\pipe\penssh-agent-dev-3f9a0c71d2e4b856".to_owned(),
         status: AgentStatus::Running,
         lock_after: LockAfter::Hour1,
         keys: vec![

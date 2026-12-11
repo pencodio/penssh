@@ -167,6 +167,8 @@ pub(crate) struct AgentCore {
     pending: Vec<(String, TerminalRequest)>,
     /// How terminal requests ended, for the UI.
     outcomes: TerminalOutcomes,
+    /// The agent pipe of PenSSH's own terminals, shown in the snapshot.
+    terminal_pipe: String,
 }
 
 impl AgentCore {
@@ -192,6 +194,7 @@ impl AgentCore {
             public_dir: None,
             pending: Vec::new(),
             outcomes: Arc::new(Mutex::new(Vec::new())),
+            terminal_pipe: String::new(),
         }
     }
 
@@ -201,6 +204,15 @@ impl AgentCore {
     /// @return the state.
     pub(crate) fn with_public_dir(mut self, public_dir: Option<PathBuf>) -> AgentCore {
         self.public_dir = public_dir;
+        self
+    }
+
+    /// Sets the name of the terminals' agent pipe.
+    ///
+    /// @param terminal_pipe the pipe: `<pipe for other programs>-<16 hex digits>`.
+    /// @return the state.
+    pub(crate) fn with_terminal_pipe(mut self, terminal_pipe: String) -> AgentCore {
+        self.terminal_pipe = terminal_pipe;
         self
     }
 
@@ -818,6 +830,7 @@ impl AgentCore {
             .collect();
         AgentSnapshot {
             pipe_name: pipe_name.to_owned(),
+            terminal_pipe_name: self.terminal_pipe.clone(),
             status: status.clone(),
             lock_after: self.lock_after,
             keys,
@@ -832,7 +845,7 @@ impl AgentCore {
 /// @param core the agent's state.
 /// @param commands the UI's commands.
 /// @param shared where the snapshot is published.
-/// @param pipe_name the pipe name.
+/// @param pipe_name the agent pipe for other programs; the terminals' pipe comes from `core`.
 /// @param notify called after each publish.
 pub(crate) async fn run(
     mut core: AgentCore,
@@ -841,9 +854,14 @@ pub(crate) async fn run(
     pipe_name: String,
     notify: Notify,
 ) {
-    let status = match AgentPipe::create(&pipe_name) {
-        Ok(pipe) => {
-            tokio::spawn(pipe.run(core.ring()));
+    // The pipe for other programs first: its name is fixed, so it tells whether another PenSSH
+    // runs. Both pipes serve the same unlocked keys.
+    let pipes = AgentPipe::create(&pipe_name)
+        .and_then(|programs| Ok((programs, AgentPipe::create(&core.terminal_pipe)?)));
+    let status = match pipes {
+        Ok((programs, terminals)) => {
+            tokio::spawn(programs.run(core.ring()));
+            tokio::spawn(terminals.run(core.ring()));
             AgentStatus::Running
         }
         Err(error) => AgentStatus::NotRunning(pipe_error_text(&error)),

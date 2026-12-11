@@ -2589,6 +2589,38 @@ instance, `AgentPipe::create` and `create_instance`, `pipe.rs:60`-`:101`), one r
 answer per connection, length-prefixed JSON, at most 64 KiB, 5 s to answer except while a prompt
 waits for the user.
 
+**Control pipe messages** (step 1, `crates/core/src/other_programs/control.rs`). Each message
+is a 4-byte little-endian length, then that many bytes of JSON. A request has a `"request"`
+field, an answer an `"answer"` field; both are `serde` enums (`ControlRequest`,
+`ControlAnswer`), so later steps add variants and fields. `control::ask` and `ask_blocking` (for
+`crates/cli`, which has no runtime of its own) open the pipe, retry while it is busy and return
+`ControlError::NotRunning` when no PenSSH has it. The pipe name comes from
+`pipe_names::control_pipe()` (with the test suffix). A request that does not arrive within 5 s,
+or whose length is over 64 KiB, is closed without an answer; JSON that cannot be read gets
+`{"answer":"bad_request","message":…}`.
+- `{"request":"status"}` → `{"answer":"status","version","pid","keys":[{"name","fingerprint",
+  "locks_in_minutes"}],"ssh_config"}`: the unlocked keys, each once; `ssh_config` is the
+  generated config's full path. Steps 3 and 4 add `allowed` and `included`.
+- `{"request":"profile","host"}` → `{"answer":"profile","id","name","host","hostname","port",
+  "user","login","proxy_jump","has_key"}` (`host` is the alias, `login` `"key"` or
+  `"password"`, `has_key` false for a key profile without a key), or
+  `{"answer":"no_profile","host"}`. The host is matched as `penssh ssh` matches it
+  (`alias::find_profile`).
+- `{"request":"access","host"}` (`penssh request`): `no_profile`, or, until step 3 adds the
+  prompts, `{"answer":"not_supported","message":"This PenSSH cannot answer this request yet."}`.
+- `{"request":"host_key","reason","host","port","key_type","key"}` (`penssh host-key`) →
+  `{"answer":"host_key","result":"known"}` when `~/.ssh/known_hosts` has the key for that host
+  and port, else `"not_trusted"` (the answer of Cancel); step 3 opens 1.11 and 1.11b instead
+  and adds the `known_hosts` line to print. A key that cannot be read gets `bad_request`.
+- Step 2 adds a request for `penssh open` to bring the app to the front; step 3 the messages
+  of `penssh ssh` (the started `ssh.exe`, waiting for a prompt, what happened to it); step 4
+  the password request of askpass.
+- Other core helpers of step 1 for `crates/cli`: `pipe_names` (every pipe name with the test
+  suffix: `agent_pipe_for`, `control_pipe`, `terminal_pipe_for`), `other_programs::alias`
+  (`aliases`, `find_profile`), `other_programs::system_ssh` (`find` for
+  `<System32>\OpenSSH\ssh.exe`, `version_of` for `ssh -V`) and
+  `other_programs::generated_config_file`.
+
 **`penssh --help`** (also `help`, and no arguments) prints the text below. It is built from
 the command list in `crates/cli` (each command's usage line and description live next to its
 code), so a new command shows up in the help by itself; a unit test compares the output with

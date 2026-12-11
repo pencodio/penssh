@@ -147,8 +147,11 @@ pub enum TerminalOutcome {
 /// Everything the status bar, the profile dialog and the passphrase dialog show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentSnapshot {
-    /// `\\.\pipe\penssh-agent-<user>`.
+    /// The agent pipe for other programs: `\\.\pipe\penssh-agent-<user>`.
     pub pipe_name: String,
+    /// The agent pipe of PenSSH's own terminals: `<pipe_name>-<16 hex digits>`, new at each
+    /// start (docs/spec.md, Milestone 11, "Two agent pipes").
+    pub terminal_pipe_name: String,
     pub status: AgentStatus,
     pub lock_after: LockAfter,
     pub keys: Vec<KeyView>,
@@ -161,11 +164,13 @@ pub struct AgentSnapshot {
 impl AgentSnapshot {
     /// An empty snapshot before the engine has started.
     ///
-    /// @param pipe_name the pipe name.
+    /// @param pipe_name the agent pipe for other programs.
+    /// @param terminal_pipe_name the agent pipe of PenSSH's own terminals.
     /// @return the snapshot.
-    pub fn starting(pipe_name: &str) -> AgentSnapshot {
+    pub fn starting(pipe_name: &str, terminal_pipe_name: &str) -> AgentSnapshot {
         AgentSnapshot {
             pipe_name: pipe_name.to_owned(),
+            terminal_pipe_name: terminal_pipe_name.to_owned(),
             status: AgentStatus::Starting,
             lock_after: LockAfter::default(),
             keys: Vec::new(),
@@ -192,12 +197,13 @@ impl AgentSnapshot {
         seen.len()
     }
 
-    /// The pipe for ssh's `IdentityAgent`, while the agent runs.
+    /// The pipe for the `IdentityAgent` of PenSSH's own terminals, while the agent runs. Other
+    /// programs use `pipe_name`.
     ///
-    /// @return the pipe name, or None when the agent does not run.
-    pub fn serving_pipe(&self) -> Option<&str> {
+    /// @return the terminal pipe's name, or None when the agent does not run.
+    pub fn terminal_pipe(&self) -> Option<&str> {
         match self.status {
-            AgentStatus::Running => Some(&self.pipe_name),
+            AgentStatus::Running => Some(&self.terminal_pipe_name),
             _ => None,
         }
     }
@@ -327,6 +333,34 @@ impl AgentKeys {
     }
 }
 
+/// Reads the agent's snapshot from any thread; it can change nothing.
+#[derive(Clone)]
+pub struct AgentView {
+    shared: Arc<Mutex<AgentSnapshot>>,
+}
+
+impl AgentView {
+    /// A view of a fixed snapshot (tests).
+    ///
+    /// @param snapshot what to show.
+    /// @return the view.
+    pub fn fixed(snapshot: AgentSnapshot) -> AgentView {
+        AgentView {
+            shared: Arc::new(Mutex::new(snapshot)),
+        }
+    }
+
+    /// The current state.
+    ///
+    /// @return a copy of the snapshot.
+    pub fn snapshot(&self) -> AgentSnapshot {
+        match self.shared.lock() {
+            Ok(snapshot) => snapshot.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+}
+
 /// The outcomes of terminal requests, shared by the engine and the UI.
 pub type TerminalOutcomes = Arc<Mutex<Vec<(u64, TerminalOutcome)>>>;
 
@@ -375,13 +409,18 @@ impl KeyAgent {
         public_dir: Option<PathBuf>,
         notify: Notify,
     ) -> KeyAgent {
-        let shared = Arc::new(Mutex::new(AgentSnapshot::starting(pipe_name)));
+        let terminal_pipe = crate::pipe_names::terminal_pipe_for(pipe_name);
+        let shared = Arc::new(Mutex::new(AgentSnapshot::starting(
+            pipe_name,
+            &terminal_pipe,
+        )));
         if let Ok(mut snapshot) = shared.lock() {
             snapshot.lock_after = lock_after;
         }
         let (sender, receiver) = mpsc::unbounded_channel();
         let core = state::AgentCore::new(lock_after, crate::paths::home_dir(), true)
-            .with_public_dir(public_dir);
+            .with_public_dir(public_dir)
+            .with_terminal_pipe(terminal_pipe);
         let ring = core.ring();
         let outcomes = core.outcomes();
         engine.handle().spawn(state::run(
@@ -445,6 +484,15 @@ impl KeyAgent {
         AgentKeys {
             ring: self.ring.clone(),
             commands: self.commands.clone(),
+        }
+    }
+
+    /// A reader of the snapshot for other threads (the control pipe's status answer).
+    ///
+    /// @return the reader.
+    pub fn view(&self) -> AgentView {
+        AgentView {
+            shared: self.shared.clone(),
         }
     }
 
@@ -521,7 +569,7 @@ mod tests {
             warnings: Vec::new(),
             can_unlock: true,
         };
-        let mut snapshot = AgentSnapshot::starting("pipe");
+        let mut snapshot = AgentSnapshot::starting("pipe", "pipe-terminal");
         snapshot.keys = vec![
             key(KeyState::Locked),
             key(KeyState::Unlocked {
@@ -542,7 +590,10 @@ mod tests {
         assert_eq!(snapshot.keys[0].minutes_left(now), None);
         assert_eq!(snapshot.keys[1].minutes_left(now), Some(12));
         assert_eq!(snapshot.keys[2].minutes_left(now), None);
-        assert_eq!(snapshot.serving_pipe(), None);
+        assert_eq!(snapshot.terminal_pipe(), None);
+        let mut running = snapshot.clone();
+        running.status = super::AgentStatus::Running;
+        assert_eq!(running.terminal_pipe(), Some("pipe-terminal"));
     }
 
     #[test]
