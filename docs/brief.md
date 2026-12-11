@@ -29,7 +29,7 @@ Follow the approach of `E:\pendevo` (read its `CLAUDE.md`, `Cargo.toml`, `design
   checkboxes, segmented controls, hatching, spinner), `menu.rs` and `dialog.rs`.
 - Look (chosen 2026-12-09, style C in `design/demo/style-fluent-vs-pendevo.html`): pendevo's
   colours, font (Noto Sans, shipped with the app), 1.5 px bordered buttons and 7/10 px radii, with
-  Fluent's compact spacing: a toolbar instead of a page title, 12 px gutters, 26 px file rows. The
+  Fluent's compact spacing: a toolbar instead of a page title, 12 px gutters, 22 px file rows. The
   widgets (button, input, tabs, menu, list rows) are our own in `crates/app/src/ui/`, drawn from
   the tokens. Light theme only at first.
 - Each window has its own Rust files and design screens: `main_window.rs` (screens 1.x) and
@@ -56,8 +56,9 @@ Follow the approach of `E:\pendevo` (read its `CLAUDE.md`, `Cargo.toml`, `design
    after the user confirms, milestone 11), with per-host actions "New terminal" and "New SFTP". No Keys
    screen (milestone 10): a key is unlocked the first time a profile uses it, and the status bar
    shows the unlocked keys and Lock all (see "Profiles, secrets and keys").
-2. **SFTP window** (its own OS window, one per server): toolbar (Upload, Download, New folder,
-   Delete, Refresh, Open terminal), local pane left and remote pane right with address bars,
+2. **SFTP window** (its own OS window, one per server): toolbar (Open terminal and the connection
+   status), local pane left with an Upload button and remote pane right with a Download button,
+   both with New folder, Delete and Refresh buttons and address bars,
    sortable Name/Size/Modified columns, multi-select, drag-and-drop; bottom panel with tabs
    "Queue" (progress, speed, cancel) and "Log".
 3. **Terminal**: no built-in terminal. "New terminal" runs `ssh <Host>` in Windows Terminal

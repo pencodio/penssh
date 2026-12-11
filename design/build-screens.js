@@ -311,13 +311,13 @@ function sftpWindow(o) {
   }
 
   var toolbar = '<div class="toolbar">' +
-    '<span class="btn btn-p' + (connected ? '' : ' btn-off') + '"' + (connected ? '' : ' style="background:#FFFFFF"') + '>' + icon('upload') + 'Upload</span>' +
-    '<span class="btn' + remoteOff + '">' + icon('download') + 'Download</span><span class="sep"></span>' +
-    '<span class="btn">' + icon('newfolder') + 'New folder</span>' +
-    '<span class="btn">' + icon('trash') + 'Delete</span>' +
-    '<span class="btn">' + icon('refresh') + 'Refresh</span><span class="sep"></span>' +
     '<span class="btn">' + icon('terminal') + 'Open terminal</span>' +
     '<span style="flex:1"></span><span class="status">' + statusHtml + '</span></div>';
+
+  // New folder, Delete and Refresh act on the pane they sit in.
+  var paneActions = '<span class="btn btn-s btn-i" aria-label="New folder" title="New folder">' + icon('newfolder') + '</span>' +
+    '<span class="btn btn-s btn-i" aria-label="Delete" title="Delete">' + icon('trash') + '</span>' +
+    '<span class="btn btn-s btn-i" aria-label="Refresh" title="Refresh">' + icon('refresh') + '</span>';
 
   var localRows = LOCAL_ROWS.map(fileRow).join('');
   var localPane = '<section class="pane" aria-label="Local"><div class="pane-head"><div class="pane-tools">' +
@@ -325,7 +325,9 @@ function sftpWindow(o) {
     '<span class="btn btn-s btn-i" aria-label="Up">' + icon('up') + '</span>' +
     (o.bookmarks ? '<span class="btn btn-s btn-i" aria-label="Bookmarks">' + icon('bookmark') + '</span>' : '') +
     '<span class="drive" aria-label="Drive">D:' + icon('chevron', 14, '#6B6B66') + '</span>' +
-    '<span style="flex:1"></span>' + '<label class="filter">' + icon('search', 14) + 'Filter</label></div>' +
+    '<span class="sep"></span>' +
+    '<span class="btn btn-s btn-i' + (connected ? ' btn-p' : ' btn-off') + '" aria-label="Upload" title="Upload">' + icon('upload') + '</span>' +
+    paneActions + '<span style="flex:1"></span>' + '<label class="filter">' + icon('search', 14) + 'Filter</label></div>' +
     '<div class="path"><a>D:</a><span class="slash">\\</span><a>Photos</a><span class="slash">\\</span><a>2026</a></div></div>' +
     '<div class="cols"><span class="sorted">Name ↑</span><span>Size</span><span>Modified</span></div>' +
     '<div class="list">' + localRows + '</div><div class="foot">10 512 items · 3 selected (15.3 MB)</div></section>';
@@ -365,7 +367,9 @@ function sftpWindow(o) {
     '<span class="btn btn-s btn-i" aria-label="Back">' + icon('back') + '</span>' +
     '<span class="btn btn-s btn-i" aria-label="Up">' + icon('up') + '</span>' + remoteBookmarks +
     '<span class="btn btn-s btn-i btn-on" aria-label="Hidden files shown">' + icon('eye') + '</span>' +
-    '<span style="flex:1"></span>' + '<label class="filter">' + icon('search', 14) + 'Filter</label></div>' +
+    '<span class="sep"></span>' +
+    '<span class="btn btn-s btn-i' + remoteOff + '" aria-label="Download" title="Download">' + icon('download') + '</span>' +
+    paneActions + '<span style="flex:1"></span>' + '<label class="filter">' + icon('search', 14) + 'Filter</label></div>' +
     '<div class="path"><a>/</a><a>var</a><span class="slash">/</span><a>www</a><span class="slash">/</span><a>shop</a></div></div>' +
     '<div class="cols">' + remoteCols + '</div>' +
     '<div class="list">' + remoteBody + '</div>' + cover + '<div class="foot">' + remoteFoot + '</div></section>';

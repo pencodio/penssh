@@ -109,18 +109,27 @@ fn selected(window: &SftpWindow, local: bool) -> Vec<String> {
         .collect()
 }
 
+/// Clicks the Delete button of the local pane (the first of the two pane buttons).
+///
+/// @param harness the SFTP window.
+fn click_local_delete(harness: &mut Harness<'_, SftpWindow>) {
+    if let Some(button) = harness.get_all_by_label("Delete").next() {
+        button.click();
+    }
+}
+
 #[test]
-fn delete_from_the_toolbar_removes_the_selection_after_confirming() {
+fn delete_from_the_local_pane_removes_the_selection_after_confirming() {
     let mut harness = sftp_window();
     harness.run_steps(STEPS);
     let before = harness.state().pane_state(true).rows.len();
-    harness.get_by_label("Delete").click();
+    click_local_delete(&mut harness);
     harness.run_steps(STEPS);
     assert_eq!(harness.state().dialog(), Some(SftpDialog::Delete));
 
-    // The toolbar button and the dialog button share the label; the dialog's is drawn last.
+    // The two pane buttons and the dialog button share the label; the dialog's is drawn last.
     let buttons = harness.get_all_by_label("Delete").count();
-    assert_eq!(buttons, 2);
+    assert_eq!(buttons, 3);
     if let Some(button) = harness.get_all_by_label("Delete").last() {
         button.click();
     }
@@ -134,7 +143,7 @@ fn escape_closes_the_delete_dialog_without_deleting() {
     let mut harness = sftp_window();
     harness.run_steps(STEPS);
     let before = harness.state().pane_state(true).rows.len();
-    harness.get_by_label("Delete").click();
+    click_local_delete(&mut harness);
     harness.run_steps(STEPS);
     harness.key_press(Key::Escape);
     harness.run_steps(STEPS);

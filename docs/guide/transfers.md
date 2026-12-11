@@ -11,8 +11,9 @@ The SFTP window has two panes. The left pane shows your PC, the right pane shows
 You can start a transfer in four ways. The destination is always the folder that is open in the
 other pane, never the folder under the mouse pointer. The `..` row is never sent.
 
-- **Toolbar.** Select files in the left pane and click **Upload**. Select files in the right pane
-  and click **Download**.
+- **Pane buttons.** Select files in the left pane and click the **Upload** button (arrow up) at
+  the top of that pane. Select files in the right pane and click the **Download** button (arrow
+  down) at the top of that pane.
 - **Right-click.** On a local row, choose **Upload to** followed by the server folder. On a remote
   row, choose **Download to** followed by the local folder, or **Download to…** to pick another
   folder in the Windows folder picker. The picked folder must be on a drive with a letter.

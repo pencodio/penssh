@@ -275,8 +275,38 @@ impl Core {
                 let _ = done.send(Done::Drives(drives));
             }
         });
+        self.show_remote_start_while_connecting();
         self.connect();
         self.publish();
+    }
+
+    /// Puts the remote folder that will be tried first in the address bar while the window
+    /// connects, so the bar does not show "/" until the start listing begins. The start
+    /// listing replaces it (a newer request number).
+    fn show_remote_start_while_connecting(&mut self) {
+        let request = self.latest_remote;
+        let done = self.done.clone();
+        let places = self.places.clone();
+        let profile_setting = self.setup.plan.remote_folder.clone();
+        tokio::spawn(async move {
+            let last = tokio::task::spawn_blocking(move || {
+                places
+                    .host
+                    .as_deref()
+                    .and_then(|host| places.store.last_folders(host).remote)
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some(folder) = remote_folder_while_connecting(last.as_deref(), &profile_setting)
+            {
+                let _ = done.send(Done::Opening {
+                    local: false,
+                    request,
+                    folder,
+                });
+            }
+        });
     }
 
     /// Lists the local start folder: the host's last local folder when it opens, otherwise the
@@ -1495,6 +1525,27 @@ pub(crate) fn remote_start_tries(
     tries
 }
 
+/// The remote folder shown in the address bar while the window connects: the host's last
+/// remote folder, otherwise the profile's start folder when it is a full path. A start folder
+/// under the home folder is unknown until the connection gives the home folder.
+///
+/// @param last the host's last remote folder, if saved.
+/// @param profile_setting the profile's remote start folder setting.
+/// @return the folder, or None to keep the bar as it is.
+pub(crate) fn remote_folder_while_connecting(
+    last: Option<&str>,
+    profile_setting: &str,
+) -> Option<Folder> {
+    if let Some(last) = last.filter(|path| path.starts_with('/')) {
+        return Some(Folder::from_remote_path(last));
+    }
+    let setting = profile_setting.trim();
+    if setting.starts_with('/') {
+        return Some(Folder::from_remote_path(setting));
+    }
+    None
+}
+
 /// What the start tries of a pane found.
 #[derive(Debug)]
 pub(crate) struct StartOutcome {
@@ -1691,6 +1742,31 @@ mod tests {
             },
             |_: &Folder| {},
         ))
+    }
+
+    #[test]
+    fn the_last_remote_folder_shows_while_connecting() {
+        let shown = super::remote_folder_while_connecting(Some("/srv/www/2026"), "/var/www");
+        assert_eq!(
+            shown.map(|folder| folder.text()).as_deref(),
+            Some("/srv/www/2026")
+        );
+    }
+
+    #[test]
+    fn a_full_profile_folder_shows_while_connecting_without_a_last_folder() {
+        let shown = super::remote_folder_while_connecting(None, " /var/www ");
+        assert_eq!(
+            shown.map(|folder| folder.text()).as_deref(),
+            Some("/var/www")
+        );
+    }
+
+    #[test]
+    fn nothing_shows_while_connecting_when_the_start_is_under_home() {
+        assert!(super::remote_folder_while_connecting(None, "~/sites").is_none());
+        assert!(super::remote_folder_while_connecting(None, "").is_none());
+        assert!(super::remote_folder_while_connecting(Some("relative"), "").is_none());
     }
 
     /// Runs the start tries of a pane (start request 1) with the task's rules for the folder

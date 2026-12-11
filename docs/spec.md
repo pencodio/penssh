@@ -370,6 +370,8 @@ shows its empty state.
 
 ### File operations (screens 2.6, 2.6b, 2.7, 2.8, 2.1e)
 
+- Each pane head has New folder, Delete and Refresh icon buttons (after Upload or Download),
+  each with its name as a tooltip. They act on that pane.
 - **New folder** and **Rename** use 2.8 with the prototype's name checks (local: none of
   `\/:*?"<>|`, no existing name in any case; remote: no `/`, no existing name). Rename never
   overwrites.
@@ -658,10 +660,11 @@ Both approved by the owner on 2026-12-09.
 
 ### Starting transfers (screens 2.1, 2.6, 2.9)
 
-- **Toolbar**: Upload sends the local selection to the remote folder, Download the remote
-  selection to the local folder. Off while not connected (tooltip "Not connected.") or with
-  nothing selected in that pane ("Select files in the local pane first." / "Select files on the
-  server first."), and before the panes' first listing ("The folders are still loading.").
+- **Pane buttons**: the Upload icon button in the local pane head sends the local selection to
+  the remote folder; the Download icon button in the remote pane head sends the remote
+  selection to the local folder. Each shows its name as a tooltip. Off while not connected
+  (tooltip "Not connected.") or with nothing selected in that pane ("Select files in the local
+  pane first." / "Select files on the server first."), and before the panes' first listing ("The folders are still loading.").
   The milestone 6 tooltip "Transfers come in the next version" is gone. Files dropped from
   Explorer before the remote folder's first listing show the error banner reason "The server
   folder is still loading."
@@ -1738,6 +1741,9 @@ Cancel, Discard or a mismatch.
     folder being tried (`PaneSnapshot::opening`), the next one when a try fails, never "/". The
     bar stays usable: a clicked part or a typed path wins over the start folders (request
     numbers). No mockup shows this state; the bar keeps its normal style.
+  - While the window connects (before the start listing), the remote bar already shows the
+    host's `last_remote`, or the profile's start folder when it is a full path. A start folder
+    under the home folder (`~/...`) shows only once connected.
 - **When last folders are saved**: when the window closes (also when PenSSH quits), from the
   folders the panes show then. A window whose remote pane never listed leaves `last_remote` as
   it was. Two windows of one host: the one closed last wins. After a crash the last folders of

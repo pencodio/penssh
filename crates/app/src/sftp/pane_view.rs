@@ -24,6 +24,14 @@ pub enum PaneEvent {
     Back,
     Up,
     ToggleHidden,
+    /// The Upload button (local pane) or Download button (remote pane) was clicked.
+    Transfer,
+    /// The New folder button was clicked.
+    NewFolder,
+    /// The Delete button was clicked.
+    Delete,
+    /// The Refresh button was clicked.
+    Refresh,
     /// The drive box was clicked; the list opens under this point.
     DriveMenu(Pos2),
     /// The Bookmarks button was clicked; the list opens under this point (screen 2.13).
@@ -81,6 +89,8 @@ pub struct PaneLook {
     pub bookmarks_open: bool,
     /// The Bookmarks button is off, with this tooltip ("Not connected.").
     pub bookmarks_off: Option<&'static str>,
+    /// The Upload or Download button is off, with this tooltip ("Not connected.").
+    pub transfer_off: Option<&'static str>,
 }
 
 /// What a pane remembers between frames besides its [`Pane`] state.
@@ -330,6 +340,25 @@ fn draw_head(
                 .clicked()
             {
                 events.push(PaneEvent::ToggleHidden);
+            }
+        }
+        separator(ui);
+        transfer_button(ui, pane.local, look.transfer_off, events);
+        let actions = [
+            (Icon::NewFolder, "New folder", PaneEvent::NewFolder),
+            (Icon::Trash, "Delete", PaneEvent::Delete),
+            (Icon::Refresh, "Refresh", PaneEvent::Refresh),
+        ];
+        for (icon, name, event) in actions {
+            if Button::new("")
+                .icon(icon)
+                .name(name)
+                .size(ButtonSize::Small)
+                .show(ui)
+                .on_hover_text(name)
+                .clicked()
+            {
+                events.push(event);
             }
         }
         ui.with_layout(pen::row_from_right(), |ui| {
@@ -654,6 +683,47 @@ fn column_edges(rect: Rect, remote: bool) -> ColumnEdges {
             modified,
             rights: None,
         }
+    }
+}
+
+/// Draws a separator between the pane's tool groups: a 1 × 20 line (`.sep`).
+///
+/// @param ui the pane tools row.
+fn separator(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(9.0, 20.0), Sense::hover());
+    let rect = Rect::from_center_size(rect.center(), Vec2::new(1.0, 20.0));
+    ui.painter().rect_filled(rect, 0.0, theme().line);
+}
+
+/// Draws the Upload button of the local pane (blue) or the Download button of the remote
+/// pane: an icon, with its name or the reason it is off as the tooltip.
+///
+/// @param ui the pane tools row.
+/// @param local true for the local pane (Upload).
+/// @param off the reason the button is off, if it is.
+/// @param events where to put the click.
+fn transfer_button(
+    ui: &mut Ui,
+    local: bool,
+    off: Option<&'static str>,
+    events: &mut Vec<PaneEvent>,
+) {
+    // Upload keeps the blue of the main action.
+    let (icon, name, kind) = if local {
+        (Icon::Upload, "Upload", ButtonKind::Primary)
+    } else {
+        (Icon::Download, "Download", ButtonKind::Secondary)
+    };
+    let response = Button::new("")
+        .icon(icon)
+        .name(name)
+        .kind(kind)
+        .size(ButtonSize::Small)
+        .enabled(off.is_none())
+        .show(ui)
+        .on_hover_text(off.unwrap_or(name));
+    if response.clicked() {
+        events.push(PaneEvent::Transfer);
     }
 }
 

@@ -621,6 +621,7 @@ impl SftpWindow {
             busy: self.snapshot.local.busy,
             bookmarks_open: self.bookmarks_open(true),
             bookmarks_off: self.bookmarks_off(true),
+            transfer_off: self.transfer_blocker(true),
             ..PaneLook::default()
         };
         let events = pane_view::show(
@@ -703,6 +704,7 @@ impl SftpWindow {
             footer_suffix: suffix,
             bookmarks_open: self.bookmarks_open(false),
             bookmarks_off: self.bookmarks_off(false),
+            transfer_off: self.transfer_blocker(false),
         }
     }
 
@@ -723,9 +725,7 @@ impl SftpWindow {
             rect.bottom() - 1.0,
             theme.line,
         );
-        let mut action = None;
-        let upload_off = self.transfer_blocker(true);
-        let download_off = self.transfer_blocker(false);
+        let mut open_terminal = false;
         pen::place(
             ui,
             rect.shrink2(Vec2::new(12.0, 10.0)),
@@ -733,73 +733,19 @@ impl SftpWindow {
             "sftp-toolbar",
             |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                let upload = Button::primary("Upload")
-                    .icon(Icon::Upload)
-                    .enabled(upload_off.is_none())
-                    .show(ui);
-                match upload_off {
-                    Some(reason) => {
-                        upload.on_hover_text(reason);
-                    }
-                    None => {
-                        if upload.clicked() {
-                            action = Some("upload");
-                        }
-                    }
-                }
-                let download = Button::new("Download")
-                    .icon(Icon::Download)
-                    .enabled(download_off.is_none())
-                    .show(ui);
-                match download_off {
-                    Some(reason) => {
-                        download.on_hover_text(reason);
-                    }
-                    None => {
-                        if download.clicked() {
-                            action = Some("download");
-                        }
-                    }
-                }
-                toolbar_separator(ui);
-                if Button::new("New folder")
-                    .icon(Icon::NewFolder)
-                    .show(ui)
-                    .clicked()
-                {
-                    action = Some("new-folder");
-                }
-                if Button::new("Delete").icon(Icon::Trash).show(ui).clicked() {
-                    action = Some("delete");
-                }
-                if Button::new("Refresh")
-                    .icon(Icon::Refresh)
-                    .show(ui)
-                    .clicked()
-                {
-                    action = Some("refresh");
-                }
-                toolbar_separator(ui);
                 if Button::new("Open terminal")
                     .icon(Icon::Terminal)
                     .enabled(self.target.is_some())
                     .show(ui)
                     .clicked()
                 {
-                    action = Some("terminal");
+                    open_terminal = true;
                 }
                 ui.with_layout(pen::row_from_right(), |ui| self.status(ui));
             },
         );
-        let local = self.active_local;
-        match action {
-            Some("upload") => self.start_transfer(true, None),
-            Some("download") => self.start_transfer(false, None),
-            Some("new-folder") => self.show_new_folder(local),
-            Some("delete") => self.show_delete(local),
-            Some("refresh") => self.refresh(local),
-            Some("terminal") => return self.target.clone().map(SftpAction::OpenTerminal),
-            _ => {}
+        if open_terminal {
+            return self.target.clone().map(SftpAction::OpenTerminal);
         }
         None
     }
@@ -1319,6 +1265,19 @@ impl SftpWindow {
                 PaneEvent::Back => self.go_back(local),
                 PaneEvent::Up => self.go_up(local),
                 PaneEvent::ToggleHidden => self.toggle_hidden(),
+                PaneEvent::Transfer => self.start_transfer(local, None),
+                PaneEvent::NewFolder => {
+                    self.active_local = local;
+                    self.show_new_folder(local);
+                }
+                PaneEvent::Delete => {
+                    self.active_local = local;
+                    self.show_delete(local);
+                }
+                PaneEvent::Refresh => {
+                    self.active_local = local;
+                    self.refresh(local);
+                }
                 PaneEvent::DriveMenu(pos) => self.open_drive_menu(ctx, pos),
                 PaneEvent::BookmarksMenu(pos) => self.open_bookmarks_menu(ctx, local, pos),
                 PaneEvent::PathPart(index) => {
@@ -3430,15 +3389,6 @@ fn cover(waiting: Option<f64>, now: f64, loaded: bool) -> Option<&'static str> {
     } else {
         None
     }
-}
-
-/// Draws a toolbar separator: a 1 × 20 line (`.sep`).
-///
-/// @param ui the toolbar.
-fn toolbar_separator(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(9.0, 20.0), Sense::hover());
-    let rect = Rect::from_center_size(rect.center(), Vec2::new(1.0, 20.0));
-    ui.painter().rect_filled(rect, 0.0, theme().line);
 }
 
 /// Draws the drop target over a pane and its label (screen 2.9).
