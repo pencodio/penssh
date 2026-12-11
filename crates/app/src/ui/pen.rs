@@ -943,9 +943,32 @@ pub fn text_input(
     width: f32,
     style: InputStyle,
 ) -> Response {
+    let id = ui.scope_id().with(id_salt);
+    text_input_with_id(ui, id, text, hint, width, style)
+}
+
+/// Draws a one-line text box as [`text_input`] does, with an id that does not depend on where
+/// it is drawn: for passphrase fields, whose text box state (the undo history with copies of
+/// the text) is wiped by that id and must not be left under an older one when the layout
+/// around them changes.
+///
+/// @param ui where to draw; the box takes the width given.
+/// @param id the text box's id.
+/// @param text the text.
+/// @param hint grey text shown while it is empty.
+/// @param width the box width.
+/// @param style height, font and icon.
+/// @return the response of the text edit inside.
+pub fn text_input_with_id(
+    ui: &mut Ui,
+    id: Id,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    style: InputStyle,
+) -> Response {
     let theme = theme();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, style.height), Sense::hover());
-    let id = ui.scope_id().with(id_salt);
     let focused = ui.memory(|memory| memory.has_focus(id));
     paint_input_frame(ui, rect, focused);
     if style.error && !focused {

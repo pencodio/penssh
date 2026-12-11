@@ -23,7 +23,7 @@ use penssh_core::other_programs::signer::Signer;
 use penssh_core::secrets::Secret;
 
 use super::MainWindow;
-use super::unlock::passphrase_box;
+use super::unlock::{passphrase_box, passphrase_id};
 use crate::sftp::window::{host_key_changed_body, host_key_new_body};
 use crate::ui::dialog::{self, Badge, Head};
 use crate::ui::icons::Icon;
@@ -478,7 +478,7 @@ impl MainWindow {
                 pen::wrapped(ui, &reason, theme.body(13.0), theme.ink);
                 let boxed = passphrase_box(
                     ui,
-                    &format!("access-passphrase-{}", card.id),
+                    passphrase_id("access-passphrase", card.id),
                     &mut typed.text,
                     &mut typed.remember,
                     card.wrong_passphrase,
@@ -767,6 +767,18 @@ impl MainWindow {
             .unwrap_or_default()
     }
 
+    /// The id the passphrase field of a card had when it was last drawn (tests).
+    ///
+    /// @param card the card's id.
+    /// @return the id, or None when it was not drawn.
+    #[cfg(test)]
+    pub fn passphrase_field_id(&self, card: u64) -> Option<egui::Id> {
+        self.access
+            .typed
+            .get(&card)
+            .and_then(|typed| typed.field_id)
+    }
+
     /// The "Save it in ~/.ssh/known_hosts" box of a host key dialog (tests).
     ///
     /// @param card the dialog's id.
@@ -861,7 +873,7 @@ fn card_contents(ui: &mut Ui, card: &AccessCard, in_list: bool, look: &mut CardL
         let typed = look.typed.entry(card.id).or_default();
         let boxed = passphrase_box(
             ui,
-            &format!("access-passphrase-{}", card.id),
+            passphrase_id("access-passphrase", card.id),
             &mut typed.text,
             &mut typed.remember,
             card.wrong_passphrase,

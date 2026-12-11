@@ -4685,6 +4685,88 @@ fn the_allow_buttons_are_off_while_the_passphrase_field_is_empty() {
 }
 
 #[test]
+fn a_second_request_keeps_the_passphrase_field_and_allow_wipes_its_text_box() {
+    use eframe::egui::text_edit::TextEditState;
+
+    let mut harness = access_window("1.8b");
+    // Typed for real, so the text box keeps its own copies (the undo history).
+    harness.state_mut().type_passphrase(1, "");
+    harness.run_steps(STEPS);
+    harness.event(Event::Text("typed-secret".to_owned()));
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().typed_passphrase(1), "typed-secret");
+    let single = harness.state().passphrase_field_id(1).unwrap();
+    assert!(!text_box_copies(&harness.ctx, single).is_empty());
+    assert!(harness.ctx.memory(|memory| memory.has_focus(single)));
+
+    // A second request: the dialog switches to its list, the field keeps its id and keyboard.
+    set_access_view(
+        &mut harness,
+        AccessView {
+            cards: vec![
+                fixtures::access_card_storage(1),
+                fixtures::access_card_shop_staging(2),
+            ],
+            ..AccessView::default()
+        },
+    );
+    assert_eq!(harness.state().passphrase_field_id(1), Some(single));
+    assert!(harness.ctx.memory(|memory| memory.has_focus(single)));
+    assert_eq!(harness.state().typed_passphrase(1), "typed-secret");
+
+    harness
+        .get_all_by_label("Allow once")
+        .next()
+        .unwrap()
+        .click();
+    harness.run_steps(STEPS);
+    match harness.state().access_sent().as_slice() {
+        [
+            AccessCommand::Allow {
+                card: 1,
+                passphrase: Some(passphrase),
+                ..
+            },
+        ] => assert_eq!(passphrase.expose(), "typed-secret"),
+        other => panic!("unexpected commands {other:?}"),
+    }
+    // The text box's copies went with the command.
+    assert_eq!(harness.state().typed_passphrase(1), "");
+    assert_eq!(text_box_copies(&harness.ctx, single), Vec::<String>::new());
+    // Core takes the answered card away: no text box state is left for its field.
+    set_access_view(
+        &mut harness,
+        AccessView {
+            cards: vec![fixtures::access_card_shop_staging(2)],
+            ..AccessView::default()
+        },
+    );
+    assert!(TextEditState::load(&harness.ctx, single).is_none());
+}
+
+/// The texts a text box keeps in its undo history.
+///
+/// @param ctx the egui context.
+/// @param id the text box.
+/// @return the texts that are not empty.
+fn text_box_copies(ctx: &eframe::egui::Context, id: eframe::egui::Id) -> Vec<String> {
+    let Some(state) = eframe::egui::text_edit::TextEditState::load(ctx, id) else {
+        return Vec::new();
+    };
+    let mut undoer = state.undoer();
+    let mut current = (state.cursor.char_range().unwrap_or_default(), String::new());
+    let mut copies = Vec::new();
+    while let Some(previous) = undoer.undo(&current) {
+        let previous = previous.clone();
+        if !previous.1.is_empty() {
+            copies.push(previous.1.clone());
+        }
+        current = previous;
+    }
+    copies
+}
+
+#[test]
 fn one_unlock_takes_the_passphrase_field_from_every_card_on_that_key() {
     let mut harness = access_window("1.8b");
     assert_eq!(harness.state().typed_passphrase(1), "fixture-text");

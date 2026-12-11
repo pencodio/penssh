@@ -15,8 +15,19 @@ use crate::ui::icons::Icon;
 use crate::ui::pen::{self, Button, InputStyle};
 use crate::ui::theme::theme;
 
-/// The id of the passphrase text box, to wipe its state when the dialog closes.
+/// The name of the passphrase text box's id, to wipe its state when the dialog closes.
 const PASSPHRASE_ID: &str = "unlock-passphrase";
+
+/// The id of a passphrase text box. It does not depend on the layout around the field, so the
+/// field keeps its id (and the keyboard) when a dialog changes its layout, and wiping the text
+/// box state by this id leaves no copy of the passphrase under an older id.
+///
+/// @param name the field's name, the same between frames.
+/// @param card the card the field belongs to, or 0 for the terminal's dialog.
+/// @return the id.
+pub(super) fn passphrase_id(name: &str, card: u64) -> egui::Id {
+    pen::id((name, card))
+}
 
 /// What [`passphrase_box`] found out while drawing.
 pub(super) struct PassphraseBox {
@@ -31,8 +42,7 @@ pub(super) struct PassphraseBox {
 /// combined access prompt (1.8b) and the unlock prompt of an allowed program (1.8d).
 ///
 /// @param ui the dialog body.
-/// @param id_salt a name for the text box that stays the same between frames and differs per
-///   field.
+/// @param id the text box's id, from [`passphrase_id`].
 /// @param passphrase the typed text.
 /// @param remember the state of the box.
 /// @param wrong the last passphrase was wrong: red frame and line.
@@ -40,7 +50,7 @@ pub(super) struct PassphraseBox {
 /// @return the field's id and whether Enter was pressed in it.
 pub(super) fn passphrase_box(
     ui: &mut egui::Ui,
-    id_salt: &str,
+    id: egui::Id,
     passphrase: &mut String,
     remember: &mut bool,
     wrong: bool,
@@ -55,9 +65,9 @@ pub(super) fn passphrase_box(
         ui.spacing_mut().item_spacing.y = 5.0;
         pen::field_label(ui, "Passphrase");
         let width = ui.available_width();
-        let response = pen::text_input(
+        let response = pen::text_input_with_id(
             ui,
-            id_salt,
+            id,
             passphrase,
             "",
             width,
@@ -212,8 +222,14 @@ impl MainWindow {
                 if let Some(reason) = reason.as_deref() {
                     pen::wrapped(ui, reason, theme.body(13.0), theme.ink);
                 }
-                let boxed =
-                    passphrase_box(ui, PASSPHRASE_ID, passphrase, remember, prompt.wrong, focus);
+                let boxed = passphrase_box(
+                    ui,
+                    passphrase_id(PASSPHRASE_ID, 0),
+                    passphrase,
+                    remember,
+                    prompt.wrong,
+                    focus,
+                );
                 field_id = Some(boxed.id);
                 if boxed.enter {
                     submit.set(true);
