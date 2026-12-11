@@ -61,7 +61,7 @@ pub fn quoted_path(path: &Path, home: Option<&Path>) -> String {
 ///
 /// @param path the full path.
 /// @return the quoted value with `/` and `%` doubled.
-fn quoted_full_path(path: &Path) -> String {
+pub fn quoted_full_path(path: &Path) -> String {
     quoted_path(path, None)
 }
 
@@ -371,9 +371,16 @@ fn run(
     state: &Mutex<WriterState>,
     notify: &Notify,
 ) {
-    if let Some(ssh) = target.system_ssh.as_deref() {
-        let version = system_ssh::version_of(ssh);
-        lock(state).ssh_version = version;
+    let version = target
+        .system_ssh
+        .as_deref()
+        .and_then(system_ssh::version_of);
+    lock(state).ssh_version = version;
+    // OpenSSH added KnownHostsCommand in 8.5: an older (or missing) ssh would refuse the whole
+    // file for an option it does not know.
+    let mut settings = target.settings.clone();
+    if !version.is_some_and(SshVersion::has_known_hosts_command) {
+        settings.known_hosts_command = None;
     }
     while let Ok(mut profiles) = receiver.recv() {
         // Only the newest list matters.
@@ -393,7 +400,7 @@ fn run(
                 }
             })
             .collect();
-        let text = config_text(&entries, &target.settings);
+        let text = config_text(&entries, &settings);
         let result = write_if_changed(&target.file, &text);
         let failed = result.is_err();
         {
@@ -755,6 +762,39 @@ Host db-backup
         }
     }
 
+    #[test]
+    fn known_hosts_command_is_written_only_for_an_ssh_that_knows_it() {
+        let command = r"C:\Apps\PenSSH\cli\penssh.exe";
+        for system_ssh in [None, crate::other_programs::system_ssh::find()] {
+            let folder = Folder::new();
+            let file = folder.0.join("ssh_config");
+            let knows = system_ssh
+                .as_deref()
+                .and_then(crate::other_programs::system_ssh::version_of)
+                .is_some_and(|version| version.has_known_hosts_command());
+            let target = ConfigTarget {
+                file: file.clone(),
+                public_dir: None,
+                settings: settings(Some(command)),
+                system_ssh,
+            };
+            let writer = ConfigWriter::start(target, Arc::new(|| {})).unwrap();
+            writer.write(vec![profile(
+                "web-01",
+                "web-01.example.com",
+                Login::Password,
+            )]);
+            wait_handled(&writer, 1);
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert_eq!(
+                text.contains(
+                    "KnownHostsCommand \"C:/Apps/PenSSH/cli/penssh.exe\" host-key %I %H %p %t %K"
+                ),
+                knows,
+                "{text}"
+            );
+        }
+    }
     #[test]
     fn the_writer_thread_writes_each_change_and_reports_a_failure_once() {
         let folder = Folder::new();

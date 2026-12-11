@@ -1,6 +1,6 @@
-//! The commands that come in later steps of Milestone 11 (docs/spec.md, "Steps"): `status` and
-//! `request` (steps 3 and 4) and `host-key` (step 3). They are in the command list already, so
-//! the help is whole; until then each says it is not available and exits with 2.
+//! The command that comes in a later step of Milestone 11 (docs/spec.md, "Steps"): `status`
+//! (step 4). It is in the command list already, so the help is whole; until then it says it is
+//! not available and exits with 2.
 
 use crate::commands::{Audience, Command};
 use crate::context::Context;
@@ -17,28 +17,6 @@ pub const STATUS: Command = Command {
     ],
     audience: Audience::People,
     run: run_status,
-};
-
-/// `penssh request <host> [--json]`.
-pub const REQUEST: Command = Command {
-    name: "request",
-    usage: "penssh request <host> [--json]",
-    description: &[
-        "Asks the user in PenSSH to allow this program to use the host (and to unlock",
-        "its key, or type its password, when needed). Waits up to 60 s for the answer.",
-        "Connects to nothing.",
-    ],
-    audience: Audience::People,
-    run: run_request,
-};
-
-/// `penssh host-key`, run by ssh as its `KnownHostsCommand`.
-pub const HOST_KEY: Command = Command {
-    name: "host-key",
-    usage: "penssh host-key <reason> <host> <port> [<type> <key>]",
-    description: &[],
-    audience: Audience::Ssh,
-    run: run_host_key,
 };
 
 /// The failure of a command this build does not have yet.
@@ -59,22 +37,4 @@ fn not_yet(name: &str) -> Failure {
 /// @return the exit 2 failure.
 fn run_status(_context: &mut Context, _args: &[String]) -> Outcome {
     Err(not_yet(STATUS.name))
-}
-
-/// `penssh request`: not available yet.
-///
-/// @param _context the command's context.
-/// @param _args the words after `request`.
-/// @return the exit 2 failure.
-fn run_request(_context: &mut Context, _args: &[String]) -> Outcome {
-    Err(not_yet(REQUEST.name))
-}
-
-/// `penssh host-key`: not available yet.
-///
-/// @param _context the command's context.
-/// @param _args the words after `host-key`.
-/// @return the exit 2 failure.
-fn run_host_key(_context: &mut Context, _args: &[String]) -> Outcome {
-    Err(not_yet(HOST_KEY.name))
 }

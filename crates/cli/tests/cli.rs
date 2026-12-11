@@ -91,6 +91,7 @@ impl TestUser {
             version: "0.2.0".to_owned(),
             pid: std::process::id(),
             front: FrontRequests::new(Arc::new(|| {})),
+            gate: None,
         };
         let (ready_sender, ready) = std::sync::mpsc::channel::<io::Result<()>>();
         std::thread::spawn(move || {

@@ -677,6 +677,9 @@ impl MainWindow {
             main.max.y = bar.top();
             if draw_status_bar(ui, bar, &status) {
                 self.agent.send(AgentCommand::LockAll);
+                // Lock all also ends every grant of other programs (docs/spec.md, Milestone 11).
+                self.programs
+                    .send_access(penssh_core::other_programs::access::AccessCommand::EndGrants);
             }
         }
         if let Some(open) = self.hosts_page(ui, main) {
@@ -859,6 +862,10 @@ impl MainWindow {
     pub fn follow_front_request(&mut self, ctx: &egui::Context) {
         if !self.programs.take_front_request() {
             return;
+        }
+        // A prompt of other programs also flashes the taskbar button until PenSSH is in front.
+        if self.programs.access_view().waiting() > 0 {
+            crate::win::flash_taskbar(penssh_core::DISPLAY_NAME);
         }
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd_to(

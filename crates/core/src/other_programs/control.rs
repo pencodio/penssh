@@ -17,7 +17,9 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer};
 
+use super::access::{AccessResult, HostKeyDecision, SshOutcome};
 use super::alias;
+use super::gate::{AccessStart, Gate, SshWatch};
 use crate::agent::security::PipeSecurity;
 use crate::agent::{AgentView, KeyState, Notify};
 use crate::profiles::{Login, Profile};
@@ -32,6 +34,9 @@ pub const ANSWER_TIME: Duration = Duration::from_secs(5);
 /// The message of [`ControlAnswer::NotSupported`] for a request this PenSSH cannot answer yet.
 pub const NOT_SUPPORTED_YET: &str = "This PenSSH cannot answer this request yet.";
 
+/// How long `access_wait` waits for the user at most: the 60 s of a request and some room.
+pub const ACCESS_WAIT_TIME: Duration = Duration::from_secs(70);
+
 /// What a program asks PenSSH.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "request", rename_all = "snake_case")]
@@ -40,9 +45,21 @@ pub enum ControlRequest {
     Status,
     /// The profile a host name means: its alias, then its name, ignoring case.
     Profile { host: String },
-    /// Allow the asking program to use a profile (`penssh request <host>`). Answered with
-    /// [`ControlAnswer::NotSupported`] until the access prompts exist (step 3).
+    /// Allow the asking program to use a profile (`penssh request <host>`): answered at once,
+    /// or with `waiting` and a ticket while the prompt is open.
     Access { host: String },
+    /// Waits for the end of a `penssh request` whose prompt is open.
+    AccessWait { ticket: u64 },
+    /// `penssh ssh` started an `ssh.exe` for a host: noted, then answered when a prompt opens
+    /// for it (`ssh_waiting`) or it ends (`ssh_ended`).
+    SshStarted {
+        ssh_pid: u32,
+        host: String,
+        #[serde(default)]
+        command: Option<String>,
+    },
+    /// What happened to the requests of an `ssh.exe` that `penssh ssh` started.
+    SshOutcome { ssh_pid: u32 },
     /// A server key that ssh met, from `penssh host-key` (`KnownHostsCommand`).
     HostKey {
         /// `HOSTNAME` or `ADDRESS` (ssh's `%I`).
@@ -70,8 +87,20 @@ pub enum ControlAnswer {
     Profile(ProfileAnswer),
     /// No profile has that alias or name.
     NoProfile { host: String },
-    /// What PenSSH says about a server key.
-    HostKey { result: HostKeyResult },
+    /// What PenSSH says about a server key; with the `known_hosts` line to print when trusted.
+    HostKey {
+        result: HostKeyResult,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<String>,
+    },
+    /// How a `penssh request` stands.
+    Access(AccessAnswer),
+    /// A prompt opened for the `ssh.exe` that `penssh ssh` named.
+    SshWaiting,
+    /// That `ssh.exe` ended without a prompt.
+    SshEnded,
+    /// What happened to that `ssh.exe`'s requests; None when nothing went wrong in PenSSH.
+    SshOutcome { outcome: Option<SshOutcome> },
     /// The main window was asked to come to the front.
     Opened,
     /// PenSSH understood the request but does not answer it yet.
@@ -91,6 +120,67 @@ pub struct StatusAnswer {
     pub keys: Vec<UnlockedKeyAnswer>,
     /// The generated ssh config's full path, or None when `LOCALAPPDATA` is not set.
     pub ssh_config: Option<String>,
+    /// The active grants.
+    #[serde(default)]
+    pub allowed: Vec<AllowedAnswer>,
+}
+
+/// One active grant in the status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AllowedAnswer {
+    /// The program's exe name.
+    pub program: String,
+    /// The profile's name.
+    pub profile: String,
+    /// `13:41`, or None until PenSSH closes.
+    pub until: Option<String>,
+}
+
+/// How a `penssh request` stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessAnswer {
+    pub result: AccessAnswerResult,
+    /// The ticket to wait with, while `waiting`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<u64>,
+    /// The program the user is asked about.
+    pub program: String,
+    /// The profile's name.
+    pub profile: String,
+    /// The key's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+/// The result of a `penssh request`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessAnswerResult {
+    /// Allowed, and the key is unlocked.
+    Ready,
+    /// A prompt is open: wait with the ticket.
+    Waiting,
+    Denied,
+    NoAnswer,
+    Locked,
+    /// Too many requests wait already.
+    Busy,
+}
+
+impl AccessAnswerResult {
+    /// The answer for how an access request ended.
+    ///
+    /// @param result how it ended.
+    /// @return the answer's result.
+    pub fn from_result(result: AccessResult) -> AccessAnswerResult {
+        match result {
+            AccessResult::Allowed => AccessAnswerResult::Ready,
+            AccessResult::Denied => AccessAnswerResult::Denied,
+            AccessResult::NoAnswer => AccessAnswerResult::NoAnswer,
+            AccessResult::Locked => AccessAnswerResult::Locked,
+            AccessResult::Busy => AccessAnswerResult::Busy,
+        }
+    }
 }
 
 /// One unlocked key in the status.
@@ -132,6 +222,8 @@ pub struct ProfileAnswer {
 pub enum HostKeyResult {
     /// It is in `~/.ssh/known_hosts` for this host and port.
     Known,
+    /// The user trusted it in PenSSH: print the line so ssh goes on.
+    Trusted,
     /// It is unknown or changed and the user did not trust it: ssh must stop.
     NotTrusted,
 }
@@ -231,6 +323,9 @@ pub struct ControlState {
     pub pid: u32,
     /// Where `penssh open` asks the main window to come to the front.
     pub front: FrontRequests,
+    /// Access control; None answers access as `not_supported` and host keys from
+    /// `known_hosts` only (tests of the plain messages).
+    pub gate: Option<Gate>,
 }
 
 /// The requests of `penssh open` to bring the main window to the front, until the app takes
@@ -283,6 +378,11 @@ impl ControlState {
                 },
                 other => other,
             },
+            ControlRequest::AccessWait { .. }
+            | ControlRequest::SshStarted { .. }
+            | ControlRequest::SshOutcome { .. } => ControlAnswer::NotSupported {
+                message: NOT_SUPPORTED_YET.to_owned(),
+            },
             ControlRequest::HostKey {
                 reason: _,
                 host,
@@ -329,6 +429,21 @@ impl ControlState {
                 .ssh_config
                 .as_ref()
                 .map(|path| path.display().to_string()),
+            allowed: self
+                .gate
+                .as_ref()
+                .map(|gate| {
+                    gate.view()
+                        .grants
+                        .into_iter()
+                        .map(|grant| AllowedAnswer {
+                            program: grant.program,
+                            profile: grant.profile,
+                            until: grant.until,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
         }
     }
 
@@ -388,7 +503,112 @@ impl ControlState {
         } else {
             HostKeyResult::NotTrusted
         };
-        ControlAnswer::HostKey { result }
+        ControlAnswer::HostKey { result, line: None }
+    }
+
+    /// Answers one request, through access control when there is a gate. Requests that wait for
+    /// the user wait here; the rest run off the async tasks.
+    ///
+    /// @param request the request.
+    /// @param client the pipe client's process id (0 when unknown).
+    /// @return the answer.
+    pub async fn answer_async(&self, request: ControlRequest, client: u32) -> ControlAnswer {
+        let Some(gate) = self.gate.clone() else {
+            return self.answer_blocking(request).await;
+        };
+        match request {
+            ControlRequest::Access { host } => {
+                let profile = match self.answer_blocking(ControlRequest::Profile { host }).await {
+                    ControlAnswer::Profile(profile) => profile,
+                    other => return other,
+                };
+                match gate.request_access(client, &profile.id).await {
+                    Some(AccessStart::Done(report)) => ControlAnswer::Access(AccessAnswer {
+                        result: AccessAnswerResult::from_result(report.result),
+                        ticket: None,
+                        program: report.program,
+                        profile: report.profile,
+                        key: report.key,
+                    }),
+                    Some(AccessStart::Waiting { ticket, report }) => {
+                        ControlAnswer::Access(AccessAnswer {
+                            result: AccessAnswerResult::Waiting,
+                            ticket: Some(ticket),
+                            program: report.program,
+                            profile: report.profile,
+                            key: report.key,
+                        })
+                    }
+                    None => ControlAnswer::NotSupported {
+                        message: NOT_SUPPORTED_YET.to_owned(),
+                    },
+                }
+            }
+            ControlRequest::AccessWait { ticket } => {
+                let result = gate.wait_ticket(ticket, ACCESS_WAIT_TIME).await;
+                ControlAnswer::Access(AccessAnswer {
+                    result: AccessAnswerResult::from_result(result),
+                    ticket: None,
+                    program: String::new(),
+                    profile: String::new(),
+                    key: None,
+                })
+            }
+            ControlRequest::SshStarted {
+                ssh_pid,
+                host,
+                command,
+            } => match gate.watch_ssh(client, ssh_pid, &host, command).await {
+                SshWatch::Waiting => ControlAnswer::SshWaiting,
+                SshWatch::Ended | SshWatch::NotYours => ControlAnswer::SshEnded,
+            },
+            ControlRequest::SshOutcome { ssh_pid } => ControlAnswer::SshOutcome {
+                outcome: gate.ssh_outcome(ssh_pid),
+            },
+            ControlRequest::HostKey {
+                reason: _,
+                host,
+                port,
+                key_type,
+                key,
+            } => {
+                let parsed =
+                    russh::keys::ssh_key::PublicKey::from_openssh(&format!("{key_type} {key}"));
+                let Ok(public) = parsed else {
+                    return ControlAnswer::BadRequest {
+                        message: "The host key could not be read.".to_owned(),
+                    };
+                };
+                match gate.host_key(client, &host, port, &public).await {
+                    None => ControlAnswer::HostKey {
+                        result: HostKeyResult::Known,
+                        line: None,
+                    },
+                    Some(HostKeyDecision::Trusted(line)) => ControlAnswer::HostKey {
+                        result: HostKeyResult::Trusted,
+                        line: Some(line),
+                    },
+                    Some(HostKeyDecision::NotTrusted) => ControlAnswer::HostKey {
+                        result: HostKeyResult::NotTrusted,
+                        line: None,
+                    },
+                }
+            }
+            other => self.answer_blocking(other).await,
+        }
+    }
+
+    /// [`ControlState::answer`] off the async tasks (it may read files).
+    ///
+    /// @param request the request.
+    /// @return the answer.
+    async fn answer_blocking(&self, request: ControlRequest) -> ControlAnswer {
+        let state = self.clone();
+        tokio::task::spawn_blocking(move || state.answer(request))
+            .await
+            .unwrap_or_else(|_| ControlAnswer::BadRequest {
+                message: "PenSSH could not answer.".to_owned(),
+            })
     }
 }
 
@@ -424,7 +644,13 @@ impl ControlPipe {
             self.next.connect().await?;
             let fresh = crate::agent::pipe::create_instance(&self.name, &self.security, false)?;
             let connected = std::mem::replace(&mut self.next, fresh);
-            tokio::spawn(serve_connection(connected, state.clone(), ANSWER_TIME));
+            let client = crate::agent::pipe::client_process_id(&connected);
+            tokio::spawn(serve_connection(
+                connected,
+                state.clone(),
+                ANSWER_TIME,
+                client,
+            ));
         }
     }
 }
@@ -435,20 +661,19 @@ impl ControlPipe {
 /// @param stream the connection.
 /// @param state what the answers come from.
 /// @param request_time how long the request may take to arrive.
+/// @param client the client's process id (0 when unknown).
 pub async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
     state: ControlState,
     request_time: Duration,
+    client: u32,
 ) {
     let message = match tokio::time::timeout(request_time, read_message(&mut stream)).await {
         Ok(Ok(message)) => message,
         Ok(Err(_)) | Err(_) => return,
     };
     let answer = match serde_json::from_slice::<ControlRequest>(&message) {
-        Ok(request) => match tokio::task::spawn_blocking(move || state.answer(request)).await {
-            Ok(answer) => answer,
-            Err(_) => return,
-        },
+        Ok(request) => state.answer_async(request, client).await,
         Err(error) => ControlAnswer::BadRequest {
             message: format!("The request could not be read: {error}"),
         },
@@ -663,6 +888,7 @@ mod tests {
             version: "0.2.0".to_owned(),
             pid: 4812,
             front: FrontRequests::new(Arc::new(|| {})),
+            gate: None,
         }
     }
 
@@ -679,6 +905,7 @@ mod tests {
         );
         let answer = serde_json::to_string(&ControlAnswer::HostKey {
             result: HostKeyResult::NotTrusted,
+            line: None,
         })
         .unwrap();
         assert_eq!(answer, r#"{"answer":"host_key","result":"not_trusted"}"#);
@@ -687,6 +914,57 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(host_key, ControlRequest::HostKey { port: 22, .. }));
+    }
+
+    #[test]
+    fn access_host_key_and_ssh_messages_are_tagged_json() {
+        use super::{AccessAnswer, AccessAnswerResult};
+        use crate::other_programs::access::SshOutcome;
+
+        let waiting = ControlAnswer::Access(AccessAnswer {
+            result: AccessAnswerResult::Waiting,
+            ticket: Some(7),
+            program: "claude.exe".to_owned(),
+            profile: "web-01".to_owned(),
+            key: None,
+        });
+        assert_eq!(
+            serde_json::to_string(&waiting).unwrap(),
+            r#"{"answer":"access","result":"waiting","ticket":7,"program":"claude.exe","profile":"web-01"}"#
+        );
+        let trusted = ControlAnswer::HostKey {
+            result: HostKeyResult::Trusted,
+            line: Some("h ssh-ed25519 AAAA".to_owned()),
+        };
+        assert_eq!(
+            serde_json::to_string(&trusted).unwrap(),
+            r#"{"answer":"host_key","result":"trusted","line":"h ssh-ed25519 AAAA"}"#
+        );
+        let outcome = ControlAnswer::SshOutcome {
+            outcome: Some(SshOutcome::Locked {
+                key: "servers_ed25519".to_owned(),
+            }),
+        };
+        let text = serde_json::to_string(&outcome).unwrap();
+        assert_eq!(
+            text,
+            r#"{"answer":"ssh_outcome","outcome":{"kind":"locked","key":"servers_ed25519"}}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<ControlAnswer>(&text).unwrap(),
+            outcome
+        );
+        let started: ControlRequest =
+            serde_json::from_str(r#"{"request":"ssh_started","ssh_pid":5,"host":"web-01"}"#)
+                .unwrap();
+        assert_eq!(
+            started,
+            ControlRequest::SshStarted {
+                ssh_pid: 5,
+                host: "web-01".to_owned(),
+                command: None
+            }
+        );
     }
 
     #[test]
@@ -857,19 +1135,22 @@ mod tests {
         assert_eq!(
             state.answer(request("web-01.example.com", 22)),
             ControlAnswer::HostKey {
-                result: HostKeyResult::Known
+                result: HostKeyResult::Known,
+                line: None
             }
         );
         assert_eq!(
             state.answer(request("web-01.example.com", 2222)),
             ControlAnswer::HostKey {
-                result: HostKeyResult::NotTrusted
+                result: HostKeyResult::NotTrusted,
+                line: None
             }
         );
         assert_eq!(
             state.answer(request("other.example.com", 22)),
             ControlAnswer::HostKey {
-                result: HostKeyResult::NotTrusted
+                result: HostKeyResult::NotTrusted,
+                line: None
             }
         );
         assert!(matches!(
@@ -889,7 +1170,7 @@ mod tests {
     fn a_connection_gets_one_answer_and_bad_requests_are_told_so() {
         runtime().block_on(async {
             let (mut client, server) = tokio::io::duplex(4 * MAX_MESSAGE);
-            let served = tokio::spawn(serve_connection(server, state(None), ANSWER_TIME));
+            let served = tokio::spawn(serve_connection(server, state(None), ANSWER_TIME, 0));
             let answer = ask_over(&mut client, &ControlRequest::Status)
                 .await
                 .unwrap();
@@ -901,7 +1182,7 @@ mod tests {
             assert!(rest.is_empty());
 
             let (mut client, server) = tokio::io::duplex(4 * MAX_MESSAGE);
-            let served = tokio::spawn(serve_connection(server, state(None), ANSWER_TIME));
+            let served = tokio::spawn(serve_connection(server, state(None), ANSWER_TIME, 0));
             write_message(&mut client, br#"{"request":"fly"}"#)
                 .await
                 .unwrap();
@@ -919,7 +1200,7 @@ mod tests {
     fn a_request_over_the_limit_or_too_slow_gets_no_answer() {
         runtime().block_on(async {
             let (mut client, server) = tokio::io::duplex(1024);
-            let served = tokio::spawn(serve_connection(server, state(None), ANSWER_TIME));
+            let served = tokio::spawn(serve_connection(server, state(None), ANSWER_TIME, 0));
             let length = u32::try_from(MAX_MESSAGE + 1).unwrap();
             client.write_all(&length.to_le_bytes()).await.unwrap();
             served.await.unwrap();
@@ -934,6 +1215,7 @@ mod tests {
                 server,
                 state(None),
                 Duration::from_millis(100),
+                0,
             ));
             served.await.unwrap();
             assert!(started.elapsed() < ANSWER_TIME);

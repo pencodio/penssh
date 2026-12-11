@@ -32,11 +32,11 @@ pub struct Command {
 pub const COMMANDS: [&Command; 7] = [
     &crate::list::COMMAND,
     &crate::later::STATUS,
-    &crate::later::REQUEST,
+    &crate::request::COMMAND,
     &crate::ssh::COMMAND,
     &crate::open::COMMAND,
     &VERSION_COMMAND,
-    &crate::later::HOST_KEY,
+    &crate::host_key::COMMAND,
 ];
 
 /// The version of this build: "0.2.0".

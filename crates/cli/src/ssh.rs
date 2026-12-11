@@ -1,14 +1,22 @@
 //! `penssh ssh [ssh options...] <host> [command...]` (docs/spec.md, Milestone 11): runs the ssh
 //! of Windows for a profile, by its full path, with PenSSH's options first. Key profiles log in
 //! through the agent pipe for other programs with keys only (`BatchMode=yes`), so nothing waits
-//! for a question in the terminal. Host keys must already be in `known_hosts` until PenSSH
-//! confirms them itself (step 3): ssh says so and exits with 255.
+//! for a question in the terminal. Unknown host keys are shown in PenSSH (`KnownHostsCommand`), and
+//! a failure that PenSSH caused (a denial, no answer, a locked key, a host key not trusted) ends
+//! with its own exit code instead of ssh's 255.
 
+use std::io::Write;
+use std::time::Duration;
+
+use penssh_core::other_programs::access::SshOutcome;
 use penssh_core::other_programs::alias;
+use penssh_core::other_programs::control::{
+    ANSWER_TIME, ControlAnswer, ControlError, ControlRequest,
+};
 use penssh_core::profiles::{Login, Profile};
 
 use crate::commands::{Audience, Command};
-use crate::context::Context;
+use crate::context::{Context, SshWatch};
 use crate::exit::{Exit, Failure, Outcome};
 use crate::running::{StartAs, ensure_running};
 
@@ -33,7 +41,7 @@ pub const NO_SSH: &str = "the ssh of Windows was not found. Install the OpenSSH 
 /// @param profile the profile.
 /// @param reason why, without a full stop.
 /// @return the exit 6 failure.
-fn cannot_log_in(profile: &Profile, reason: &str) -> Failure {
+pub fn cannot_log_in(profile: &Profile, reason: &str) -> Failure {
     Failure::new(
         Exit::CannotLogIn,
         format!(
@@ -51,7 +59,7 @@ fn cannot_log_in(profile: &Profile, reason: &str) -> Failure {
 /// @param context the command's context.
 /// @param profile the profile.
 /// @return Ok, or the exit 6 failure.
-fn check_profile(context: &Context, profile: &Profile) -> Result<(), Failure> {
+pub fn check_profile(context: &Context, profile: &Profile) -> Result<(), Failure> {
     let safe = !profile.host.is_empty()
         && penssh_core::profiles::host_is_safe(&profile.host)
         && (profile.user.is_empty() || penssh_core::profiles::user_is_safe(&profile.user))
@@ -105,25 +113,124 @@ fn run_ssh(context: &mut Context, args: &[String]) -> Outcome {
         home.as_deref(),
         context.places.public_dir.as_deref(),
     );
+    // OpenSSH added KnownHostsCommand in 8.5; an older ssh would refuse the option.
+    let known_hosts_command = context.places.command_exe.clone().filter(|_| {
+        context
+            .system
+            .ssh_version(&ssh)
+            .is_some_and(|version| version.has_known_hosts_command())
+    });
     let ssh_args = crate::ssh_args::build(
         &profile,
         identity_file.as_deref(),
         home.as_deref(),
         &context.places.agent_pipe,
         &call,
+        known_hosts_command.as_deref(),
     );
+    let watch = SshWatch {
+        pipe: context.places.control_pipe.clone(),
+        host: call.host.clone(),
+        command: (!call.command.is_empty()).then(|| call.command.join(" ")),
+    };
     let _ = context.err.flush();
     let _ = context.out.flush();
-    context.system.run_ssh(&ssh, &ssh_args).map_err(|error| {
-        Failure::new(
-            Exit::NoSsh,
-            format!(
-                "the ssh of Windows could not be started: {}.",
-                penssh_core::errors::io_text(&error).trim_end_matches('.')
-            ),
-        )
-    })
+    let run = context
+        .system
+        .run_ssh(&ssh, &ssh_args, &watch)
+        .map_err(|error| {
+            Failure::new(
+                Exit::NoSsh,
+                format!(
+                    "the ssh of Windows could not be started: {}.",
+                    penssh_core::errors::io_text(&error).trim_end_matches('.')
+                ),
+            )
+        })?;
+    if run.code != SSH_FAILED {
+        return Ok(run.code);
+    }
+    // ssh failed by itself: PenSSH tells whether one of its prompts was the reason.
+    let answer = context.system.ask(
+        &context.places.control_pipe,
+        &ControlRequest::SshOutcome { ssh_pid: run.pid },
+        ANSWER_TIME,
+    );
+    match answer {
+        Ok(ControlAnswer::SshOutcome {
+            outcome: Some(outcome),
+        }) => Err(outcome_failure(&outcome)),
+        _ => Ok(run.code),
+    }
 }
+
+/// The exit code ssh returns for its own failures.
+pub const SSH_FAILED: i32 = 255;
+
+/// The line printed when PenSSH opens a prompt for this command's ssh (or request).
+pub const WAITING: &str = "Waiting for approval in PenSSH...";
+
+/// The failure of `penssh ssh` (and `penssh request`) for a request PenSSH did not allow
+/// (docs/spec.md, "What `penssh ssh` says").
+///
+/// @param outcome what happened in PenSSH.
+/// @return the failure with exit 8, 9, 10 or 11.
+pub fn outcome_failure(outcome: &SshOutcome) -> Failure {
+    match outcome {
+        SshOutcome::NoAnswer { profile } => Failure::new(
+            Exit::NoAnswer,
+            format!(
+                "PenSSH is waiting for the user to approve access to {profile}. Ask the user to confirm in PenSSH, then retry."
+            ),
+        ),
+        SshOutcome::Locked { key } => Failure::new(
+            Exit::KeyLocked,
+            format!(
+                "PenSSH is waiting for the user to unlock key {key}. Ask the user to unlock it in PenSSH, then retry."
+            ),
+        ),
+        SshOutcome::Denied { program, profile } => Failure::new(
+            Exit::Denied,
+            format!(
+                "The user denied {program} access to {profile} in PenSSH. Ask the user before trying again."
+            ),
+        ),
+        SshOutcome::HostKeyNotTrusted { host } => Failure::new(
+            Exit::HostKeyNotTrusted,
+            format!(
+                "The host key of {host} was not trusted in PenSSH. Ask the user to check it in PenSSH, then retry."
+            ),
+        ),
+    }
+}
+
+/// Tells PenSSH which ssh `penssh ssh` started and prints the waiting line when PenSSH opens a
+/// prompt for it. Runs on a thread of its own while ssh runs; the request stays open until a
+/// prompt opens or ssh ends.
+///
+/// @param ask asks the control pipe (the real one, or a fake).
+/// @param watch the pipe, host and command.
+/// @param ssh_pid the started ssh.
+/// @param err standard error.
+pub fn watch(
+    ask: &dyn Fn(&str, &ControlRequest, Duration) -> Result<ControlAnswer, ControlError>,
+    watch: &SshWatch,
+    ssh_pid: u32,
+    err: &mut dyn Write,
+) {
+    let request = ControlRequest::SshStarted {
+        ssh_pid,
+        host: watch.host.clone(),
+        command: watch.command.clone(),
+    };
+    if let Ok(ControlAnswer::SshWaiting) = ask(&watch.pipe, &request, WATCH_TIME) {
+        let _ = writeln!(err, "penssh: {WAITING}");
+        let _ = err.flush();
+    }
+}
+
+/// How long the watch of an ssh may stay open: as long as any ssh session runs.
+pub const WATCH_TIME: Duration = Duration::from_secs(7 * 24 * 3600);
 
 #[cfg(test)]
 mod tests {
@@ -302,5 +409,154 @@ mod tests {
                 .iter()
                 .all(|call| !matches!(call, Call::Ask(ControlRequest::Status))),
         );
+    }
+
+    #[test]
+    fn known_hosts_command_comes_second_with_an_ssh_that_knows_it() {
+        use penssh_core::other_programs::system_ssh::SshVersion;
+
+        let setup = TestSetup::new("ssh-khc");
+        let key = setup.write_key("servers_ed25519");
+        setup.write_profiles(&[profile("web-01", Login::Key, &key)]);
+        setup.system.set_running(true);
+        for (version, expected) in [
+            (Some(SshVersion { major: 9, minor: 5 }), true),
+            (Some(SshVersion { major: 8, minor: 1 }), false),
+            (None, false),
+        ] {
+            setup.system.set_ssh_version(version);
+            let result = setup.run(&["ssh", "web-01", "true"]);
+            assert_eq!(result.code, 0, "{}", result.err);
+            let calls = setup.system.calls();
+            let Some(Call::Ssh(_, args)) = calls.last() else {
+                panic!("ssh did not run: {calls:?}");
+            };
+            assert_eq!(args[..2], ["-o", "StrictHostKeyChecking=yes"]);
+            let option = crate::ssh_args::known_hosts_command_option(&setup.places_command_exe());
+            assert_eq!(
+                args.get(3) == Some(&option),
+                expected,
+                "{version:?}: {args:?}"
+            );
+            assert_eq!(args.contains(&option), expected, "{version:?}");
+        }
+        assert_eq!(
+            setup.system.watched(),
+            Some(crate::context::SshWatch {
+                pipe: r"\\.\pipe\penssh-control-test".to_owned(),
+                host: "web-01".to_owned(),
+                command: Some("true".to_owned()),
+            })
+        );
+    }
+
+    #[test]
+    fn a_failure_caused_in_penssh_replaces_ssh_255_with_its_own_code() {
+        use crate::test_support::FAKE_SSH_PID;
+        use penssh_core::other_programs::access::SshOutcome;
+        use penssh_core::other_programs::control::ControlAnswer;
+
+        let setup = TestSetup::new("ssh-outcomes");
+        let key = setup.write_key("servers_ed25519");
+        setup.write_profiles(&[profile("web-01", Login::Key, &key)]);
+        setup.system.set_running(true);
+        setup.system.set_ssh_exit(255);
+        let cases = [
+            (
+                SshOutcome::NoAnswer {
+                    profile: "web-01".to_owned(),
+                },
+                11,
+                "PenSSH is waiting for the user to approve access to web-01. Ask the user to confirm in PenSSH, then retry.",
+            ),
+            (
+                SshOutcome::Locked {
+                    key: "servers_ed25519".to_owned(),
+                },
+                8,
+                "PenSSH is waiting for the user to unlock key servers_ed25519. Ask the user to unlock it in PenSSH, then retry.",
+            ),
+            (
+                SshOutcome::Denied {
+                    program: "claude.exe".to_owned(),
+                    profile: "web-01".to_owned(),
+                },
+                9,
+                "The user denied claude.exe access to web-01 in PenSSH. Ask the user before trying again.",
+            ),
+            (
+                SshOutcome::HostKeyNotTrusted {
+                    host: "web-01.example.com:22".to_owned(),
+                },
+                10,
+                "The host key of web-01.example.com:22 was not trusted in PenSSH. Ask the user to check it in PenSSH, then retry.",
+            ),
+        ];
+        for (outcome, code, line) in cases {
+            setup.system.push_answer(ControlAnswer::SshOutcome {
+                outcome: Some(outcome),
+            });
+            let result = setup.run(&["ssh", "web-01", "true"]);
+            assert_eq!(result.code, code);
+            assert_eq!(result.err, format!("penssh: {line}\n"));
+            assert!(result.err.is_ascii());
+            assert_eq!(
+                setup.system.calls().last(),
+                Some(&Call::Ask(ControlRequest::SshOutcome {
+                    ssh_pid: FAKE_SSH_PID
+                }))
+            );
+        }
+        // Nothing went wrong in PenSSH: ssh's own 255 stands, and other codes are not asked about.
+        setup
+            .system
+            .push_answer(ControlAnswer::SshOutcome { outcome: None });
+        let result = setup.run(&["ssh", "web-01", "true"]);
+        assert_eq!((result.code, result.err.as_str()), (255, ""));
+        setup.system.set_ssh_exit(8);
+        let result = setup.run(&["ssh", "web-01", "true"]);
+        assert_eq!((result.code, result.err.as_str()), (8, ""));
+        assert!(matches!(setup.system.calls().last(), Some(Call::Ssh(..))));
+    }
+
+    #[test]
+    fn the_watch_prints_the_waiting_line_only_when_a_prompt_opens() {
+        use crate::context::SshWatch;
+        use penssh_core::other_programs::control::{ControlAnswer, ControlError};
+        use std::time::Duration;
+
+        let watch = SshWatch {
+            pipe: "pipe".to_owned(),
+            host: "web-01".to_owned(),
+            command: None,
+        };
+        for (answer, printed) in [
+            (
+                Ok(ControlAnswer::SshWaiting),
+                "penssh: Waiting for approval in PenSSH...\n",
+            ),
+            (Ok(ControlAnswer::SshEnded), ""),
+            (Err(ControlError::NotRunning), ""),
+        ] {
+            let asked = std::cell::RefCell::new(Vec::new());
+            let ask = |pipe: &str, request: &ControlRequest, _time: Duration| {
+                asked.borrow_mut().push((pipe.to_owned(), request.clone()));
+                answer.clone()
+            };
+            let mut err: Vec<u8> = Vec::new();
+            super::watch(&ask, &watch, 77, &mut err);
+            assert_eq!(String::from_utf8(err).unwrap(), printed);
+            assert_eq!(
+                asked.into_inner(),
+                [(
+                    "pipe".to_owned(),
+                    ControlRequest::SshStarted {
+                        ssh_pid: 77,
+                        host: "web-01".to_owned(),
+                        command: None
+                    }
+                )]
+            );
+        }
     }
 }

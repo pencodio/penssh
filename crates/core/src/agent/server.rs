@@ -69,35 +69,106 @@ pub async fn serve_connection<S>(mut stream: S, ring: KeyRing)
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let mut length = [0_u8; 4];
-    loop {
-        if stream.read_exact(&mut length).await.is_err() {
-            return;
-        }
-        let size = usize::try_from(u32::from_be_bytes(length)).unwrap_or(usize::MAX);
-        if size == 0 || size > MAX_FRAME {
-            return;
-        }
-        let mut request = vec![0_u8; size];
-        if stream.read_exact(&mut request).await.is_err() {
-            return;
-        }
-        let keys = match ring.read() {
-            Ok(keys) => keys.clone(),
-            Err(_) => Vec::new(),
-        };
+    while let Some(request) = read_frame(&mut stream).await {
+        let keys = unlocked_keys(&ring);
         let reply = respond(&request, &keys);
         drop(keys);
-        let Ok(reply_length) = u32::try_from(reply.len()) else {
-            return;
-        };
-        let mut frame = Vec::with_capacity(reply.len() + 4);
-        frame.extend_from_slice(&reply_length.to_be_bytes());
-        frame.extend_from_slice(&reply);
-        if stream.write_all(&frame).await.is_err() || stream.flush().await.is_err() {
+        if !write_frame(&mut stream, &reply).await {
             return;
         }
     }
+}
+
+/// Serves one client of the pipe for other programs (docs/spec.md, Milestone 11, "Keys on the
+/// pipe for other programs"): the key list is every profile's key, locked or not, and a
+/// signature is made only after the gate allows it (and the key is unlocked by then).
+/// Everything else gets `SSH_AGENT_FAILURE`.
+///
+/// @param stream the connected pipe.
+/// @param client the client's process id (0 when unknown).
+/// @param ring the unlocked keys.
+/// @param slot where the gate is; without one nothing is listed or signed.
+pub async fn serve_programs<S>(mut stream: S, client: u32, ring: KeyRing, slot: super::ProgramsSlot)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    while let Some(request) = read_frame(&mut stream).await {
+        let gate = match slot.read() {
+            Ok(gate) => gate.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
+        let reply = match (request.split_first(), gate) {
+            (Some((&REQUEST_IDENTITIES, _)), Some(gate)) => {
+                let listed = gate.identities().await;
+                identities_answer(
+                    listed
+                        .iter()
+                        .map(|(blob, comment)| (blob.as_slice(), comment.as_str())),
+                )
+            }
+            (Some((&REQUEST_IDENTITIES, _)), None) => identities(&[]),
+            (Some((&SIGN_REQUEST, body)), Some(gate)) => {
+                let mut reader = body;
+                let allowed = match take_string(&mut reader) {
+                    Some(blob) => gate.allow_signature(client, blob).await,
+                    None => false,
+                };
+                if allowed {
+                    let keys = unlocked_keys(&ring);
+                    respond(&request, &keys)
+                } else {
+                    vec![FAILURE]
+                }
+            }
+            _ => vec![FAILURE],
+        };
+        if !write_frame(&mut stream, &reply).await {
+            return;
+        }
+    }
+}
+
+/// A copy of the unlocked keys.
+///
+/// @param ring the shared ring.
+/// @return the keys.
+fn unlocked_keys(ring: &KeyRing) -> Vec<ServedKey> {
+    match ring.read() {
+        Ok(keys) => keys.clone(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Reads one agent message.
+///
+/// @param stream the connection.
+/// @return the message without its length, or None when the client closed the connection or
+///   sent a message that is empty or too long.
+async fn read_frame<S: AsyncRead + Unpin>(stream: &mut S) -> Option<Vec<u8>> {
+    let mut length = [0_u8; 4];
+    stream.read_exact(&mut length).await.ok()?;
+    let size = usize::try_from(u32::from_be_bytes(length)).unwrap_or(usize::MAX);
+    if size == 0 || size > MAX_FRAME {
+        return None;
+    }
+    let mut request = vec![0_u8; size];
+    stream.read_exact(&mut request).await.ok()?;
+    Some(request)
+}
+
+/// Writes one agent message.
+///
+/// @param stream the connection.
+/// @param reply the message without its length.
+/// @return false when the connection failed.
+async fn write_frame<S: AsyncWrite + Unpin>(stream: &mut S, reply: &[u8]) -> bool {
+    let Ok(reply_length) = u32::try_from(reply.len()) else {
+        return false;
+    };
+    let mut frame = Vec::with_capacity(reply.len() + 4);
+    frame.extend_from_slice(&reply_length.to_be_bytes());
+    frame.extend_from_slice(reply);
+    stream.write_all(&frame).await.is_ok() && stream.flush().await.is_ok()
 }
 
 /// Answers one agent message.
@@ -118,12 +189,24 @@ pub fn respond(request: &[u8], keys: &[ServedKey]) -> Vec<u8> {
 /// @param keys the unlocked keys.
 /// @return the answer.
 fn identities(keys: &[ServedKey]) -> Vec<u8> {
+    identities_answer(
+        keys.iter()
+            .map(|key| (key.blob.as_slice(), key.comment.as_str())),
+    )
+}
+
+/// Builds `SSH_AGENT_IDENTITIES_ANSWER` from public key blobs and their comments.
+///
+/// @param keys the blobs and comments, in order.
+/// @return the answer.
+fn identities_answer<'a>(keys: impl Iterator<Item = (&'a [u8], &'a str)>) -> Vec<u8> {
+    let keys: Vec<(&[u8], &str)> = keys.collect();
     let mut answer = vec![IDENTITIES_ANSWER];
     let count = u32::try_from(keys.len()).unwrap_or(0);
     answer.extend_from_slice(&count.to_be_bytes());
-    for key in keys.iter().take(usize::try_from(count).unwrap_or(0)) {
-        put_string(&mut answer, &key.blob);
-        put_string(&mut answer, key.comment.as_bytes());
+    for (blob, comment) in keys.iter().take(usize::try_from(count).unwrap_or(0)) {
+        put_string(&mut answer, blob);
+        put_string(&mut answer, comment.as_bytes());
     }
     answer
 }

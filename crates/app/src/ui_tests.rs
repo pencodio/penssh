@@ -4429,6 +4429,10 @@ fn other_programs_setup(
         public_dir: Some(folder.join("public")),
         home: Some(folder.to_path_buf()),
         system_ssh: None,
+        own_pid: std::process::id(),
+        known_hosts_command: None,
+        toast_icon: None,
+        access_times: penssh_core::other_programs::access::AccessTimes::default(),
     }
 }
 
@@ -4443,7 +4447,7 @@ fn the_profiles_go_to_the_generated_ssh_config_and_a_failed_write_shows_once() {
     ));
     let config = folder.join("ssh_config");
     let mut harness = main_window();
-    let view = harness.state().agent.view();
+    let view = harness.state().agent.link();
     harness.state_mut().set_other_programs(OtherPrograms::start(
         &engine,
         view,
@@ -4469,7 +4473,7 @@ fn the_profiles_go_to_the_generated_ssh_config_and_a_failed_write_shows_once() {
     let blocked = folder.join("blocked");
     std::fs::create_dir_all(blocked.join("inside")).unwrap();
     let mut harness = main_window();
-    let view = harness.state().agent.view();
+    let view = harness.state().agent.link();
     harness.state_mut().set_other_programs(OtherPrograms::start(
         &engine,
         view,
@@ -4516,7 +4520,7 @@ fn penssh_open_restores_and_focuses_the_main_window() {
     let setup = other_programs_setup(&folder, folder.join("ssh_config"));
     let pipe = setup.control_pipe.clone();
     let mut harness = main_window();
-    let view = harness.state().agent.view();
+    let view = harness.state().agent.link();
     harness.state_mut().set_other_programs(OtherPrograms::start(
         &engine,
         view,

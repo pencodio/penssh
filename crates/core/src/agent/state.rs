@@ -140,6 +140,8 @@ pub(crate) struct UnlockJob {
     remember: bool,
     /// The passphrase came from Credential Manager.
     from_store: bool,
+    /// Set for an unlock asked by another program: it answers here and opens no dialog.
+    reply: Option<super::ProgramReply>,
 }
 
 impl UnlockJob {
@@ -308,7 +310,92 @@ impl AgentCore {
                 self.resolve_requests(now);
                 self.next_unlock()
             }
+            AgentCommand::UnlockForProgram {
+                key_file,
+                passphrase,
+                remember,
+                reply,
+            } => self.unlock_for_program(&key_file, passphrase, remember, reply),
         }
+    }
+
+    /// Starts an unlock for another program (docs/spec.md, Milestone 11, "Keys on the pipe for
+    /// other programs"): an unlocked key answers at once; without a passphrase only a key
+    /// without one, or one whose saved passphrase works, is unlocked; the agent's own dialog
+    /// never opens.
+    ///
+    /// @param key_file the key file.
+    /// @param passphrase the passphrase typed in the access prompt, if any.
+    /// @param remember store it in Credential Manager when it works.
+    /// @param reply where the answer goes.
+    /// @return a decryption to run, if one is needed.
+    fn unlock_for_program(
+        &mut self,
+        key_file: &Path,
+        passphrase: Option<Secret>,
+        remember: bool,
+        reply: super::ProgramReply,
+    ) -> Option<UnlockJob> {
+        let id = self.add(key_file);
+        let held = self
+            .entries
+            .iter()
+            .find(|entry| entry.stored == id)
+            .is_some_and(|entry| self.unlocked_at(entry).is_some());
+        if held {
+            reply.send(super::ProgramUnlock::Unlocked);
+            return None;
+        }
+        let credentials = self.credentials;
+        let Some(entry) = self.entry_mut(&id) else {
+            reply.send(super::ProgramUnlock::Unreadable(
+                "The key could not be read.".to_owned(),
+            ));
+            return None;
+        };
+        let Some(text) = entry.refresh() else {
+            let reason = entry
+                .info
+                .as_ref()
+                .err()
+                .cloned()
+                .unwrap_or_else(|| "The key could not be read.".to_owned());
+            reply.send(super::ProgramUnlock::Unreadable(reason));
+            return None;
+        };
+        let encrypted = entry.info.as_ref().is_ok_and(|info| info.encrypted);
+        let (passphrase, from_store) = match passphrase {
+            Some(typed) => (Some(typed), false),
+            None if !encrypted => (None, false),
+            None => {
+                let saved = if credentials {
+                    entry
+                        .fingerprint()
+                        .and_then(|fingerprint| {
+                            secrets::read(&secrets::key_target(&fingerprint)).ok()
+                        })
+                        .flatten()
+                } else {
+                    None
+                };
+                match saved {
+                    Some(saved) => (Some(saved), true),
+                    None => {
+                        reply.send(super::ProgramUnlock::NeedsPassphrase);
+                        return None;
+                    }
+                }
+            }
+        };
+        Some(UnlockJob {
+            key: id,
+            text,
+            encrypted,
+            passphrase,
+            remember: remember && !from_store,
+            from_store,
+            reply: Some(reply),
+        })
     }
 
     /// Starts making a profile's key ready for a terminal (docs/spec.md, Milestone 10, "Using a
@@ -580,6 +667,7 @@ impl AgentCore {
                 passphrase: None,
                 remember: false,
                 from_store: false,
+                reply: None,
             });
         }
         let stored = if credentials {
@@ -598,6 +686,7 @@ impl AgentCore {
                 passphrase: Some(passphrase),
                 remember: false,
                 from_store: true,
+                reply: None,
             }),
             None => {
                 self.open_prompt(key, false);
@@ -630,6 +719,7 @@ impl AgentCore {
             passphrase: Some(passphrase),
             remember,
             from_store: false,
+            reply: None,
         })
     }
 
@@ -690,6 +780,23 @@ impl AgentCore {
                     }
                 }
                 self.rebuild_ring();
+                if let Some(reply) = job.reply.as_ref() {
+                    reply.send(super::ProgramUnlock::Unlocked);
+                }
+            }
+            // Another program's unlock answers its prompt and opens no dialog here.
+            Err(error @ (UnlockError::NeedsPassphrase | UnlockError::WrongPassphrase))
+                if job.reply.is_some() =>
+            {
+                // A saved passphrase that no longer works means the user has to type it.
+                let answer = if error == UnlockError::WrongPassphrase && !job.from_store {
+                    super::ProgramUnlock::WrongPassphrase
+                } else {
+                    super::ProgramUnlock::NeedsPassphrase
+                };
+                if let Some(reply) = job.reply.as_ref() {
+                    reply.send(answer);
+                }
             }
             Err(UnlockError::NeedsPassphrase) => self.open_prompt(&job.key, false),
             Err(UnlockError::WrongPassphrase) => self.open_prompt(&job.key, !job.from_store),
@@ -697,7 +804,11 @@ impl AgentCore {
                 if let Some(entry) = self.entry_mut(&job.key) {
                     entry.warnings.push(message.clone());
                 }
-                self.prompt = None;
+                if let Some(reply) = job.reply.as_ref() {
+                    reply.send(super::ProgramUnlock::Unreadable(message.clone()));
+                } else {
+                    self.prompt = None;
+                }
                 self.end_requests(&job.key, &TerminalOutcome::Failed(message));
             }
         }
@@ -846,21 +957,24 @@ impl AgentCore {
 /// @param commands the UI's commands.
 /// @param shared where the snapshot is published.
 /// @param pipe_name the agent pipe for other programs; the terminals' pipe comes from `core`.
+/// @param programs_slot the gate of the pipe for other programs.
 /// @param notify called after each publish.
 pub(crate) async fn run(
     mut core: AgentCore,
     mut commands: mpsc::UnboundedReceiver<AgentCommand>,
     shared: Arc<Mutex<AgentSnapshot>>,
     pipe_name: String,
+    programs_slot: super::ProgramsSlot,
     notify: Notify,
 ) {
     // The pipe for other programs first: its name is fixed, so it tells whether another PenSSH
-    // runs. Both pipes serve the same unlocked keys.
+    // runs. Both serve the same unlocked keys; the pipe for other programs asks its gate first
+    // (docs/spec.md, Milestone 11, "Keys on the pipe for other programs").
     let pipes = AgentPipe::create(&pipe_name)
         .and_then(|programs| Ok((programs, AgentPipe::create(&core.terminal_pipe)?)));
     let status = match pipes {
         Ok((programs, terminals)) => {
-            tokio::spawn(programs.run(core.ring()));
+            tokio::spawn(programs.run_for_programs(core.ring(), programs_slot));
             tokio::spawn(terminals.run(core.ring()));
             AgentStatus::Running
         }
@@ -1594,5 +1708,77 @@ mod tests {
         assert_eq!(snapshot.keys[0].warnings, ["File not found"]);
         assert!(!snapshot.keys[0].can_unlock);
         assert_eq!(snapshot.unlocked_count(), 0);
+    }
+
+    /// Sends an unlock for another program and returns its answer.
+    fn unlock_for_program(
+        core: &mut AgentCore,
+        file: PathBuf,
+        passphrase: Option<&str>,
+    ) -> crate::agent::ProgramUnlock {
+        let (reply, mut answer) = crate::agent::ProgramReply::new();
+        run(
+            core,
+            AgentCommand::UnlockForProgram {
+                key_file: file,
+                passphrase: passphrase.map(Secret::from),
+                remember: false,
+                reply,
+            },
+            Instant::now(),
+        );
+        answer.try_recv().unwrap()
+    }
+
+    #[test]
+    fn another_programs_unlock_never_opens_the_dialog() {
+        use crate::agent::ProgramUnlock;
+
+        let folder = Folder::new();
+        let mut core = AgentCore::new(LockAfter::Hour1, Some(folder.0.clone()), false);
+        // A key without a passphrase opens at once; asked again, it is unlocked already.
+        assert_eq!(
+            unlock_for_program(&mut core, folder.0.join("plain"), None),
+            ProgramUnlock::Unlocked
+        );
+        assert_eq!(
+            unlock_for_program(&mut core, folder.0.join("plain"), None),
+            ProgramUnlock::Unlocked
+        );
+        // A locked key without a saved passphrase needs one; the agent's own dialog stays shut.
+        let locked = folder.0.join("locked");
+        assert_eq!(
+            unlock_for_program(&mut core, locked.clone(), None),
+            ProgramUnlock::NeedsPassphrase
+        );
+        assert!(
+            core.snapshot("pipe", &AgentStatus::Running)
+                .prompt
+                .is_none()
+        );
+        assert_eq!(
+            unlock_for_program(&mut core, locked.clone(), Some("nope")),
+            ProgramUnlock::WrongPassphrase
+        );
+        assert!(
+            core.snapshot("pipe", &AgentStatus::Running)
+                .prompt
+                .is_none()
+        );
+        assert_eq!(
+            unlock_for_program(&mut core, locked, Some("correct horse")),
+            ProgramUnlock::Unlocked
+        );
+        assert_eq!(core.ring().read().unwrap().len(), 2);
+        // A missing file says why.
+        assert!(matches!(
+            unlock_for_program(&mut core, folder.0.join("gone"), None),
+            ProgramUnlock::Unreadable(_)
+        ));
+        assert!(
+            core.snapshot("pipe", &AgentStatus::Running)
+                .prompt
+                .is_none()
+        );
     }
 }

@@ -14,7 +14,7 @@ pub mod pipe;
 pub mod public_keys;
 pub mod security;
 pub mod server;
-mod state;
+pub(crate) mod state;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -259,7 +259,68 @@ pub enum AgentCommand {
     SetLockAfter(LockAfter),
     /// Add a key file (once) that an SFTP window unlocked, already decrypted.
     AddUnlocked { path: PathBuf, key: UnlockedKey },
+    /// Unlock a key for another program (docs/spec.md, Milestone 11, "Access control"), without
+    /// the agent's own dialog: with no passphrase it unlocks only a key without one, or with
+    /// its saved passphrase; with one it tries that passphrase. The answer comes back on
+    /// `reply`.
+    UnlockForProgram {
+        key_file: PathBuf,
+        passphrase: Option<Secret>,
+        /// Store the passphrase in Credential Manager when it works.
+        remember: bool,
+        reply: ProgramReply,
+    },
 }
+
+/// How an unlock for another program ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProgramUnlock {
+    /// The key is unlocked (or was already).
+    Unlocked,
+    /// It needs a passphrase the user has to type (none given, and no saved one works).
+    NeedsPassphrase,
+    /// The typed passphrase is wrong.
+    WrongPassphrase,
+    /// The key file cannot be read: the reason.
+    Unreadable(String),
+}
+
+/// Where the agent answers an [`AgentCommand::UnlockForProgram`]; it can be answered once.
+#[derive(Clone)]
+pub struct ProgramReply(Arc<Mutex<Option<tokio::sync::oneshot::Sender<ProgramUnlock>>>>);
+
+impl ProgramReply {
+    /// Makes a reply slot and the receiver of its answer.
+    ///
+    /// @return the slot and the receiver.
+    pub fn new() -> (ProgramReply, tokio::sync::oneshot::Receiver<ProgramUnlock>) {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        (ProgramReply(Arc::new(Mutex::new(Some(sender)))), receiver)
+    }
+
+    /// Answers; a second answer, or one nobody waits for any more, is dropped.
+    ///
+    /// @param answer how the unlock ended.
+    pub fn send(&self, answer: ProgramUnlock) {
+        let sender = match self.0.lock() {
+            Ok(mut slot) => slot.take(),
+            Err(poisoned) => poisoned.into_inner().take(),
+        };
+        if let Some(sender) = sender {
+            let _ = sender.send(answer);
+        }
+    }
+}
+
+impl std::fmt::Debug for ProgramReply {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ProgramReply")
+    }
+}
+
+/// Where the agent pipe for other programs finds the gate that decides who may sign
+/// (`other_programs::gate`). Until PenSSH sets it, the pipe lists no keys and signs nothing.
+pub type ProgramsSlot = Arc<std::sync::RwLock<Option<crate::other_programs::gate::Gate>>>;
 
 /// A key decrypted outside the main window (by an SFTP window), handed to the agent. It never
 /// prints its secret part.
@@ -317,6 +378,78 @@ impl AgentKeys {
         })
     }
 
+    /// Keys that the given ring holds, with commands going to a channel the caller reads (tests
+    /// that play the agent).
+    ///
+    /// @param keys the unlocked keys.
+    /// @param commands where the commands go.
+    /// @return the access and the shared ring.
+    pub fn with_commands(
+        keys: Vec<ServedKey>,
+        commands: mpsc::UnboundedSender<AgentCommand>,
+    ) -> (AgentKeys, KeyRing) {
+        let ring: KeyRing = Arc::new(std::sync::RwLock::new(keys));
+        (
+            AgentKeys {
+                ring: ring.clone(),
+                commands: Some(commands),
+            },
+            ring,
+        )
+    }
+
+    /// Access to a ring and a command channel (tests that run an agent core themselves).
+    ///
+    /// @param ring the unlocked keys.
+    /// @param commands where the commands go.
+    /// @return the access.
+    #[cfg(test)]
+    pub(crate) fn from_parts(
+        ring: KeyRing,
+        commands: mpsc::UnboundedSender<AgentCommand>,
+    ) -> AgentKeys {
+        AgentKeys {
+            ring,
+            commands: Some(commands),
+        }
+    }
+
+    /// The shared ring of unlocked keys.
+    ///
+    /// @return the ring.
+    pub fn ring(&self) -> KeyRing {
+        self.ring.clone()
+    }
+
+    /// Asks the agent to unlock a key for another program (see
+    /// [`AgentCommand::UnlockForProgram`]).
+    ///
+    /// @param key_file the key file.
+    /// @param passphrase the typed passphrase, or None to unlock without asking.
+    /// @param remember store a working passphrase in Credential Manager.
+    /// @return how it ended; NeedsPassphrase when there is no agent behind this access.
+    pub async fn unlock_for_program(
+        &self,
+        key_file: PathBuf,
+        passphrase: Option<Secret>,
+        remember: bool,
+    ) -> ProgramUnlock {
+        let Some(commands) = self.commands.as_ref() else {
+            return ProgramUnlock::NeedsPassphrase;
+        };
+        let (reply, answer) = ProgramReply::new();
+        let sent = commands.send(AgentCommand::UnlockForProgram {
+            key_file,
+            passphrase,
+            remember,
+            reply,
+        });
+        if sent.is_err() {
+            return ProgramUnlock::NeedsPassphrase;
+        }
+        answer.await.unwrap_or(ProgramUnlock::NeedsPassphrase)
+    }
+
     /// Hands the agent a key decrypted elsewhere. A key the agent already holds (the same
     /// fingerprint, under any path) is not added again.
     ///
@@ -361,6 +494,29 @@ impl AgentView {
     }
 }
 
+/// What other programs' access control needs of the agent: its snapshot, its keys and the slot
+/// where the pipe for other programs finds its gate.
+#[derive(Clone)]
+pub struct AgentLink {
+    pub view: AgentView,
+    pub keys: AgentKeys,
+    pub programs: ProgramsSlot,
+}
+
+impl AgentLink {
+    /// A link to a fixed snapshot with no keys and no agent behind it (tests).
+    ///
+    /// @param snapshot what the snapshot shows.
+    /// @return the link.
+    pub fn fixed(snapshot: AgentSnapshot) -> AgentLink {
+        AgentLink {
+            view: AgentView::fixed(snapshot),
+            keys: AgentKeys::fixed(Vec::new()),
+            programs: Arc::new(std::sync::RwLock::new(None)),
+        }
+    }
+}
+
 /// The outcomes of terminal requests, shared by the engine and the UI.
 pub type TerminalOutcomes = Arc<Mutex<Vec<(u64, TerminalOutcome)>>>;
 
@@ -375,6 +531,8 @@ pub struct KeyAgent {
     commands: Option<mpsc::UnboundedSender<AgentCommand>>,
     /// Commands sent to a fixed snapshot, for tests.
     sent: Vec<AgentCommand>,
+    /// The gate of the agent pipe for other programs, set by `OtherPrograms`.
+    programs: ProgramsSlot,
 }
 
 impl KeyAgent {
@@ -423,11 +581,13 @@ impl KeyAgent {
             .with_terminal_pipe(terminal_pipe);
         let ring = core.ring();
         let outcomes = core.outcomes();
+        let programs: ProgramsSlot = Arc::new(std::sync::RwLock::new(None));
         engine.handle().spawn(state::run(
             core,
             receiver,
             shared.clone(),
             pipe_name.to_owned(),
+            programs.clone(),
             notify,
         ));
         KeyAgent {
@@ -436,7 +596,26 @@ impl KeyAgent {
             outcomes,
             commands: Some(sender),
             sent: Vec::new(),
+            programs,
         }
+    }
+
+    /// What other programs' access control needs of the agent.
+    ///
+    /// @return the link.
+    pub fn link(&self) -> AgentLink {
+        AgentLink {
+            view: self.view(),
+            keys: self.keys(),
+            programs: self.programs.clone(),
+        }
+    }
+
+    /// Where the agent pipe for other programs finds its gate.
+    ///
+    /// @return the shared slot.
+    pub fn programs_slot(&self) -> ProgramsSlot {
+        self.programs.clone()
     }
 
     /// A handle that only shows a given snapshot: nothing is read, unlocked or served.
@@ -450,6 +629,7 @@ impl KeyAgent {
             outcomes: Arc::new(Mutex::new(Vec::new())),
             commands: None,
             sent: Vec::new(),
+            programs: Arc::new(std::sync::RwLock::new(None)),
         }
     }
 

@@ -3109,6 +3109,49 @@ unlocked".
   key itself before starting ssh (a connection made by PenSSH, key exchange only, as M6's host
   key check, `crates/core/src/ssh/connect.rs:73`).
 
+### Core API for the access and host key screens (step 3)
+
+Step 3's core part (`crates/core/src/other_programs/access.rs`, `gate.rs`) gives the UI all it
+needs; the UI only reads and sends.
+- **Read**: `OtherPrograms::access_view() -> AccessView` every frame (cheap, a copy under a
+  lock): `cards: Vec<AccessCard>` (oldest first), `host_keys: Vec<HostKeyCard>`, `hidden`,
+  `grants: Vec<GrantView>`; helpers `waiting()` (cards + host key dialogs, for the status
+  bar), `programs_allowed()` ("· N programs allowed"), `repeated_programs()` (names for "Two
+  requests come from <program>."). `OtherPrograms::access_log() -> Vec<LogLine>` for 1.9
+  (`time`, `program`, `profile`, `what`, `result`, newest first).
+- **AccessCard**: `id`; `kind` (`Access`: screens 1.8, 1.8b; `Unlock`: 1.8d); `title()`;
+  `program` (`name`, `path`, `signer: Option<Signer>` — None while it is checked, then
+  `Signer::text()` gives "Signed by …" or "Not signed" in the warning colour —, `pid`,
+  `started` "12:31:05", `command_line`); `chain` ("ssh.exe ← bash.exe ← claude.exe", ending in
+  "(ended)"); `command` (the Command row, `penssh ssh` only); `profiles: Vec<ProfileRef>` (`name`,
+  `user`, `address`; several joined with " or "); `key: Option<KeyRef>` (`name`, `file`,
+  `fingerprint`, `type_label`, for "It wants to log in with the key <name>" and 1.8d's "Kept by
+  PenSSH · <type>" or the path and type); `needs_passphrase` (1.8b's field; the Allow buttons are
+  off while it is empty); `wrong_passphrase` ("Wrong passphrase. Try again.", field emptied);
+  `checking` (a passphrase is being checked: buttons off); `requests` (the "N requests" chip
+  when above 1); `stopped_waiting` (1.8g's note); `root` (Allow once is primary).
+- **HostKeyCard** (1.11, 1.11b): `id`, `host`, `port`, `key_type`, `fingerprint`, `changed`
+  (1.11b), `program` and `chain` (the first line "<program> is connecting (<chain>)."),
+  `stopped_waiting`, `requests`.
+- **Send** `OtherPrograms::send_access(AccessCommand)`: `Allow { card, scope: Once | Hour |
+  UntilClose, passphrase: Option<Secret>, remember }` (a card with a field passes the typed
+  passphrase; core unlocks first), `Deny { card }`, `Unlock { card, passphrase, remember }` and
+  `CancelUnlock { card }` (1.8d; Escape is Cancel), `TrustHostKey { card, save }` (the box;
+  Replace the saved key is the same command on a changed key), `CancelHostKey { card }`, `Hide`
+  (Escape or close on the Access requests dialog: answers nothing), `Show` (the status bar's
+  Open), `EndGrants` (sent with Lock all, done in `main_window`), `ClearLog` (1.9's Clear).
+  Answers come back in the next `access_view()`; the UI keeps the typed passphrase only until
+  it sends it.
+- **Show the dialog** when `waiting() > 0` and `!hidden`. A new card un-hides it and asks the
+  main window to the front through the same request as `penssh open`
+  (`follow_front_request`, which also flashes the taskbar button).
+- **Fixtures**: `OtherPrograms::fixed_access(view, log)` shows a fixed state for previews and
+  UI tests; `access_sent()` lists the commands it got.
+- Words the spec left open, chosen in step 3: the log results "too many requests waiting"
+  (more than 16) and "trusted, not saved: <reason>" (a host key trusted whose line could not be
+  written); `penssh request`'s busy line "PenSSH has too many requests waiting. Ask the user to
+  answer them in PenSSH, then retry." (exit 11).
+
 ### Settings dialog (screens 1.7, 1.7c, 1.7f)
 
 M10's dialog (`MainWindow::settings_dialog`, `crates/app/src/main_window/settings.rs:196`),

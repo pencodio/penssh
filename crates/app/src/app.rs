@@ -132,10 +132,12 @@ impl PensshApp {
         // The control pipe and the generated ssh config for other programs.
         if let Some(engine) = engine.as_ref() {
             let repaint = ctx.clone();
+            let mut setup = OtherProgramsSetup::from_environment();
+            setup.toast_icon = Some(crate::WINDOW_ICON);
             main.set_other_programs(OtherPrograms::start(
                 engine,
-                main.agent.view(),
-                OtherProgramsSetup::from_environment(),
+                main.agent.link(),
+                setup,
                 Arc::new(move || repaint.request_repaint()),
             ));
         }

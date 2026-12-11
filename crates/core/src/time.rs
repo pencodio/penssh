@@ -80,27 +80,63 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 /// @param unix seconds since 1970-01-01 UTC.
 /// @return the formatted local date and time; UTC when Windows cannot convert it.
 pub fn format_local_minutes(unix: i64) -> String {
+    let Some(local) = local_system_time(unix) else {
+        return format_minutes(unix);
+    };
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute
+    )
+}
+
+/// Formats the local time of day of a moment: `12:31:05`, for a process's start time and the
+/// Program access log.
+///
+/// @param unix seconds since 1970-01-01 UTC.
+/// @return the local time; UTC when Windows cannot convert it.
+pub fn format_local_clock(unix: i64) -> String {
+    match local_system_time(unix) {
+        Some(local) => format!(
+            "{:02}:{:02}:{:02}",
+            local.wHour, local.wMinute, local.wSecond
+        ),
+        None => {
+            let seconds_of_day = unix.rem_euclid(SECONDS_PER_DAY);
+            format!(
+                "{:02}:{:02}:{:02}",
+                seconds_of_day / 3600,
+                seconds_of_day % 3600 / 60,
+                seconds_of_day % 60
+            )
+        }
+    }
+}
+
+/// Formats the local hours and minutes of a moment: `13:41`, for "allowed until 13:41".
+///
+/// @param unix seconds since 1970-01-01 UTC.
+/// @return the local time; UTC when Windows cannot convert it.
+pub fn format_local_hours_minutes(unix: i64) -> String {
+    let clock = format_local_clock(unix);
+    clock.get(..5).unwrap_or(&clock).to_owned()
+}
+
+/// Turns a moment into the local time of Windows.
+///
+/// @param unix seconds since 1970-01-01 UTC.
+/// @return the local date and time, or None when Windows cannot convert it.
+fn local_system_time(unix: i64) -> Option<SYSTEMTIME> {
     let days = unix.div_euclid(SECONDS_PER_DAY);
     let seconds_of_day = unix.rem_euclid(SECONDS_PER_DAY);
     let (year, month, day) = civil_from_days(days);
-    let fields = (
-        u16::try_from(year),
-        u16::try_from(month),
-        u16::try_from(day),
-        u16::try_from(seconds_of_day / 3600),
-        u16::try_from(seconds_of_day % 3600 / 60),
-    );
-    let (Ok(year), Ok(month), Ok(day), Ok(hour), Ok(minute)) = fields else {
-        return format_minutes(unix);
-    };
     let utc = SYSTEMTIME {
-        wYear: year,
-        wMonth: month,
+        wYear: u16::try_from(year).ok()?,
+        wMonth: u16::try_from(month).ok()?,
         wDayOfWeek: 0,
-        wDay: day,
-        wHour: hour,
-        wMinute: minute,
-        wSecond: 0,
+        wDay: u16::try_from(day).ok()?,
+        wHour: u16::try_from(seconds_of_day / 3600).ok()?,
+        wMinute: u16::try_from(seconds_of_day % 3600 / 60).ok()?,
+        wSecond: u16::try_from(seconds_of_day % 60).ok()?,
         wMilliseconds: 0,
     };
     let mut local = empty_system_time();
@@ -109,13 +145,7 @@ pub fn format_local_minutes(unix: i64) -> String {
     let converted = unsafe {
         SystemTimeToTzSpecificLocalTime(std::ptr::null(), &raw const utc, &raw mut local)
     };
-    if converted == 0 {
-        return format_minutes(unix);
-    }
-    format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}",
-        local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute
-    )
+    (converted != 0).then_some(local)
 }
 
 /// The current time in seconds since 1970.

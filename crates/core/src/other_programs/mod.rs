@@ -6,18 +6,25 @@
 //! config writer's errors; the work runs on the engine thread (the control pipe) and on the
 //! config writer's own thread.
 
+pub mod access;
 pub mod alias;
 pub mod control;
+pub mod gate;
 pub mod generated_config;
+pub mod process;
+pub mod signer;
 pub mod system_ssh;
+pub mod toast;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use crate::agent::{AgentView, Notify};
+use crate::agent::{AgentLink, Notify};
 use crate::engine::Engine;
 use crate::profiles::Profile;
+use access::{AccessCommand, AccessTimes, AccessView, LogLine};
 use control::{ControlPipe, ControlState, FrontRequests};
+use gate::{Gate, GateSetup};
 use generated_config::{ConfigSettings, ConfigTarget, ConfigWriteError, ConfigWriter};
 
 /// The generated ssh config: `%LOCALAPPDATA%\penssh\ssh_config`.
@@ -42,6 +49,15 @@ pub struct OtherProgramsSetup {
     pub home: Option<PathBuf>,
     /// The ssh of Windows, for the `ssh -V` check.
     pub system_ssh: Option<PathBuf>,
+    /// This PenSSH's process id: requests from its own processes never ask. Tests that act as
+    /// PenSSH and as the program at once give another id.
+    pub own_pid: u32,
+    /// The `penssh` command for `KnownHostsCommand` (`<app folder>\cli\penssh.exe`), or None.
+    pub known_hosts_command: Option<PathBuf>,
+    /// The window icon (PNG) for the toasts' app id; None sends no toasts.
+    pub toast_icon: Option<&'static [u8]>,
+    /// The waits of access control.
+    pub access_times: AccessTimes,
 }
 
 impl OtherProgramsSetup {
@@ -56,6 +72,10 @@ impl OtherProgramsSetup {
             public_dir: crate::paths::public_keys_dir(),
             home: crate::paths::home_dir(),
             system_ssh: system_ssh::find(),
+            own_pid: std::process::id(),
+            known_hosts_command: penssh_command(),
+            toast_icon: None,
+            access_times: AccessTimes::default(),
         }
     }
 
@@ -103,6 +123,31 @@ pub fn control_failed_detail(pipe: &str, error: &std::io::Error) -> String {
     }
 }
 
+/// The `penssh` command next to this app, for `KnownHostsCommand`: `cli\penssh.exe` in a
+/// package, `penssh-cli.exe` in a build from source.
+///
+/// @return the full path, or None when neither file is there.
+pub fn penssh_command() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let folder = exe.parent()?;
+    [
+        folder.join("cli").join("penssh.exe"),
+        folder.join("penssh-cli.exe"),
+    ]
+    .into_iter()
+    .find(|candidate| candidate.is_file())
+}
+
+/// Access control as the app sees it: the live gate, or a fixed view (fixtures, UI tests).
+enum AccessLink {
+    Live(Gate),
+    Fixed {
+        view: AccessView,
+        log: Vec<LogLine>,
+        sent: Vec<AccessCommand>,
+    },
+}
+
 /// The app's handle on what other programs use.
 pub struct OtherPrograms {
     /// The profiles the control pipe answers from.
@@ -115,35 +160,89 @@ pub struct OtherPrograms {
     control_problem: Arc<Mutex<Option<ProgramsProblem>>>,
     /// The requests of `penssh open` to bring the main window to the front.
     front: FrontRequests,
+    /// Access control.
+    access: AccessLink,
 }
 
 impl OtherPrograms {
-    /// Starts the control pipe on the engine thread and the config writer on its own thread.
-    /// The control pipe is made as the first instance; when that fails (another PenSSH, or a
-    /// program of any account that took the name first), the banner says so.
+    /// Starts the control pipe and access control on the engine thread and the config writer
+    /// on its own thread. The control pipe is made as the first instance; when that fails
+    /// (another PenSSH, or a program of any account that took the name first), the banner says
+    /// so. The agent pipe for other programs asks the gate set here before it signs.
     ///
     /// @param engine the engine thread.
-    /// @param agent the agent's snapshot, for the status answer.
+    /// @param agent the agent: its snapshot, its keys and the slot of its pipe for programs.
     /// @param setup the pipes and files.
-    /// @param notify wakes the UI after a failed config write or control pipe.
+    /// @param notify wakes the UI after a failed config write, a control pipe that failed or a
+    ///   change of access control.
     /// @return the handle.
     pub fn start(
         engine: &Engine,
-        agent: AgentView,
+        agent: AgentLink,
         setup: OtherProgramsSetup,
         notify: Notify,
     ) -> OtherPrograms {
         let profiles = Arc::new(Mutex::new(Vec::new()));
         let known_hosts = setup.known_hosts();
         let front = FrontRequests::new(notify.clone());
+        // The toast's click and problems reach the gate made just after the toast thread.
+        let gate_cell: Arc<std::sync::OnceLock<Gate>> = Arc::new(std::sync::OnceLock::new());
+        let toasts: Arc<dyn toast::ToastSink> = match setup.toast_icon {
+            Some(icon) => {
+                let click_cell = gate_cell.clone();
+                let problem_cell = gate_cell.clone();
+                let started = toast::WindowsToasts::start(
+                    icon,
+                    crate::paths::local_data_dir().map(|dir| dir.join("penssh-64.png")),
+                    Arc::new(move || {
+                        if let Some(gate) = click_cell.get() {
+                            gate.command(AccessCommand::Show);
+                        }
+                    }),
+                    Arc::new(move |reason: String| {
+                        if let Some(gate) = problem_cell.get() {
+                            gate.toast_problem(&reason);
+                        }
+                    }),
+                );
+                match started {
+                    Some(sink) => Arc::new(sink),
+                    None => Arc::new(toast::NoToasts),
+                }
+            }
+            None => Arc::new(toast::NoToasts),
+        };
+        let gate = Gate::start(
+            GateSetup {
+                profiles: profiles.clone(),
+                agent: agent.view.clone(),
+                keys: agent.keys.clone(),
+                home: setup.home.clone(),
+                known_hosts: known_hosts.clone(),
+                own_pid: setup.own_pid,
+                times: setup.access_times,
+                processes: Arc::new(gate::WindowsProcesses),
+                signer: Arc::new(signer::signer_of),
+                toasts,
+                front: front.clone(),
+                notify: notify.clone(),
+            },
+            engine.handle().clone(),
+        );
+        let _ = gate_cell.set(gate.clone());
+        match agent.programs.write() {
+            Ok(mut slot) => *slot = Some(gate.clone()),
+            Err(poisoned) => *poisoned.into_inner() = Some(gate.clone()),
+        }
         let state = ControlState {
             profiles: profiles.clone(),
-            agent,
+            agent: agent.view,
             ssh_config: setup.config_file.clone(),
             known_hosts: known_hosts.clone(),
             version: env!("CARGO_PKG_VERSION").to_owned(),
             pid: std::process::id(),
             front: front.clone(),
+            gate: Some(gate.clone()),
         };
         let control_pipe = setup.control_pipe.clone();
         let control_problem = Arc::new(Mutex::new(None));
@@ -175,8 +274,8 @@ impl OtherPrograms {
                         agent_pipe: setup.agent_pipe,
                         known_hosts,
                         home: setup.home,
-                        // Added in step 3 of Milestone 11 (host keys of other programs).
-                        known_hosts_command: None,
+                        // Left out by the writer for an ssh older than 8.5.
+                        known_hosts_command: setup.known_hosts_command,
                     },
                     system_ssh: setup.system_ssh,
                 },
@@ -190,6 +289,7 @@ impl OtherPrograms {
             published: None,
             control_problem,
             front,
+            access: AccessLink::Live(gate),
         }
     }
 
@@ -203,6 +303,68 @@ impl OtherPrograms {
             published: None,
             control_problem: Arc::new(Mutex::new(None)),
             front: FrontRequests::new(Arc::new(|| {})),
+            access: AccessLink::Fixed {
+                view: AccessView::default(),
+                log: Vec::new(),
+                sent: Vec::new(),
+            },
+        }
+    }
+
+    /// A handle that serves nothing and shows a fixed state of access control (fixtures, the
+    /// design preview and UI tests); the commands it gets are kept for [`OtherPrograms::access_sent`].
+    ///
+    /// @param view the cards, host key dialogs and grants to show.
+    /// @param log the Program access log, newest first.
+    /// @return the handle.
+    pub fn fixed_access(view: AccessView, log: Vec<LogLine>) -> OtherPrograms {
+        let mut programs = OtherPrograms::inactive();
+        programs.access = AccessLink::Fixed {
+            view,
+            log,
+            sent: Vec::new(),
+        };
+        programs
+    }
+
+    /// What access control shows now: cards, host key dialogs, whether the dialog is hidden,
+    /// the grants.
+    ///
+    /// @return the view.
+    pub fn access_view(&self) -> AccessView {
+        match &self.access {
+            AccessLink::Live(gate) => gate.view(),
+            AccessLink::Fixed { view, .. } => view.clone(),
+        }
+    }
+
+    /// The Program access log, newest first.
+    ///
+    /// @return the lines.
+    pub fn access_log(&self) -> Vec<LogLine> {
+        match &self.access {
+            AccessLink::Live(gate) => gate.log_lines(),
+            AccessLink::Fixed { log, .. } => log.clone(),
+        }
+    }
+
+    /// Sends an answer or another command to access control.
+    ///
+    /// @param command the command.
+    pub fn send_access(&mut self, command: AccessCommand) {
+        match &mut self.access {
+            AccessLink::Live(gate) => gate.command(command),
+            AccessLink::Fixed { sent, .. } => sent.push(command),
+        }
+    }
+
+    /// The commands a fixed handle got (UI tests).
+    ///
+    /// @return the commands in order; empty for a live handle.
+    pub fn access_sent(&self) -> &[AccessCommand] {
+        match &self.access {
+            AccessLink::Live(_) => &[],
+            AccessLink::Fixed { sent, .. } => sent,
         }
     }
 
@@ -270,7 +432,7 @@ impl OtherPrograms {
 mod tests {
     use super::control::{ANSWER_TIME, ControlAnswer, ControlRequest, ask_blocking};
     use super::{CONTROL_FAILED_TITLE, OtherPrograms, OtherProgramsSetup};
-    use crate::agent::{AgentSnapshot, AgentView};
+    use crate::agent::{AgentLink, AgentSnapshot};
     use crate::engine::Engine;
     use crate::profiles::{Login, Profile};
     use std::sync::Arc;
@@ -302,9 +464,13 @@ mod tests {
             public_dir: Some(folder.join("public")),
             home: Some(folder.clone()),
             system_ssh: None,
+            own_pid: std::process::id(),
+            known_hosts_command: None,
+            toast_icon: None,
+            access_times: super::access::AccessTimes::default(),
         };
         let engine = Engine::start().unwrap();
-        let agent = AgentView::fixed(AgentSnapshot::starting("a", "b"));
+        let agent = AgentLink::fixed(AgentSnapshot::starting("a", "b"));
         let mut programs = OtherPrograms::start(&engine, agent, setup.clone(), Arc::new(|| {}));
         programs.set_profiles(&[profile("web-01")]);
         programs.set_profiles(&[profile("web-01")]);
@@ -345,7 +511,7 @@ mod tests {
             config_file: Some(folder.join("second_config")),
             ..setup.clone()
         };
-        let agent = AgentView::fixed(AgentSnapshot::starting("a", "b"));
+        let agent = AgentLink::fixed(AgentSnapshot::starting("a", "b"));
         let second = OtherPrograms::start(&engine, agent, second_setup, Arc::new(|| {}));
         let problem = loop {
             if let Some(problem) = second.take_problem() {

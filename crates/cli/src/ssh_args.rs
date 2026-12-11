@@ -177,6 +177,18 @@ pub fn parse(words: &[String]) -> Result<SshCall, Failure> {
     })
 }
 
+/// The `KnownHostsCommand` option, as the generated config writes it: the full path in quotes
+/// with `/`, then `host-key %I %H %p %t %K`.
+///
+/// @param command this `penssh` command.
+/// @return `KnownHostsCommand="C:/.../penssh.exe" host-key %I %H %p %t %K`.
+pub fn known_hosts_command_option(command: &Path) -> String {
+    format!(
+        "KnownHostsCommand={} host-key %I %H %p %t %K",
+        penssh_core::other_programs::generated_config::quoted_full_path(command)
+    )
+}
+
 /// Builds the arguments of the ssh of Windows: PenSSH's own options first, then the profile's
 /// (as a terminal gets them, with the agent pipe for other programs), then the caller's
 /// options, the destination and, after `--`, the remote command. ssh reads options after the
@@ -188,6 +200,8 @@ pub fn parse(words: &[String]) -> Result<SshCall, Failure> {
 /// @param home the user folder, for `~`.
 /// @param agent_pipe the agent pipe for other programs.
 /// @param call the caller's options and command.
+/// @param known_hosts_command this `penssh` command for `KnownHostsCommand`; None leaves it out
+///   (an ssh older than 8.5, or a path that is not known).
 /// @return the arguments after `ssh`.
 pub fn build(
     profile: &Profile,
@@ -195,8 +209,13 @@ pub fn build(
     home: Option<&Path>,
     agent_pipe: &str,
     call: &SshCall,
+    known_hosts_command: Option<&Path>,
 ) -> Vec<String> {
     let mut args: Vec<String> = vec!["-o".to_owned(), "StrictHostKeyChecking=yes".to_owned()];
+    if let Some(command) = known_hosts_command {
+        args.push("-o".to_owned());
+        args.push(known_hosts_command_option(command));
+    }
     let profile_options = match profile.login {
         Login::Key => {
             args.extend([
@@ -393,12 +412,15 @@ mod tests {
             Some(Path::new(r"C:\Users\dev")),
             r"\\.\pipe\penssh-agent-dev",
             &call,
+            Some(Path::new(r"C:\Apps\Pen SSH\cli\penssh.exe")),
         );
         assert_eq!(
             args,
             words(&[
                 "-o",
                 "StrictHostKeyChecking=yes",
+                "-o",
+                "KnownHostsCommand=\"C:/Apps/Pen SSH/cli/penssh.exe\" host-key %I %H %p %t %K",
                 "-o",
                 "PreferredAuthentications=publickey",
                 "-o",
@@ -426,7 +448,7 @@ mod tests {
         // A password profile: no agent, no batch mode; no command, no `--`.
         let pw = profile("db", Login::Password, "");
         let call = parse(&words(&["db"])).unwrap();
-        let args = build(&pw, None, None, r"\\.\pipe\penssh-agent-dev", &call);
+        let args = build(&pw, None, None, r"\\.\pipe\penssh-agent-dev", &call, None);
         assert_eq!(
             args,
             words(&[

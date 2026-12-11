@@ -9,11 +9,13 @@
 mod commands;
 mod context;
 mod exit;
+mod host_key;
 mod later;
 mod list;
 mod open;
 mod output;
 mod profiles;
+mod request;
 mod running;
 mod ssh;
 mod ssh_args;
@@ -26,7 +28,8 @@ use std::time::Duration;
 
 use penssh_core::other_programs::control::{ControlAnswer, ControlError, ControlRequest};
 
-use context::{Context, Places, StartLock, System};
+use context::{Context, Places, SshRun, SshWatch, StartLock, System};
+use penssh_core::other_programs::system_ssh::SshVersion;
 
 /// The system as it is: the real control pipe, processes and console.
 struct RealSystem;
@@ -75,11 +78,28 @@ impl System for RealSystem {
         start(flags | CREATE_BREAKAWAY_FROM_JOB).or_else(|_| start(flags))
     }
 
-    fn run_ssh(&self, ssh: &Path, args: &[String]) -> io::Result<i32> {
+    fn run_ssh(&self, ssh: &Path, args: &[String], watch: &SshWatch) -> io::Result<SshRun> {
         leave_console_keys_to_ssh();
-        let status = std::process::Command::new(ssh).args(args).status()?;
-        // A process killed without an exit code reads as ssh's own failure.
-        Ok(status.code().unwrap_or(255))
+        let mut child = std::process::Command::new(ssh).args(args).spawn()?;
+        let pid = child.id();
+        let watch = watch.clone();
+        // The watch ends with this process; it only prints one line.
+        let _ = std::thread::Builder::new().spawn(move || {
+            let ask = |pipe: &str, request: &ControlRequest, time: Duration| {
+                penssh_core::other_programs::control::ask_blocking(pipe, request, time)
+            };
+            ssh::watch(&ask, &watch, pid, &mut io::stderr());
+        });
+        let status = child.wait()?;
+        Ok(SshRun {
+            // A process killed without an exit code reads as ssh's own failure.
+            code: status.code().unwrap_or(ssh::SSH_FAILED),
+            pid,
+        })
+    }
+
+    fn ssh_version(&self, ssh: &Path) -> Option<SshVersion> {
+        penssh_core::other_programs::system_ssh::version_of(ssh)
     }
 
     fn lock_start(&self, name: &str, wait: Duration) -> io::Result<Option<StartLock>> {

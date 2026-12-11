@@ -8,7 +8,7 @@ use std::io;
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 
 use super::security::PipeSecurity;
-use super::server::{KeyRing, serve_connection};
+use super::server::{KeyRing, serve_connection, serve_programs};
 
 /// The agent pipe for other programs, for the current Windows user, with the test pipe suffix
 /// of a debug build (`pipe_names::test_pipe_suffix`). PenSSH's own terminals use another pipe
@@ -75,6 +75,45 @@ impl AgentPipe {
             tokio::spawn(serve_connection(connected, ring.clone()));
         }
     }
+
+    /// Accepts clients of the pipe for other programs for ever: each is served on its own task,
+    /// and its signatures go through the gate (docs/spec.md, Milestone 11, "Access control").
+    ///
+    /// @param ring the unlocked keys.
+    /// @param slot where the gate is.
+    /// @return only when a new pipe instance cannot be created.
+    pub async fn run_for_programs(
+        mut self,
+        ring: KeyRing,
+        slot: super::ProgramsSlot,
+    ) -> io::Result<()> {
+        loop {
+            self.next.connect().await?;
+            let fresh = create_instance(&self.name, &self.security, false)?;
+            let connected = std::mem::replace(&mut self.next, fresh);
+            let client = client_process_id(&connected);
+            tokio::spawn(serve_programs(
+                connected,
+                client,
+                ring.clone(),
+                slot.clone(),
+            ));
+        }
+    }
+}
+
+/// The process id of a pipe's client.
+///
+/// @param pipe the connected server end.
+/// @return the id, or 0 when Windows does not tell.
+pub fn client_process_id(pipe: &NamedPipeServer) -> u32 {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
+
+    let mut pid: u32 = 0;
+    // SAFETY: the pipe is connected and open; `pid` lives for the call.
+    let read = unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &raw mut pid) };
+    if read == 0 { 0 } else { pid }
 }
 
 /// Creates one instance of the pipe.

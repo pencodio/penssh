@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use penssh_core::other_programs::control::{ControlAnswer, ControlError, ControlRequest};
+use penssh_core::other_programs::system_ssh::SshVersion;
 use penssh_core::profiles::store::KeySources;
 
 /// How long `penssh ssh` and `penssh open` wait for a PenSSH they started to open its control
@@ -34,6 +35,8 @@ pub struct Places {
     pub system_ssh: Option<PathBuf>,
     /// The PenSSH app to start, or None when this program's own path is unknown.
     pub app_exe: Option<PathBuf>,
+    /// This `penssh` command, by its full path, for ssh's `KnownHostsCommand`; None when unknown.
+    pub command_exe: Option<PathBuf>,
     /// The named mutex held while PenSSH is started: `Local\penssh-start-<user>`.
     pub start_mutex: String,
     /// How long to wait for a started PenSSH: [`START_WAIT`].
@@ -45,9 +48,8 @@ impl Places {
     ///
     /// @return the places.
     pub fn from_environment() -> Places {
-        let app_exe = std::env::current_exe()
-            .ok()
-            .and_then(|exe| app_exe_for(&exe));
+        let command_exe = std::env::current_exe().ok();
+        let app_exe = command_exe.as_deref().and_then(app_exe_for);
         Places {
             profiles_file: penssh_core::paths::profiles_file(),
             key_sources: KeySources::from_environment(),
@@ -58,6 +60,7 @@ impl Places {
             agent_pipe: penssh_core::agent::pipe::pipe_name(),
             system_ssh: penssh_core::other_programs::system_ssh::find(),
             app_exe,
+            command_exe,
             start_mutex: penssh_core::pipe_names::start_mutex(),
             start_wait: START_WAIT,
         }
@@ -125,12 +128,22 @@ pub trait System {
     /// @return an error when it could not be started.
     fn start_app(&self, exe: &Path, minimized: bool) -> io::Result<()>;
 
-    /// Runs ssh with the console's input and output and waits for it.
+    /// Runs ssh with the console's input and output and waits for it. Right after it starts,
+    /// PenSSH is told its process id and profile ([`ControlRequest::SshStarted`]); when PenSSH
+    /// answers that a prompt opened for it, "penssh: Waiting for approval in PenSSH..." goes to
+    /// standard error at once ([`crate::ssh::watch`]).
     ///
     /// @param ssh the ssh program, by its full path.
     /// @param args its arguments.
-    /// @return ssh's exit code, or an error when it could not be started.
-    fn run_ssh(&self, ssh: &Path, args: &[String]) -> io::Result<i32>;
+    /// @param watch what PenSSH is told about it.
+    /// @return ssh's exit code and process id, or an error when it could not be started.
+    fn run_ssh(&self, ssh: &Path, args: &[String], watch: &SshWatch) -> io::Result<SshRun>;
+
+    /// The version of an ssh program (`ssh -V`).
+    ///
+    /// @param ssh the ssh program.
+    /// @return the version, or None when it cannot be told.
+    fn ssh_version(&self, ssh: &Path) -> Option<SshVersion>;
 
     /// Lets PenSSH bring its window to the front (Windows allows that only when the program in
     /// front allows it). Nothing happens when this program is not in front itself.
@@ -151,6 +164,26 @@ pub trait System {
     /// @return the held lock, None when the wait ran out, or an error when the mutex could not
     ///   be made.
     fn lock_start(&self, name: &str, wait: Duration) -> io::Result<Option<StartLock>>;
+}
+
+/// What PenSSH is told about an ssh that `penssh ssh` starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshWatch {
+    /// The control pipe.
+    pub pipe: String,
+    /// The host as the caller gave it.
+    pub host: String,
+    /// The remote command, if any, as one line.
+    pub command: Option<String>,
+}
+
+/// How an ssh run ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SshRun {
+    /// Its exit code (255 for a process killed without one).
+    pub code: i32,
+    /// Its process id.
+    pub pid: u32,
 }
 
 /// Everything a command needs.

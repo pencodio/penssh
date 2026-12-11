@@ -20,12 +20,23 @@ zeroize.workspace = true
 # Credential Manager, the pipe's security descriptor, the key file ACL check, the local drives and
 # folders, the Recycle Bin (IFileOperation), local times, and opening files with their app
 # (ShellExecuteExW, whose SHELLEXECUTEINFOW needs the Registry feature).
+#
+# Milestone 11, access control: the process id of a pipe client (Pipes), its parents (ToolHelp),
+# a process's command line (Wdk_System_Threading, NtQueryInformationProcess), the program's
+# Authenticode signer (WinTrust, Cryptography and its Catalog for files signed in a catalog).
 windows-sys = { workspace = true, features = [
+    "Wdk_System_Threading",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Credentials",
+    "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_WinTrust",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Pipes",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
@@ -33,6 +44,9 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Time",
     "Win32_UI_Shell",
 ] }
+# The Windows toast that tells the user a program waits for an answer (docs/spec.md, Milestone 11,
+# "Telling the user"): WinRT's ToastNotificationManager. 0.62, the version already in the tree.
+windows = { workspace = true }
 
 [lints]
 workspace = true

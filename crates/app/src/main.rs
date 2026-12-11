@@ -25,7 +25,7 @@ pub const MAIN_WINDOW_SIZE: [f32; 2] = [900.0, 600.0];
 pub const SFTP_WINDOW_SIZE: [f32; 2] = [1100.0, 640.0];
 
 /// The title bar and taskbar icon. penssh.exe itself carries the full .ico.
-const WINDOW_ICON: &[u8] = include_bytes!("../assets/penssh-64.png");
+pub const WINDOW_ICON: &[u8] = include_bytes!("../assets/penssh-64.png");
 
 fn main() -> eframe::Result {
     #[cfg(feature = "design-preview")]

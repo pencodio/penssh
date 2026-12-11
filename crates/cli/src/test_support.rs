@@ -12,7 +12,11 @@ use penssh_core::other_programs::control::{
 use penssh_core::profiles::store::KeySources;
 use penssh_core::profiles::{Login, Profile};
 
-use crate::context::{Context, Places, StartLock, System};
+use crate::context::{Context, Places, SshRun, SshWatch, StartLock, System};
+use penssh_core::other_programs::system_ssh::SshVersion;
+
+/// The process id of every ssh the fake system runs.
+pub const FAKE_SSH_PID: u32 = 4321;
 
 /// A plain ED25519 test key (the agent's test key of penssh-core).
 pub const TEST_KEY: &str = include_str!("../../core/src/agent/test_keys/ed25519_plain");
@@ -42,6 +46,12 @@ struct FakeState {
     /// The answer to `open` when it is not `opened`.
     open_answer: Option<ControlAnswer>,
     ssh_exit: i32,
+    /// The version `ssh -V` tells.
+    ssh_version: Option<SshVersion>,
+    /// Answers given, in order, to requests other than `status` and `open`.
+    answers: std::collections::VecDeque<ControlAnswer>,
+    /// The SshWatch of the last ssh run.
+    watched: Option<SshWatch>,
     calls: Vec<Call>,
 }
 
@@ -82,6 +92,21 @@ impl FakeSystem {
         self.state.borrow_mut().ssh_exit = code;
     }
 
+    /// Sets the version `ssh -V` tells.
+    pub fn set_ssh_version(&self, version: Option<SshVersion>) {
+        self.state.borrow_mut().ssh_version = version;
+    }
+
+    /// Queues an answer for the next request that is not `status` or `open`.
+    pub fn push_answer(&self, answer: ControlAnswer) {
+        self.state.borrow_mut().answers.push_back(answer);
+    }
+
+    /// What the last ssh run was watched with.
+    pub fn watched(&self) -> Option<SshWatch> {
+        self.state.borrow().watched.clone()
+    }
+
     /// The calls so far, in order.
     pub fn calls(&self) -> Vec<Call> {
         self.state.borrow().calls.clone()
@@ -100,14 +125,17 @@ impl System for FakeSystem {
         if !state.running {
             return Err(ControlError::NotRunning);
         }
+        let status = ControlAnswer::Status(StatusAnswer {
+            version: "0.2.0".to_owned(),
+            pid: 4812,
+            keys: Vec::new(),
+            ssh_config: None,
+            allowed: Vec::new(),
+        });
         Ok(match request {
             ControlRequest::Open => state.open_answer.clone().unwrap_or(ControlAnswer::Opened),
-            _ => ControlAnswer::Status(StatusAnswer {
-                version: "0.2.0".to_owned(),
-                pid: 4812,
-                keys: Vec::new(),
-                ssh_config: None,
-            }),
+            ControlRequest::Status => status,
+            _ => state.answers.pop_front().unwrap_or(status),
         })
     }
 
@@ -122,12 +150,20 @@ impl System for FakeSystem {
         Ok(())
     }
 
-    fn run_ssh(&self, ssh: &Path, args: &[String]) -> io::Result<i32> {
+    fn run_ssh(&self, ssh: &Path, args: &[String], watch: &SshWatch) -> io::Result<SshRun> {
         let mut state = self.state.borrow_mut();
         state
             .calls
             .push(Call::Ssh(ssh.to_path_buf(), args.to_vec()));
-        Ok(state.ssh_exit)
+        state.watched = Some(watch.clone());
+        Ok(SshRun {
+            code: state.ssh_exit,
+            pid: FAKE_SSH_PID,
+        })
+    }
+
+    fn ssh_version(&self, _ssh: &Path) -> Option<SshVersion> {
+        self.state.borrow().ssh_version
     }
 
     fn lock_start(&self, _name: &str, _wait: Duration) -> io::Result<Option<StartLock>> {
@@ -199,6 +235,7 @@ impl TestSetup {
             agent_pipe: r"\\.\pipe\penssh-agent-test".to_owned(),
             system_ssh: Some(folder.join("System32").join("OpenSSH").join("ssh.exe")),
             app_exe: Some(folder.join("penssh.exe")),
+            command_exe: Some(folder.join("cli").join("penssh.exe")),
             start_mutex: r"Local\penssh-start-test".to_owned(),
             start_wait: Duration::from_millis(50),
         };
@@ -246,6 +283,10 @@ impl TestSetup {
 
     pub fn app_exe(&self) -> PathBuf {
         self.places.borrow().app_exe.clone().unwrap()
+    }
+
+    pub fn places_command_exe(&self) -> PathBuf {
+        self.places.borrow().command_exe.clone().unwrap()
     }
 
     pub fn agent_pipe(&self) -> String {
