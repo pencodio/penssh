@@ -13,6 +13,7 @@ use penssh_core::other_programs::alias;
 use penssh_core::other_programs::control::{
     ACCESS_WAIT_TIME, ANSWER_TIME, ControlAnswer, ControlError, ControlRequest, HostKeyResult,
 };
+use penssh_core::other_programs::system_ssh::SshVersion;
 use penssh_core::profiles::{Login, Profile};
 
 use crate::commands::{Audience, Command};
@@ -85,17 +86,30 @@ pub fn check_profile(context: &Context, profile: &Profile) -> Result<(), Failure
 /// The failure when `penssh-askpass.exe` is not next to the `penssh` command.
 pub const NO_ASKPASS: &str = "penssh-askpass.exe was not found next to the penssh command, so password profiles cannot log in. Download PenSSH again.";
 
+/// The failure when the ssh of Windows is older than 8.4: it would ask for the password on the
+/// console instead of asking PenSSH.
+pub const OLD_SSH_FOR_PASSWORDS: &str = "the ssh of Windows is older than 8.4, so it cannot ask PenSSH for passwords. Update the OpenSSH Client of Windows (Settings, System, Optional features), or give this profile a key.";
+
 /// The variables ssh gets in its environment for a password profile (docs/spec.md, "`penssh
 /// ssh`"): ssh asks `penssh-askpass` for the password, which asks PenSSH for it. None of them is
 /// a secret; the password itself reaches ssh only through the helper's standard output.
 ///
 /// @param context the command's context.
 /// @param profile the profile.
+/// @param version the version of the ssh that runs, when `ssh -V` told it.
 /// @return `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE=force` and `PENSSH_PROFILE` for a password
-///   profile, nothing for a key profile, or the exit 6 failure when the helper is missing.
-pub fn askpass_env(context: &Context, profile: &Profile) -> Result<Vec<(String, String)>, Failure> {
+///   profile, nothing for a key profile, or the exit 6 failure when the helper is missing or
+///   the ssh is older than 8.4.
+pub fn askpass_env(
+    context: &Context,
+    profile: &Profile,
+    version: Option<SshVersion>,
+) -> Result<Vec<(String, String)>, Failure> {
     if profile.login != Login::Password {
         return Ok(Vec::new());
+    }
+    if version.is_some_and(|version| !version.has_askpass_require()) {
+        return Err(Failure::new(Exit::CannotLogIn, OLD_SSH_FOR_PASSWORDS));
     }
     let helper = context
         .places
@@ -133,10 +147,11 @@ fn run_ssh(context: &mut Context, args: &[String]) -> Outcome {
         ));
     };
     check_profile(context, &profile)?;
-    let askpass = askpass_env(context, &profile)?;
     let Some(ssh) = context.places.system_ssh.clone() else {
         return Err(Failure::new(Exit::NoSsh, NO_SSH));
     };
+    let version = context.system.ssh_version(&ssh);
+    let askpass = askpass_env(context, &profile, version)?;
     ensure_running(context, StartAs::Minimized)?;
     let home = context.places.home.clone();
     let identity_file = penssh_core::other_programs::generated_config::identity_file_for(
@@ -145,12 +160,11 @@ fn run_ssh(context: &mut Context, args: &[String]) -> Outcome {
         context.places.public_dir.as_deref(),
     );
     // OpenSSH added KnownHostsCommand in 8.5; an older ssh would refuse the option.
-    let known_hosts_command = context.places.command_exe.clone().filter(|_| {
-        context
-            .system
-            .ssh_version(&ssh)
-            .is_some_and(|version| version.has_known_hosts_command())
-    });
+    let known_hosts_command = context
+        .places
+        .command_exe
+        .clone()
+        .filter(|_| version.is_some_and(|version| version.has_known_hosts_command()));
     // Without KnownHostsCommand PenSSH checks the host key before ssh starts; a key trusted
     // without saving goes to a file of its own that only this ssh reads.
     let trusted_file = if known_hosts_command.is_none() {
@@ -363,10 +377,11 @@ pub const WATCH_TIME: Duration = Duration::from_secs(7 * 24 * 3600);
 
 #[cfg(test)]
 mod tests {
-    use super::{NO_ASKPASS, NO_SSH};
+    use super::{NO_ASKPASS, NO_SSH, OLD_SSH_FOR_PASSWORDS};
     use crate::running::{NOT_STARTED, STARTING};
     use crate::test_support::{Call, TestSetup, profile};
     use penssh_core::other_programs::control::ControlRequest;
+    use penssh_core::other_programs::system_ssh::SshVersion;
     use penssh_core::profiles::Login;
 
     #[test]
@@ -464,6 +479,26 @@ mod tests {
         let result = setup.run(&["ssh", "web-01", "true"]);
         assert_eq!(result.code, 0, "{}", result.err);
         assert!(setup.system.ssh_env().is_empty());
+
+        // An ssh older than 8.4 would ask on the console: exit 6, ssh does not run.
+        setup
+            .system
+            .set_ssh_version(Some(SshVersion { major: 8, minor: 1 }));
+        let before = setup.system.calls().len();
+        let result = setup.run(&["ssh", "db"]);
+        assert_eq!(result.code, 6);
+        assert_eq!(result.err, format!("penssh: {OLD_SSH_FOR_PASSWORDS}\n"));
+        assert!(result.err.is_ascii());
+        assert!(
+            !setup.system.calls()[before..]
+                .iter()
+                .any(|call| matches!(call, Call::Ssh(..)))
+        );
+        setup
+            .system
+            .set_ssh_version(Some(SshVersion { major: 9, minor: 5 }));
+        let result = setup.run(&["ssh", "db"]);
+        assert_eq!(result.code, 0, "{}", result.err);
 
         // Without the helper, a password profile cannot log in: exit 6, ssh does not run.
         std::fs::remove_file(&helper).unwrap();
@@ -595,8 +630,6 @@ mod tests {
 
     #[test]
     fn known_hosts_command_comes_second_with_an_ssh_that_knows_it() {
-        use penssh_core::other_programs::system_ssh::SshVersion;
-
         let setup = TestSetup::new("ssh-khc");
         let key = setup.write_key("servers_ed25519");
         setup.write_profiles(&[profile("web-01", Login::Key, &key)]);
@@ -791,7 +824,6 @@ mod tests {
     #[test]
     fn an_old_ssh_has_penssh_check_the_host_key_before_it_starts() {
         use penssh_core::other_programs::control::{ControlAnswer, HostKeyResult};
-        use penssh_core::other_programs::system_ssh::SshVersion;
 
         let setup = TestSetup::new("ssh-old");
         let key = setup.write_key("servers_ed25519");

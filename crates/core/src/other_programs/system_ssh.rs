@@ -8,6 +8,10 @@ use std::time::{Duration, Instant};
 /// The OpenSSH version that added `KnownHostsCommand`.
 pub const KNOWN_HOSTS_COMMAND_SINCE: SshVersion = SshVersion { major: 8, minor: 5 };
 
+/// The OpenSSH version that added `SSH_ASKPASS_REQUIRE`: an older ssh asks for a password on the
+/// console and never runs `penssh-askpass`.
+pub const ASKPASS_REQUIRE_SINCE: SshVersion = SshVersion { major: 8, minor: 4 };
+
 /// An OpenSSH version: 9.5 for `OpenSSH_for_Windows_9.5p1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SshVersion {
@@ -21,6 +25,14 @@ impl SshVersion {
     /// @return true from OpenSSH 8.5 on.
     pub fn has_known_hosts_command(self) -> bool {
         self >= KNOWN_HOSTS_COMMAND_SINCE
+    }
+
+    /// Tells whether this ssh knows `SSH_ASKPASS_REQUIRE=force`, so it asks `penssh-askpass` for
+    /// passwords.
+    ///
+    /// @return true from OpenSSH 8.4 on.
+    pub fn has_askpass_require(self) -> bool {
+        self >= ASKPASS_REQUIRE_SINCE
     }
 }
 
@@ -177,6 +189,14 @@ mod tests {
         );
         assert_eq!(parse_version("ssh: command not found"), None);
         assert_eq!(parse_version(""), None);
+    }
+
+    #[test]
+    fn askpass_require_needs_8_4() {
+        assert!(!SshVersion { major: 8, minor: 1 }.has_askpass_require());
+        assert!(!SshVersion { major: 7, minor: 9 }.has_askpass_require());
+        assert!(SshVersion { major: 8, minor: 4 }.has_askpass_require());
+        assert!(SshVersion { major: 9, minor: 5 }.has_askpass_require());
     }
 
     #[test]

@@ -36,6 +36,9 @@ const TICK: Duration = Duration::from_millis(250);
 /// How often a waiting control request looks again.
 const POLL: Duration = Duration::from_millis(50);
 
+/// The askpass helper of `penssh ssh`, the only program that gets passwords.
+const ASKPASS_EXE: &str = "penssh-askpass.exe";
+
 /// What the gate needs to know about processes; tests use a fake table.
 pub trait Processes: Send + Sync {
     /// Walks from a pipe client up to the program.
@@ -947,10 +950,23 @@ impl Gate {
             };
         };
         let requester = self.requester(client).await;
+        let Some((ssh_pid, command)) = self.penssh_ssh_of(&requester, &profile.id).await else {
+            // Not askpass under the ssh `penssh ssh` started for this profile: a jump host's
+            // ssh, or a program asking the pipe itself. A password never goes there.
+            self.state().log(
+                &requester.program.name,
+                &profile.name,
+                "password",
+                "refused, not asked by penssh ssh",
+            );
+            self.changed();
+            return PasswordReply::Refused {
+                reason: PasswordRefusal::Denied,
+                profile: profile.name,
+            };
+        };
         let program_key = requester.program.grant_key();
-        let earlier = requester
-            .ssh_pid
-            .and_then(|pid| self.state().password_ask(pid, Instant::now()));
+        let earlier = self.state().password_ask(ssh_pid, Instant::now());
         if let Some(PasswordAsk::Failed(result)) = earlier {
             return PasswordReply::Refused {
                 reason: refusal_of(result),
@@ -974,7 +990,7 @@ impl Gate {
                 requester: &requester,
                 profiles: vec![profile_ref(&profile)],
                 key: None,
-                command: None,
+                command,
                 from_request: false,
                 opened: None,
                 password_ready: ready,
@@ -1024,6 +1040,49 @@ impl Gate {
                     profile: profile.name,
                 }
             }
+        }
+    }
+
+    /// The `ssh.exe` that `penssh ssh` started for a profile, when a password request comes from
+    /// `penssh-askpass` run by it: the client is `penssh-askpass.exe`, its parent is that ssh,
+    /// the ssh's parent is the `penssh` command, and `penssh ssh` named this profile for it.
+    /// A jump host's `ssh -W` (its parent is an ssh) and programs that ask the pipe themselves
+    /// get nothing. `penssh ssh` tells its ssh right after starting it, so the note is waited
+    /// for a moment, as for keys.
+    ///
+    /// @param requester who asks.
+    /// @param profile_id the profile asked for.
+    /// @return the ssh's process id and the remote command `penssh ssh` told, or None.
+    async fn penssh_ssh_of(
+        &self,
+        requester: &Requester,
+        profile_id: &str,
+    ) -> Option<(u32, Option<String>)> {
+        let askpass = requester.links.first()?;
+        let ssh = requester.links.get(1)?;
+        let starter = requester.links.get(2)?;
+        let chain_fits = askpass.pid == requester.client
+            && askpass.name.eq_ignore_ascii_case(ASKPASS_EXE)
+            && requester.ssh_pid == Some(ssh.pid)
+            && ssh.name.eq_ignore_ascii_case("ssh.exe")
+            && (starter.name.eq_ignore_ascii_case("penssh.exe")
+                || starter.name.eq_ignore_ascii_case("penssh-cli.exe"));
+        if !chain_fits {
+            return None;
+        }
+        let deadline = Instant::now() + self.inner.setup.times.profile_wait;
+        loop {
+            let note = self.state().ssh_note(ssh.pid);
+            if let Some(note) = note {
+                if note.profile_id == profile_id {
+                    return Some((ssh.pid, note.command));
+                }
+                return None;
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            tokio::time::sleep(POLL).await;
         }
     }
 
@@ -1683,22 +1742,30 @@ mod tests {
         table.add(210, 200, "penssh-cli.exe", 45);
         table.add(OWN, 1, "penssh.exe", 5);
         table.add(400, OWN, "ssh.exe", 50);
-        // penssh-askpass under the ssh of claude.exe (100), of a second ssh of claude.exe (130),
-        // of `penssh ssh` (200) and of PenSSH itself (400).
+        // penssh-askpass: under the ssh claude.exe runs itself (100); under two ssh that
+        // `penssh ssh` (190) started (230, 240) and under `penssh ssh`'s ssh 200; under a jump
+        // host's `ssh -W` (250, a child of 230); under the ssh of a `penssh ssh` that PenSSH
+        // itself runs (420).
         table.add(110, 100, "penssh-askpass.exe", 31);
-        table.add(111, 100, "penssh-askpass.exe", 32);
-        table.add(112, 100, "penssh-askpass.exe", 33);
-        table.add(113, 100, "penssh-askpass.exe", 34);
-        table.add(130, 90, "ssh.exe", 35);
-        table.add(140, 130, "penssh-askpass.exe", 36);
-        table.add(141, 130, "penssh-askpass.exe", 37);
+        table.add(230, 190, "ssh.exe", 32);
+        table.add(231, 230, "penssh-askpass.exe", 33);
+        table.add(232, 230, "penssh-askpass.exe", 34);
+        table.add(233, 230, "penssh-askpass.exe", 35);
+        table.add(234, 230, "penssh-askpass.exe", 36);
+        table.add(240, 190, "ssh.exe", 37);
+        table.add(241, 240, "penssh-askpass.exe", 38);
+        table.add(242, 240, "penssh-askpass.exe", 39);
+        table.add(250, 230, "ssh.exe", 40);
+        table.add(251, 250, "penssh-askpass.exe", 41);
         table.add(220, 200, "penssh-askpass.exe", 46);
-        table.add(410, 400, "penssh-askpass.exe", 51);
-        table.add(402, OWN, "ssh.exe", 52);
-        table.add(412, 402, "penssh-askpass.exe", 53);
+        table.add(420, OWN, "penssh-cli.exe", 51);
+        table.add(421, 420, "ssh.exe", 52);
+        table.add(422, 421, "penssh-askpass.exe", 53);
+        table.add(423, 420, "ssh.exe", 54);
+        table.add(424, 423, "penssh-askpass.exe", 55);
         FakeTable {
             table: Mutex::new(table),
-            running: Mutex::new(vec![100, 130, 200, 300, 400]),
+            running: Mutex::new(vec![100, 200, 230, 240, 250, 300, 400, 421, 423]),
         }
     }
 
@@ -2210,6 +2277,20 @@ mod tests {
         )
     }
 
+    /// `penssh ssh` (the `penssh` command `client`) tells PenSSH it started `ssh_pid` for a
+    /// profile; returns once PenSSH noted it.
+    fn penssh_ssh(fixture: &Fixture, client: u32, ssh_pid: u32, host: &str, command: Option<&str>) {
+        let gate = fixture.gate.clone();
+        let host = host.to_owned();
+        let command = command.map(str::to_owned);
+        let _watch = spawn(fixture, async move {
+            gate.watch_ssh(client, ssh_pid, &host, command).await
+        });
+        wait_until("the ssh note", || {
+            fixture.gate.state().ssh_note(ssh_pid).is_some()
+        });
+    }
+
     fn vault_target() -> String {
         crate::ssh::plan::profile_password_target("id-vault")
     }
@@ -2220,6 +2301,13 @@ mod tests {
             .read(&vault_target())
             .unwrap()
             .map(|secret| secret.expose().to_owned())
+    }
+
+    fn save(fixture: &Fixture, password: &str) {
+        fixture
+            .secrets
+            .write(&vault_target(), &Secret::from(password))
+            .unwrap();
     }
 
     fn password_of(reply: PasswordReply) -> String {
@@ -2247,23 +2335,22 @@ mod tests {
     #[test]
     fn a_saved_password_goes_to_an_allowed_program_and_a_refused_one_is_asked_again() {
         let fixture = fixture(Duration::from_secs(60));
-        fixture
-            .secrets
-            .write(&vault_target(), &Secret::from("saved-password"))
-            .unwrap();
-        // Not allowed yet, a password saved: 1.8 without a Password field.
-        let asked = ask_password(&fixture, 110);
+        save(&fixture, "saved-password");
+        penssh_ssh(&fixture, 190, 230, "vault", Some("uptime"));
+        // Not allowed yet, a password saved: 1.8 without a Password field, with the command.
+        let asked = ask_password(&fixture, 231);
         let card = first_card(&fixture);
         assert_eq!(card.kind, CardKind::Access);
         assert!(!card.needs_password);
         assert!(!card.password_rejected);
         assert_eq!(names(&card), ["vault"]);
-        assert_eq!(card.chain, "ssh.exe \u{2190} bash.exe \u{2190} claude.exe");
+        assert_eq!(card.command.as_deref(), Some("uptime"));
+        assert_eq!(card.program.name, "claude.exe");
         allow_once(&fixture, card.id);
         assert_eq!(password_of(answer(&asked)), "saved-password");
 
         // ssh asks again: the server refused it. The password prompt opens with the red line.
-        let asked = ask_password(&fixture, 111);
+        let asked = ask_password(&fixture, 232);
         let card = first_card(&fixture);
         assert_eq!(card.kind, CardKind::Password);
         assert!(card.password_rejected);
@@ -2287,7 +2374,7 @@ mod tests {
         assert_eq!(saved(&fixture).as_deref(), Some("typed-password"));
 
         // Cancel ends this ssh's asking: its next request fails at once, without a prompt.
-        let asked = ask_password(&fixture, 112);
+        let asked = ask_password(&fixture, 233);
         let card = first_card(&fixture);
         assert_eq!(card.kind, CardKind::Password);
         fixture
@@ -2295,7 +2382,7 @@ mod tests {
             .command(AccessCommand::CancelPassword { card: card.id });
         assert_eq!(refusal_of(answer(&asked)), PasswordRefusal::NoPassword);
         assert_eq!(
-            refusal_of(answer(&ask_password(&fixture, 113))),
+            refusal_of(answer(&ask_password(&fixture, 234))),
             PasswordRefusal::NoPassword
         );
         no_card(&fixture);
@@ -2321,8 +2408,9 @@ mod tests {
     #[test]
     fn a_program_types_the_password_in_the_card_and_remember_saves_it_at_once() {
         let fixture = fixture(Duration::from_secs(60));
+        penssh_ssh(&fixture, 190, 240, "vault", None);
         // Not allowed, nothing saved: 1.8c, the card has a Password field.
-        let asked = ask_password(&fixture, 140);
+        let asked = ask_password(&fixture, 241);
         let card = first_card(&fixture);
         assert_eq!(card.kind, CardKind::Access);
         assert!(card.needs_password);
@@ -2341,37 +2429,83 @@ mod tests {
         assert_eq!(saved(&fixture).as_deref(), Some("typed-password"));
 
         // Allowed and saved now: the next ssh gets it without a card.
+        penssh_ssh(&fixture, 190, 230, "vault", None);
         assert_eq!(
-            password_of(answer(&ask_password(&fixture, 110))),
+            password_of(answer(&ask_password(&fixture, 231))),
             "typed-password"
         );
         no_card(&fixture);
     }
 
     #[test]
-    fn a_denied_password_request_fails_again_at_once_for_the_same_ssh() {
+    fn a_denied_password_request_fails_again_at_once_for_the_same_ssh_only() {
         let fixture = fixture(Duration::from_secs(60));
-        let asked = ask_password(&fixture, 140);
+        penssh_ssh(&fixture, 190, 240, "vault", None);
+        let asked = ask_password(&fixture, 241);
         let card = first_card(&fixture);
         fixture.gate.command(AccessCommand::Deny { card: card.id });
         assert_eq!(refusal_of(answer(&asked)), PasswordRefusal::Denied);
         assert_eq!(
-            refusal_of(answer(&ask_password(&fixture, 141))),
+            refusal_of(answer(&ask_password(&fixture, 242))),
             PasswordRefusal::Denied
         );
         no_card(&fixture);
+
+        // Its id taken by a new ssh of `penssh ssh`: the new ssh is asked about again, and
+        // without the "server did not accept" line.
+        std::thread::sleep(Duration::from_millis(600));
+        fixture
+            .gate
+            .state()
+            .note_ssh(240, "id-vault", None, Instant::now());
+        let asked = ask_password(&fixture, 241);
+        let card = first_card(&fixture);
+        assert_eq!(card.kind, CardKind::Access);
+        assert!(!card.password_rejected);
+        fixture.gate.command(AccessCommand::Deny { card: card.id });
+        assert_eq!(refusal_of(answer(&asked)), PasswordRefusal::Denied);
+    }
+
+    #[test]
+    fn only_askpass_under_the_ssh_of_penssh_ssh_for_that_profile_gets_a_password() {
+        let fixture = fixture(Duration::from_secs(60));
+        save(&fixture, "saved-password");
+        penssh_ssh(&fixture, 190, 230, "vault", None);
+        penssh_ssh(&fixture, 190, 240, "web-01", None);
+        // A jump host's `ssh -W` under the ssh of `penssh ssh`, an ssh the program runs itself,
+        // an ssh noted for another profile, and a program that asks the pipe itself.
+        for client in [251, 110, 241, 90] {
+            assert_eq!(
+                refusal_of(answer(&ask_password(&fixture, client))),
+                PasswordRefusal::Denied,
+                "{client}"
+            );
+        }
+        no_card(&fixture);
+        let refused = fixture
+            .gate
+            .log_lines()
+            .iter()
+            .filter(|line| line.result == "refused, not asked by penssh ssh")
+            .count();
+        assert_eq!(refused, 4);
+        // An ssh `penssh ssh` never told about waits a moment for the note, then gets nothing.
+        let started = Instant::now();
+        assert_eq!(
+            refusal_of(answer(&ask_password(&fixture, 220))),
+            PasswordRefusal::Denied
+        );
+        assert!(started.elapsed() >= Duration::from_millis(250));
     }
 
     #[test]
     fn no_answer_to_the_password_prompt_is_no_password() {
         let fixture = fixture(Duration::from_millis(300));
-        fixture
-            .secrets
-            .write(&vault_target(), &Secret::from("saved-password"))
-            .unwrap();
+        save(&fixture, "saved-password");
+        penssh_ssh(&fixture, 190, 230, "vault", None);
         // Allowed until PenSSH closes, then the server refuses the password: 1.8f opens and
         // nobody answers it.
-        let asked = ask_password(&fixture, 110);
+        let asked = ask_password(&fixture, 231);
         let card = first_card(&fixture);
         fixture.gate.command(AccessCommand::Allow {
             card: card.id,
@@ -2381,7 +2515,7 @@ mod tests {
             remember: false,
         });
         assert_eq!(password_of(answer(&asked)), "saved-password");
-        let asked = ask_password(&fixture, 111);
+        let asked = ask_password(&fixture, 232);
         assert_eq!(first_card(&fixture).kind, CardKind::Password);
         assert_eq!(refusal_of(answer(&asked)), PasswordRefusal::NoPassword);
     }
@@ -2389,25 +2523,24 @@ mod tests {
     #[test]
     fn penssh_itself_gets_only_a_saved_password_and_is_never_asked() {
         let fixture = fixture(Duration::from_secs(60));
+        penssh_ssh(&fixture, 420, 421, "vault", None);
+        penssh_ssh(&fixture, 420, 423, "vault", None);
         assert_eq!(
-            refusal_of(answer(&ask_password(&fixture, 410))),
+            refusal_of(answer(&ask_password(&fixture, 422))),
             PasswordRefusal::NoPassword
         );
         no_card(&fixture);
-        fixture
-            .secrets
-            .write(&vault_target(), &Secret::from("saved-password"))
-            .unwrap();
+        save(&fixture, "saved-password");
         // Another ssh of PenSSH's own gets the saved password.
         assert_eq!(
-            password_of(answer(&ask_password(&fixture, 412))),
+            password_of(answer(&ask_password(&fixture, 424))),
             "saved-password"
         );
         no_card(&fixture);
         // A key profile is not a password profile.
         let gate = fixture.gate.clone();
         let reply = answer(&spawn(&fixture, async move {
-            gate.password(412, "id-web-01").await
+            gate.password(424, "id-web-01").await
         }));
         assert!(
             matches!(
@@ -2445,6 +2578,7 @@ mod tests {
         assert_eq!(result, AccessResult::Allowed);
         assert_eq!(saved(&fixture), None);
         // The next connection of claude.exe gets it, once, without a card.
+        penssh_ssh(&fixture, 190, 200, "vault", None);
         assert_eq!(
             password_of(answer(&ask_password(&fixture, 220))),
             "typed-password"
@@ -2475,11 +2609,9 @@ mod tests {
         no_card(&fixture);
 
         // Allowed until PenSSH closes and the password saved: ready.
-        fixture
-            .secrets
-            .write(&vault_target(), &Secret::from("saved-password"))
-            .unwrap();
-        let asked = ask_password(&fixture, 110);
+        save(&fixture, "saved-password");
+        penssh_ssh(&fixture, 190, 230, "vault", None);
+        let asked = ask_password(&fixture, 231);
         let card = first_card(&fixture);
         fixture.gate.command(AccessCommand::Allow {
             card: card.id,

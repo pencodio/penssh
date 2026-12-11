@@ -31,13 +31,16 @@ const NOT_RUNNING: &str = "PenSSH is not running.";
 /// The message when the user did not allow this program.
 const DENIED: &str = "access denied in PenSSH.";
 
-/// Tells whether ssh's prompt asks for a password: the text, trimmed, ends in "password:",
-/// ignoring case. Host key questions and key passphrase prompts do not.
+/// Tells whether ssh's prompt asks for the login password: the text, trimmed, ends in
+/// "password:", ignoring case. Host key questions and key passphrase prompts do not, and neither
+/// do the prompts of a password change ("Enter new password:", "Old password:"): the saved
+/// password must never become a new one.
 ///
 /// @param prompt the prompt ssh passed.
-/// @return true for a password prompt.
+/// @return true for a login password prompt.
 fn is_password_prompt(prompt: &str) -> bool {
-    prompt.trim().to_lowercase().ends_with("password:")
+    let text = prompt.trim().to_lowercase();
+    text.ends_with("password:") && !text.contains("new password") && !text.contains("old password")
 }
 
 /// Makes text safe for one line of output: characters outside printable ASCII become `?`.
@@ -159,6 +162,10 @@ mod tests {
             "Are you sure you want to continue connecting (yes/no/[fingerprint])? ",
             "Enter passphrase for key 'C:\\Users\\dev/.ssh/id_ed25519': ",
             "Verification code: ",
+            "Enter new password: ",
+            "Retype new password:",
+            "(current) UNIX password: Old Password:",
+            "OLD PASSWORD:",
             "",
         ] {
             assert!(!is_password_prompt(prompt), "{prompt}");

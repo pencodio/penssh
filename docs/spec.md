@@ -3189,8 +3189,20 @@ Step 4's core part adds passwords (`access.rs`, `gate.rs`); the UI draws 1.8c an
   "none" for no keys or grants, "(no time limit)", "until PenSSH closes", "for its next
   connection", "(not included in ~/.ssh/config)" and "ssh config: none (LOCALAPPDATA is not
   set)".
+- A password goes only to `penssh-askpass.exe` whose parent is the `ssh.exe` that `penssh ssh`
+  started and named this profile for (its parent is the `penssh` command; the note is waited
+  for as for keys). A jump host's `ssh -W`, an ssh a program runs itself and a program that
+  asks the pipe itself get "access denied in PenSSH." and the log result "refused, not asked by
+  penssh ssh"; no card opens. The card shows the Command row `penssh ssh` told.
+- askpass also refuses the prompts of a password change (the prompt holds "new password" or
+  "old password", ignoring case), so a saved password never becomes a new one.
+- `penssh ssh` with an ssh older than 8.4 (no `SSH_ASKPASS_REQUIRE`) refuses password profiles,
+  exit 6: "the ssh of Windows is older than 8.4, so it cannot ask PenSSH for passwords. Update
+  the OpenSSH Client of Windows (Settings, System, Optional features), or give this profile a
+  key."; key profiles are not affected.
 - After a password request of an `ssh.exe` failed (Deny, no answer, Cancel), its later requests
-  fail the same way at once, so ssh's further prompts never wait again. Lock all also wipes the
+  fail the same way at once, so ssh's further prompts never wait again. A new `penssh ssh` note for a
+  process id forgets what became of the requests of an earlier process with that id. Lock all also wipes the
   passwords kept for the next connection. `penssh request` and `penssh status <host>` look at
   an Allow once without using it up.
 
@@ -3236,6 +3248,9 @@ file today (saved passphrase, else the 2.4 prompt, then the key goes to the agen
   `PENSSH_PROFILE`, `SSH_ASKPASS` and `SSH_ASKPASS_REQUIRE` hold no secret. A password typed
   for `penssh request` stays in PenSSH's memory (wiped after use) until the next connection of
   that program and profile, or 10 minutes; `penssh request` never sees it.
+  Accepted (step 4): the write buffer of the tokio/mio named pipe that sends the answer to
+  `penssh-askpass` keeps the hex of the password until it is reused or freed; PenSSH's own
+  buffers are wiped.
 - The toast holds program, profile and user names only; `PENSSH_TEST_PIPE_SUFFIX` is not a
   secret and works only in debug builds.
 - The generated ssh config, `index.toml`, the public files, the Include lines, the Program

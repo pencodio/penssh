@@ -1,8 +1,8 @@
-//! `penssh-askpass` as a program against a test control pipe (docs/spec.md, Milestone 11,
-//! Tests): this test process plays PenSSH (its control pipe and access control, with a test pipe
-//! suffix and passwords in memory) and its user, who answers the prompts. A password login
-//! itself cannot be tried on the test server, so the helper's answers are checked here: the
-//! password on standard output only, and each refusal with its line and exit 1.
+//! `penssh-askpass` as a program (docs/spec.md, Milestone 11, Tests). A password login itself
+//! cannot be tried on the test server, so the helper is checked against test control pipes: one
+//! that answers fixed messages (the password on standard output only, each refusal with its line
+//! and exit 1), and PenSSH's own access control with a test pipe suffix and passwords in memory,
+//! which refuses a helper that `penssh ssh` did not start.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -11,7 +11,11 @@ use std::time::{Duration, Instant};
 
 use penssh_core::agent::KeyAgent;
 use penssh_core::engine::Engine;
-use penssh_core::other_programs::access::{AccessCommand, AccessTimes, AllowScope, CardKind};
+use penssh_core::other_programs::access::AccessTimes;
+use penssh_core::other_programs::control::{
+    ControlAnswer, ControlRequest, PasswordRefusal, PasswordText, read_message, wiped_json,
+    write_message,
+};
 use penssh_core::other_programs::{OtherPrograms, OtherProgramsSetup};
 use penssh_core::profiles::{Login, Profile};
 use penssh_core::secrets::{MemorySecrets, Secret, SecretStore};
@@ -30,16 +34,6 @@ impl Drop for Folder {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
-}
-
-/// How the test answers an access card.
-#[derive(Debug, Clone)]
-enum Answer {
-    /// Allow once, with a typed password for a card that has a Password field.
-    Allow(Option<&'static str>),
-    Deny,
-    /// No card may open.
-    None,
 }
 
 /// PenSSH for the test: its control pipe with access control.
@@ -142,17 +136,12 @@ fn askpass(suffix: &str, prompt: &str, profile: Option<&str>) -> Command {
     command
 }
 
-/// Runs the helper to its end while answering PenSSH's card as the user would.
+/// Runs the helper to its end; PenSSH must open no card for it.
 ///
 /// @param penssh the test PenSSH.
 /// @param command the helper.
-/// @param answer how to answer the card.
-/// @return what it printed and returned, or why it could not run or a card opened that must not.
-fn run_answering(
-    penssh: &mut TestPenssh,
-    mut command: Command,
-    answer: Answer,
-) -> std::io::Result<Output> {
+/// @return what it printed and returned, or why it could not run or the card that opened.
+fn run_without_card(penssh: &mut TestPenssh, mut command: Command) -> std::io::Result<Output> {
     let started = Instant::now();
     let mut child = command
         .stdin(Stdio::null())
@@ -167,27 +156,9 @@ fn run_answering(
             started.elapsed() < Duration::from_secs(60),
             "penssh-askpass did not end"
         );
-        let view = penssh.programs.access_view();
-        if let Some(card) = view.cards.first() {
-            assert_eq!(card.kind, CardKind::Access, "{card:?}");
-            let command = match &answer {
-                Answer::Allow(typed) => {
-                    assert_eq!(card.needs_password, typed.is_some(), "{card:?}");
-                    AccessCommand::Allow {
-                        card: card.id,
-                        scope: AllowScope::Once,
-                        passphrase: None,
-                        password: typed.map(Secret::from),
-                        remember: false,
-                    }
-                }
-                Answer::Deny => AccessCommand::Deny { card: card.id },
-                Answer::None => {
-                    let _ = child.kill();
-                    return Err(std::io::Error::other(format!("a card opened: {card:?}")));
-                }
-            };
-            penssh.programs.send_access(command);
+        if let Some(card) = penssh.programs.access_view().cards.first() {
+            let _ = child.kill();
+            return Err(std::io::Error::other(format!("a card opened: {card:?}")));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -200,59 +171,125 @@ fn text(bytes: &[u8]) -> String {
 }
 
 #[test]
-fn askpass_writes_the_password_to_standard_output_only_after_the_user_allows() {
+fn askpass_run_by_a_program_itself_gets_no_password() {
     let mut penssh = start_penssh().unwrap();
     penssh
         .secrets
         .write(
             &penssh_core::ssh::plan::profile_password_target("id-db"),
-            &Secret::from("saved-p\u{e4}ss \"word\""),
+            &Secret::from("saved-password"),
         )
         .unwrap();
     let suffix = penssh.suffix.clone();
-
-    // A saved password, the program allowed once: the password and a line end on stdout.
-    let output = run_answering(
-        &mut penssh,
-        askpass(&suffix, PROMPT, Some("id-db")),
-        Answer::Allow(None),
-    )
-    .unwrap();
-    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    assert_eq!(output.stdout, "saved-p\u{e4}ss \"word\"\n".as_bytes());
-    assert_eq!(text(&output.stderr), "");
-
-    // Nothing saved: the card has a Password field and the typed password goes to ssh.
-    let output = run_answering(
-        &mut penssh,
-        askpass(&suffix, PROMPT, Some("id-vault")),
-        Answer::Allow(Some("typed-password")),
-    )
-    .unwrap();
-    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    assert_eq!(text(&output.stdout), "typed-password\n");
-
-    // Denied.
-    let output = run_answering(
-        &mut penssh,
-        askpass(&suffix, PROMPT, Some("id-db")),
-        Answer::Deny,
-    )
-    .unwrap();
+    // Not under the ssh that `penssh ssh` started for the profile: refused at once, no card.
+    let output = run_without_card(&mut penssh, askpass(&suffix, PROMPT, Some("id-db"))).unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(text(&output.stdout), "");
     assert_eq!(
         text(&output.stderr).trim_end(),
         "penssh-askpass: access denied in PenSSH."
     );
-    // The password never went to the log.
-    let log = format!(
-        "{:?} {:?}",
-        penssh.programs.access_log(),
-        penssh.programs.access_view()
+    let log = penssh.programs.access_log();
+    assert_eq!(
+        log.first().map(|line| line.result.as_str()),
+        Some("refused, not asked by penssh ssh")
     );
-    assert!(!log.contains("saved-p"), "{log}");
-    assert!(!log.contains("typed-password"), "{log}");
+    assert!(!format!("{log:?}").contains("saved-password"));
+}
+
+/// Serves one control pipe connection with a fixed answer, as PenSSH would.
+///
+/// @param suffix the test pipe suffix.
+/// @param answer the answer to the request.
+/// @return the request it got, once answered, or the error that kept it from serving.
+fn serve_once(
+    suffix: &str,
+    answer: ControlAnswer,
+) -> std::io::Result<std::sync::mpsc::Receiver<std::io::Result<ControlRequest>>> {
+    use tokio::net::windows::named_pipe::ServerOptions;
+
+    let name = penssh_core::pipe_names::control_pipe_for(
+        &penssh_core::pipe_names::current_user(),
+        Some(suffix),
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let server = {
+        let _entered = runtime.enter();
+        ServerOptions::new()
+            .first_pipe_instance(true)
+            .create(&name)?
+    };
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let served = runtime.block_on(async move {
+            let mut server = server;
+            server.connect().await?;
+            let request = read_message(&mut server)
+                .await
+                .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
+            let request: ControlRequest =
+                serde_json::from_slice(&request).map_err(std::io::Error::other)?;
+            let bytes = wiped_json(&answer).map_err(std::io::Error::other)?;
+            write_message(&mut server, &bytes)
+                .await
+                .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
+            Ok(request)
+        });
+        let _ = sender.send(served);
+    });
+    Ok(receiver)
+}
+
+#[test]
+fn askpass_writes_the_password_from_penssh_to_standard_output_only() {
+    let suffix = format!("p{}", &penssh_core::profiles::new_id(&[])[..8]);
+    let password = Secret::from("saved-p\u{e4}ss \"word\"");
+    let served = serve_once(
+        &suffix,
+        ControlAnswer::Password {
+            password: PasswordText::new(&password),
+        },
+    )
+    .unwrap();
+    let output = askpass(&suffix, PROMPT, Some("id-db"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(output.stdout, "saved-p\u{e4}ss \"word\"\n".as_bytes());
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(
+        served
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap(),
+        ControlRequest::Password {
+            profile: "id-db".to_owned()
+        }
+    );
+
+    // A refusal: its line, exit 1, nothing on stdout.
+    let served = serve_once(
+        &suffix,
+        ControlAnswer::PasswordRefused {
+            reason: PasswordRefusal::NoPassword,
+            profile: "db".to_owned(),
+        },
+    )
+    .unwrap();
+    let output = askpass(&suffix, PROMPT, Some("id-db"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(text(&output.stdout), "");
+    assert_eq!(
+        text(&output.stderr).trim_end(),
+        "penssh-askpass: no password for db."
+    );
+    assert!(served.recv_timeout(Duration::from_secs(10)).is_ok());
 }
 
 #[test]
@@ -282,8 +319,7 @@ fn askpass_refuses_other_prompts_and_says_why_it_has_no_password() {
         ),
     ];
     for (prompt, profile, line) in cases {
-        let output =
-            run_answering(&mut penssh, askpass(&suffix, prompt, profile), Answer::None).unwrap();
+        let output = run_without_card(&mut penssh, askpass(&suffix, prompt, profile)).unwrap();
         assert_eq!(output.status.code(), Some(1), "{prompt}");
         assert_eq!(text(&output.stdout), "", "{prompt}");
         assert_eq!(text(&output.stderr).trim_end(), line, "{prompt}");

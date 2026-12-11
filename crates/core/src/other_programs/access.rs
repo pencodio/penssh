@@ -1473,7 +1473,8 @@ impl AccessState {
         );
     }
 
-    /// Notes an `ssh.exe` that `penssh ssh` started.
+    /// Notes an `ssh.exe` that `penssh ssh` started. What became of the password requests of an
+    /// earlier process with the same id is forgotten: a reused id is a new ssh.
     ///
     /// @param ssh_pid its process id.
     /// @param profile_id the profile it connects to.
@@ -1486,6 +1487,7 @@ impl AccessState {
         command: Option<String>,
         now: Instant,
     ) {
+        self.password_asks.remove(&ssh_pid);
         self.ssh.insert(
             ssh_pid,
             SshNote {
