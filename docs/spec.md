@@ -2872,6 +2872,15 @@ user recognises who is asking. They are not proof: a program running as the same
 can start `ssh.exe` through another program, copy a signed program's name, or read PenSSH's
 memory. The prompt stops programs from using a profile without the user knowing; it does not
 stop a hostile program of the same user. The guide says this in these words.
+Further limits of the same kind (step 4):
+- A saved password can be read by any program of the same user straight from Credential
+  Manager (`penssh/<profile id>`); access control guards typed passwords and the prompt, not
+  the saved ones.
+- The folder of the portable zip can be written by the user, so a program of the same user
+  could replace `cli\penssh-askpass.exe` (or the `penssh` command) with its own.
+- A `penssh` command from another copy or version folder is not PenSSH's own by path, so its
+  ssh gets no note: no exit 8 to 11 messages, no "Waiting for approval" line, and its password
+  profiles get no password.
 
 **Who asks.** For a connection on the pipe for other programs, or a request on the control pipe
 (askpass, `penssh ssh`), PenSSH takes the client's process id (`GetNamedPipeClientProcessId`,
@@ -3203,6 +3212,10 @@ Step 4's core part adds passwords (`access.rs`, `gate.rs`); the UI draws 1.8c an
   exit 6: "the ssh of Windows is older than 8.4, so it cannot ask PenSSH for passwords. Update
   the OpenSSH Client of Windows (Settings, System, Optional features), or give this profile a
   key."; key profiles are not affected.
+- A profile without a ProxyJump also gets `-o ProxyCommand=none` after `PermitLocalCommand=no` (below), so a ProxyCommand
+  of `~/.ssh/config` (also under `Match`) cannot run the helper with ssh's environment.
+  `Match exec` commands cannot be turned off by an option (only `-F` would drop the user's
+  config); they need the user's own config written by a program of the same user.
 - Every `penssh ssh` run gets `-o PermitLocalCommand=no` after `CheckHostIP=no` (a LocalCommand
   of `~/.ssh/config` could otherwise run the helper with ssh's environment), and the caller
   options `PermitLocalCommand` and `LocalCommand` are refused like the others.

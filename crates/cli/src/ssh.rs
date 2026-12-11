@@ -414,7 +414,7 @@ mod tests {
         );
         assert!(std::path::Path::new(identity).is_file());
         assert_eq!(
-            args[..10],
+            args[..12],
             [
                 "-o",
                 "StrictHostKeyChecking=yes",
@@ -423,14 +423,16 @@ mod tests {
                 "-o",
                 "PermitLocalCommand=no",
                 "-o",
+                "ProxyCommand=none",
+                "-o",
                 "PreferredAuthentications=publickey",
                 "-o",
                 "BatchMode=yes"
             ]
         );
-        assert_eq!(args[10], "-o");
+        assert_eq!(args[12], "-o");
         assert_eq!(
-            args[11],
+            args[13],
             format!(
                 "IdentityAgent={}",
                 penssh_core::agent::pipe::identity_agent_value(&setup.agent_pipe())
@@ -478,6 +480,8 @@ mod tests {
         assert!(!args.iter().any(|arg| arg.contains("askpass")), "{args:?}");
         // No LocalCommand of ~/.ssh/config may run the helper: PenSSH's value comes first.
         assert_eq!(args[4..6], ["-o", "PermitLocalCommand=no"]);
+        // Nor a ProxyCommand of it: the profile has no ProxyJump.
+        assert_eq!(args[6..8], ["-o", "ProxyCommand=none"]);
 
         // A key profile gets no variables.
         let result = setup.run(&["ssh", "web-01", "true"]);
@@ -663,7 +667,7 @@ mod tests {
             );
             let option = crate::ssh_args::known_hosts_command_option(&setup.places_command_exe());
             assert_eq!(
-                args.get(7) == Some(&option),
+                args.get(9) == Some(&option),
                 expected,
                 "{version:?}: {args:?}"
             );

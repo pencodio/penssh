@@ -246,6 +246,12 @@ pub fn build(
         "-o".to_owned(),
         "PermitLocalCommand=no".to_owned(),
     ];
+    // ProxyCommand=none: a ProxyCommand of ~/.ssh/config (also under a Match) cannot run the
+    // helper with ssh's environment. A ProxyJump profile needs its jump, so it is left alone.
+    if profile.proxy_jump.trim().is_empty() {
+        args.push("-o".to_owned());
+        args.push("ProxyCommand=none".to_owned());
+    }
     if let Some(command) = known_hosts_command {
         args.push("-o".to_owned());
         args.push(known_hosts_command_option(command));
@@ -496,6 +502,8 @@ mod tests {
                 "CheckHostIP=no",
                 "-o",
                 "PermitLocalCommand=no",
+                "-o",
+                "ProxyCommand=none",
                 "-o",
                 "PreferredAuthentications=password,keyboard-interactive",
                 "db.example.com",
