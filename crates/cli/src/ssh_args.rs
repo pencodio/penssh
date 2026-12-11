@@ -189,6 +189,18 @@ pub fn known_hosts_command_option(command: &Path) -> String {
     )
 }
 
+/// The `UserKnownHostsFile` option for an ssh older than 8.5 whose host key the user trusted in
+/// PenSSH: ssh's two default files, then the file with the trusted line.
+///
+/// @param file the file with the trusted line.
+/// @return `UserKnownHostsFile="~/.ssh/known_hosts" "~/.ssh/known_hosts2" "C:/.../file"`.
+pub fn trusted_known_hosts_option(file: &Path) -> String {
+    format!(
+        "UserKnownHostsFile=\"~/.ssh/known_hosts\" \"~/.ssh/known_hosts2\" {}",
+        penssh_core::other_programs::generated_config::quoted_full_path(file)
+    )
+}
+
 /// Builds the arguments of the ssh of Windows: PenSSH's own options first, then the profile's
 /// (as a terminal gets them, with the agent pipe for other programs), then the caller's
 /// options, the destination and, after `--`, the remote command. ssh reads options after the

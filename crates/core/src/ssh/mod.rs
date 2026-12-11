@@ -10,6 +10,7 @@ pub mod auth;
 pub mod connect;
 pub mod host_keys;
 pub mod plan;
+pub mod server_key;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};

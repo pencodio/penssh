@@ -52,6 +52,8 @@ struct FakeState {
     answers: std::collections::VecDeque<ControlAnswer>,
     /// The SshWatch of the last ssh run.
     watched: Option<SshWatch>,
+    /// What the extra `known_hosts` file of the last ssh run held while ssh ran.
+    trusted_file: Option<String>,
     calls: Vec<Call>,
 }
 
@@ -107,6 +109,11 @@ impl FakeSystem {
         self.state.borrow().watched.clone()
     }
 
+    /// What the extra `known_hosts` file of the last ssh run held while ssh ran.
+    pub fn trusted_file(&self) -> Option<String> {
+        self.state.borrow().trusted_file.clone()
+    }
+
     /// The calls so far, in order.
     pub fn calls(&self) -> Vec<Call> {
         self.state.borrow().calls.clone()
@@ -156,6 +163,12 @@ impl System for FakeSystem {
             .calls
             .push(Call::Ssh(ssh.to_path_buf(), args.to_vec()));
         state.watched = Some(watch.clone());
+        // The file of a `UserKnownHostsFile` option: the last quoted path.
+        state.trusted_file = args
+            .iter()
+            .find_map(|arg| arg.strip_prefix("UserKnownHostsFile="))
+            .and_then(|value| value.trim_end_matches('"').rsplit('"').next())
+            .and_then(|path| std::fs::read_to_string(path).ok());
         Ok(SshRun {
             code: state.ssh_exit,
             pid: FAKE_SSH_PID,

@@ -214,6 +214,9 @@ pub struct HostKeyCard {
     pub fingerprint: String,
     /// The saved key is another one (screen 1.11b).
     pub changed: bool,
+    /// The saved key's `SHA256:...` fingerprint, for 1.11b's "Saved key" row; None for an
+    /// unknown key.
+    pub saved_fingerprint: Option<String>,
     /// The program's exe name, for "<program> is connecting (…).".
     pub program: String,
     /// The chain: `ssh.exe ← bash.exe ← claude.exe`.
@@ -1075,7 +1078,7 @@ impl AccessState {
     /// @param host the host.
     /// @param port the port.
     /// @param key the server's key.
-    /// @param changed true when another key is saved.
+    /// @param saved_fingerprint the saved key's fingerprint when another key is saved.
     /// @param now the current time.
     /// @return the dialog, the request and where its answer comes.
     pub fn open_host_key(
@@ -1084,7 +1087,7 @@ impl AccessState {
         host: &str,
         port: u16,
         key: &PublicKey,
-        changed: bool,
+        saved_fingerprint: Option<String>,
         now: Instant,
     ) -> Opened<HostKeyDecision> {
         let waiter_id = self.take_id();
@@ -1117,7 +1120,8 @@ impl AccessState {
                 port,
                 key_type: crate::agent::keys::algorithm_label(key),
                 fingerprint: crate::ssh::host_keys::fingerprint(key),
-                changed,
+                changed: saved_fingerprint.is_some(),
+                saved_fingerprint,
                 program: requester.program.name.clone(),
                 chain: requester.chain_text(),
                 stopped_waiting: false,
@@ -2038,8 +2042,8 @@ mod tests {
         let now = Instant::now();
         let asking = requester(CLAUDE, Some(100));
         state.note_ssh(100, "id-web-01", None, now);
-        let first = state.open_host_key(&asking, "web-01.example.com", 22, &key, false, now);
-        let mut second = state.open_host_key(&asking, "web-01.example.com", 22, &key, false, now);
+        let first = state.open_host_key(&asking, "web-01.example.com", 22, &key, None, now);
+        let mut second = state.open_host_key(&asking, "web-01.example.com", 22, &key, None, now);
         assert_eq!(first.card, second.card);
         assert_eq!(state.view().host_keys.len(), 1);
         assert_eq!(state.view().host_keys[0].key_type, "ED25519");

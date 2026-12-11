@@ -19,7 +19,7 @@ use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer};
 
 use super::access::{AccessResult, HostKeyDecision, SshOutcome};
 use super::alias;
-use super::gate::{AccessStart, Gate, SshWatch};
+use super::gate::{AccessStart, Gate, ProfileHostKey, SshWatch};
 use crate::agent::security::PipeSecurity;
 use crate::agent::{AgentView, KeyState, Notify};
 use crate::profiles::{Login, Profile};
@@ -73,8 +73,20 @@ pub enum ControlRequest {
         /// The key in base64 (`%K`).
         key: String,
     },
+    /// `penssh ssh` with an ssh older than 8.5 (no `KnownHostsCommand`): check the profile's
+    /// host key before ssh starts. Answered with `host_key`.
+    CheckHostKey { host: String },
     /// Bring PenSSH's main window to the front (`penssh open`).
     Open,
+}
+
+/// The answer to a `penssh host-key` whose host is not a plain host name or address.
+///
+/// @return the answer.
+fn bad_host() -> ControlAnswer {
+    ControlAnswer::BadRequest {
+        message: "The host name is not valid.".to_owned(),
+    }
 }
 
 /// What PenSSH answers.
@@ -226,6 +238,9 @@ pub enum HostKeyResult {
     Trusted,
     /// It is unknown or changed and the user did not trust it: ssh must stop.
     NotTrusted,
+    /// Not checked (`check_host_key` only): a ProxyJump profile, or a host that could not be
+    /// reached; ssh checks it as usual.
+    NotChecked,
 }
 
 /// Why a request to the control pipe got no answer.
@@ -380,6 +395,7 @@ impl ControlState {
             },
             ControlRequest::AccessWait { .. }
             | ControlRequest::SshStarted { .. }
+            | ControlRequest::CheckHostKey { .. }
             | ControlRequest::SshOutcome { .. } => ControlAnswer::NotSupported {
                 message: NOT_SUPPORTED_YET.to_owned(),
             },
@@ -477,15 +493,19 @@ impl ControlState {
         }
     }
 
-    /// Checks a server key against `known_hosts`. Without the host key prompts (step 3), a key
-    /// that is not there is not trusted.
+    /// Checks a server key against `known_hosts` when there is no gate (tests that serve the
+    /// pipe themselves): a key that is not there is not trusted.
     ///
-    /// @param host the host.
+    /// @param host the host as ssh passed it (`%H`).
     /// @param port the port.
     /// @param key_type the key type.
     /// @param key the key in base64.
     /// @return the answer.
     fn host_key(&self, host: &str, port: u16, key_type: &str, key: &str) -> ControlAnswer {
+        let Some(host) = super::gate::known_hosts_host(host, port) else {
+            return bad_host();
+        };
+        let host = host.as_str();
         let parsed = russh::keys::ssh_key::PublicKey::from_openssh(&format!("{key_type} {key}"));
         let Ok(public) = parsed else {
             return ControlAnswer::BadRequest {
@@ -572,6 +592,9 @@ impl ControlState {
                 key_type,
                 key,
             } => {
+                if super::gate::known_hosts_host(&host, port).is_none() {
+                    return bad_host();
+                }
                 let parsed =
                     russh::keys::ssh_key::PublicKey::from_openssh(&format!("{key_type} {key}"));
                 let Ok(public) = parsed else {
@@ -593,6 +616,23 @@ impl ControlState {
                         line: None,
                     },
                 }
+            }
+            ControlRequest::CheckHostKey { host } => {
+                let profile = match self.answer_blocking(ControlRequest::Profile { host }).await {
+                    ControlAnswer::Profile(profile) => profile,
+                    other => return other,
+                };
+                let (result, line) = match gate.check_profile_host_key(client, &profile.id).await {
+                    ProfileHostKey::Known => (HostKeyResult::Known, None),
+                    ProfileHostKey::NotChecked => (HostKeyResult::NotChecked, None),
+                    ProfileHostKey::Decided(HostKeyDecision::Trusted(line)) => {
+                        (HostKeyResult::Trusted, Some(line))
+                    }
+                    ProfileHostKey::Decided(HostKeyDecision::NotTrusted) => {
+                        (HostKeyResult::NotTrusted, None)
+                    }
+                };
+                ControlAnswer::HostKey { result, line }
             }
             other => self.answer_blocking(other).await,
         }
@@ -1131,7 +1171,7 @@ mod tests {
             key_type: key_type.to_owned(),
             key: base64.to_owned(),
         };
-        let state = state(Some(known_hosts));
+        let state = state(Some(known_hosts.clone()));
         assert_eq!(
             state.answer(request("web-01.example.com", 22)),
             ControlAnswer::HostKey {
@@ -1163,6 +1203,32 @@ mod tests {
             }),
             ControlAnswer::BadRequest { .. }
         ));
+        // ssh passes `[host]:port` for other ports: a key saved for that port is known.
+        crate::ssh::host_keys::learn(&known_hosts, "web-01.example.com", 2222, &public).unwrap();
+        assert_eq!(
+            state.answer(request("[web-01.example.com]:2222", 2222)),
+            ControlAnswer::HostKey {
+                result: HostKeyResult::Known,
+                line: None
+            }
+        );
+        // Patterns, lists and line ends are not host names.
+        for bad in [
+            "*",
+            "a,b",
+            "@cert-authority",
+            "web 01",
+            "web-01\nx",
+            "[web-01]:2223",
+        ] {
+            assert_eq!(
+                state.answer(request(bad, 2222)),
+                ControlAnswer::BadRequest {
+                    message: "The host name is not valid.".to_owned()
+                },
+                "{bad:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(folder);
     }
 

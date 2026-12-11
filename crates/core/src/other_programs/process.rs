@@ -210,6 +210,15 @@ pub fn walk(source: &dyn ProcessSource, client: u32, own: Option<u32>) -> Reques
     let mut current = client;
     let mut child_started: Option<u64> = None;
     for _ in 0..MAX_STEPS {
+        // The start times come first: an id reused by a process that started after the child,
+        // PenSSH included, is not the child's parent.
+        let started = source.started(current);
+        if let (Some(child), Some(parent)) = (child_started, started)
+            && parent > child
+        {
+            ended = true;
+            break;
+        }
         if own == Some(current) {
             is_own = true;
             break;
@@ -218,14 +227,6 @@ pub fn walk(source: &dyn ProcessSource, client: u32, own: Option<u32>) -> Reques
             ended = !links.is_empty();
             break;
         };
-        let started = source.started(current);
-        if let (Some(child), Some(parent)) = (child_started, started)
-            && parent > child
-        {
-            // The id was reused by a process that started after the child.
-            ended = true;
-            break;
-        }
         let path = if entry.name.eq_ignore_ascii_case("penssh.exe") {
             source.image_path(current)
         } else {
@@ -770,6 +771,16 @@ pub(crate) mod tests {
         table.add(100, 4812, "ssh.exe", 50);
         table.add(4812, 1, "penssh.exe", 10);
         assert!(walk(&table, 100, Some(4812)).own);
+
+        // PenSSH got the id of an ended parent later: the child is not PenSSH's own.
+        let mut table = FakeProcesses::default();
+        table.add(100, 90, "ssh.exe", 50);
+        table.add(90, 4812, "pwsh.exe", 40);
+        table.add(4812, 1, "penssh.exe", 45);
+        let requester = walk(&table, 100, Some(4812));
+        assert!(!requester.own);
+        assert!(requester.ended);
+        assert_eq!(requester.chain_text(), "ssh.exe ← pwsh.exe ← (ended)");
 
         // The penssh command (cli\penssh.exe, or penssh-cli.exe) is passed through.
         let mut table = FakeProcesses::default();

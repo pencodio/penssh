@@ -204,6 +204,17 @@ struct Inner {
     runtime: tokio::runtime::Handle,
 }
 
+/// What the host key check of `penssh ssh` found (see [`Gate::check_profile_host_key`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileHostKey {
+    /// In `~/.ssh/known_hosts`.
+    Known,
+    /// The user's answer in the host key dialog.
+    Decided(HostKeyDecision),
+    /// Not checked: the profile is gone, has a ProxyJump, or its host could not be reached.
+    NotChecked,
+}
+
 /// A known_hosts line for a host key: `host key` for port 22, `[host]:port key` otherwise.
 ///
 /// @param host the host.
@@ -222,6 +233,33 @@ pub fn known_hosts_line(host: &str, port: u16, key: &PublicKey) -> String {
     let algorithm = words.next().unwrap_or_default();
     let data = words.next().unwrap_or_default();
     format!("{name} {algorithm} {data}")
+}
+
+/// The host name of `penssh host-key` as `known_hosts` keeps it. ssh passes `%H` as
+/// `[host]:port` for ports other than 22, so the brackets and port are taken off (the port
+/// comes on its own). Names that could match other hosts or break the file (patterns such as
+/// `*`, lists with `,`, markers such as `@`, spaces and line ends) are refused.
+///
+/// @param ssh_host the host as ssh passed it.
+/// @param port the port as ssh passed it.
+/// @return the plain host, or None when it is not a host name or address.
+pub fn known_hosts_host(ssh_host: &str, port: u16) -> Option<String> {
+    let host = match ssh_host.strip_prefix('[') {
+        Some(rest) => {
+            let (inside, after) = rest.rsplit_once("]:")?;
+            if after.parse::<u16>().ok()? != port {
+                return None;
+            }
+            inside
+        }
+        None => ssh_host,
+    };
+    let plain = !host.is_empty()
+        && !host.starts_with('-')
+        && host.chars().all(|letter| {
+            letter.is_alphanumeric() || matches!(letter, '.' | '-' | '_' | ':' | '%')
+        });
+    plain.then(|| host.to_owned())
 }
 
 /// A profile as a card shows it.
@@ -813,20 +851,25 @@ impl Gate {
     }
 
     /// `penssh host-key` with a key: known keys pass; unknown or changed keys open the host key
-    /// dialog and wait for the user.
+    /// dialog and wait for the user. A host that is not a plain name or address (see
+    /// [`known_hosts_host`]) is not trusted and opens nothing.
     ///
     /// @param client the control pipe client's process id (the `penssh` command ssh runs).
-    /// @param host the host.
+    /// @param ssh_host the host as ssh passed it (`%H`: `[host]:port` for ports other than 22).
     /// @param port the port.
     /// @param key the server's key.
     /// @return Known (None), or the decision.
     pub async fn host_key(
         &self,
         client: u32,
-        host: &str,
+        ssh_host: &str,
         port: u16,
         key: &PublicKey,
     ) -> Option<HostKeyDecision> {
+        let Some(host) = known_hosts_host(ssh_host, port) else {
+            return Some(HostKeyDecision::NotTrusted);
+        };
+        let host = host.as_str();
         let known_hosts = self.inner.setup.known_hosts.clone();
         let (check_host, check_key) = (host.to_owned(), key.clone());
         let status = tokio::task::spawn_blocking(move || {
@@ -835,10 +878,10 @@ impl Gate {
         .await
         .ok()
         .flatten();
-        let changed = match status {
+        let saved_fingerprint = match status {
             Some(Ok(HostKeyStatus::Known)) => return None,
-            Some(Ok(HostKeyStatus::Changed { .. })) => true,
-            Some(Ok(HostKeyStatus::Unknown) | Err(_)) | None => false,
+            Some(Ok(HostKeyStatus::Changed { saved })) => Some(host_keys::fingerprint(&saved)),
+            Some(Ok(HostKeyStatus::Unknown) | Err(_)) | None => None,
         };
         let requester = self.requester(client).await;
         if self.state().waiting_requests() >= MAX_WAITING {
@@ -851,9 +894,14 @@ impl Gate {
             self.changed();
             return Some(HostKeyDecision::NotTrusted);
         }
-        let opened =
-            self.state()
-                .open_host_key(&requester, host, port, key, changed, Instant::now());
+        let opened = self.state().open_host_key(
+            &requester,
+            host,
+            port,
+            key,
+            saved_fingerprint,
+            Instant::now(),
+        );
         self.state().mark_prompt_opened(requester.ssh_pid);
         if opened.new_card {
             self.inner.setup.front.ask();
@@ -868,6 +916,45 @@ impl Gate {
                 self.changed();
                 Some(HostKeyDecision::NotTrusted)
             }
+        }
+    }
+
+    /// The host key check of `penssh ssh` for an ssh older than 8.5, which cannot run
+    /// `KnownHostsCommand`: PenSSH reads the profile's host key by a key exchange and checks it
+    /// as [`Gate::host_key`] does, with the same dialogs. A profile with a ProxyJump is not
+    /// checked (its host is reached only through the jump host), nor is a host that cannot be
+    /// reached: ssh then says what it finds.
+    ///
+    /// @param client the control pipe client's process id (the `penssh` command).
+    /// @param profile_id the profile.
+    /// @return the result.
+    pub async fn check_profile_host_key(&self, client: u32, profile_id: &str) -> ProfileHostKey {
+        let Some(profile) = self
+            .profiles()
+            .into_iter()
+            .find(|profile| profile.id == profile_id)
+        else {
+            return ProfileHostKey::NotChecked;
+        };
+        if !profile.proxy_jump.trim().is_empty() {
+            return ProfileHostKey::NotChecked;
+        }
+        let host = profile.host.trim().to_owned();
+        let port = profile.port;
+        let Ok(key) =
+            crate::ssh::server_key::read(&host, port, crate::ssh::server_key::KEY_TIME).await
+        else {
+            return ProfileHostKey::NotChecked;
+        };
+        // As ssh passes it in `%H`.
+        let ssh_host = if port == 22 {
+            host
+        } else {
+            format!("[{host}]:{port}")
+        };
+        match self.host_key(client, &ssh_host, port, &key).await {
+            None => ProfileHostKey::Known,
+            Some(decision) => ProfileHostKey::Decided(decision),
         }
     }
 
@@ -1076,7 +1163,10 @@ async fn tick_loop(inner: Weak<Inner>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{AccessStart, Gate, GateSetup, Processes, SshWatch, known_hosts_line};
+    use super::{
+        AccessStart, Gate, GateSetup, Processes, ProfileHostKey, SshWatch, known_hosts_host,
+        known_hosts_line,
+    };
     use crate::agent::keys::tests::{ED25519_ENCRYPTED, ED25519_PLAIN};
     use crate::agent::list::LockAfter;
     use crate::agent::state::AgentCore;
@@ -1620,13 +1710,136 @@ mod tests {
     }
 
     #[test]
+    fn penssh_ssh_with_an_old_ssh_has_the_host_key_checked_by_penssh() {
+        let fixture = fixture(Duration::from_millis(400));
+        let host_key = PrivateKey::from_openssh(ED25519_PLAIN).unwrap();
+        let port = answer(&spawn(
+            &fixture,
+            crate::ssh::server_key::tests::serve(host_key.clone()),
+        ));
+        let local = |id: &str, port: u16, jump: &str| Profile {
+            id: id.to_owned(),
+            host: "127.0.0.1".to_owned(),
+            port,
+            proxy_jump: jump.to_owned(),
+            ..profile(id, &fixture.folder.join("plain"))
+        };
+        // A port nobody listens on.
+        let closed = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let closed_port = closed.local_addr().unwrap().port();
+        drop(closed);
+        fixture.gate.inner.setup.profiles.lock().unwrap().extend([
+            local("id-local", port, ""),
+            local("id-jumped", port, "web-01"),
+            local("id-closed", closed_port, ""),
+        ]);
+        let check = |id: &'static str| {
+            let gate = fixture.gate.clone();
+            spawn(&fixture, async move {
+                gate.check_profile_host_key(190, id).await
+            })
+        };
+
+        // Unknown: the dialog of 1.11 for the host and port; Trust gives the line ssh reads.
+        let asked = check("id-local");
+        wait_until("a host key dialog", || {
+            !fixture.gate.view().host_keys.is_empty()
+        });
+        let dialog = fixture.gate.view().host_keys[0].clone();
+        assert_eq!((dialog.host.as_str(), dialog.port), ("127.0.0.1", port));
+        assert_eq!(
+            dialog.fingerprint,
+            crate::ssh::host_keys::fingerprint(host_key.public_key())
+        );
+        fixture.gate.command(AccessCommand::TrustHostKey {
+            card: dialog.id,
+            save: true,
+        });
+        let line = known_hosts_line("127.0.0.1", port, host_key.public_key());
+        assert_eq!(
+            answer(&asked),
+            ProfileHostKey::Decided(HostKeyDecision::Trusted(line.clone()))
+        );
+        assert!(
+            line.starts_with(&format!("[127.0.0.1]:{port} ssh-ed25519 ")),
+            "{line}"
+        );
+        // Saved: known now, no dialog.
+        assert_eq!(answer(&check("id-local")), ProfileHostKey::Known);
+        assert!(fixture.gate.view().host_keys.is_empty());
+
+        // Not checked: behind a jump host, a host that cannot be reached, a profile that is gone.
+        assert_eq!(answer(&check("id-jumped")), ProfileHostKey::NotChecked);
+        assert_eq!(answer(&check("id-closed")), ProfileHostKey::NotChecked);
+        assert_eq!(answer(&check("id-gone")), ProfileHostKey::NotChecked);
+        assert!(fixture.gate.view().host_keys.is_empty());
+    }
+
+    #[test]
+    fn hosts_from_ssh_lose_their_port_and_patterns_are_refused() {
+        // ssh's %H: `[host]:port` for ports other than 22.
+        assert_eq!(
+            known_hosts_host("[web-01.example.com]:2222", 2222).as_deref(),
+            Some("web-01.example.com")
+        );
+        assert_eq!(
+            known_hosts_host("[127.0.0.1]:2222", 2222).as_deref(),
+            Some("127.0.0.1")
+        );
+        assert_eq!(
+            known_hosts_host("[fe80::1%eth0]:2222", 2222).as_deref(),
+            Some("fe80::1%eth0")
+        );
+        assert_eq!(
+            known_hosts_host("web-01.example.com", 22).as_deref(),
+            Some("web-01.example.com")
+        );
+        assert_eq!(
+            known_hosts_host("web_01-alias", 2222).as_deref(),
+            Some("web_01-alias")
+        );
+        for bad in [
+            "",
+            "*",
+            "*.example.com",
+            "web-0?",
+            "!web-01",
+            "a,b",
+            "@revoked",
+            "web 01",
+            "web-01\nevil ssh-ed25519 AAAA",
+            "|1|salt|hash",
+            "-oProxyCommand",
+            "[web-01]:22",
+            "[web-01]",
+            "[[web-01]:2222]:2222",
+        ] {
+            assert_eq!(known_hosts_host(bad, 2222), None, "{bad:?}");
+        }
+
+        // Such a host opens no dialog and is not trusted.
+        let fixture = fixture(Duration::from_millis(400));
+        let key = PublicKey::from_openssh(HOST_KEY).unwrap();
+        let gate = fixture.gate.clone();
+        let asked = spawn(
+            &fixture,
+            async move { gate.host_key(210, "*", 22, &key).await },
+        );
+        assert_eq!(answer(&asked), Some(HostKeyDecision::NotTrusted));
+        assert!(fixture.gate.view().host_keys.is_empty());
+        let saved = std::fs::read_to_string(fixture.folder.join("known_hosts")).unwrap_or_default();
+        assert!(saved.is_empty(), "{saved}");
+    }
+
+    #[test]
     fn host_keys_known_trusted_replaced_and_cancelled() {
         let fixture = fixture(Duration::from_millis(400));
         let key = PublicKey::from_openssh(HOST_KEY).unwrap();
         let ask = |key: PublicKey| {
             let gate = fixture.gate.clone();
             spawn(&fixture, async move {
-                gate.host_key(210, "web-01.example.com", 2222, &key).await
+                gate.host_key(210, "[web-01.example.com]:2222", 2222, &key)
+                    .await
             })
         };
         // Unknown: the dialog; Trust with the box ticked prints the line and saves it.
@@ -1636,6 +1849,11 @@ mod tests {
         });
         let dialog = fixture.gate.view().host_keys[0].clone();
         assert!(!dialog.changed);
+        assert_eq!(
+            (dialog.host.as_str(), dialog.port),
+            ("web-01.example.com", 2222)
+        );
+        assert_eq!(dialog.saved_fingerprint, None);
         assert_eq!(dialog.program, "claude.exe");
         assert_eq!(
             dialog.chain,
@@ -1652,7 +1870,7 @@ mod tests {
             "{line}"
         );
         // Now known: nothing to ask.
-        assert_eq!(answer(&ask(key)), None);
+        assert_eq!(answer(&ask(key.clone())), None);
 
         // Changed: Cancel prints nothing.
         // Keys from ssh carry no comment.
@@ -1670,6 +1888,11 @@ mod tests {
         });
         let dialog = fixture.gate.view().host_keys[0].clone();
         assert!(dialog.changed);
+        assert_eq!(
+            dialog.saved_fingerprint,
+            Some(crate::ssh::host_keys::fingerprint(&key))
+        );
+        assert_ne!(dialog.saved_fingerprint, Some(dialog.fingerprint.clone()));
         fixture
             .gate
             .command(AccessCommand::CancelHostKey { card: dialog.id });

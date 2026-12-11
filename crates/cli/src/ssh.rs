@@ -11,7 +11,7 @@ use std::time::Duration;
 use penssh_core::other_programs::access::SshOutcome;
 use penssh_core::other_programs::alias;
 use penssh_core::other_programs::control::{
-    ANSWER_TIME, ControlAnswer, ControlError, ControlRequest,
+    ACCESS_WAIT_TIME, ANSWER_TIME, ControlAnswer, ControlError, ControlRequest, HostKeyResult,
 };
 use penssh_core::profiles::{Login, Profile};
 
@@ -120,7 +120,14 @@ fn run_ssh(context: &mut Context, args: &[String]) -> Outcome {
             .ssh_version(&ssh)
             .is_some_and(|version| version.has_known_hosts_command())
     });
-    let ssh_args = crate::ssh_args::build(
+    // Without KnownHostsCommand PenSSH checks the host key before ssh starts; a key trusted
+    // without saving goes to a file of its own that only this ssh reads.
+    let trusted_file = if known_hosts_command.is_none() {
+        check_host_key_first(context, &profile, &call.host)?
+    } else {
+        None
+    };
+    let mut ssh_args = crate::ssh_args::build(
         &profile,
         identity_file.as_deref(),
         home.as_deref(),
@@ -128,6 +135,15 @@ fn run_ssh(context: &mut Context, args: &[String]) -> Outcome {
         &call,
         known_hosts_command.as_deref(),
     );
+    if let Some(file) = trusted_file.as_ref() {
+        ssh_args.splice(
+            2..2,
+            [
+                "-o".to_owned(),
+                crate::ssh_args::trusted_known_hosts_option(&file.0),
+            ],
+        );
+    }
     let watch = SshWatch {
         pipe: context.places.control_pipe.clone(),
         host: call.host.clone(),
@@ -161,6 +177,61 @@ fn run_ssh(context: &mut Context, args: &[String]) -> Outcome {
             outcome: Some(outcome),
         }) => Err(outcome_failure(&outcome)),
         _ => Ok(run.code),
+    }
+}
+
+/// A `known_hosts` file with one trusted line, deleted when `penssh ssh` ends.
+pub struct TrustedFile(pub std::path::PathBuf);
+
+impl Drop for TrustedFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// The host key check of `penssh ssh` for an ssh older than 8.5 (docs/spec.md, Milestone 11,
+/// "Host keys of other programs"): PenSSH reads the profile's host key and shows its dialog
+/// when the key is not in `known_hosts`.
+///
+/// @param context the command's context.
+/// @param profile the profile.
+/// @param alias the profile's alias.
+/// @return the file with the trusted line when the user trusted the key, None when there is
+///   nothing to add, or exit 10 when the user did not trust it.
+fn check_host_key_first(
+    context: &mut Context,
+    profile: &Profile,
+    alias: &str,
+) -> Result<Option<TrustedFile>, Failure> {
+    let answer = context.system.ask(
+        &context.places.control_pipe,
+        &ControlRequest::CheckHostKey {
+            host: alias.to_owned(),
+        },
+        ACCESS_WAIT_TIME + penssh_core::ssh::server_key::KEY_TIME,
+    );
+    match answer {
+        Ok(ControlAnswer::HostKey {
+            result: HostKeyResult::Trusted,
+            line: Some(line),
+        }) if !line.contains(['\r', '\n']) => {
+            let file = TrustedFile(std::env::temp_dir().join(format!(
+                "penssh-known-hosts-{}",
+                penssh_core::profiles::new_id(&[])
+            )));
+            match std::fs::write(&file.0, format!("{line}\n")) {
+                Ok(()) => Ok(Some(file)),
+                // ssh then stops at the unknown key with its own message.
+                Err(_) => Ok(None),
+            }
+        }
+        Ok(ControlAnswer::HostKey {
+            result: HostKeyResult::NotTrusted,
+            ..
+        }) => Err(outcome_failure(&SshOutcome::HostKeyNotTrusted {
+            host: penssh_core::ssh::host_keys::host_text(profile.host.trim(), profile.port),
+        })),
+        _ => Ok(None),
     }
 }
 
@@ -460,6 +531,13 @@ mod tests {
         let key = setup.write_key("servers_ed25519");
         setup.write_profiles(&[profile("web-01", Login::Key, &key)]);
         setup.system.set_running(true);
+        // An ssh with KnownHostsCommand: PenSSH checks no host key before ssh starts.
+        setup
+            .system
+            .set_ssh_version(Some(penssh_core::other_programs::system_ssh::SshVersion {
+                major: 9,
+                minor: 5,
+            }));
         setup.system.set_ssh_exit(255);
         let cases = [
             (
@@ -558,5 +636,92 @@ mod tests {
                 )]
             );
         }
+    }
+
+    #[test]
+    fn an_old_ssh_has_penssh_check_the_host_key_before_it_starts() {
+        use penssh_core::other_programs::control::{ControlAnswer, HostKeyResult};
+        use penssh_core::other_programs::system_ssh::SshVersion;
+
+        let setup = TestSetup::new("ssh-old");
+        let key = setup.write_key("servers_ed25519");
+        setup.write_profiles(&[profile("web-01", Login::Key, &key)]);
+        setup.system.set_running(true);
+        setup
+            .system
+            .set_ssh_version(Some(SshVersion { major: 8, minor: 1 }));
+        let check = Call::Ask(ControlRequest::CheckHostKey {
+            host: "web-01".to_owned(),
+        });
+
+        // Trusted: ssh gets the line in a file of its own, deleted afterwards.
+        let line = "web-01.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ";
+        setup.system.push_answer(ControlAnswer::HostKey {
+            result: HostKeyResult::Trusted,
+            line: Some(line.to_owned()),
+        });
+        let result = setup.run(&["ssh", "web-01", "true"]);
+        assert_eq!(result.code, 0, "{}", result.err);
+        let calls = setup.system.calls();
+        assert!(calls.contains(&check), "{calls:?}");
+        let Some(Call::Ssh(_, args)) = calls.last() else {
+            panic!("ssh did not run: {calls:?}");
+        };
+        assert_eq!(args[..2], ["-o", "StrictHostKeyChecking=yes"]);
+        assert_eq!(args[2], "-o");
+        assert!(
+            args[3].starts_with(
+                "UserKnownHostsFile=\"~/.ssh/known_hosts\" \"~/.ssh/known_hosts2\" \""
+            ),
+            "{args:?}"
+        );
+        assert!(!args.iter().any(|arg| arg.starts_with("KnownHostsCommand")));
+        assert_eq!(setup.system.trusted_file(), Some(format!("{line}\n")));
+        let file = args[3].trim_end_matches('"').rsplit('"').next().unwrap();
+        assert!(!std::path::Path::new(file).exists(), "{file}");
+
+        // Not trusted: exit 10, ssh does not run.
+        setup.system.push_answer(ControlAnswer::HostKey {
+            result: HostKeyResult::NotTrusted,
+            line: None,
+        });
+        let before = setup.system.calls().len();
+        let result = setup.run(&["ssh", "web-01", "true"]);
+        assert_eq!(result.code, 10);
+        assert_eq!(
+            result.err,
+            "penssh: The host key of web-01.example.com:22 was not trusted in PenSSH. Ask the user to check it in PenSSH, then retry.\n"
+        );
+        assert!(
+            !setup.system.calls()[before..]
+                .iter()
+                .any(|call| matches!(call, Call::Ssh(..)))
+        );
+
+        // Known, or not checked: ssh runs with PenSSH's options only.
+        for result in [HostKeyResult::Known, HostKeyResult::NotChecked] {
+            setup
+                .system
+                .push_answer(ControlAnswer::HostKey { result, line: None });
+            let run = setup.run(&["ssh", "web-01", "true"]);
+            assert_eq!(run.code, 0, "{}", run.err);
+            let calls = setup.system.calls();
+            let Some(Call::Ssh(_, args)) = calls.last() else {
+                panic!("ssh did not run: {calls:?}");
+            };
+            assert!(
+                !args.iter().any(|arg| arg.starts_with("UserKnownHostsFile")),
+                "{args:?}"
+            );
+        }
+
+        // An ssh with KnownHostsCommand asks nothing first.
+        setup
+            .system
+            .set_ssh_version(Some(SshVersion { major: 9, minor: 5 }));
+        let before = setup.system.calls().len();
+        let result = setup.run(&["ssh", "web-01", "true"]);
+        assert_eq!(result.code, 0);
+        assert!(!setup.system.calls()[before..].contains(&check));
     }
 }

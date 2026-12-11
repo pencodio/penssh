@@ -3131,8 +3131,11 @@ needs; the UI only reads and sends.
   `checking` (a passphrase is being checked: buttons off); `requests` (the "N requests" chip
   when above 1); `stopped_waiting` (1.8g's note); `root` (Allow once is primary).
 - **HostKeyCard** (1.11, 1.11b): `id`, `host`, `port`, `key_type`, `fingerprint`, `changed`
-  (1.11b), `program` and `chain` (the first line "<program> is connecting (<chain>)."),
-  `stopped_waiting`, `requests`.
+  (1.11b), `saved_fingerprint` (1.11b's "Saved key" row, as 2.3b; None for an unknown key),
+  `program` and `chain` (the first line "<program> is connecting (<chain>)."),
+  `stopped_waiting`, `requests`. `host` is plain: ssh's `[host]:port` form is taken apart
+  first, and hosts that are not plain names or addresses (`*`, `,`, `@`, spaces, line ends)
+  are refused before any dialog.
 - **Send** `OtherPrograms::send_access(AccessCommand)`: `Allow { card, scope: Once | Hour |
   UntilClose, passphrase: Option<Secret>, remember }` (a card with a field passes the typed
   passphrase; core unlocks first), `Deny { card }`, `Unlock { card, passphrase, remember }` and
@@ -3151,6 +3154,12 @@ needs; the UI only reads and sends.
   (more than 16) and "trusted, not saved: <reason>" (a host key trusted whose line could not be
   written); `penssh request`'s busy line "PenSSH has too many requests waiting. Ask the user to
   answer them in PenSSH, then retry." (exit 11).
+- With an ssh older than 8.5, `penssh ssh` sends `check_host_key` first: PenSSH reads the
+  profile's host key by a key exchange (`ssh::server_key::read`) and shows the same dialogs. A
+  key trusted without saving goes to a temporary file that only that ssh reads
+  (`UserKnownHostsFile` with ssh's two default files first); Cancel ends with exit 10 before ssh
+  starts. ProxyJump profiles and hosts that cannot be reached are not checked (ssh says what it
+  finds).
 
 ### Settings dialog (screens 1.7, 1.7c, 1.7f)
 
