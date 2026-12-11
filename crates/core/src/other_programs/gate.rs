@@ -1617,6 +1617,10 @@ impl Gate {
                 Ok(Err(error)) => Some(error.to_string()),
                 Err(_) => Some("PenSSH could not save it".to_owned()),
             };
+            if failure.is_none() {
+                // Other cards that ask for this password show only their buttons now.
+                self.state().password_saved(profile_id);
+            }
             if let Some(error) = failure {
                 let view = self.state().view();
                 let card_view = view.cards.iter().find(|found| found.id == card);
@@ -1908,9 +1912,17 @@ mod tests {
         table.add(504, 503, "penssh-askpass.exe", 64);
         table.add(505, 230, "penssh-askpass.exe", 65);
         table.set_path(505, r"C:\Temp\cli\penssh-askpass.exe");
+        // A second program, codex.exe, with `penssh ssh` (191), its ssh (260) and askpass (261).
+        table.add(81, 1, "codex.exe", 11);
+        table.add(91, 81, "bash.exe", 21);
+        table.add(191, 91, "penssh-cli.exe", 31);
+        table.add(260, 191, "ssh.exe", 66);
+        table.add(261, 260, "penssh-askpass.exe", 67);
         FakeTable {
             table: Mutex::new(table),
-            running: Mutex::new(vec![100, 200, 230, 240, 250, 300, 400, 421, 423, 501, 503]),
+            running: Mutex::new(vec![
+                100, 200, 230, 240, 250, 300, 400, 421, 423, 501, 503, 260,
+            ]),
         }
     }
 
@@ -2584,6 +2596,44 @@ mod tests {
             "typed-password"
         );
         no_card(&fixture);
+    }
+
+    #[test]
+    fn a_password_saved_in_one_card_takes_the_password_field_off_the_others() {
+        let fixture = fixture(Duration::from_secs(60));
+        penssh_ssh(&fixture, 190, 230, "vault", None);
+        penssh_ssh(&fixture, 191, 260, "vault", None);
+        // claude.exe and codex.exe both wait in 1.8c for vault.
+        let claude = ask_password(&fixture, 231);
+        let codex = ask_password(&fixture, 261);
+        wait_until("two cards", || fixture.gate.view().cards.len() == 2);
+        let cards = fixture.gate.view().cards;
+        assert!(cards.iter().all(|card| card.needs_password));
+        let first = cards
+            .iter()
+            .find(|card| card.program.name == "claude.exe")
+            .unwrap()
+            .id;
+        let second = cards
+            .iter()
+            .find(|card| card.program.name == "codex.exe")
+            .unwrap()
+            .id;
+
+        fixture.gate.command(AccessCommand::Allow {
+            card: first,
+            scope: AllowScope::Once,
+            passphrase: None,
+            password: Some(Secret::from("typed-password")),
+            remember: true,
+        });
+        assert_eq!(password_of(answer(&claude)), "typed-password");
+        // Saved: codex.exe's card shows only its buttons, and its Allow sends the saved one.
+        let view = fixture.gate.view();
+        let other = view.cards.iter().find(|card| card.id == second).unwrap();
+        assert!(!other.needs_password);
+        allow_once(&fixture, second);
+        assert_eq!(password_of(answer(&codex)), "typed-password");
     }
 
     #[test]

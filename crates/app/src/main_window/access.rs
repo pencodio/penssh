@@ -1,6 +1,7 @@
 // Design screens: 1.8, 1.8b, 1.8c, 1.8d, 1.8e, 1.8f, 1.8g (what other programs ask: access
-// requests, the password of a password profile and the prompts of an allowed program), 1.9 (the Program access log), 1.11 and 1.11b (host keys
-// that other programs meet, drawn like 2.3 and 2.3b).
+// requests, the password of a password profile and the prompts of an allowed program), 1.9 (the
+// Program access log), 1.11 and 1.11b (host keys that other programs meet, drawn like 2.3 and
+// 2.3b).
 
 //! The prompts of other programs (docs/spec.md, Milestone 11, "Access control" and "Host keys of
 //! other programs"): the Access requests dialog with one card per waiting request, the unlock
@@ -992,9 +993,6 @@ fn card_contents(ui: &mut Ui, card: &AccessCard, in_list: bool, look: &mut CardL
             look.focused.insert(card.id) && ui.ctx().memory(|memory| memory.focused().is_none());
         let typed = look.typed.entry(card.id).or_default();
         let boxed = if card.needs_password {
-            if card.password_rejected {
-                password_refused_line(ui);
-            }
             password_box(
                 ui,
                 passphrase_id("access-password", card.id),

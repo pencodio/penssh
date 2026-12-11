@@ -1001,6 +1001,23 @@ impl AccessState {
         });
     }
 
+    /// A password was saved for a profile: the open cards that ask for it (1.8c) show only their
+    /// buttons now, as with a password saved before.
+    ///
+    /// @param profile_id the profile.
+    pub fn password_saved(&mut self, profile_id: &str) {
+        for state in &mut self.cards {
+            let for_profile = state
+                .view
+                .profiles
+                .first()
+                .is_some_and(|profile| profile.id == profile_id);
+            if for_profile && state.view.key.is_none() {
+                state.view.needs_password = false;
+            }
+        }
+    }
+
     /// Takes a kept password for a request of a program.
     ///
     /// @param program_key the program's grant key.
