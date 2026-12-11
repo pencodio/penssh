@@ -2815,31 +2815,7 @@ impl SftpWindow {
             id,
             460.0,
             &head,
-            |ui| {
-                pen::wrapped(
-                    ui,
-                    "PenSSH has not connected to this server before. Check that the fingerprint matches the one your server admin gave you.",
-                    theme.body(13.0),
-                    theme.ink,
-                );
-                key_table(
-                    ui,
-                    &[
-                        ("Host", host.as_str(), true, theme.ink),
-                        ("Key type", key_type.as_str(), false, theme.ink),
-                        ("Fingerprint", fingerprint.as_str(), true, theme.ink),
-                    ],
-                );
-                pen::checkbox(
-                    ui,
-                    save,
-                    &[
-                        ("Save it in ", theme.body(13.0), theme.ink),
-                        ("~/.ssh/known_hosts", theme.mono(12.0), theme.ink),
-                        (" (also used by ssh.exe)", theme.body(13.0), theme.ink),
-                    ],
-                );
-            },
+            |ui| host_key_new_body(ui, &host, &key_type, &fingerprint, save),
             |ui| {
                 if Button::new("Cancel").show(ui).clicked() {
                     close = true;
@@ -2896,53 +2872,12 @@ impl SftpWindow {
             title: "The server's key has changed",
             subtitle: &[],
         };
-        let saved = format!("{key_type} {saved_fingerprint}");
-        let new = format!("{key_type} {fingerprint}");
         let escape = dialog::show(
             ctx,
             id,
             500.0,
             &head,
-            |ui| {
-                pen::note(
-                    ui,
-                    Some((Icon::Warn, theme.error_dot)),
-                    theme.error_box,
-                    None,
-                    |ui| {
-                        pen::spans(
-                            ui,
-                            &[
-                                (
-                                    "The server's key is not the one saved in ",
-                                    theme.body(13.0),
-                                    theme.ink,
-                                ),
-                                ("~/.ssh/known_hosts", theme.mono(12.0), theme.ink),
-                                (
-                                    ". Someone may be intercepting the connection, or the server was reinstalled.",
-                                    theme.body(13.0),
-                                    theme.ink,
-                                ),
-                            ],
-                        );
-                    },
-                );
-                key_table(
-                    ui,
-                    &[
-                        ("Host", host.as_str(), true, theme.ink),
-                        ("Saved key", saved.as_str(), true, theme.ink),
-                        ("New key", new.as_str(), true, theme.error_text),
-                    ],
-                );
-                pen::wrapped(
-                    ui,
-                    "Ask the server admin whether the key changed before you replace it.",
-                    theme.body(12.0),
-                    theme.muted,
-                );
-            },
+            |ui| host_key_changed_body(ui, &host, &key_type, &saved_fingerprint, &fingerprint),
             |ui| {
                 if Button::new("Replace the saved key")
                     .kind(ButtonKind::Danger)
@@ -3597,6 +3532,107 @@ fn key_table(ui: &mut Ui, rows: &[(&str, &str, bool, Color32)]) {
             });
         }
     });
+}
+
+/// Draws the body of the first-connection host key dialog (screen 2.3): the text, the key table
+/// and the "Save it in ~/.ssh/known_hosts" box. The main window draws the same body for the host
+/// keys that other programs meet (screen 1.11).
+///
+/// @param ui the dialog body.
+/// @param host the host as the table shows it: `web-01.example.com:22`.
+/// @param key_type the key type: "ED25519".
+/// @param fingerprint the key's `SHA256:…` fingerprint.
+/// @param save the state of the box.
+pub(crate) fn host_key_new_body(
+    ui: &mut Ui,
+    host: &str,
+    key_type: &str,
+    fingerprint: &str,
+    save: &mut bool,
+) {
+    let theme = theme();
+    pen::wrapped(
+        ui,
+        "PenSSH has not connected to this server before. Check that the fingerprint matches the one your server admin gave you.",
+        theme.body(13.0),
+        theme.ink,
+    );
+    key_table(
+        ui,
+        &[
+            ("Host", host, true, theme.ink),
+            ("Key type", key_type, false, theme.ink),
+            ("Fingerprint", fingerprint, true, theme.ink),
+        ],
+    );
+    pen::checkbox(
+        ui,
+        save,
+        &[
+            ("Save it in ", theme.body(13.0), theme.ink),
+            ("~/.ssh/known_hosts", theme.mono(12.0), theme.ink),
+            (" (also used by ssh.exe)", theme.body(13.0), theme.ink),
+        ],
+    );
+}
+
+/// Draws the body of the changed host key dialog (screen 2.3b): the warning, the table of the
+/// saved and the new key and the hint. The main window draws the same body for the host keys
+/// that other programs meet (screen 1.11b).
+///
+/// @param ui the dialog body.
+/// @param host the host as the table shows it.
+/// @param key_type the key type: "ED25519".
+/// @param saved_fingerprint the saved key's `SHA256:…` fingerprint.
+/// @param fingerprint the new key's `SHA256:…` fingerprint.
+pub(crate) fn host_key_changed_body(
+    ui: &mut Ui,
+    host: &str,
+    key_type: &str,
+    saved_fingerprint: &str,
+    fingerprint: &str,
+) {
+    let theme = theme();
+    let saved = format!("{key_type} {saved_fingerprint}");
+    let new = format!("{key_type} {fingerprint}");
+    pen::note(
+        ui,
+        Some((Icon::Warn, theme.error_dot)),
+        theme.error_box,
+        None,
+        |ui| {
+            pen::spans(
+                ui,
+                &[
+                    (
+                        "The server's key is not the one saved in ",
+                        theme.body(13.0),
+                        theme.ink,
+                    ),
+                    ("~/.ssh/known_hosts", theme.mono(12.0), theme.ink),
+                    (
+                        ". Someone may be intercepting the connection, or the server was reinstalled.",
+                        theme.body(13.0),
+                        theme.ink,
+                    ),
+                ],
+            );
+        },
+    );
+    key_table(
+        ui,
+        &[
+            ("Host", host, true, theme.ink),
+            ("Saved key", saved.as_str(), true, theme.ink),
+            ("New key", new.as_str(), true, theme.error_text),
+        ],
+    );
+    pen::wrapped(
+        ui,
+        "Ask the server admin whether the key changed before you replace it.",
+        theme.body(12.0),
+        theme.muted,
+    );
 }
 
 /// Describes a selection: "3 files", "1 folder", "4 items".

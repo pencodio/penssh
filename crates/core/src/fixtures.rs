@@ -8,6 +8,10 @@ use std::time::{Duration, Instant};
 use crate::agent::key_info::KeyInfo;
 use crate::agent::{AgentSnapshot, AgentStatus, KeyState, KeyView, LockAfter, UnlockPrompt};
 use crate::entry::{Entry, EntryKind, sort_by_name};
+use crate::other_programs::access::{
+    AccessCard, CardKind, GrantView, HostKeyCard, KeyRef, LogLine, ProfileRef, ProgramView,
+};
+use crate::other_programs::signer::Signer;
 use crate::profiles::ssh_config::ConfigHost;
 use crate::profiles::{Login, Profile};
 use crate::terminal::TerminalKind;
@@ -1086,6 +1090,227 @@ impl Lcg {
     /// @return a number from 0 to limit - 1.
     fn below(&mut self, limit: u32) -> i64 {
         i64::from(u32::try_from(self.below_u64(u64::from(limit))).unwrap_or(0))
+    }
+}
+
+/// The program of the access fixtures: Claude Code, as the mockups show it.
+///
+/// @param pid the process id.
+/// @param started the start time.
+/// @param command_line the program's own command line.
+/// @return the program.
+fn fixture_program(pid: u32, started: &str, command_line: &str) -> ProgramView {
+    ProgramView {
+        name: "claude.exe".to_owned(),
+        path: Some(r"C:\Users\dev\.local\bin\claude.exe".to_owned()),
+        signer: Some(Signer::Signed("Anthropic, PBC".to_owned())),
+        pid: Some(pid),
+        started: Some(started.to_owned()),
+        command_line: Some(command_line.to_owned()),
+    }
+}
+
+/// A profile of the access fixtures.
+///
+/// @param name the profile name.
+/// @param user the user name.
+/// @param address `user@host:port`.
+/// @return the reference.
+fn fixture_profile_ref(name: &str, user: &str, address: &str) -> ProfileRef {
+    ProfileRef {
+        id: name.to_owned(),
+        name: name.to_owned(),
+        user: user.to_owned(),
+        address: address.to_owned(),
+    }
+}
+
+/// The key `servers_ed25519` as an access card names it.
+///
+/// @return the key.
+fn fixture_card_key() -> KeyRef {
+    KeyRef {
+        name: "servers_ed25519".to_owned(),
+        file: std::path::PathBuf::from("~/.ssh/servers_ed25519"),
+        fingerprint: "SHA256:q3VtR0hN6l1y…Pz8X9w".to_owned(),
+        type_label: Some("ED25519".to_owned()),
+    }
+}
+
+/// Claude Code asks to use web-01 (screens 1.8, 1.8e and 1.8g).
+///
+/// @param id the card id.
+/// @return the card.
+pub fn access_card_web_01(id: u64) -> AccessCard {
+    AccessCard {
+        id,
+        kind: CardKind::Access,
+        program: fixture_program(4812, "12:31:05", "claude --resume"),
+        chain: "ssh.exe ← bash.exe ← claude.exe".to_owned(),
+        command: Some("uptime".to_owned()),
+        profiles: vec![fixture_profile_ref(
+            "web-01",
+            "deploy",
+            "deploy@web-01.example.com",
+        )],
+        key: Some(fixture_card_key()),
+        needs_passphrase: false,
+        wrong_passphrase: false,
+        checking: false,
+        requests: 1,
+        stopped_waiting: false,
+        root: false,
+    }
+}
+
+/// A second Claude Code session asks to use shop-staging (screen 1.8e).
+///
+/// @param id the card id.
+/// @return the card.
+pub fn access_card_shop_staging(id: u64) -> AccessCard {
+    AccessCard {
+        program: fixture_program(9316, "12:40:52", "claude"),
+        command: None,
+        profiles: vec![fixture_profile_ref(
+            "shop-staging",
+            "deploy",
+            "deploy@staging.shop.example.com:2222",
+        )],
+        ..access_card_web_01(id)
+    }
+}
+
+/// An unsigned program whose parent has ended asks to use storage, whose key is locked and whose
+/// user is root (screen 1.8b).
+///
+/// @param id the card id.
+/// @return the card.
+pub fn access_card_storage(id: u64) -> AccessCard {
+    AccessCard {
+        id,
+        kind: CardKind::Access,
+        program: ProgramView {
+            name: "bash.exe".to_owned(),
+            path: Some(r"C:\Program Files\Git\usr\bin\bash.exe".to_owned()),
+            signer: Some(Signer::NotSigned),
+            pid: Some(4812),
+            started: Some("12:31:05".to_owned()),
+            command_line: Some(r#"bash -c "ssh storage df -h""#.to_owned()),
+        },
+        chain: "ssh.exe ← bash.exe ← (ended)".to_owned(),
+        command: None,
+        profiles: vec![fixture_profile_ref(
+            "storage",
+            "root",
+            "root@storage.example.net",
+        )],
+        key: Some(KeyRef {
+            name: "storage.ppk".to_owned(),
+            file: std::path::PathBuf::from(r"D:\keys\storage.ppk"),
+            fingerprint: "SHA256:7bK2mWcE9aQh…Lr41dQ".to_owned(),
+            type_label: Some("RSA 4096".to_owned()),
+        }),
+        needs_passphrase: true,
+        wrong_passphrase: false,
+        checking: false,
+        requests: 1,
+        stopped_waiting: false,
+        root: true,
+    }
+}
+
+/// Claude Code is allowed already, but the key of web-01 is locked (screen 1.8d). The key is
+/// shown as one PenSSH keeps itself: a key without a file.
+///
+/// @param id the card id.
+/// @return the card.
+pub fn unlock_card_web_01(id: u64) -> AccessCard {
+    let mut key = fixture_card_key();
+    key.file = std::path::PathBuf::new();
+    AccessCard {
+        kind: CardKind::Unlock,
+        key: Some(key),
+        needs_passphrase: true,
+        ..access_card_web_01(id)
+    }
+}
+
+/// Claude Code's ssh meets a host key (screens 1.11 and 1.11b).
+///
+/// @param id the dialog id.
+/// @param changed true for a saved key that differs (screen 1.11b).
+/// @return the dialog.
+pub fn host_key_card(id: u64, changed: bool) -> HostKeyCard {
+    let saved = "SHA256:q3VtR0hN6l1yW8cKsB2fJ5eD0aTgUu4oMiPz8X9w";
+    let other = "SHA256:H7nLw2QeR9sTzY0vXc3bK8pMaJ1uGd6fE4iO5lNq";
+    HostKeyCard {
+        id,
+        host: "web-01.example.com".to_owned(),
+        port: 22,
+        key_type: "ED25519".to_owned(),
+        fingerprint: if changed { other } else { saved }.to_owned(),
+        changed,
+        saved_fingerprint: changed.then(|| saved.to_owned()),
+        program: "claude.exe".to_owned(),
+        chain: "ssh.exe ← bash.exe ← claude.exe".to_owned(),
+        stopped_waiting: false,
+        requests: 1,
+    }
+}
+
+/// The Program access log of screen 1.9, newest first.
+///
+/// @return the lines.
+pub fn program_access_log() -> Vec<LogLine> {
+    let line = |time: &str, program: &str, profile: &str, what: &str, result: &str| LogLine {
+        time: time.to_owned(),
+        program: program.to_owned(),
+        profile: profile.to_owned(),
+        what: what.to_owned(),
+        result: result.to_owned(),
+    };
+    vec![
+        line(
+            "12:44:31",
+            "claude.exe",
+            "web-01",
+            "key servers_ed25519",
+            "used, allowed until 13:41",
+        ),
+        line("12:42:10", "codex.exe", "db-backup", "password", "denied"),
+        line(
+            "12:41:55",
+            "claude.exe",
+            "web-01",
+            "key servers_ed25519",
+            "allowed for 1 hour",
+        ),
+        line(
+            "12:41:40",
+            "claude.exe",
+            "web-01",
+            "host key of web-01.example.com:22",
+            "trusted",
+        ),
+        line(
+            "12:30:02",
+            "node.exe",
+            "storage",
+            "key storage.ppk",
+            "no answer",
+        ),
+    ]
+}
+
+/// The grant of screen 1.9: Claude Code may use web-01 until 13:41.
+///
+/// @return the grant.
+pub fn grant_web_01() -> GrantView {
+    GrantView {
+        program: "claude.exe".to_owned(),
+        program_path: Some(r"C:\Users\dev\.local\bin\claude.exe".to_owned()),
+        profile: "web-01".to_owned(),
+        until: Some("13:41".to_owned()),
     }
 }
 

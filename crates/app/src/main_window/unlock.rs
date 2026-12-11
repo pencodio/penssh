@@ -18,6 +18,96 @@ use crate::ui::theme::theme;
 /// The id of the passphrase text box, to wipe its state when the dialog closes.
 const PASSPHRASE_ID: &str = "unlock-passphrase";
 
+/// What [`passphrase_box`] found out while drawing.
+pub(super) struct PassphraseBox {
+    /// The id of the text box, to wipe its state when the passphrase is sent or dropped.
+    pub id: egui::Id,
+    /// Enter was pressed in the field.
+    pub enter: bool,
+}
+
+/// Draws the Passphrase field with its red line after a wrong one, the "Remember in Windows
+/// Credential Manager" box and its hint: the same block in the terminal dialog (1.6, 1.6b), the
+/// combined access prompt (1.8b) and the unlock prompt of an allowed program (1.8d).
+///
+/// @param ui the dialog body.
+/// @param id_salt a name for the text box that stays the same between frames and differs per
+///   field.
+/// @param passphrase the typed text.
+/// @param remember the state of the box.
+/// @param wrong the last passphrase was wrong: red frame and line.
+/// @param focus give the field the keyboard now.
+/// @return the field's id and whether Enter was pressed in it.
+pub(super) fn passphrase_box(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    passphrase: &mut String,
+    remember: &mut bool,
+    wrong: bool,
+    focus: bool,
+) -> PassphraseBox {
+    let theme = theme();
+    let mut found = PassphraseBox {
+        id: egui::Id::NULL,
+        enter: false,
+    };
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 5.0;
+        pen::field_label(ui, "Passphrase");
+        let width = ui.available_width();
+        let response = pen::text_input(
+            ui,
+            id_salt,
+            passphrase,
+            "",
+            width,
+            InputStyle {
+                password: true,
+                error: wrong,
+                ..InputStyle::default()
+            },
+        );
+        found.id = response.id;
+        if focus {
+            response.request_focus();
+        }
+        if response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+            found.enter = true;
+        }
+        if wrong {
+            pen::wrapped(
+                ui,
+                "Wrong passphrase. Try again.",
+                theme.body(12.0),
+                theme.error_text,
+            );
+        }
+    });
+    ui.vertical(|ui| {
+        // The hint sits close under the checkbox (`margin-top:-6px` in the mockup).
+        ui.spacing_mut().item_spacing.y = 2.0;
+        pen::checkbox(
+            ui,
+            remember,
+            &[(
+                "Remember in Windows Credential Manager",
+                theme.body(13.0),
+                theme.ink,
+            )],
+        );
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            pen::wrapped(
+                ui,
+                "Then PenSSH unlocks it without asking. Forget it in Edit profile.",
+                theme.body(12.0),
+                theme.muted,
+            );
+        });
+    });
+    found
+}
+
 impl MainWindow {
     /// Wipes the passphrase field when the dialog closed, and gives it the keyboard when the
     /// dialog opens. After a wrong passphrase the field stays marked and without the keyboard,
@@ -109,7 +199,8 @@ impl MainWindow {
         let reason = prompt.profile.as_ref().map(|profile| {
             format!(
                 "{profile} logs in with this key. PenSSH asks once; until the key locks, \
-                 terminals and SFTP windows of every profile with this key log in without asking."
+                 terminals, SFTP windows and allowed programs of every profile with this key log in \
+                 without asking."
             )
         });
         let escape = dialog::show(
@@ -121,60 +212,12 @@ impl MainWindow {
                 if let Some(reason) = reason.as_deref() {
                     pen::wrapped(ui, reason, theme.body(13.0), theme.ink);
                 }
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 5.0;
-                    pen::field_label(ui, "Passphrase");
-                    let width = ui.available_width();
-                    let response = pen::text_input(
-                        ui,
-                        PASSPHRASE_ID,
-                        passphrase,
-                        "",
-                        width,
-                        InputStyle {
-                            password: true,
-                            error: prompt.wrong,
-                            ..InputStyle::default()
-                        },
-                    );
-                    field_id = Some(response.id);
-                    if focus {
-                        response.request_focus();
-                    }
-                    if response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
-                        submit.set(true);
-                    }
-                    if prompt.wrong {
-                        pen::wrapped(
-                            ui,
-                            "Wrong passphrase. Try again.",
-                            theme.body(12.0),
-                            theme.error_text,
-                        );
-                    }
-                });
-                ui.vertical(|ui| {
-                    // The hint sits close under the checkbox (`margin-top:-6px` in the mockup).
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    pen::checkbox(
-                        ui,
-                        remember,
-                        &[(
-                            "Remember in Windows Credential Manager",
-                            theme.body(13.0),
-                            theme.ink,
-                        )],
-                    );
-                    ui.horizontal(|ui| {
-                        ui.add_space(24.0);
-                        pen::wrapped(
-                            ui,
-                            "Then PenSSH unlocks it without asking. Forget it in Edit profile.",
-                            theme.body(12.0),
-                            theme.muted,
-                        );
-                    });
-                });
+                let boxed =
+                    passphrase_box(ui, PASSPHRASE_ID, passphrase, remember, prompt.wrong, focus);
+                field_id = Some(boxed.id);
+                if boxed.enter {
+                    submit.set(true);
+                }
             },
             |ui| {
                 if Button::new("Cancel").show(ui).clicked() {

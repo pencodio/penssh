@@ -2816,7 +2816,8 @@ the same toast and taskbar flash. When nothing is needed it returns at once.
 - It runs `<System32>\OpenSSH\ssh.exe` by its full path (see Decisions; missing: "penssh: the
   ssh of Windows was not found. Install the OpenSSH Client of Windows (Settings, System,
   Optional features)." and exit 5) with, in this order: PenSSH's options (`-o
-  StrictHostKeyChecking=yes`, `-o KnownHostsCommand=…` as in the generated config, from step
+  StrictHostKeyChecking=yes`, `-o CheckHostIP=no` (so ssh never adds an IP line to
+  `known_hosts` itself), `-o KnownHostsCommand=…` as in the generated config, from step
   3; for key profiles `-o PreferredAuthentications=publickey` and `-o BatchMode=yes`), then the
   profile's arguments as `ssh_args_for_profile` builds them with the pipe for other programs and
   the key's public file (for today's path keys, their M10 public file), then the caller's
@@ -3160,7 +3161,8 @@ needs; the UI only reads and sends.
   (`UserKnownHostsFile` with ssh's two default files first; every `penssh ssh` also sets
   `CheckHostIP=no`, so an older ssh adds no address line); Cancel ends with exit 10 before ssh
   starts, too many requests waiting with exit 11 and the busy line of `penssh request`. ProxyJump profiles and hosts that cannot be reached are not checked (ssh says what it
-  finds).
+  finds; owner, 2026-12-11: accepted, as `StrictHostKeyChecking=yes` still refuses an unknown
+  key).
 
 ### Settings dialog (screens 1.7, 1.7c, 1.7f)
 

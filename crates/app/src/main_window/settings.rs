@@ -224,8 +224,8 @@ impl MainWindow {
                     }
                     pen::wrapped(
                         ui,
-                        "PenSSH asks for a key's passphrase the first time a terminal or SFTP \
-                         window uses it, then keeps the key in memory for this long. Closing \
+                        "PenSSH asks for a key's passphrase the first time a terminal, SFTP window or \
+                         other program uses it, then keeps the key in memory for this long. Closing \
                          PenSSH always locks every key.",
                         theme.body(12.0),
                         theme.muted,
@@ -253,13 +253,13 @@ impl MainWindow {
                             ui,
                             &[
                                 (
-                                    "Unlocked keys stay in PenSSH's memory only. Terminals reach them through the pipe ",
+                                    "Unlocked keys stay in PenSSH's memory only. Terminals PenSSH opens use a pipe of their own; other programs use ",
                                     theme.body(12.0),
                                     theme.ink2,
                                 ),
                                 (&pipe_name, theme.mono(12.0), theme.ink2),
                                 (
-                                    ", open to your Windows account only.",
+                                    ", open to your Windows account only, and ask first.",
                                     theme.body(12.0),
                                     theme.ink2,
                                 ),

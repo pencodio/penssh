@@ -1,16 +1,19 @@
 // Design screens: 1.1, 1.1b, 1.1c, 1.1d, 1.1e, 1.1f, 1.1g, 1.1h (menu bar, window layout and status
-// bar), 1.2, 1.2b, 1.2c (dialogs), 1.4, 1.4b, 1.5, 1.6, 1.6b, 1.7, 1.7b (status bar); its
+// bar, with the programs part of 1.8g and 1.9), 1.2, 1.2b, 1.2c (dialogs), 1.4, 1.4b, 1.5, 1.6, 1.6b,
+// 1.7, 1.7b (status bar); its
 // drop-down lists look like 2.6c.
 
 //! The main window: the menu bar, the Hosts page at the full width of the window, the status bar
 //! with the unlocked keys, and the dialogs over them. The Hosts page and the profile dialogs are
 //! in `hosts.rs`, the Key field of the profile dialog in `key_field.rs`, the Settings dialog in
-//! `settings.rs` and the passphrase dialog in `unlock.rs`.
+//! `settings.rs`, the passphrase dialog in `unlock.rs` and the prompts of other programs (access
+//! requests, host keys, the Program access log) in `access.rs`.
 //!
 //! The Hosts page shows the profile store and `~/.ssh/config` from `penssh_core`; the status bar
 //! shows the built-in agent's snapshot.
 
 pub mod about;
+mod access;
 mod config_open;
 mod hosts;
 mod key_field;
@@ -58,6 +61,8 @@ pub enum MainDialog {
     QuitBusy,
     /// Lock time and default terminal (screen 1.7).
     Settings,
+    /// The Program access log (screen 1.9).
+    ProgramAccess,
 }
 
 /// Which list or menu is open.
@@ -78,7 +83,8 @@ mod file_menu {
     pub const NEW_PROFILE: usize = 0;
     pub const OPEN_SSH_CONFIG: usize = 1;
     pub const SETTINGS: usize = 2;
-    pub const QUIT: usize = 4;
+    pub const PROGRAM_ACCESS: usize = 3;
+    pub const QUIT: usize = 5;
 }
 
 /// What the window asks the app to do.
@@ -227,6 +233,8 @@ pub struct MainWindow {
     /// The control pipe and the generated ssh config for other programs; inactive for the
     /// fixtures.
     programs: OtherPrograms,
+    /// What the prompts of other programs show and what the user is typing in them.
+    access: access::AccessState,
 }
 
 impl MainWindow {
@@ -369,6 +377,7 @@ impl MainWindow {
             next_terminal_request: 0,
             places: Places::in_memory(PlacesData::default()),
             programs: OtherPrograms::inactive(),
+            access: access::AccessState::default(),
         }
     }
 
@@ -615,7 +624,7 @@ impl MainWindow {
                     },
                 ]);
             }
-            _ => return false,
+            other => return self.show_access_screen(other),
         }
         true
     }
@@ -639,6 +648,13 @@ impl MainWindow {
         let mut action = None;
         self.check_files(ui.ctx());
         self.follow_other_programs();
+        self.follow_access(ui.ctx());
+        // A prompt of another program takes the window over; the dialog under it comes back when
+        // it is answered or hidden.
+        let access_open = self.access_dialog_shows();
+        if access_open {
+            self.menu = None;
+        }
         self.poll_ssh(ui.ctx());
         self.agent_view = self.agent.snapshot();
         self.follow_prompt(ui.ctx());
@@ -650,7 +666,7 @@ impl MainWindow {
         self.follow_agent_message();
         self.take_terminal_outcomes();
 
-        if self.dialog.is_none() && self.menu.is_none() {
+        if self.dialog.is_none() && self.menu.is_none() && !access_open {
             let (find, escape) = ui.input_mut(|input| {
                 (
                     input.consume_key(egui::Modifiers::COMMAND, Key::F),
@@ -675,36 +691,49 @@ impl MainWindow {
                 whole.max,
             );
             main.max.y = bar.top();
-            if draw_status_bar(ui, bar, &status) {
+            let clicks = draw_status_bar(ui, bar, &status, &self.programs_bar());
+            if clicks.lock_all {
                 self.agent.send(AgentCommand::LockAll);
                 // Lock all also ends every grant of other programs (docs/spec.md, Milestone 11).
                 self.programs
                     .send_access(penssh_core::other_programs::access::AccessCommand::EndGrants);
+            }
+            if clicks.open_requests {
+                self.programs
+                    .send_access(penssh_core::other_programs::access::AccessCommand::Show);
+            }
+            if clicks.activity {
+                self.open_dialog(MainDialog::ProgramAccess);
             }
         }
         if let Some(open) = self.hosts_page(ui, main) {
             action = Some(open);
         }
 
-        match self.dialog {
-            Some(MainDialog::Profile) => self.profile_dialog(ui.ctx()),
-            Some(MainDialog::DeleteProfile) => self.delete_profile_dialog(ui.ctx()),
-            Some(MainDialog::About) => self.about_dialog(ui.ctx()),
-            Some(MainDialog::Settings) => self.settings_dialog(ui.ctx()),
-            Some(MainDialog::QuitBusy) => {
-                let id = pen::id("quit-busy-dialog");
-                match quit::quit_busy_dialog(ui.ctx(), id, &self.busy_windows) {
-                    Some(QuitAnswer::Quit) => {
-                        self.dialog = None;
-                        action = Some(MainAction::QuitNow);
+        if access_open {
+            self.show_access_dialog(ui.ctx());
+        } else {
+            match self.dialog {
+                Some(MainDialog::Profile) => self.profile_dialog(ui.ctx()),
+                Some(MainDialog::DeleteProfile) => self.delete_profile_dialog(ui.ctx()),
+                Some(MainDialog::About) => self.about_dialog(ui.ctx()),
+                Some(MainDialog::Settings) => self.settings_dialog(ui.ctx()),
+                Some(MainDialog::ProgramAccess) => self.program_access_dialog(ui.ctx()),
+                Some(MainDialog::QuitBusy) => {
+                    let id = pen::id("quit-busy-dialog");
+                    match quit::quit_busy_dialog(ui.ctx(), id, &self.busy_windows) {
+                        Some(QuitAnswer::Quit) => {
+                            self.dialog = None;
+                            action = Some(MainAction::QuitNow);
+                        }
+                        Some(QuitAnswer::Cancel) => self.dialog = None,
+                        None => {}
                     }
-                    Some(QuitAnswer::Cancel) => self.dialog = None,
-                    None => {}
                 }
-            }
-            None => {
-                if let Some(prompt) = self.agent_view.prompt.clone() {
-                    self.unlock_dialog(ui.ctx(), &prompt);
+                None => {
+                    if let Some(prompt) = self.agent_view.prompt.clone() {
+                        self.unlock_dialog(ui.ctx(), &prompt);
+                    }
                 }
             }
         }
@@ -716,9 +745,28 @@ impl MainWindow {
 
     /// What the status bar shows now.
     ///
-    /// @return the state of the bar for the agent's snapshot of this frame.
+    /// @return the state of the bar for the agent's snapshot of this frame. While no key is
+    ///   unlocked, the bar still shows when a program is allowed or a request waits.
     pub fn status_bar_state(&self) -> StatusBar {
-        status_bar_for(&self.agent_view, std::time::Instant::now())
+        let state = status_bar_for(&self.agent_view, std::time::Instant::now());
+        let programs = self.programs_bar();
+        if state == StatusBar::Hidden && (programs.allowed > 0 || programs.waiting > 0) {
+            return StatusBar::NoKey;
+        }
+        state
+    }
+
+    /// What the status bar says about other programs. A request is named in the bar while its
+    /// dialog is hidden (Escape or the close button): with the dialog up, the dialog is the
+    /// reminder and the bar stays as it is.
+    ///
+    /// @return how many programs are allowed and how many prompts wait behind a hidden dialog.
+    pub fn programs_bar(&self) -> ProgramsBar {
+        let view = &self.access.view;
+        ProgramsBar {
+            allowed: view.programs_allowed(),
+            waiting: if view.hidden { view.waiting() } else { 0 },
+        }
     }
 
     /// Locks every fixture key, as the mockups without a status bar need (fixtures only).
@@ -965,8 +1013,8 @@ impl MainWindow {
         }
     }
 
-    /// The lines of the File menu: New profile, Open SSH config…, Settings…, a separator and
-    /// Quit. Open SSH config… is off, with its tooltip, while `~/.ssh/config` does not exist.
+    /// The lines of the File menu: New profile, Open SSH config…, Settings…, Program access…, a
+    /// separator and Quit. Open SSH config… is off, with its tooltip, while `~/.ssh/config` does not exist.
     ///
     /// @return the lines.
     fn file_menu_items(&self) -> Vec<MenuItem> {
@@ -975,6 +1023,7 @@ impl MainWindow {
             MenuItem::new("Open SSH config…", "", Some(Icon::File))
                 .off_when(!self.config.exists, config_open::MISSING_TOOLTIP),
             MenuItem::new("Settings…", "", Some(Icon::Settings)),
+            MenuItem::new("Program access…", "", Some(Icon::Shield)),
             MenuItem::separator(),
             MenuItem::new("Quit", "", None),
         ]
@@ -1107,6 +1156,7 @@ impl MainWindow {
                         file_menu::NEW_PROFILE => self.open_new_profile(),
                         file_menu::OPEN_SSH_CONFIG => self.open_ssh_config(),
                         file_menu::SETTINGS => self.open_settings(),
+                        file_menu::PROGRAM_ACCESS => self.open_dialog(MainDialog::ProgramAccess),
                         file_menu::QUIT => return Some(MainAction::Quit),
                         _ => {}
                     },
@@ -1117,10 +1167,10 @@ impl MainWindow {
     }
 }
 
-/// What the status bar at the bottom of the window shows (screens 1.1 and 1.7b).
+/// What the status bar at the bottom of the window shows (screens 1.1, 1.7b, 1.8g and 1.9).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StatusBar {
-    /// No key is unlocked and the agent runs: no bar.
+    /// No key is unlocked, the agent runs and no other program is involved: no bar.
     Hidden,
     /// Keys are unlocked: the green dot, the count and Lock all.
     Unlocked {
@@ -1130,11 +1180,34 @@ pub enum StatusBar {
         /// ("Until PenSSH closes").
         first_locks_in: Option<u64>,
     },
+    /// No key is unlocked, but a program is allowed or a request waits: the green dot and "No
+    /// key unlocked".
+    NoKey,
     /// The agent pipe could not be created: the red dot and the reason.
     AgentDown {
         /// Why, as the agent said it.
         reason: String,
     },
+}
+
+/// What the status bar says about other programs (screens 1.8g and 1.9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProgramsBar {
+    /// How many programs have an active grant: "· 1 program allowed".
+    pub allowed: usize,
+    /// How many prompts wait: "1 access request waiting".
+    pub waiting: usize,
+}
+
+/// What a click in the status bar asks for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct StatusClicks {
+    /// Lock all.
+    lock_all: bool,
+    /// Open: show the hidden dialog of waiting requests again.
+    open_requests: bool,
+    /// Activity: open the Program access log.
+    activity: bool,
 }
 
 /// Works out what the status bar shows.
@@ -1163,30 +1236,48 @@ pub fn status_bar_for(snapshot: &AgentSnapshot, now: std::time::Instant) -> Stat
     }
 }
 
+/// The key part of the status bar: the text after the dot, and the minutes until a key locks.
+///
+/// @param state the bar's state.
+/// @return the text, the minutes and whether the text says "locks" (one key) rather than "the
+///   first locks" (several).
+fn keys_part(state: &StatusBar) -> (String, Option<u64>, bool) {
+    match state {
+        StatusBar::Unlocked {
+            count: 1,
+            first_locks_in,
+        } => ("1 key unlocked".to_owned(), *first_locks_in, true),
+        StatusBar::Unlocked {
+            count,
+            first_locks_in,
+        } => (format!("{count} keys unlocked"), *first_locks_in, false),
+        _ => ("No key unlocked".to_owned(), None, true),
+    }
+}
+
 /// Draws the status bar: white, a line on top, 12 pt text.
 ///
 /// @param ui the window.
 /// @param rect the bar.
-/// @param state what to show.
-/// @return true when Lock all was clicked.
-fn draw_status_bar(ui: &mut Ui, rect: Rect, state: &StatusBar) -> bool {
+/// @param state what to show of the keys.
+/// @param programs what to show of other programs.
+/// @return what was clicked.
+fn draw_status_bar(
+    ui: &mut Ui,
+    rect: Rect,
+    state: &StatusBar,
+    programs: &ProgramsBar,
+) -> StatusClicks {
     let theme = theme();
     ui.painter().rect_filled(rect, 0.0, theme.surface);
     pen::hline(ui, rect.left(), rect.right(), rect.top(), theme.line);
-    let mut lock_all = false;
+    let mut clicks = StatusClicks::default();
     let left = rect.left() + 12.0;
     match state {
         StatusBar::Hidden => {}
-        StatusBar::Unlocked {
-            count,
-            first_locks_in,
-        } => {
+        StatusBar::Unlocked { .. } | StatusBar::NoKey => {
             draw_status_dot(ui, rect, left, theme.ok);
-            let text = if *count == 1 {
-                "1 key unlocked".to_owned()
-            } else {
-                format!("{count} keys unlocked")
-            };
+            let (text, minutes, single) = keys_part(state);
             let used = pen::paint_text(
                 ui,
                 Pos2::new(left + 16.0, rect.center().y),
@@ -1195,14 +1286,40 @@ fn draw_status_bar(ui: &mut Ui, rect: Rect, state: &StatusBar) -> bool {
                 theme.ink,
             );
             let mut right = used.right();
-            if let Some(minutes) = first_locks_in {
-                let note = format!("· the first locks in {minutes} min");
+            let mut muted = Vec::new();
+            if let Some(minutes) = minutes {
+                muted.push(if single {
+                    format!("· locks in {minutes} min")
+                } else {
+                    format!("· the first locks in {minutes} min")
+                });
+            }
+            if programs.allowed > 0 {
+                muted.push(access::allowed_text(programs.allowed));
+            }
+            if programs.waiting > 0
+                && let Some(last) = muted.last_mut()
+            {
+                // The waiting part follows the muted ones after a separator.
+                last.push_str(" ·");
+            }
+            for note in &muted {
                 right = pen::paint_text(
                     ui,
                     Pos2::new(right + 8.0, rect.center().y),
-                    &note,
+                    note,
                     theme.body(12.0),
                     theme.muted,
+                )
+                .right();
+            }
+            if programs.waiting > 0 {
+                right = pen::paint_text(
+                    ui,
+                    Pos2::new(right + 8.0, rect.center().y),
+                    &access::waiting_text(programs.waiting),
+                    theme.body(12.0),
+                    theme.warn_text,
                 )
                 .right();
             }
@@ -1210,12 +1327,28 @@ fn draw_status_bar(ui: &mut Ui, rect: Rect, state: &StatusBar) -> bool {
                 Pos2::new(right + 8.0, rect.top()),
                 Pos2::new(rect.right() - 12.0, rect.bottom()),
             );
-            pen::place(ui, slot, pen::row(), "status-lock-all", |ui| {
-                lock_all = Button::new("Lock all")
-                    .icon(Icon::Lock)
-                    .size(ButtonSize::Tiny)
-                    .show(ui)
-                    .clicked();
+            let keys_unlocked = matches!(state, StatusBar::Unlocked { .. });
+            pen::place(ui, slot, pen::row(), "status-buttons", |ui| {
+                if programs.waiting > 0 {
+                    clicks.open_requests = Button::new("Open")
+                        .size(ButtonSize::Tiny)
+                        .show(ui)
+                        .clicked();
+                }
+                if programs.waiting > 0 || programs.allowed > 0 {
+                    clicks.activity = Button::new("Activity")
+                        .icon(Icon::Shield)
+                        .size(ButtonSize::Tiny)
+                        .show(ui)
+                        .clicked();
+                }
+                if keys_unlocked || programs.allowed > 0 {
+                    clicks.lock_all = Button::new("Lock all")
+                        .icon(Icon::Lock)
+                        .size(ButtonSize::Tiny)
+                        .show(ui)
+                        .clicked();
+                }
             });
         }
         StatusBar::AgentDown { reason } => {
@@ -1240,7 +1373,7 @@ fn draw_status_bar(ui: &mut Ui, rect: Rect, state: &StatusBar) -> bool {
             );
         }
     }
-    lock_all
+    clicks
 }
 
 /// Draws a labelled field the width of the dialog.

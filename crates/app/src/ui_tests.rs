@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 use penssh_core::agent::{AgentCommand, TerminalOutcome, TerminalRequest};
 use penssh_core::fixtures;
 use penssh_core::openssh::{LaunchResult, OpenSshTools};
+use penssh_core::other_programs::OtherPrograms;
+use penssh_core::other_programs::access::{AccessCommand, AccessView, AllowScope};
 use penssh_core::places::BookmarkList;
 use penssh_core::sftp::ConnectionState;
 use penssh_core::sftp::permissions::BitBox;
@@ -4570,4 +4572,405 @@ fn penssh_open_restores_and_focuses_the_main_window() {
     drop(harness);
     drop(engine);
     let _ = std::fs::remove_dir_all(folder);
+}
+
+// ---------------------------------------------------------------- other programs' prompts
+
+/// A main window with the fixtures whose access control shows a fixed state.
+///
+/// @param screen the design screen to put the window in first.
+/// @return the harness, after a few frames.
+fn access_window(screen: &str) -> Harness<'static, MainWindow> {
+    let mut harness = main_window();
+    assert!(harness.state_mut().show_screen(screen), "{screen}");
+    harness.run_steps(STEPS);
+    harness
+}
+
+/// Replaces what access control shows, as if core had changed it.
+///
+/// @param harness the window.
+/// @param view the new state.
+fn set_access_view(harness: &mut Harness<'_, MainWindow>, view: AccessView) {
+    harness
+        .state_mut()
+        .set_other_programs(OtherPrograms::fixed_access(view, Vec::new()));
+    harness.run_steps(STEPS);
+}
+
+#[test]
+fn each_access_button_sends_its_own_answer() {
+    for (label, scope) in [
+        ("Allow once", Some(AllowScope::Once)),
+        ("Allow for 1 hour", Some(AllowScope::Hour)),
+        ("Allow until PenSSH closes", Some(AllowScope::UntilClose)),
+        ("Deny", None),
+    ] {
+        let mut harness = access_window("1.8");
+        harness.get_by_label(label).click();
+        harness.run_steps(STEPS);
+        match (harness.state().access_sent().as_slice(), scope) {
+            (
+                [
+                    AccessCommand::Allow {
+                        card: 1,
+                        scope: sent,
+                        passphrase: None,
+                        remember: false,
+                    },
+                ],
+                Some(expected),
+            ) => assert_eq!(*sent, expected, "{label}"),
+            ([AccessCommand::Deny { card: 1 }], None) => {}
+            (other, _) => panic!("{label}: unexpected commands {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_locked_key_prompt_unlocks_first_with_the_typed_passphrase() {
+    let mut harness = access_window("1.8b");
+    // The program is not signed and its parent has ended.
+    assert!(harness.query_by_label("Not signed").is_some());
+    assert!(
+        harness
+            .query_by_label("ssh.exe ← bash.exe ← (ended)")
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_by_label("It wants to log in with the key storage.ppk, which is locked.")
+            .is_some()
+    );
+    harness
+        .get_by_label_contains("Remember in Windows Credential Manager")
+        .click();
+    harness.run_steps(STEPS);
+    harness.get_by_label("Allow once").click();
+    harness.run_steps(STEPS);
+    match harness.state().access_sent().as_slice() {
+        [
+            AccessCommand::Allow {
+                card: 1,
+                scope: AllowScope::Once,
+                passphrase: Some(passphrase),
+                remember: true,
+            },
+        ] => assert_eq!(passphrase.expose(), "fixture-text"),
+        other => panic!("unexpected commands {other:?}"),
+    }
+    // The text left the window with the command.
+    assert_eq!(harness.state().typed_passphrase(1), "");
+}
+
+#[test]
+fn the_allow_buttons_are_off_while_the_passphrase_field_is_empty() {
+    let mut harness = access_window("1.8b");
+    harness.state_mut().type_passphrase(1, "");
+    harness.run_steps(STEPS);
+    for label in [
+        "Allow once",
+        "Allow for 1 hour",
+        "Allow until PenSSH closes",
+    ] {
+        assert!(
+            harness.get_by_label(label).accesskit_node().is_disabled(),
+            "{label}"
+        );
+    }
+    assert!(!harness.get_by_label("Deny").accesskit_node().is_disabled());
+    harness.get_by_label("Allow once").click();
+    harness.run_steps(STEPS);
+    assert!(harness.state().access_sent().is_empty());
+}
+
+#[test]
+fn one_unlock_takes_the_passphrase_field_from_every_card_on_that_key() {
+    let mut harness = access_window("1.8b");
+    assert_eq!(harness.state().typed_passphrase(1), "fixture-text");
+    let mut card = fixtures::access_card_storage(1);
+    card.needs_passphrase = false;
+    set_access_view(
+        &mut harness,
+        AccessView {
+            cards: vec![card],
+            ..AccessView::default()
+        },
+    );
+    // The typed text is wiped and the card keeps only its access buttons.
+    assert_eq!(harness.state().typed_passphrase(1), "");
+    assert!(
+        harness
+            .query_by_label("It wants to log in with the key storage.ppk.")
+            .is_some()
+    );
+    assert!(
+        !harness
+            .get_by_label("Allow once")
+            .accesskit_node()
+            .is_disabled()
+    );
+}
+
+#[test]
+fn two_requests_are_two_cards_answered_each_on_its_own() {
+    let mut harness = access_window("1.8e");
+    harness.run_steps(STEPS);
+    assert!(
+        harness
+            .query_by_label_contains("Two requests come from claude.exe.")
+            .is_some()
+    );
+    assert_eq!(harness.get_all_by_label("Deny").count(), 2);
+    // The first card answers first, then the list scrolls to the second one.
+    harness
+        .get_all_by_label("Allow for 1 hour")
+        .next()
+        .unwrap()
+        .click();
+    harness.run_steps(STEPS);
+    harness.event(Event::PointerMoved(Pos2::new(450.0, 300.0)));
+    harness.run_steps(1);
+    harness.event(Event::MouseWheel {
+        unit: eframe::egui::MouseWheelUnit::Point,
+        phase: eframe::egui::TouchPhase::Move,
+        source: eframe::egui::MouseWheelSource::Wheel,
+        delta: Vec2::new(0.0, -400.0),
+        modifiers: Modifiers::NONE,
+    });
+    harness.run_steps(STEPS);
+    harness.get_all_by_label("Deny").nth(1).unwrap().click();
+    harness.run_steps(STEPS);
+    match harness.state().access_sent().as_slice() {
+        [
+            AccessCommand::Allow {
+                card: 1,
+                scope: AllowScope::Hour,
+                ..
+            },
+            AccessCommand::Deny { card: 2 },
+        ] => {}
+        other => panic!("unexpected commands {other:?}"),
+    }
+}
+
+#[test]
+fn escape_hides_the_access_dialog_without_answering_and_open_brings_it_back() {
+    let mut harness = access_window("1.8e");
+    harness.key_press(Key::Escape);
+    harness.run_steps(STEPS);
+    assert!(matches!(
+        harness.state().access_sent().as_slice(),
+        [AccessCommand::Hide]
+    ));
+
+    // Core now says the dialog is hidden: the bar names the waiting requests and offers Open.
+    let hidden = AccessView {
+        cards: vec![
+            fixtures::access_card_web_01(1),
+            fixtures::access_card_shop_staging(2),
+        ],
+        hidden: true,
+        ..AccessView::default()
+    };
+    set_access_view(&mut harness, hidden.clone());
+    assert_eq!(harness.state().programs_bar().waiting, 2);
+    assert!(harness.query_by_label("Allow once").is_none());
+    harness.get_by_label("Open").click();
+    harness.run_steps(STEPS);
+    assert!(matches!(
+        harness.state().access_sent().as_slice(),
+        [AccessCommand::Show]
+    ));
+
+    // With no key unlocked the bar still shows, with "No key unlocked".
+    let mut locked = access_window("1.8b");
+    set_access_view(&mut locked, hidden);
+    assert_eq!(locked.state().status_bar_state(), StatusBar::NoKey);
+}
+
+#[test]
+fn the_dialog_says_when_the_program_stopped_waiting() {
+    let harness = access_window("1.8g");
+    assert!(
+        harness
+            .query_by_label("The program stopped waiting. Your answer counts for its next try.")
+            .is_some()
+    );
+    let harness = access_window("1.8");
+    assert!(
+        harness
+            .query_by_label_contains("The program stopped waiting")
+            .is_none()
+    );
+}
+
+#[test]
+fn the_unlock_prompt_of_an_allowed_program_unlocks_or_cancels() {
+    let mut harness = access_window("1.8d");
+    harness.get_by_label("Unlock").click();
+    harness.run_steps(STEPS);
+    match harness.state().access_sent().as_slice() {
+        [
+            AccessCommand::Unlock {
+                card: 1,
+                passphrase,
+                remember: false,
+            },
+        ] => assert_eq!(passphrase.expose(), "fixture-text"),
+        other => panic!("unexpected commands {other:?}"),
+    }
+    assert_eq!(harness.state().typed_passphrase(1), "");
+
+    // Escape is Cancel.
+    let mut harness = access_window("1.8d");
+    harness.key_press(Key::Escape);
+    harness.run_steps(STEPS);
+    assert!(matches!(
+        harness.state().access_sent().as_slice(),
+        [AccessCommand::CancelUnlock { card: 1 }]
+    ));
+}
+
+#[test]
+fn the_host_key_dialog_of_a_program_trusts_or_cancels() {
+    let mut harness = access_window("1.11");
+    assert!(
+        harness
+            .query_by_label("claude.exe is connecting (ssh.exe ← bash.exe ← claude.exe).")
+            .is_some()
+    );
+    harness.get_by_label("Trust and connect").click();
+    harness.run_steps(STEPS);
+    assert!(matches!(
+        harness.state().access_sent().as_slice(),
+        [AccessCommand::TrustHostKey {
+            card: 1,
+            save: true
+        }]
+    ));
+
+    // The box can be unticked: trusted for this connection only.
+    let mut harness = access_window("1.11");
+    harness.get_by_label_contains("Save it in").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().host_key_save_box(1), Some(false));
+    harness.get_by_label("Trust and connect").click();
+    harness.run_steps(STEPS);
+    assert!(matches!(
+        harness.state().access_sent().as_slice(),
+        [AccessCommand::TrustHostKey {
+            card: 1,
+            save: false
+        }]
+    ));
+
+    let mut harness = access_window("1.11");
+    harness.key_press(Key::Escape);
+    harness.run_steps(STEPS);
+    assert!(matches!(
+        harness.state().access_sent().as_slice(),
+        [AccessCommand::CancelHostKey { card: 1 }]
+    ));
+}
+
+#[test]
+fn the_changed_host_key_dialog_replaces_or_cancels() {
+    let mut harness = access_window("1.11b");
+    assert!(
+        harness
+            .query_by_label("claude.exe is connecting (ssh.exe ← bash.exe ← claude.exe).")
+            .is_some()
+    );
+    harness.get_by_label("Replace the saved key").click();
+    harness.run_steps(STEPS);
+    assert!(matches!(
+        harness.state().access_sent().as_slice(),
+        [AccessCommand::TrustHostKey {
+            card: 1,
+            save: true
+        }]
+    ));
+    let mut harness = access_window("1.11b");
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(STEPS);
+    assert!(matches!(
+        harness.state().access_sent().as_slice(),
+        [AccessCommand::CancelHostKey { card: 1 }]
+    ));
+}
+
+#[test]
+fn the_status_bar_names_the_allowed_programs_and_opens_the_activity_log() {
+    let mut harness = access_window("1.9");
+    // The log dialog is open over the bar: close it to use the bar.
+    harness.get_by_label("Close").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog, None);
+    assert_eq!(
+        harness.state().status_bar_state(),
+        StatusBar::Unlocked {
+            count: 1,
+            first_locks_in: Some(47)
+        }
+    );
+    assert_eq!(harness.state().programs_bar().allowed, 1);
+    harness.get_by_label("Activity").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog, Some(MainDialog::ProgramAccess));
+
+    // Lock all also ends the grants.
+    harness.get_by_label("Close").click();
+    harness.run_steps(STEPS);
+    harness.get_by_label("Lock all").click();
+    harness.run_steps(STEPS);
+    assert!(matches!(
+        harness.state().access_sent().as_slice(),
+        [AccessCommand::EndGrants]
+    ));
+
+    // A grant with no key unlocked still shows the bar, with Lock all.
+    let mut locked = access_window("1.8d");
+    set_access_view(
+        &mut locked,
+        AccessView {
+            grants: vec![fixtures::grant_web_01()],
+            ..AccessView::default()
+        },
+    );
+    assert_eq!(locked.state().status_bar_state(), StatusBar::NoKey);
+    assert!(locked.query_by_label("Lock all").is_some());
+}
+
+#[test]
+fn the_program_access_log_lists_lines_and_clear_asks_core() {
+    let mut harness = access_window("1.9");
+    assert!(
+        harness
+            .query_by_label("12:42:10 codex.exe db-backup password denied")
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_by_label(
+                "12:44:31 claude.exe web-01 key servers_ed25519 used, allowed until 13:41"
+            )
+            .is_some()
+    );
+    harness.get_by_label("Clear").click();
+    harness.run_steps(STEPS);
+    assert!(matches!(
+        harness.state().access_sent().as_slice(),
+        [AccessCommand::ClearLog]
+    ));
+    // Escape closes the log.
+    harness.key_press(Key::Escape);
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog, None);
+
+    // File > Program access… opens it.
+    let mut harness = main_window();
+    harness.run_steps(STEPS);
+    choose_in_file_menu(&mut harness, "Program access…");
+    assert_eq!(harness.state().dialog, Some(MainDialog::ProgramAccess));
 }
