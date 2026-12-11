@@ -59,6 +59,18 @@ pub trait Processes: Send + Sync {
     /// @param pid the process id.
     /// @return true while it runs.
     fn is_running(&self, pid: u32) -> bool;
+
+    /// The full image path of a running process.
+    ///
+    /// @param pid the process id.
+    /// @return the path, or None when it cannot be read.
+    fn image_path(&self, pid: u32) -> Option<String>;
+
+    /// When a running process started; with its id it names one process exactly.
+    ///
+    /// @param pid the process id.
+    /// @return the start time, or None when it cannot be read.
+    fn started(&self, pid: u32) -> Option<u64>;
 }
 
 /// The processes of Windows.
@@ -83,6 +95,14 @@ impl Processes for WindowsProcesses {
 
     fn is_running(&self, pid: u32) -> bool {
         super::process::is_running(pid)
+    }
+
+    fn image_path(&self, pid: u32) -> Option<String> {
+        super::process::image_path_of(pid)
+    }
+
+    fn started(&self, pid: u32) -> Option<u64> {
+        super::process::started_of(pid)
     }
 }
 
@@ -117,6 +137,70 @@ pub struct GateSetup {
     pub notify: Notify,
     /// Where saved passwords and passphrases are: Credential Manager, or memory in tests.
     pub secrets: Arc<dyn SecretStore>,
+    /// The programs that are PenSSH's own by their full paths, for `penssh ssh` and passwords.
+    pub trusted: TrustedPrograms,
+}
+
+/// PenSSH's programs by their full paths: what a process must be, not only be named, before
+/// PenSSH believes it is the `penssh` command, its askpass helper or the ssh of Windows. A copy
+/// of another program under the same name elsewhere is none of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrustedPrograms {
+    /// The `penssh` command next to the app (`cli\penssh.exe`, or `penssh-cli.exe` in a build
+    /// from source).
+    pub command: Option<PathBuf>,
+    /// `penssh-askpass.exe` next to that command.
+    pub askpass: Option<PathBuf>,
+    /// The ssh of Windows, `<System32>\OpenSSH\ssh.exe`.
+    pub ssh: Option<PathBuf>,
+}
+
+impl TrustedPrograms {
+    /// The programs from the `penssh` command's path and the ssh of Windows.
+    ///
+    /// @param command the `penssh` command, or None.
+    /// @param ssh the ssh of Windows, or None.
+    /// @return them; the helper is next to the command.
+    pub fn new(command: Option<PathBuf>, ssh: Option<PathBuf>) -> TrustedPrograms {
+        let askpass = command
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|folder| folder.join(ASKPASS_EXE));
+        TrustedPrograms {
+            command,
+            askpass,
+            ssh,
+        }
+    }
+}
+
+/// Tells whether a process's image path is a trusted program's file. Both are made canonical
+/// when they exist (long names, no `\\?\` difference), then compared ignoring case.
+///
+/// @param image the process's image path, as Windows tells it.
+/// @param trusted the program's path, or None when PenSSH does not know it.
+/// @return true for the same file.
+pub fn is_same_program(image: Option<&str>, trusted: Option<&Path>) -> bool {
+    let (Some(image), Some(trusted)) = (image, trusted) else {
+        return false;
+    };
+    comparable_path(Path::new(image)) == comparable_path(trusted)
+}
+
+/// A path in the form [`is_same_program`] compares: canonical when the file exists, without the
+/// `\\?\` prefix, with backslashes, in lower case.
+///
+/// @param path the path.
+/// @return the text to compare.
+fn comparable_path(path: &Path) -> String {
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = canonical.to_string_lossy().replace('/', "\\");
+    let plain = text
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .or_else(|| text.strip_prefix(r"\\?\").map(str::to_owned))
+        .unwrap_or(text);
+    plain.to_lowercase()
 }
 
 /// A key that a profile uses, with its public part.
@@ -563,9 +647,14 @@ impl Gate {
         };
         // 1. The profile `penssh ssh` named for this ssh.
         if let Some(ssh_pid) = requester.ssh_pid {
+            let processes = self.inner.setup.processes.clone();
+            let started = tokio::task::spawn_blocking(move || processes.started(ssh_pid))
+                .await
+                .ok()
+                .flatten();
             let deadline = Instant::now() + self.inner.setup.times.profile_wait;
             loop {
-                let note = self.state().ssh_note(ssh_pid);
+                let note = self.state().ssh_note_of(ssh_pid, started);
                 if let Some(note) = note {
                     let named = profiles
                         .iter()
@@ -1044,11 +1133,13 @@ impl Gate {
     }
 
     /// The `ssh.exe` that `penssh ssh` started for a profile, when a password request comes from
-    /// `penssh-askpass` run by it: the client is `penssh-askpass.exe`, its parent is that ssh,
-    /// the ssh's parent is the `penssh` command, and `penssh ssh` named this profile for it.
-    /// A jump host's `ssh -W` (its parent is an ssh) and programs that ask the pipe themselves
-    /// get nothing. `penssh ssh` tells its ssh right after starting it, so the note is waited
-    /// for a moment, as for keys.
+    /// `penssh-askpass` run by it: the client is PenSSH's own `penssh-askpass.exe`, its parent is
+    /// the ssh of Windows, the ssh's parent is PenSSH's own `penssh` command (all by their full
+    /// paths, see [`TrustedPrograms`]), and `penssh ssh` named this profile for exactly that
+    /// process (id and start time). A jump host's `ssh -W` (its parent is an ssh), programs that
+    /// ask the pipe themselves and copies of PenSSH's programs elsewhere get nothing. `penssh
+    /// ssh` tells its ssh right after starting it, so the note is waited for a moment, as for
+    /// keys.
     ///
     /// @param requester who asks.
     /// @param profile_id the profile asked for.
@@ -1058,24 +1149,37 @@ impl Gate {
         requester: &Requester,
         profile_id: &str,
     ) -> Option<(u32, Option<String>)> {
-        let askpass = requester.links.first()?;
-        let ssh = requester.links.get(1)?;
-        let starter = requester.links.get(2)?;
-        let chain_fits = askpass.pid == requester.client
-            && askpass.name.eq_ignore_ascii_case(ASKPASS_EXE)
-            && requester.ssh_pid == Some(ssh.pid)
-            && ssh.name.eq_ignore_ascii_case("ssh.exe")
-            && (starter.name.eq_ignore_ascii_case("penssh.exe")
-                || starter.name.eq_ignore_ascii_case("penssh-cli.exe"));
-        if !chain_fits {
+        let askpass = requester.links.first()?.pid;
+        let ssh = requester.links.get(1)?.pid;
+        let starter = requester.links.get(2)?.pid;
+        if askpass != requester.client || requester.ssh_pid != Some(ssh) {
+            return None;
+        }
+        let processes = self.inner.setup.processes.clone();
+        let (askpass_path, ssh_path, starter_path, ssh_started) =
+            tokio::task::spawn_blocking(move || {
+                (
+                    processes.image_path(askpass),
+                    processes.image_path(ssh),
+                    processes.image_path(starter),
+                    processes.started(ssh),
+                )
+            })
+            .await
+            .ok()?;
+        let trusted = &self.inner.setup.trusted;
+        let programs_fit = is_same_program(askpass_path.as_deref(), trusted.askpass.as_deref())
+            && is_same_program(ssh_path.as_deref(), trusted.ssh.as_deref())
+            && is_same_program(starter_path.as_deref(), trusted.command.as_deref());
+        if !programs_fit {
             return None;
         }
         let deadline = Instant::now() + self.inner.setup.times.profile_wait;
         loop {
-            let note = self.state().ssh_note(ssh.pid);
+            let note = self.state().ssh_note_of(ssh, ssh_started);
             if let Some(note) = note {
                 if note.profile_id == profile_id {
-                    return Some((ssh.pid, note.command));
+                    return Some((ssh, note.command));
                 }
                 return None;
             }
@@ -1187,7 +1291,9 @@ impl Gate {
     }
 
     /// `penssh ssh` tells which `ssh.exe` it started and for which profile, then waits until a
-    /// prompt opens for it or it ends.
+    /// prompt opens for it or it ends. Only PenSSH's own `penssh` command (by its full path)
+    /// may tell, only about its own child, and only for the ssh of Windows; the note names that
+    /// process exactly (id and start time).
     ///
     /// @param client the control pipe client's process id (the `penssh` command).
     /// @param ssh_pid the `ssh.exe` it started.
@@ -1202,11 +1308,24 @@ impl Gate {
         command: Option<String>,
     ) -> SshWatch {
         let processes = self.inner.setup.processes.clone();
-        let parent = tokio::task::spawn_blocking(move || processes.parent_of(ssh_pid))
-            .await
-            .ok()
-            .flatten();
-        if parent != Some(client) {
+        let facts = tokio::task::spawn_blocking(move || {
+            (
+                processes.parent_of(ssh_pid),
+                processes.image_path(client),
+                processes.image_path(ssh_pid),
+                processes.started(ssh_pid),
+            )
+        })
+        .await;
+        let Ok((parent, client_path, ssh_path, ssh_started)) = facts else {
+            return SshWatch::NotYours;
+        };
+        let trusted = &self.inner.setup.trusted;
+        let fits = parent == Some(client)
+            && ssh_started.is_some()
+            && is_same_program(client_path.as_deref(), trusted.command.as_deref())
+            && is_same_program(ssh_path.as_deref(), trusted.ssh.as_deref());
+        if !fits {
             return SshWatch::NotYours;
         }
         let profiles = self.profiles();
@@ -1216,7 +1335,7 @@ impl Gate {
             return SshWatch::NotYours;
         };
         self.state()
-            .note_ssh(ssh_pid, &profile.id, command, Instant::now());
+            .note_ssh(ssh_pid, ssh_started, &profile.id, command, Instant::now());
         loop {
             let opened = self
                 .state()
@@ -1672,7 +1791,7 @@ async fn tick_loop(inner: Weak<Inner>) {
 mod tests {
     use super::{
         AccessStart, Gate, GateSetup, PasswordReply, Processes, ProfileHostKey, SshWatch,
-        known_hosts_host, known_hosts_line,
+        TrustedPrograms, is_same_program, known_hosts_host, known_hosts_line,
     };
     use crate::agent::keys::tests::{ED25519_ENCRYPTED, ED25519_PLAIN};
     use crate::agent::list::LockAfter;
@@ -1726,6 +1845,18 @@ mod tests {
         fn is_running(&self, pid: u32) -> bool {
             self.running.lock().unwrap().contains(&pid)
         }
+
+        fn image_path(&self, pid: u32) -> Option<String> {
+            use crate::other_programs::process::ProcessSource;
+
+            self.table.lock().unwrap().image_path(pid)
+        }
+
+        fn started(&self, pid: u32) -> Option<u64> {
+            use crate::other_programs::process::ProcessSource;
+
+            self.table.lock().unwrap().started(pid)
+        }
     }
 
     fn table() -> FakeTable {
@@ -1763,9 +1894,23 @@ mod tests {
         table.add(422, 421, "penssh-askpass.exe", 53);
         table.add(423, 420, "ssh.exe", 54);
         table.add(424, 423, "penssh-askpass.exe", 55);
+        // Copies of PenSSH's programs under their names in a folder called `cli`, started by
+        // claude.exe's shell (500, 501, 502); a copied ssh under the real `penssh` command (503,
+        // 504); a copied askpass under the real ssh 230 (505).
+        table.add(500, 90, "penssh-cli.exe", 60);
+        table.set_path(500, r"C:\Temp\cli\penssh-cli.exe");
+        table.add(501, 500, "ssh.exe", 61);
+        table.set_path(501, r"C:\Temp\cli\ssh.exe");
+        table.add(502, 501, "penssh-askpass.exe", 62);
+        table.set_path(502, r"C:\Temp\cli\penssh-askpass.exe");
+        table.add(503, 190, "ssh.exe", 63);
+        table.set_path(503, r"C:\Temp\ssh.exe");
+        table.add(504, 503, "penssh-askpass.exe", 64);
+        table.add(505, 230, "penssh-askpass.exe", 65);
+        table.set_path(505, r"C:\Temp\cli\penssh-askpass.exe");
         FakeTable {
             table: Mutex::new(table),
-            running: Mutex::new(vec![100, 200, 230, 240, 250, 300, 400, 421, 423]),
+            running: Mutex::new(vec![100, 200, 230, 240, 250, 300, 400, 421, 423, 501, 503]),
         }
     }
 
@@ -1865,6 +2010,10 @@ mod tests {
                 front: FrontRequests::new(Arc::new(|| {})),
                 notify: Arc::new(|| {}),
                 secrets: secrets.clone(),
+                trusted: TrustedPrograms::new(
+                    Some(PathBuf::from(r"C:\Programs\penssh-cli.exe")),
+                    Some(PathBuf::from(r"C:\Programs\ssh.exe")),
+                ),
             },
             engine.handle().clone(),
         );
@@ -2457,7 +2606,7 @@ mod tests {
         fixture
             .gate
             .state()
-            .note_ssh(240, "id-vault", None, Instant::now());
+            .note_ssh(240, Some(37), "id-vault", None, Instant::now());
         let asked = ask_password(&fixture, 241);
         let card = first_card(&fixture);
         assert_eq!(card.kind, CardKind::Access);
@@ -2496,6 +2645,94 @@ mod tests {
             PasswordRefusal::Denied
         );
         assert!(started.elapsed() >= Duration::from_millis(250));
+    }
+
+    #[test]
+    fn copies_of_penssh_programs_get_no_note_and_no_password() {
+        let fixture = fixture(Duration::from_secs(60));
+        save(&fixture, "saved-password");
+        let watch = |client: u32, ssh_pid: u32| {
+            let gate = fixture.gate.clone();
+            answer(&spawn(&fixture, async move {
+                gate.watch_ssh(client, ssh_pid, "vault", None).await
+            }))
+        };
+        // A copied `penssh` command, and the real one telling about a copied ssh: no note.
+        assert_eq!(watch(500, 501), SshWatch::NotYours);
+        assert_eq!(watch(190, 503), SshWatch::NotYours);
+        assert!(fixture.gate.state().ssh_note(501).is_none());
+        assert!(fixture.gate.state().ssh_note(503).is_none());
+        // Even with notes, copies get no password: a whole copied chain, a copied ssh under the
+        // real command, and a copied askpass under the real ssh of `penssh ssh`.
+        fixture
+            .gate
+            .state()
+            .note_ssh(501, Some(61), "id-vault", None, Instant::now());
+        fixture
+            .gate
+            .state()
+            .note_ssh(503, Some(63), "id-vault", None, Instant::now());
+        penssh_ssh(&fixture, 190, 230, "vault", None);
+        for client in [502, 504, 505] {
+            assert_eq!(
+                refusal_of(answer(&ask_password(&fixture, client))),
+                PasswordRefusal::Denied,
+                "{client}"
+            );
+        }
+        no_card(&fixture);
+
+        // A note for an earlier process with the ssh's id (another start time) does not count.
+        fixture
+            .gate
+            .state()
+            .note_ssh(240, Some(999), "id-vault", None, Instant::now());
+        assert_eq!(
+            refusal_of(answer(&ask_password(&fixture, 241))),
+            PasswordRefusal::Denied
+        );
+        no_card(&fixture);
+    }
+
+    #[test]
+    fn a_program_path_is_compared_as_the_same_file() {
+        let folder = std::env::temp_dir().join(format!(
+            "penssh-test-same-program-{}",
+            crate::profiles::new_id(&[])
+        ));
+        std::fs::create_dir_all(folder.join("cli")).unwrap();
+        let file = folder.join("cli").join("penssh-askpass.exe");
+        std::fs::write(&file, b"").unwrap();
+        let text = file.display().to_string();
+        let trusted = Some(file.as_path());
+        assert!(is_same_program(Some(&text), trusted));
+        assert!(is_same_program(Some(&text.to_uppercase()), trusted));
+        assert!(is_same_program(Some(&format!(r"\\?\{text}")), trusted));
+        assert!(is_same_program(Some(&text.replace('\\', "/")), trusted));
+        let dotted = folder
+            .join("cli")
+            .join("..")
+            .join("cli")
+            .join("penssh-askpass.exe");
+        assert!(is_same_program(
+            Some(&dotted.display().to_string()),
+            trusted
+        ));
+        // Another file with the same name, an unknown path or an unknown program: not the same.
+        let other = folder.join("penssh-askpass.exe");
+        std::fs::write(&other, b"").unwrap();
+        assert!(!is_same_program(
+            Some(&other.display().to_string()),
+            trusted
+        ));
+        assert!(!is_same_program(None, trusted));
+        assert!(!is_same_program(Some(&text), None));
+        // Paths that do not exist are compared as text.
+        assert!(is_same_program(
+            Some(r"C:\Programs\SSH.exe"),
+            Some(std::path::Path::new(r"c:/programs/ssh.exe"))
+        ));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

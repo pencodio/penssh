@@ -414,21 +414,23 @@ mod tests {
         );
         assert!(std::path::Path::new(identity).is_file());
         assert_eq!(
-            args[..8],
+            args[..10],
             [
                 "-o",
                 "StrictHostKeyChecking=yes",
                 "-o",
                 "CheckHostIP=no",
                 "-o",
+                "PermitLocalCommand=no",
+                "-o",
                 "PreferredAuthentications=publickey",
                 "-o",
                 "BatchMode=yes"
             ]
         );
-        assert_eq!(args[8], "-o");
+        assert_eq!(args[10], "-o");
         assert_eq!(
-            args[9],
+            args[11],
             format!(
                 "IdentityAgent={}",
                 penssh_core::agent::pipe::identity_agent_value(&setup.agent_pipe())
@@ -474,6 +476,8 @@ mod tests {
             "{args:?}"
         );
         assert!(!args.iter().any(|arg| arg.contains("askpass")), "{args:?}");
+        // No LocalCommand of ~/.ssh/config may run the helper: PenSSH's value comes first.
+        assert_eq!(args[4..6], ["-o", "PermitLocalCommand=no"]);
 
         // A key profile gets no variables.
         let result = setup.run(&["ssh", "web-01", "true"]);
@@ -629,7 +633,7 @@ mod tests {
     }
 
     #[test]
-    fn known_hosts_command_comes_second_with_an_ssh_that_knows_it() {
+    fn known_hosts_command_follows_the_fixed_options_with_an_ssh_that_knows_it() {
         let setup = TestSetup::new("ssh-khc");
         let key = setup.write_key("servers_ed25519");
         setup.write_profiles(&[profile("web-01", Login::Key, &key)]);
@@ -647,12 +651,19 @@ mod tests {
                 panic!("ssh did not run: {calls:?}");
             };
             assert_eq!(
-                args[..4],
-                ["-o", "StrictHostKeyChecking=yes", "-o", "CheckHostIP=no"]
+                args[..6],
+                [
+                    "-o",
+                    "StrictHostKeyChecking=yes",
+                    "-o",
+                    "CheckHostIP=no",
+                    "-o",
+                    "PermitLocalCommand=no"
+                ]
             );
             let option = crate::ssh_args::known_hosts_command_option(&setup.places_command_exe());
             assert_eq!(
-                args.get(5) == Some(&option),
+                args.get(7) == Some(&option),
                 expected,
                 "{version:?}: {args:?}"
             );

@@ -2586,8 +2586,8 @@ Host db-backup
 ### penssh and penssh-askpass
 
 Two console programs from `crates/cli` (`penssh`, built as `penssh-cli.exe`, uses
-`penssh-core` for profiles, aliases and ssh arguments; `penssh-askpass` only needs
-windows-sys). They read the same files as PenSSH
+`penssh-core` for profiles, aliases and ssh arguments; `penssh-askpass` uses `penssh-core`
+for the control pipe and its one audited pipe-owner check, owner, 2026-12-11). They read the same files as PenSSH
 and talk to it through the **control pipe** `\\.\pipe\penssh-control-<user>`: made by PenSSH at
 start with the agent pipe's security (current user only, remote clients refused, first
 instance, `AgentPipe::create` and `create_instance`, `pipe.rs:60`-`:101`), one request and one
@@ -3189,9 +3189,12 @@ Step 4's core part adds passwords (`access.rs`, `gate.rs`); the UI draws 1.8c an
   "none" for no keys or grants, "(no time limit)", "until PenSSH closes", "for its next
   connection", "(not included in ~/.ssh/config)" and "ssh config: none (LOCALAPPDATA is not
   set)".
-- A password goes only to `penssh-askpass.exe` whose parent is the `ssh.exe` that `penssh ssh`
-  started and named this profile for (its parent is the `penssh` command; the note is waited
-  for as for keys). A jump host's `ssh -W`, an ssh a program runs itself and a program that
+- A password goes only to PenSSH's own `penssh-askpass.exe` (next to the `penssh` command)
+  whose parent is the ssh of Windows that `penssh ssh` started and named this profile for (its
+  parent is PenSSH's own `penssh` command; the note is waited for as for keys). Each is checked
+  by its full image path (canonical, ignoring case), not its name, and the note names the ssh
+  by id and start time. `ssh_started` is believed only from PenSSH's own `penssh` command about
+  its own child, the ssh of Windows; copies of PenSSH's programs elsewhere get nothing. A jump host's `ssh -W`, an ssh a program runs itself and a program that
   asks the pipe itself get "access denied in PenSSH." and the log result "refused, not asked by
   penssh ssh"; no card opens. The card shows the Command row `penssh ssh` told.
 - askpass also refuses the prompts of a password change (the prompt holds "new password" or
@@ -3200,8 +3203,11 @@ Step 4's core part adds passwords (`access.rs`, `gate.rs`); the UI draws 1.8c an
   exit 6: "the ssh of Windows is older than 8.4, so it cannot ask PenSSH for passwords. Update
   the OpenSSH Client of Windows (Settings, System, Optional features), or give this profile a
   key."; key profiles are not affected.
+- Every `penssh ssh` run gets `-o PermitLocalCommand=no` after `CheckHostIP=no` (a LocalCommand
+  of `~/.ssh/config` could otherwise run the helper with ssh's environment), and the caller
+  options `PermitLocalCommand` and `LocalCommand` are refused like the others.
 - After a password request of an `ssh.exe` failed (Deny, no answer, Cancel), its later requests
-  fail the same way at once, so ssh's further prompts never wait again. A new `penssh ssh` note for a
+  fail the same way at once, so ssh's further prompts never wait again (owner, 2026-12-11: accepted). A new `penssh ssh` note for a
   process id forgets what became of the requests of an earlier process with that id. Lock all also wipes the
   passwords kept for the next connection. `penssh request` and `penssh status <host>` look at
   an Allow once without using it up.
@@ -3251,6 +3257,9 @@ file today (saved passphrase, else the 2.4 prompt, then the key goes to the agen
   Accepted (step 4): the write buffer of the tokio/mio named pipe that sends the answer to
   `penssh-askpass` keeps the hex of the password until it is reused or freed; PenSSH's own
   buffers are wiped.
+  The checks of program paths stop other programs from posing as PenSSH's; they do not stop a
+  program that runs as the same user from injecting code into PenSSH's own processes (the
+  `penssh` command, ssh or the helper), which Windows allows within one user.
 - The toast holds program, profile and user names only; `PENSSH_TEST_PIPE_SUFFIX` is not a
   secret and works only in debug builds.
 - The generated ssh config, `index.toml`, the public files, the Include lines, the Program

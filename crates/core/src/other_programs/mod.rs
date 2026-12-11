@@ -231,6 +231,10 @@ impl OtherPrograms {
                 front: front.clone(),
                 notify: notify.clone(),
                 secrets: setup.secrets.clone(),
+                trusted: gate::TrustedPrograms::new(
+                    setup.known_hosts_command.clone(),
+                    setup.system_ssh.clone(),
+                ),
             },
             engine.handle().clone(),
         );

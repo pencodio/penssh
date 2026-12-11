@@ -16,7 +16,7 @@ pub const VALUE_LETTERS: &str = "BbcDEeFIiJLlmOoPpQRSWw";
 pub const REFUSED_LETTERS: &str = "FiAJlp";
 
 /// `-o` options PenSSH refuses, named as ssh names them (compared ignoring case).
-pub const REFUSED_OPTIONS: [&str; 25] = [
+pub const REFUSED_OPTIONS: [&str; 27] = [
     "ProxyJump",
     "StrictHostKeyChecking",
     "KnownHostsCommand",
@@ -39,6 +39,8 @@ pub const REFUSED_OPTIONS: [&str; 25] = [
     "SecurityKeyProvider",
     "ProxyCommand",
     "ProxyUseFdpass",
+    "PermitLocalCommand",
+    "LocalCommand",
     "User",
     "Port",
     "HostName",
@@ -234,11 +236,15 @@ pub fn build(
 ) -> Vec<String> {
     // CheckHostIP=no: an ssh older than 8.5 checks it by default and would add the address
     // to ~/.ssh/known_hosts itself, also for a key the user trusted without saving.
+    // PermitLocalCommand=no: a LocalCommand from ~/.ssh/config never runs, so nothing in it can
+    // run penssh-askpass with ssh's environment and print the password.
     let mut args: Vec<String> = vec![
         "-o".to_owned(),
         "StrictHostKeyChecking=yes".to_owned(),
         "-o".to_owned(),
         "CheckHostIP=no".to_owned(),
+        "-o".to_owned(),
+        "PermitLocalCommand=no".to_owned(),
     ];
     if let Some(command) = known_hosts_command {
         args.push("-o".to_owned());
@@ -450,6 +456,8 @@ mod tests {
                 "-o",
                 "CheckHostIP=no",
                 "-o",
+                "PermitLocalCommand=no",
+                "-o",
                 "KnownHostsCommand=\"C:/Apps/Pen SSH/cli/penssh.exe\" host-key %I %H %p %t %K",
                 "-o",
                 "PreferredAuthentications=publickey",
@@ -486,6 +494,8 @@ mod tests {
                 "StrictHostKeyChecking=yes",
                 "-o",
                 "CheckHostIP=no",
+                "-o",
+                "PermitLocalCommand=no",
                 "-o",
                 "PreferredAuthentications=password,keyboard-interactive",
                 "db.example.com",

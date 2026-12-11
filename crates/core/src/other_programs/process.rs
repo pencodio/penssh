@@ -392,50 +392,67 @@ pub fn is_running(pid: u32) -> bool {
     read != 0 && i32::try_from(code).ok() == Some(STILL_ACTIVE)
 }
 
+/// When a running process started, in 100 ns steps since 1601: with its id, it names one process
+/// exactly.
+///
+/// @param pid the process id.
+/// @return the start time, or None when it cannot be read.
+pub fn started_of(pid: u32) -> Option<u64> {
+    let process = SystemProcesses::open(pid)?;
+    let empty = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let (mut created, mut exited, mut kernel, mut user) = (empty, empty, empty, empty);
+    // SAFETY: the handle is open; the four FILETIMEs live for the call.
+    let read = unsafe {
+        GetProcessTimes(
+            process.as_raw_handle(),
+            &raw mut created,
+            &raw mut exited,
+            &raw mut kernel,
+            &raw mut user,
+        )
+    };
+    (read != 0)
+        .then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+}
+
+/// The full image path of a running process.
+///
+/// @param pid the process id.
+/// @return the path, or None when it cannot be read.
+pub fn image_path_of(pid: u32) -> Option<String> {
+    let process = SystemProcesses::open(pid)?;
+    let mut buffer = vec![0_u16; 32_768];
+    let mut length = u32::try_from(buffer.len()).unwrap_or(0);
+    // SAFETY: the handle is open; `buffer` has room for `length` units.
+    let read = unsafe {
+        QueryFullProcessImageNameW(
+            process.as_raw_handle(),
+            PROCESS_NAME_WIN32,
+            buffer.as_mut_ptr(),
+            &raw mut length,
+        )
+    };
+    if read == 0 {
+        return None;
+    }
+    let length = usize::try_from(length).ok()?;
+    Some(String::from_utf16_lossy(buffer.get(..length)?))
+}
+
 impl ProcessSource for SystemProcesses {
     fn entry(&self, pid: u32) -> Option<ProcessEntry> {
         self.entries.get(&pid).cloned()
     }
 
     fn started(&self, pid: u32) -> Option<u64> {
-        let process = SystemProcesses::open(pid)?;
-        let empty = FILETIME {
-            dwLowDateTime: 0,
-            dwHighDateTime: 0,
-        };
-        let (mut created, mut exited, mut kernel, mut user) = (empty, empty, empty, empty);
-        // SAFETY: the handle is open; the four FILETIMEs live for the call.
-        let read = unsafe {
-            GetProcessTimes(
-                process.as_raw_handle(),
-                &raw mut created,
-                &raw mut exited,
-                &raw mut kernel,
-                &raw mut user,
-            )
-        };
-        (read != 0)
-            .then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+        started_of(pid)
     }
 
     fn image_path(&self, pid: u32) -> Option<String> {
-        let process = SystemProcesses::open(pid)?;
-        let mut buffer = vec![0_u16; 32_768];
-        let mut length = u32::try_from(buffer.len()).unwrap_or(0);
-        // SAFETY: the handle is open; `buffer` has room for `length` units.
-        let read = unsafe {
-            QueryFullProcessImageNameW(
-                process.as_raw_handle(),
-                PROCESS_NAME_WIN32,
-                buffer.as_mut_ptr(),
-                &raw mut length,
-            )
-        };
-        if read == 0 {
-            return None;
-        }
-        let length = usize::try_from(length).ok()?;
-        Some(String::from_utf16_lossy(buffer.get(..length)?))
+        image_path_of(pid)
     }
 
     fn command_line(&self, pid: u32) -> Option<String> {
