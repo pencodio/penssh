@@ -28,7 +28,6 @@ use penssh_core::agent::{AgentCommand, AgentSnapshot, AgentStatus, KeyAgent, Loc
 use penssh_core::fixtures;
 use penssh_core::openssh::OpenSshTools;
 use penssh_core::other_programs::OtherPrograms;
-use penssh_core::other_programs::generated_config::WRITE_FAILED_TITLE;
 use penssh_core::places::{Places, PlacesData};
 use penssh_core::profiles::ssh_config::SshConfig;
 use penssh_core::profiles::store::{KeySources, ProfileStore};
@@ -826,19 +825,20 @@ impl MainWindow {
     }
 
     /// Hands the profiles to other programs (the control pipe and the generated ssh config,
-    /// written again when they changed) and shows a failed config write in the banner (1.1c),
-    /// once per reason, when the banner is free. A profile file that cannot be read hands over
-    /// nothing, so the generated config keeps its hosts.
+    /// written again when they changed) and shows a control pipe that could not be made, or a
+    /// failed config write (once per reason), in the banner (1.1c) when the banner is free. A
+    /// profile file that cannot be read hands over nothing, so the generated config keeps its
+    /// hosts.
     fn follow_other_programs(&mut self) {
         if self.store.load_error().is_none() {
             self.programs.set_profiles(self.store.profiles());
         }
         if self.banner.is_none()
-            && let Some(error) = self.programs.take_config_error()
+            && let Some(problem) = self.programs.take_problem()
         {
             self.banner = Some(Banner {
-                title: WRITE_FAILED_TITLE.to_owned(),
-                detail: format!("{}: {}", error.path, error.reason),
+                title: problem.title,
+                detail: problem.detail,
             });
         }
     }

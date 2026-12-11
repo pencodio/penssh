@@ -82,6 +82,29 @@ fn one_line(text: &str) -> String {
         .collect()
 }
 
+/// The end of the comment that stands for a profile whose fields ssh would not read safely.
+pub const UNSAFE_PROFILE: &str = "cannot be used by other programs: its host, user, ProxyJump or key file has characters ssh does not accept.";
+
+/// Tells whether a profile's values can go into the config: the profile dialog's checks, which
+/// a hand-edited `profiles.toml` may not have passed, and a key file path without quotes or
+/// control characters. Without them a value could end its line and add options of its own.
+///
+/// @param entry the profile and its identity file.
+/// @return true when every value is safe.
+fn profile_is_safe(entry: &ConfigProfile) -> bool {
+    let profile = &entry.profile;
+    let identity_ok = entry.identity_file.as_ref().is_none_or(|path| {
+        let text = path.display().to_string();
+        !text.contains('"') && !text.chars().any(char::is_control)
+    });
+    !profile.host.is_empty()
+        && crate::profiles::host_is_safe(&profile.host)
+        && (profile.user.is_empty() || crate::profiles::user_is_safe(&profile.user))
+        && (profile.proxy_jump.is_empty()
+            || crate::profiles::proxy_jump_is_safe(&profile.proxy_jump))
+        && identity_ok
+}
+
 /// Builds the whole file.
 ///
 /// @param profiles the profiles in `profiles.toml` order, with their identity files.
@@ -104,15 +127,20 @@ pub fn config_text(profiles: &[ConfigProfile], settings: &ConfigSettings) -> Str
             text.push_str(&format!("# {} has no key yet.\n", one_line(&profile.name)));
             continue;
         }
+        if !profile_is_safe(entry) {
+            text.push_str(&format!("# {} {UNSAFE_PROFILE}\n", one_line(&profile.name)));
+            continue;
+        }
         let mut lines: Vec<String> = vec![
             format!("Host {alias}"),
-            format!("HostName {}", profile.host),
+            format!("HostName {}", profile.host.replace('%', "%%")),
         ];
         if profile.port != 22 {
             lines.push(format!("Port {}", profile.port));
         }
         if !profile.user.is_empty() {
-            lines.push(format!("User {}", profile.user));
+            // ssh reads `\` as an escape in config values (DOMAIN\user).
+            lines.push(format!("User {}", profile.user.replace('\\', r"\\")));
         }
         match (&profile.login, &entry.identity_file) {
             (Login::Key, Some(identity)) => {
@@ -176,23 +204,50 @@ pub fn identity_file_for(
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            crate::agent::public_keys::write_public_file(public_dir, &public, &name).ok()
+            ensure_public_file(public_dir, &public, &name).ok()
         }
         _ => None,
     };
     Some(written.unwrap_or(private))
 }
 
-/// Writes the file when its text differs from what is there, with the ACL OpenSSH wants.
+/// Writes a key's public file only when it is missing or holds another text, so a profile
+/// change does not rewrite every public file (the agent writes them too, for terminals).
+///
+/// @param folder the public key folder.
+/// @param public the public key.
+/// @param key_file_name the private key file's name, as the comment.
+/// @return the file's path, or why it could not be written.
+fn ensure_public_file(
+    folder: &Path,
+    public: &russh::keys::ssh_key::PublicKey,
+    key_file_name: &str,
+) -> Result<PathBuf, String> {
+    use russh::keys::ssh_key::HashAlg;
+
+    let fingerprint = public.fingerprint(HashAlg::Sha256).to_string();
+    let path = folder.join(crate::agent::public_keys::public_file_name(&fingerprint));
+    let line = crate::agent::public_keys::public_line(public, key_file_name)?;
+    if std::fs::read(&path).is_ok_and(|old| old == line.as_bytes()) {
+        return Ok(path);
+    }
+    crate::file_write::write_replacing_shared(&path, &line, &|_temporary| Ok(()))
+        .map_err(|error| crate::errors::io_text(&error))?;
+    Ok(path)
+}
+
+/// Writes the file when its text differs from what is there, with the ACL OpenSSH wants. A file
+/// that has the text already gets that ACL again, in case it was opened up since.
 ///
 /// @param path the file.
 /// @param text the whole text.
 /// @return true when it was written, false when it had that text already, or the error.
 pub fn write_if_changed(path: &Path, text: &str) -> std::io::Result<bool> {
     if std::fs::read(path).is_ok_and(|old| old == text.as_bytes()) {
+        crate::agent::security::restrict_to_user_system_admins(path)?;
         return Ok(false);
     }
-    crate::file_write::write_replacing_prepared(
+    crate::file_write::write_replacing_shared(
         path,
         text,
         &crate::agent::security::restrict_to_user_system_admins,
@@ -532,6 +587,57 @@ Host db-backup
     }
 
     #[test]
+    fn values_ssh_would_misread_leave_only_a_comment() {
+        // profiles.toml edited by hand never went through the profile dialog's checks.
+        let entry = |change: &dyn Fn(&mut Profile)| {
+            let mut profile = profile("web", "web.example.com", Login::Password);
+            change(&mut profile);
+            ConfigProfile {
+                profile,
+                identity_file: None,
+            }
+        };
+        let unsafe_entries = [
+            entry(&|profile| profile.user = "John Doe".to_owned()),
+            entry(&|profile| profile.host = "h\n  ProxyCommand calc.exe".to_owned()),
+            entry(&|profile| profile.host = String::new()),
+            entry(&|profile| profile.host = "-oProxyCommand=x".to_owned()),
+            entry(&|profile| profile.proxy_jump = "a b".to_owned()),
+            entry(&|profile| profile.user = "u\"ser".to_owned()),
+        ];
+        for unsafe_entry in unsafe_entries {
+            let text = config_text(std::slice::from_ref(&unsafe_entry), &settings(None));
+            assert_eq!(
+                text,
+                format!("{HEADER}\n# web {}\n", super::UNSAFE_PROFILE),
+                "{:?}",
+                unsafe_entry.profile
+            );
+        }
+        let mut keyed = profile("key", "h", Login::Key);
+        keyed.key_file = "x".to_owned();
+        let text = config_text(
+            &[ConfigProfile {
+                profile: keyed,
+                identity_file: Some(PathBuf::from("C:\\keys\\a\"\nProxyCommand x")),
+            }],
+            &settings(None),
+        );
+        assert!(!text.contains("ProxyCommand"), "{text}");
+
+        // Safe values that ssh would expand or unescape are written so it reads them back.
+        let text = config_text(
+            &[entry(&|profile| {
+                profile.host = "fe80::1%eth0".to_owned();
+                profile.user = r"DOMAIN\backup".to_owned();
+            })],
+            &settings(None),
+        );
+        assert!(text.contains("  HostName fe80::1%%eth0\n"), "{text}");
+        assert!(text.contains(r"  User DOMAIN\\backup"), "{text}");
+    }
+
+    #[test]
     fn a_name_cannot_break_out_of_its_comment() {
         let text = config_text(
             &[ConfigProfile {
@@ -603,7 +709,41 @@ Host db-backup
         assert!(write_if_changed(&path, "two\n").unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "two\n");
         assert!(!crate::agent::security::file_readable_by_others(&path).unwrap());
-        assert!(!path.with_file_name("ssh_config.tmp").exists());
+        // No temporary file is left next to it.
+        let names: Vec<String> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["ssh_config"]);
+
+        // A file with the right text but opened up to everyone gets its ACL back.
+        crate::agent::security::open_file_to_everyone(&path).unwrap();
+        assert!(crate::agent::security::file_readable_by_others(&path).unwrap());
+        assert!(!write_if_changed(&path, "two\n").unwrap());
+        assert!(!crate::agent::security::file_readable_by_others(&path).unwrap());
+    }
+
+    #[test]
+    fn a_config_that_ssh_holds_open_is_replaced_once_it_lets_go() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        // FILE_SHARE_READ only, as a reader that does not let the file be replaced.
+        const FILE_SHARE_READ: u32 = 1;
+        let folder = Folder::new();
+        let path = folder.0.join("ssh_config");
+        assert!(write_if_changed(&path, "one\n").unwrap());
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&path)
+            .unwrap();
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            drop(held);
+        });
+        assert!(write_if_changed(&path, "two\n").unwrap());
+        reader.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "two\n");
     }
 
     /// Waits until the writer handled a number of lists.

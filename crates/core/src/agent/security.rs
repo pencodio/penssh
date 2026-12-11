@@ -135,13 +135,15 @@ unsafe impl Send for PipeSecurity {}
 unsafe impl Sync for PipeSecurity {}
 
 impl PipeSecurity {
-    /// Builds the descriptor `D:P(A;;GA;;;<current user SID>)`: a protected DACL that allows
+    /// Builds the descriptor `O:<current user SID>D:P(A;;GA;;;<current user SID>)`: owned by the
+    /// current user (also when PenSSH runs elevated, whose default owner is Administrators, so
+    /// clients can check the owner), with a protected DACL that allows
     /// only the current user.
     ///
     /// @return the security attributes, or the Win32 error.
     pub fn current_user_only() -> io::Result<PipeSecurity> {
         let sid = UserSid::current()?.to_sddl()?;
-        let sddl = wide(&format!("D:P(A;;GA;;;{sid})"));
+        let sddl = wide(&format!("O:{sid}D:P(A;;GA;;;{sid})"));
         let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         // SAFETY: `sddl` is NUL-terminated; `descriptor` receives a LocalAlloc buffer freed in
         // Drop.
@@ -241,7 +243,7 @@ fn set_dacl(path: &Path, sddl: &str, protected: bool) -> io::Result<()> {
     let result = if found == 0 || present == 0 || dacl.is_null() {
         Err(io::Error::other("the security descriptor has no DACL"))
     } else {
-        let name = wide(&path.display().to_string());
+        let name = wide_path(path);
         let inheritance = if protected {
             PROTECTED_DACL_SECURITY_INFORMATION
         } else {
@@ -287,6 +289,78 @@ pub(crate) fn open_folder_to_everyone(folder: &Path) -> io::Result<()> {
     )
 }
 
+/// Lets everyone read and write one file (tests of the ACL code).
+///
+/// @param file the file.
+/// @return the Win32 error, if any.
+#[cfg(test)]
+pub(crate) fn open_file_to_everyone(file: &Path) -> io::Result<()> {
+    let sid = UserSid::current()?.to_sddl()?;
+    set_dacl(file, &format!("D:P(A;;FA;;;WD)(A;;FA;;;{sid})"), true)
+}
+
+/// The owner of a kernel object, such as the server end of a named pipe seen from a client.
+///
+/// @param object the open object (a pipe client can read its server's owner); its handle stays
+///   valid while it is borrowed.
+/// @return the owner's SID as text (`S-1-5-21-…`), or the Win32 error.
+pub fn object_owner_sddl(object: &impl std::os::windows::io::AsRawHandle) -> io::Result<String> {
+    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+
+    let handle: HANDLE = object.as_raw_handle();
+    let mut owner: PSID = std::ptr::null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: `handle` is open; `owner` points into `descriptor`, a LocalAlloc buffer freed
+    // below.
+    let status = unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &raw mut owner,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &raw mut descriptor,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::from_raw_os_error(
+            i32::try_from(status).unwrap_or(i32::MAX),
+        ));
+    }
+    let result = if owner.is_null() {
+        Err(io::Error::other("the object has no owner"))
+    } else {
+        let mut text: *mut u16 = std::ptr::null_mut();
+        // SAFETY: `owner` is valid while `descriptor` lives; `text` receives a LocalAlloc buffer
+        // freed below.
+        let converted = unsafe { ConvertSidToStringSidW(owner, &raw mut text) };
+        if converted == 0 || text.is_null() {
+            Err(io::Error::last_os_error())
+        } else {
+            let sddl = wide_to_string(text);
+            // SAFETY: `text` came from ConvertSidToStringSidW and is freed once.
+            unsafe { LocalFree(text.cast()) };
+            Ok(sddl)
+        }
+    };
+    // SAFETY: `descriptor` came from GetSecurityInfo and is freed once.
+    unsafe { LocalFree(descriptor) };
+    result
+}
+
+/// A path as a NUL-terminated UTF-16 string for Win32, from the path's own characters (not its
+/// lossy display text).
+///
+/// @param path the path.
+/// @return the wide string.
+fn wide_path(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+
+    path.as_os_str().encode_wide().chain(Some(0)).collect()
+}
+
 /// Checks whether a file's DACL lets anyone other than its owner, the current user, SYSTEM and
 /// Administrators read it.
 ///
@@ -294,7 +368,7 @@ pub(crate) fn open_folder_to_everyone(folder: &Path) -> io::Result<()> {
 /// @return true when someone else can read it, or the Win32 error.
 pub fn file_readable_by_others(path: &Path) -> io::Result<bool> {
     let user = UserSid::current()?;
-    let name = wide(&path.display().to_string());
+    let name = wide_path(path);
     let mut owner: PSID = std::ptr::null_mut();
     let mut dacl: *mut ACL = std::ptr::null_mut();
     let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();

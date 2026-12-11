@@ -2545,6 +2545,11 @@ Host db-backup
 - Password profiles: the options of the terminal's arguments (`terminal.rs:137`-`:140`), no
   IdentityFile.
 - A key profile without a key: only the comment "# <name> has no key yet."
+- A profile whose host, user or ProxyJump fails the profile dialog's checks (`profiles.toml`
+  edited by hand), or whose key file path has a `"` or a control character: only the comment
+  "# <name> cannot be used by other programs: its host, user, ProxyJump or key file has
+  characters ssh does not accept." (step 1). `%` in `HostName` is doubled and `\` in `User`
+  is written `\\`, so ssh reads them back as they are (checked with `ssh -G`).
 - Profiles in `profiles.toml` order. Nothing else goes in the file.
 - A write that fails shows the error banner (1.1c) once per reason: "Could not write the ssh
   config for other programs." with the path and reason. Profiles still work in PenSSH.
@@ -2594,7 +2599,11 @@ is a 4-byte little-endian length, then that many bytes of JSON. A request has a 
 field, an answer an `"answer"` field; both are `serde` enums (`ControlRequest`,
 `ControlAnswer`), so later steps add variants and fields. `control::ask` and `ask_blocking` (for
 `crates/cli`, which has no runtime of its own) open the pipe, retry while it is busy and return
-`ControlError::NotRunning` when no PenSSH has it. The pipe name comes from
+`ControlError::NotRunning` when no PenSSH has it. PenSSH makes its pipes owned by the current
+user (`O:<SID>` in their security descriptor, also when it runs elevated), and `ask` refuses a
+pipe with another owner (`ControlError::NotOwnPipe`), so a program of another Windows account
+that took the name first is never trusted. When PenSSH cannot create the control pipe, the
+error banner (1.1c) says "Other programs cannot reach PenSSH." with the reason. The pipe name comes from
 `pipe_names::control_pipe()` (with the test suffix). A request that does not arrive within 5 s,
 or whose length is over 64 KiB, is closed without an answer; JSON that cannot be read gets
 `{"answer":"bad_request","message":…}`.

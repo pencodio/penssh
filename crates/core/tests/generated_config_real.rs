@@ -90,9 +90,17 @@ fn ssh_reads_the_generated_config_through_an_include() {
     let password = Profile {
         id: format!("{test_id}-password"),
         name: format!("PenSSH password {test_id}"),
+        user: r"DOMAIN\backup".to_owned(),
         login: Login::Password,
         key_file: String::new(),
         ..profile.clone()
+    };
+    // A zone id: ssh would read %e as a token unless it is doubled.
+    let zone = Profile {
+        id: format!("{test_id}-zone"),
+        name: format!("PenSSH zone {test_id}"),
+        host: "fe80::1%eth0".to_owned(),
+        ..password.clone()
     };
     let identity =
         identity_file_for(&profile, Some(&home), Some(&public_dir)).expect("servers_rsa has a key");
@@ -118,6 +126,10 @@ fn ssh_reads_the_generated_config_through_an_include() {
             profile: password.clone(),
             identity_file: None,
         },
+        ConfigProfile {
+            profile: zone.clone(),
+            identity_file: None,
+        },
     ];
     let generated = folder.0.join("penssh").join("ssh_config");
     assert!(write_if_changed(&generated, &config_text(&entries, &settings)).unwrap());
@@ -133,7 +145,7 @@ fn ssh_reads_the_generated_config_through_an_include() {
     )
     .unwrap();
 
-    let aliases = alias::aliases(&[profile, password]);
+    let aliases = alias::aliases(&[profile, password, zone]);
     let run = |alias: &str| {
         let output = std::process::Command::new(&ssh)
             .arg("-G")
@@ -201,4 +213,12 @@ fn ssh_reads_the_generated_config_through_an_include() {
         Some("password,keyboard-interactive"),
         "{password}"
     );
+    // ssh reads the backslash and the % back as they were.
+    assert_eq!(
+        value_of(&password, "user"),
+        Some(r"DOMAIN\backup"),
+        "{password}"
+    );
+    let zone = run(&aliases[2]);
+    assert_eq!(value_of(&zone, "hostname"), Some("fe80::1%eth0"), "{zone}");
 }

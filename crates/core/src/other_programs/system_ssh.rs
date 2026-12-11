@@ -3,6 +3,7 @@
 //! with an older one the generated config leaves it out.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// The OpenSSH version that added `KnownHostsCommand`.
 pub const KNOWN_HOSTS_COMMAND_SINCE: SshVersion = SshVersion { major: 8, minor: 5 };
@@ -71,30 +72,86 @@ fn leading_number(text: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
-/// Runs `ssh -V` and reads its version. It starts a process, so run it off the UI thread.
+/// How long `ssh -V` may take before it is given up (and killed).
+pub const VERSION_TIME: Duration = Duration::from_secs(5);
+
+/// Runs `ssh -V` and reads its version, giving up after [`VERSION_TIME`]. It starts a process,
+/// so run it off the UI thread.
 ///
 /// @param ssh the ssh program, by its full path.
-/// @return the version, or None when it did not run or printed no version.
+/// @return the version, or None when it did not run, took too long or printed no version.
 pub fn version_of(ssh: &Path) -> Option<SshVersion> {
+    let text = output_within(ssh, &["-V"], VERSION_TIME)?;
+    parse_version(&text)
+}
+
+/// Runs a program and returns what it printed, unless it takes too long: then it is killed.
+///
+/// @param program the program, by its full path.
+/// @param args its arguments.
+/// @param limit how long it may run.
+/// @return standard error and standard output, or None when it did not start or ran too long.
+fn output_within(program: &Path, args: &[&str], limit: Duration) -> Option<String> {
+    use std::io::Read;
     use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
 
     // No console window flashes up from the GUI app.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    let output = std::process::Command::new(ssh)
-        .arg("-V")
-        .stdin(std::process::Stdio::null())
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW)
-        .output()
+        .spawn()
         .ok()?;
-    let mut text = String::from_utf8_lossy(&output.stderr).into_owned();
-    text.push_str(&String::from_utf8_lossy(&output.stdout));
-    parse_version(&text)
+    // The pipes are read on threads of their own, so a full pipe never blocks the program.
+    let readers: Vec<std::thread::JoinHandle<Vec<u8>>> = [
+        child
+            .stderr
+            .take()
+            .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
+        child
+            .stdout
+            .take()
+            .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = pipe.read_to_end(&mut bytes);
+            bytes
+        })
+    })
+    .collect();
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if started.elapsed() < limit => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut text = String::new();
+    for reader in readers {
+        if let Ok(bytes) = reader.join() {
+            text.push_str(&String::from_utf8_lossy(&bytes));
+        }
+    }
+    Some(text)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{SshVersion, parse_version, path_in, version_of};
+    use super::{SshVersion, output_within, parse_version, path_in, version_of};
     use std::path::Path;
 
     #[test]
@@ -144,5 +201,22 @@ mod tests {
             Path::new(r"C:\Windows\System32\OpenSSH\ssh.exe")
         );
         assert_eq!(version_of(Path::new(r"Z:\no\such\ssh.exe")), None);
+    }
+
+    #[test]
+    fn a_program_that_runs_too_long_is_given_up() {
+        let system = crate::terminal::system_directory().unwrap();
+        let ping = system.join("PING.EXE");
+        let started = std::time::Instant::now();
+        let output = output_within(
+            &ping,
+            &["-n", "30", "127.0.0.1"],
+            std::time::Duration::from_millis(300),
+        );
+        assert_eq!(output, None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        // One that ends in time gives what it printed.
+        let output = output_within(&ping, &["-n", "1", "127.0.0.1"], super::VERSION_TIME).unwrap();
+        assert!(output.contains("127.0.0.1"), "{output}");
     }
 }

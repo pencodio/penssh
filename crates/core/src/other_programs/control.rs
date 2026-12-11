@@ -149,6 +149,9 @@ pub enum ControlError {
     /// The pipe failed.
     #[error("The control pipe failed: {0}")]
     Pipe(String),
+    /// The pipe belongs to another Windows account: not this user's PenSSH.
+    #[error("The control pipe belongs to another Windows account, so it is not your PenSSH.")]
+    NotOwnPipe,
 }
 
 /// Why a message could not be read.
@@ -438,7 +441,8 @@ pub async fn ask_over<S: AsyncRead + AsyncWrite + Unpin>(
     serde_json::from_slice(&answer).map_err(|error| ControlError::BadAnswer(error.to_string()))
 }
 
-/// Asks the running PenSSH one thing through its control pipe.
+/// Asks the running PenSSH one thing through its control pipe. The pipe's owner must be this
+/// Windows user: another account could create the pipe name first and pretend to be PenSSH.
 ///
 /// @param pipe the control pipe's name (`pipe_names::control_pipe`).
 /// @param request the request.
@@ -449,6 +453,25 @@ pub async fn ask(
     pipe: &str,
     request: &ControlRequest,
     answer_time: Duration,
+) -> Result<ControlAnswer, ControlError> {
+    let user = crate::agent::security::UserSid::current()
+        .and_then(|sid| sid.to_sddl())
+        .map_err(|error| ControlError::Pipe(error.to_string()))?;
+    ask_with_owner(pipe, request, answer_time, &user).await
+}
+
+/// [`ask`] with the owner the pipe must have.
+///
+/// @param pipe the control pipe's name.
+/// @param request the request.
+/// @param answer_time how long to wait for the pipe and the answer.
+/// @param owner the SID the pipe's owner must have, as text.
+/// @return the answer, or why there is none.
+async fn ask_with_owner(
+    pipe: &str,
+    request: &ControlRequest,
+    answer_time: Duration,
+    owner: &str,
 ) -> Result<ControlAnswer, ControlError> {
     tokio::time::timeout(answer_time, async {
         let mut client = loop {
@@ -464,6 +487,11 @@ pub async fn ask(
                 Err(error) => return Err(ControlError::Pipe(error.to_string())),
             }
         };
+        let found = crate::agent::security::object_owner_sddl(&client)
+            .map_err(|error| ControlError::Pipe(error.to_string()))?;
+        if !found.eq_ignore_ascii_case(owner) {
+            return Err(ControlError::NotOwnPipe);
+        }
         ask_over(&mut client, request).await
     })
     .await
@@ -493,7 +521,7 @@ mod tests {
     use super::{
         ANSWER_TIME, ControlAnswer, ControlError, ControlPipe, ControlRequest, ControlState,
         FrameError, HostKeyResult, MAX_MESSAGE, NOT_SUPPORTED_YET, ask, ask_blocking, ask_over,
-        read_message, serve_connection, write_message,
+        ask_with_owner, read_message, serve_connection, write_message,
     };
     use crate::agent::{AgentSnapshot, AgentStatus, AgentView, KeyState, KeyView};
     use crate::profiles::{Login, Profile};
@@ -883,5 +911,30 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(answer, ControlAnswer::Profile(_)));
+        // A pipe owned by another account (SYSTEM here) is not this user's PenSSH: nothing is
+        // sent to it.
+        let runtime = runtime();
+        assert_eq!(
+            runtime.block_on(ask_with_owner(
+                &pipe,
+                &ControlRequest::Status,
+                ANSWER_TIME,
+                "S-1-5-18"
+            )),
+            Err(ControlError::NotOwnPipe)
+        );
+        let owner = crate::agent::security::UserSid::current()
+            .unwrap()
+            .to_sddl()
+            .unwrap();
+        assert!(matches!(
+            runtime.block_on(ask_with_owner(
+                &pipe,
+                &ControlRequest::Status,
+                ANSWER_TIME,
+                &owner
+            )),
+            Ok(ControlAnswer::Status(_))
+        ));
     }
 }

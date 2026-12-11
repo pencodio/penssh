@@ -69,6 +69,36 @@ impl OtherProgramsSetup {
     }
 }
 
+/// The banner's first line when the control pipe could not be created.
+pub const CONTROL_FAILED_TITLE: &str = "Other programs cannot reach PenSSH.";
+
+/// A problem of other programs' plumbing for the main window's error banner (1.1c).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramsProblem {
+    /// The bold first line.
+    pub title: String,
+    /// The line under it.
+    pub detail: String,
+}
+
+/// The banner's detail for a control pipe that could not be created.
+///
+/// @param pipe the pipe name.
+/// @param error why it could not be created.
+/// @return the text.
+pub fn control_failed_detail(pipe: &str, error: &std::io::Error) -> String {
+    // ERROR_ACCESS_DENIED and ERROR_PIPE_BUSY: the name is taken.
+    match error.raw_os_error() {
+        Some(5 | 231) => format!(
+            "Another PenSSH (or another program) already uses {pipe}, so penssh and other programs talk to it, not to this PenSSH."
+        ),
+        _ => format!(
+            "{pipe} could not be created: {}",
+            crate::errors::io_text(error)
+        ),
+    }
+}
+
 /// The app's handle on what other programs use.
 pub struct OtherPrograms {
     /// The profiles the control pipe answers from.
@@ -77,17 +107,19 @@ pub struct OtherPrograms {
     writer: Option<ConfigWriter>,
     /// The profiles last handed over, to notice changes.
     published: Option<Vec<Profile>>,
+    /// Why the control pipe could not be created, until the banner takes it.
+    control_problem: Arc<Mutex<Option<ProgramsProblem>>>,
 }
 
 impl OtherPrograms {
     /// Starts the control pipe on the engine thread and the config writer on its own thread.
-    /// The control pipe is made as the first instance; when another PenSSH has it, this one
-    /// does without.
+    /// The control pipe is made as the first instance; when that fails (another PenSSH, or a
+    /// program of any account that took the name first), the banner says so.
     ///
     /// @param engine the engine thread.
     /// @param agent the agent's snapshot, for the status answer.
     /// @param setup the pipes and files.
-    /// @param notify wakes the UI after a failed config write.
+    /// @param notify wakes the UI after a failed config write or control pipe.
     /// @return the handle.
     pub fn start(
         engine: &Engine,
@@ -106,10 +138,24 @@ impl OtherPrograms {
             pid: std::process::id(),
         };
         let control_pipe = setup.control_pipe.clone();
+        let control_problem = Arc::new(Mutex::new(None));
+        let problem = control_problem.clone();
+        let wake = notify.clone();
         engine.handle().spawn(async move {
-            // Another PenSSH (or another program) has the pipe: it answers, not this one.
-            if let Ok(pipe) = ControlPipe::create(&control_pipe) {
-                let _ = pipe.run(state).await;
+            let failure = match ControlPipe::create(&control_pipe) {
+                Ok(pipe) => pipe.run(state).await.err(),
+                Err(error) => Some(error),
+            };
+            if let Some(error) = failure {
+                let found = ProgramsProblem {
+                    title: CONTROL_FAILED_TITLE.to_owned(),
+                    detail: control_failed_detail(&control_pipe, &error),
+                };
+                match problem.lock() {
+                    Ok(mut slot) => *slot = Some(found),
+                    Err(poisoned) => *poisoned.into_inner() = Some(found),
+                }
+                wake();
             }
         });
         let writer = match (setup.config_file, known_hosts) {
@@ -134,6 +180,7 @@ impl OtherPrograms {
             profiles,
             writer,
             published: None,
+            control_problem,
         }
     }
 
@@ -145,6 +192,7 @@ impl OtherPrograms {
             profiles: Arc::new(Mutex::new(Vec::new())),
             writer: None,
             published: None,
+            control_problem: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -167,11 +215,23 @@ impl OtherPrograms {
         }
     }
 
-    /// A config write error to show, the first time its reason comes up.
+    /// A problem to show in the banner: the control pipe that could not be created (once), or a
+    /// config write error the first time its reason comes up.
     ///
-    /// @return the error, or None.
-    pub fn take_config_error(&self) -> Option<ConfigWriteError> {
-        self.writer.as_ref()?.take_new_error()
+    /// @return the problem, or None.
+    pub fn take_problem(&self) -> Option<ProgramsProblem> {
+        let control = match self.control_problem.lock() {
+            Ok(mut slot) => slot.take(),
+            Err(poisoned) => poisoned.into_inner().take(),
+        };
+        if control.is_some() {
+            return control;
+        }
+        let error: ConfigWriteError = self.writer.as_ref()?.take_new_error()?;
+        Some(ProgramsProblem {
+            title: generated_config::WRITE_FAILED_TITLE.to_owned(),
+            detail: format!("{}: {}", error.path, error.reason),
+        })
     }
 
     /// The version of the ssh of Windows (`ssh -V`).
@@ -192,7 +252,7 @@ impl OtherPrograms {
 #[cfg(test)]
 mod tests {
     use super::control::{ANSWER_TIME, ControlAnswer, ControlRequest, ask_blocking};
-    use super::{OtherPrograms, OtherProgramsSetup};
+    use super::{CONTROL_FAILED_TITLE, OtherPrograms, OtherProgramsSetup};
     use crate::agent::{AgentSnapshot, AgentView};
     use crate::engine::Engine;
     use crate::profiles::{Login, Profile};
@@ -261,7 +321,40 @@ mod tests {
             text.contains("UserKnownHostsFile \"~/.ssh/known_hosts\""),
             "{text}"
         );
-        assert_eq!(programs.take_config_error(), None);
+        assert_eq!(programs.take_problem(), None);
+
+        // A second PenSSH finds the control pipe taken and says so once.
+        let second_setup = OtherProgramsSetup {
+            config_file: Some(folder.join("second_config")),
+            ..setup.clone()
+        };
+        let agent = AgentView::fixed(AgentSnapshot::starting("a", "b"));
+        let second = OtherPrograms::start(&engine, agent, second_setup, Arc::new(|| {}));
+        let problem = loop {
+            if let Some(problem) = second.take_problem() {
+                break problem;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the second control pipe did not fail"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(problem.title, CONTROL_FAILED_TITLE);
+        assert!(
+            problem
+                .detail
+                .starts_with("Another PenSSH (or another program) already uses "),
+            "{}",
+            problem.detail
+        );
+        assert!(
+            problem.detail.contains(&setup.control_pipe),
+            "{}",
+            problem.detail
+        );
+        assert_eq!(second.take_problem(), None);
+        drop(second);
         drop(programs);
         drop(engine);
         let _ = std::fs::remove_dir_all(folder);
@@ -272,7 +365,7 @@ mod tests {
         let mut programs = OtherPrograms::inactive();
         programs.set_profiles(&[profile("web-01")]);
         assert_eq!(programs.config_writes_handled(), 0);
-        assert_eq!(programs.take_config_error(), None);
+        assert_eq!(programs.take_problem(), None);
         assert_eq!(programs.ssh_version(), None);
     }
 }

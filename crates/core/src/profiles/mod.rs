@@ -211,7 +211,7 @@ pub fn validate(
 
     if host.is_empty() {
         errors.host = Some("Enter a host name or address.".to_owned());
-    } else if !is_ssh_word(host, "._-:[]%") {
+    } else if !host_is_safe(host) {
         errors.host = Some("The host has characters ssh does not accept.".to_owned());
     }
 
@@ -223,7 +223,7 @@ pub fn validate(
         }
     };
 
-    if !user.is_empty() && !is_ssh_word(user, "._-\\$") {
+    if !user.is_empty() && !user_is_safe(user) {
         errors.user = Some("The user name has characters ssh does not accept.".to_owned());
     }
 
@@ -237,7 +237,7 @@ pub fn validate(
         }
     }
 
-    if !proxy_jump.is_empty() && !is_ssh_word(proxy_jump, "._-:[]%@,") {
+    if !proxy_jump.is_empty() && !proxy_jump_is_safe(proxy_jump) {
         errors.proxy_jump = Some("ProxyJump has characters ssh does not accept.".to_owned());
     }
 
@@ -267,6 +267,31 @@ pub fn validate(
         terminal: fields.terminal,
         remote_folder: remote_folder.to_owned(),
     })
+}
+
+/// Tells whether a host name or address is safe for an ssh command line and config: the checks
+/// of the profile dialog, also run on profiles read from `profiles.toml`.
+///
+/// @param host the host.
+/// @return true when it is safe.
+pub fn host_is_safe(host: &str) -> bool {
+    is_ssh_word(host, "._-:[]%")
+}
+
+/// Tells whether a user name is safe for an ssh command line and config.
+///
+/// @param user the user name (not empty).
+/// @return true when it is safe.
+pub fn user_is_safe(user: &str) -> bool {
+    is_ssh_word(user, "._-\\$")
+}
+
+/// Tells whether ProxyJump hops are safe for an ssh command line and config.
+///
+/// @param proxy_jump the hops (not empty).
+/// @return true when they are safe.
+pub fn proxy_jump_is_safe(proxy_jump: &str) -> bool {
+    is_ssh_word(proxy_jump, "._-:[]%@,")
 }
 
 /// Tells whether a value is safe to put on an ssh command line: ASCII letters, digits and a few
