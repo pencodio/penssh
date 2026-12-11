@@ -13,9 +13,11 @@ pub mod gate;
 pub mod generated_config;
 pub mod include;
 pub mod process;
+pub mod settings_rows;
 pub mod signer;
 pub mod system_ssh;
 pub mod toast;
+pub mod user_path;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -27,6 +29,7 @@ use access::{AccessCommand, AccessTimes, AccessView, LogLine};
 use control::{ControlPipe, ControlState, FrontRequests};
 use gate::{Gate, GateSetup};
 use generated_config::{ConfigSettings, ConfigTarget, ConfigWriteError, ConfigWriter};
+use settings_rows::{RowsCommand, RowsView, SettingsRows};
 
 /// The generated ssh config: `%LOCALAPPDATA%\penssh\ssh_config`.
 ///
@@ -166,6 +169,8 @@ pub struct OtherPrograms {
     front: FrontRequests,
     /// Access control.
     access: AccessLink,
+    /// The two rows of Settings › Other programs.
+    rows: SettingsRows,
 }
 
 impl OtherPrograms {
@@ -300,6 +305,7 @@ impl OtherPrograms {
             control_problem,
             front,
             access: AccessLink::Live(gate),
+            rows: SettingsRows::fixed(RowsView::unavailable()),
         }
     }
 
@@ -318,6 +324,7 @@ impl OtherPrograms {
                 log: Vec::new(),
                 sent: Vec::new(),
             },
+            rows: SettingsRows::fixed(RowsView::unavailable()),
         }
     }
 
@@ -376,6 +383,36 @@ impl OtherPrograms {
             AccessLink::Live(_) => &[],
             AccessLink::Fixed { sent, .. } => sent,
         }
+    }
+
+    /// Hands over the rows of Settings › Other programs: [`SettingsRows::start`] in the app,
+    /// [`SettingsRows::fixed`] in fixtures and UI tests.
+    ///
+    /// @param rows the rows.
+    pub fn set_settings_rows(&mut self, rows: SettingsRows) {
+        self.rows = rows;
+    }
+
+    /// What the rows of Settings › Other programs and their confirmations show (cheap, every
+    /// frame).
+    ///
+    /// @return the view.
+    pub fn settings_rows(&self) -> RowsView {
+        self.rows.view()
+    }
+
+    /// Sends a check or an edit to the rows of Settings › Other programs.
+    ///
+    /// @param command the command.
+    pub fn send_settings_rows(&mut self, command: RowsCommand) {
+        self.rows.send(command);
+    }
+
+    /// The commands fixed rows got (UI tests).
+    ///
+    /// @return the commands in order; empty for live rows.
+    pub fn settings_rows_sent(&self) -> &[RowsCommand] {
+        self.rows.sent()
     }
 
     /// Takes a request of `penssh open` to bring the main window to the front.

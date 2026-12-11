@@ -60,6 +60,21 @@ pub fn io_text(error: &io::Error) -> String {
     }
 }
 
+/// A system error as the end of a sentence of PenSSH's own ("PATH could not be changed:
+/// <reason>."): [`io_text`] with a small first letter and without its full stop.
+///
+/// @param error the error.
+/// @return the reason: "permission denied".
+pub fn io_reason(error: &io::Error) -> String {
+    let text = io_text(error);
+    let text = text.trim().trim_end_matches('.');
+    let mut characters = text.chars();
+    match characters.next() {
+        Some(first) => first.to_lowercase().chain(characters).collect(),
+        None => "unknown error".to_owned(),
+    }
+}
+
 /// The sentence for an SSH error.
 ///
 /// @param error the error.
@@ -137,7 +152,7 @@ fn without_os_code(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{io_text, sentence, sftp_text, ssh_text};
+    use super::{io_reason, io_text, sentence, sftp_text, ssh_text};
     use russh_sftp::protocol::{Status, StatusCode};
     use std::io;
 
@@ -215,5 +230,13 @@ mod tests {
         assert_eq!(sentence("disk full"), "Disk full.");
         assert_eq!(sentence("Done."), "Done.");
         assert_eq!(sentence("  "), "Unknown error.");
+    }
+
+    #[test]
+    fn a_reason_ends_a_sentence_of_penssh() {
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        assert_eq!(io_reason(&denied), "permission denied");
+        let missing = io::Error::from_raw_os_error(2);
+        assert_eq!(io_reason(&missing), "no such file or folder");
     }
 }

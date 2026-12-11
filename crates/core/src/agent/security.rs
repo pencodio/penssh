@@ -201,6 +201,21 @@ pub fn restrict_to_user_system_admins(path: &Path) -> io::Result<()> {
     )
 }
 
+/// Gives a folder a protected DACL that allows only the current user, SYSTEM and Administrators,
+/// inherited by the files and folders made in it later (a new `~/.ssh` folder, docs/spec.md,
+/// Milestone 11, "Add to ~/.ssh/config").
+///
+/// @param folder the folder.
+/// @return the Win32 error, if any.
+pub fn restrict_folder_to_user_system_admins(folder: &Path) -> io::Result<()> {
+    let sid = UserSid::current()?.to_sddl()?;
+    set_dacl(
+        folder,
+        &format!("D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"),
+        true,
+    )
+}
+
 /// Replaces a file's DACL with the DACL of an SDDL text.
 ///
 /// @param path the file or folder.

@@ -3225,6 +3225,55 @@ Step 4's core part adds passwords (`access.rs`, `gate.rs`); the UI draws 1.8c an
   passwords kept for the next connection. `penssh request` and `penssh status <host>` look at
   an Allow once without using it up.
 
+### Core API for Settings (step 5)
+
+Step 5's core part (`crates/core/src/other_programs/include.rs`, `user_path.rs`,
+`settings_rows.rs`) does the checks and edits on a thread of its own, one at a time; the UI only
+reads and sends.
+- **Read**: `OtherPrograms::settings_rows() -> RowsView` every frame (a copy under a lock):
+  - `include: IncludeRow`: `Checking`, `NotSetUp { file_exists }` (`file_exists` picks 1.7d's
+    "PenSSH adds these two lines at the top of …" or "PenSSH creates … with these two lines:"),
+    `SetUp`, or `Unavailable` (no user folder or `LOCALAPPDATA`: the row shows "Not set up"
+    and no button). A `~/.ssh/config` that cannot be read counts as `NotSetUp`; Add then
+    shows why.
+  - `path: PathRow`: `Checking`, `NotOnPath`, `OnPath`, `NotAvailable` (no `cli\penssh.exe`
+    next to `penssh.exe`: 1.7f). A `Path` value that cannot be read counts as `NotOnPath`.
+  - `busy: Option<RowAction>` (`AddInclude`, `AddToPath`, `RemoveFromPath`): an edit runs;
+    its buttons are off meanwhile.
+  - `error: Option<RowError>` (`action`, `text`): the red line, "~/.ssh/config could not be
+    changed: <reason>." or "PATH could not be changed: <reason>.", until the next command.
+    A failed Remove from PATH has no dialog: the UI shows it under the row.
+  - `ssh_config_file` (1.7d's full path, `C:\Users\dev\.ssh\config`), `include_lines` (1.7d's
+    two lines), `cli_folder` (1.7e's code block).
+- **Send** `OtherPrograms::send_settings_rows(RowsCommand)`: `Check` (when Settings opens;
+  both rows start as `Checking`), `AddInclude` (1.7d's Add), `AddToPath` (1.7e's Add to
+  PATH), `RemoveFromPath` (the row's button), `ClearError` (a confirmation opened again or
+  cancelled). Every command clears the error. A confirmation closes when its row turns
+  `SetUp` or `OnPath` with no error.
+- **Fixtures**: `OtherPrograms::set_settings_rows(SettingsRows::fixed(view))` shows a fixed
+  state; `settings_rows_sent()` lists the commands it got. The app starts the live rows with
+  `SettingsRows::start(RowsPlaces::from_environment(), repaint)`.
+- **Add to ~/.ssh/config** (`include::add_include`) opens the file for reading and writing
+  while other programs may only read it (tried again for half a second while another program
+  writes it), puts the two lines first as "Add to ~/.ssh/config" says and writes it in place.
+  No backup is made: no byte of the user's file changes. A new `~/.ssh` gets an inherited ACL
+  for the current user, SYSTEM and Administrators, a new `config` the same ACL.
+- **PATH** (`user_path`): entries are split on `;` outside double quotes; an entry names the
+  `cli` folder in any case, with or without a `\` at the end or quotes, and with `%VAR%`
+  expanded in a `REG_EXPAND_SZ` value. Add writes nothing when an entry names it already and
+  appends without a doubled `;`; Remove takes out every entry that names it and keeps the
+  others as written. Each write is followed by `WM_SETTINGCHANGE` "Environment"
+  (`SendMessageTimeoutW`, `SMTO_ABORTIFHUNG`, 5 s). Tests use `MemoryEnvironment` and a test
+  key `HKCU\Software\penssh-test-<id>\Environment`, never the user's PATH or `~/.ssh/config`.
+- Words the spec left open, chosen in step 5 (each the `<reason>` of the red line): "the file
+  is read-only", "another program is writing it; try again in a moment", "the file is saved as
+  UTF-16, which ssh does not read", "the path of PenSSH's ssh config (<path>) has characters
+  ssh reads as a pattern" (`"`, `[`, `]`, `*`, `?`), "the user folder or LOCALAPPDATA is not
+  known"; for PATH "the Path value in HKCU\Environment is not text" (or "is not valid
+  text"); other reasons are the system's, in lower case.
+- A folder that moved (a portable PenSSH unzipped elsewhere) is a new folder: its row shows
+  "Not on PATH", and Add leaves the old folder's entry in place.
+
 ### Settings dialog (screens 1.7, 1.7c, 1.7f)
 
 M10's dialog (`MainWindow::settings_dialog`, `crates/app/src/main_window/settings.rs:196`),

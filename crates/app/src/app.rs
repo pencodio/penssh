@@ -8,6 +8,7 @@ use std::time::Instant;
 use eframe::egui;
 use penssh_core::agent::{AgentSnapshot, AgentStatus, KeyAgent, Notify};
 use penssh_core::engine::Engine;
+use penssh_core::other_programs::settings_rows::{RowsPlaces, SettingsRows};
 use penssh_core::other_programs::{OtherPrograms, OtherProgramsSetup};
 use penssh_core::places::Places;
 use penssh_core::ssh::plan::HostRef;
@@ -134,12 +135,19 @@ impl PensshApp {
             let repaint = ctx.clone();
             let mut setup = OtherProgramsSetup::from_environment();
             setup.toast_icon = Some(crate::WINDOW_ICON);
-            main.set_other_programs(OtherPrograms::start(
+            let mut programs = OtherPrograms::start(
                 engine,
                 main.agent.link(),
                 setup,
                 Arc::new(move || repaint.request_repaint()),
+            );
+            // The rows of Settings › Other programs: the Include in ~/.ssh/config and the PATH.
+            let repaint = ctx.clone();
+            programs.set_settings_rows(SettingsRows::start(
+                RowsPlaces::from_environment(),
+                Arc::new(move || repaint.request_repaint()),
             ));
+            main.set_other_programs(programs);
         }
         // The journals of earlier runs are read on a thread of their own.
         let instances = engine
