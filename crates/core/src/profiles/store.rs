@@ -356,40 +356,19 @@ impl ProfileStore {
                 return;
             }
         };
-        match toml::from_str::<ProfileFile>(&text) {
-            Ok(mut file) => {
-                let old = agent_profiles(&text);
-                if !old.is_empty() {
-                    let (hosts, old_keys) = self.sources.read();
-                    let home = self.sources.home.clone();
-                    for index in old {
-                        if let Some(profile) = file.profiles.get_mut(index) {
-                            profile.key_file =
-                                choose_key_file(profile, &hosts, &old_keys, home.as_deref());
-                        }
-                    }
+        match parse_profiles(&text, &self.sources) {
+            Ok((profiles, migrated)) => {
+                if migrated {
                     self.unsaved_original = Some(text.clone());
                 }
-                self.profiles = file.profiles;
+                self.profiles = profiles;
                 self.load_error = None;
                 if self.unsaved_original.is_some() {
                     // A failed save keeps the migration in memory; the next save tries again.
                     let _ = self.write(self.profiles.clone());
                 }
             }
-            Err(error) => {
-                let message = match error.span() {
-                    Some(span) => {
-                        let line = text
-                            .get(..span.start)
-                            .map_or(0, |before| before.matches('\n').count())
-                            + 1;
-                        format!("line {line}: {}", error.message())
-                    }
-                    None => error.message().to_owned(),
-                };
-                self.fail_read(&path, &message);
-            }
+            Err(message) => self.fail_read(&path, &message),
         }
     }
 
@@ -441,6 +420,63 @@ impl ProfileStore {
         self.unsaved_original = None;
         Ok(())
     }
+}
+
+/// Reads the profiles of the file the way PenSSH does, migrating `login = "agent"` profiles in
+/// memory only: nothing is written. For the `penssh` command, which must never change the file
+/// while PenSSH may be writing it.
+///
+/// @param path the profile file: `%APPDATA%\penssh\profiles.toml`.
+/// @param sources where profiles with `login = "agent"` find their key file.
+/// @return the profiles in their saved order (none for a missing file), or why the file could
+///   not be read.
+pub fn read_profiles(path: &Path, sources: &KeySources) -> Result<Vec<Profile>, StoreError> {
+    let read_error = |message: &str| StoreError::Read {
+        path: path.display().to_string(),
+        message: message.trim().to_owned(),
+    };
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(read_error(&error.to_string())),
+    };
+    parse_profiles(&text, sources)
+        .map(|(profiles, _migrated)| profiles)
+        .map_err(|message| read_error(&message))
+}
+
+/// Parses the file's text and gives `login = "agent"` profiles their key file.
+///
+/// @param text the file's text.
+/// @param sources where profiles with `login = "agent"` find their key file.
+/// @return the profiles and whether any was migrated, or the parse error with its line number.
+fn parse_profiles(text: &str, sources: &KeySources) -> Result<(Vec<Profile>, bool), String> {
+    let mut file = match toml::from_str::<ProfileFile>(text) {
+        Ok(file) => file,
+        Err(error) => {
+            return Err(match error.span() {
+                Some(span) => {
+                    let line = text
+                        .get(..span.start)
+                        .map_or(0, |before| before.matches('\n').count())
+                        + 1;
+                    format!("line {line}: {}", error.message())
+                }
+                None => error.message().to_owned(),
+            });
+        }
+    };
+    let old = agent_profiles(text);
+    if !old.is_empty() {
+        let (hosts, old_keys) = sources.read();
+        let home = sources.home.clone();
+        for index in &old {
+            if let Some(profile) = file.profiles.get_mut(*index) {
+                profile.key_file = choose_key_file(profile, &hosts, &old_keys, home.as_deref());
+            }
+        }
+    }
+    Ok((file.profiles, !old.is_empty()))
 }
 
 /// The modified time of a file.
@@ -624,6 +660,46 @@ mod tests {
                           Host shared-a\n  HostName shared.example.com\n  IdentityFile ~/.ssh/a\n\n\
                           Host shared-b\n  HostName shared.example.com\n  IdentityFile ~/.ssh/b\n\n\
                           Host bare\n  User pi\n";
+
+    #[test]
+    fn read_profiles_migrates_in_memory_and_writes_nothing() {
+        let files = MigrationFiles::new("read-only", CONFIG, "", &["id_ed25519"]);
+        let text = [
+            table("old", "web.example.com", Some("agent"), Some("")),
+            table("pw", "db.example.com", Some("password"), None),
+        ]
+        .concat();
+        std::fs::write(&files.profiles, &text).unwrap();
+        let profiles = super::read_profiles(&files.profiles, &files.sources()).unwrap();
+        let found: Vec<(String, Login, String)> = profiles
+            .iter()
+            .map(|profile| (profile.id.clone(), profile.login, profile.key_file.clone()))
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                ("old".to_owned(), Login::Key, "~/.ssh/web_key".to_owned()),
+                ("pw".to_owned(), Login::Password, String::new()),
+            ]
+        );
+        // Neither the file nor a backup was written.
+        assert_eq!(std::fs::read_to_string(&files.profiles).unwrap(), text);
+        assert!(!backup_path(&files.profiles).exists());
+
+        // A missing file is no profiles; a broken one names its line.
+        let missing = files.profiles.with_file_name("missing.toml");
+        assert_eq!(
+            super::read_profiles(&missing, &files.sources()).unwrap(),
+            Vec::new()
+        );
+        std::fs::write(&files.profiles, "[[profile]]\nid = \"a\"\nname = \n").unwrap();
+        let error = super::read_profiles(&files.profiles, &files.sources()).unwrap_err();
+        let StoreError::Read { path, message } = error else {
+            panic!("not a read error");
+        };
+        assert_eq!(path, files.profiles.display().to_string());
+        assert!(message.starts_with("line 3: "), "{message}");
+    }
 
     #[test]
     fn agent_profiles_get_their_key_file_in_order() {

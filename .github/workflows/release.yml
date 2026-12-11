@@ -69,7 +69,7 @@ jobs:
         run: ./scripts/release-notes.ps1 -Version $env:VERSION -Output dist/release-notes.md
 
       - name: Build
-        run: cargo build --release --locked -p penssh --target x86_64-pc-windows-msvc
+        run: cargo build --release --locked -p penssh -p penssh-cli --target x86_64-pc-windows-msvc
 
       - name: Package
         shell: pwsh

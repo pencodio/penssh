@@ -2621,14 +2621,32 @@ or whose length is over 64 KiB, is closed without an answer; JSON that cannot be
   `{"answer":"host_key","result":"known"}` when `~/.ssh/known_hosts` has the key for that host
   and port, else `"not_trusted"` (the answer of Cancel); step 3 opens 1.11 and 1.11b instead
   and adds the `known_hosts` line to print. A key that cannot be read gets `bad_request`.
-- Step 2 adds a request for `penssh open` to bring the app to the front; step 3 the messages
-  of `penssh ssh` (the started `ssh.exe`, waiting for a prompt, what happened to it); step 4
-  the password request of askpass.
+- `{"request":"open"}` (`penssh open`, step 2) → `{"answer":"opened"}`: the main window is
+  shown, restored and focused (`OtherPrograms::take_front_request`, handled in the app's
+  `logic`, which also runs while the window is minimized). `penssh open` first asks `status`
+  and calls `AllowSetForegroundWindow` with its `pid`, so Windows lets PenSSH come to the
+  front. `penssh ssh` starts PenSSH as `penssh.exe --minimized`
+  (`other_programs::MINIMIZED_ARGUMENT`): the app opens without taking the focus and
+  minimizes itself after its first frame.
+- Step 3 adds the messages of `penssh ssh` (the started `ssh.exe`, waiting for a prompt, what
+  happened to it); step 4 the password request of askpass.
 - Other core helpers of step 1 for `crates/cli`: `pipe_names` (every pipe name with the test
   suffix: `agent_pipe_for`, `control_pipe`, `terminal_pipe_for`), `other_programs::alias`
   (`aliases`, `find_profile`), `other_programs::system_ssh` (`find` for
   `<System32>\OpenSSH\ssh.exe`, `version_of` for `ssh -V`) and
   `other_programs::generated_config_file`.
+- `crates/cli` (step 2), for the later steps: `commands::COMMANDS` is the command list the help
+  is built from; `status`, `request` and `host-key` are in it already (`later.rs`) and exit 2
+  with "\"penssh <command>\" is not available in this version of penssh yet." until their
+  step. Every command gets a `Context` with `Places` (files, pipes, the System32 ssh, the app)
+  and a `System` (control pipe, starting the app, running ssh, `AllowSetForegroundWindow`),
+  so tests use fakes. `running::ensure_running` starts and waits for PenSSH (exit 3);
+  `ssh_args::parse` splits and checks the caller's words, `ssh_args::build` puts PenSSH's
+  options first (step 3 adds `KnownHostsCommand` there) and a `--` before the remote command,
+  because ssh also reads options after the destination. `profiles::store::read_profiles`
+  (`crates/core/src/profiles/store.rs`) reads `profiles.toml` without ever writing it, and
+  `terminal::ssh_options_for_profile` and `ssh_destination` are `ssh_args_for_profile` in
+  two parts.
 
 **`penssh --help`** (also `help`, and no arguments) prints the text below. It is built from
 the command list in `crates/cli` (each command's usage line and description live next to its

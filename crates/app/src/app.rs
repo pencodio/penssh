@@ -48,6 +48,8 @@ pub struct PensshApp {
     /// The design preview of an SFTP screen draws that window in the main window's place.
     #[cfg(feature = "design-preview")]
     pub root_sftp: Option<SftpWindow>,
+    /// Started with `--minimized` (by `penssh ssh`): the first frame minimizes the main window.
+    pub minimize_at_start: bool,
     /// Wakes the UI when core changes something (an SFTP window, the agent).
     repaint: Option<egui::Context>,
     /// The engine thread (the agent's pipe, the SFTP windows' tasks). Declared last, so it stops
@@ -72,6 +74,7 @@ impl PensshApp {
             quit_confirmed: false,
             #[cfg(feature = "design-preview")]
             root_sftp: None,
+            minimize_at_start: false,
             repaint: None,
             _engine: None,
         }
@@ -155,6 +158,7 @@ impl PensshApp {
             quit_confirmed: false,
             #[cfg(feature = "design-preview")]
             root_sftp: None,
+            minimize_at_start: false,
             repaint: Some(ctx.clone()),
             _engine: engine,
         }
@@ -349,6 +353,29 @@ impl PensshApp {
 }
 
 impl eframe::App for PensshApp {
+    /// Runs before every frame and also while the main window is minimized, when `ui` does not
+    /// run: `penssh open` must restore a minimized window. A PenSSH started by `penssh ssh`
+    /// minimizes itself here.
+    ///
+    /// @param ctx the egui context.
+    /// @param _frame the eframe frame.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.minimize_at_start {
+            // eframe shows the window, restored, after its first frame: minimizing before that
+            // is undone, so it happens in the second frame.
+            if ctx.cumulative_frame_nr() == 0 {
+                ctx.request_repaint();
+            } else {
+                self.minimize_at_start = false;
+                ctx.send_viewport_cmd_to(
+                    egui::ViewportId::ROOT,
+                    egui::ViewportCommand::Minimized(true),
+                );
+            }
+        }
+        self.main.follow_front_request(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         #[cfg(feature = "design-preview")]
         if let Some(window) = self.root_sftp.as_mut() {

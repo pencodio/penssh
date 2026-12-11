@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use crate::agent::{AgentView, Notify};
 use crate::engine::Engine;
 use crate::profiles::Profile;
-use control::{ControlPipe, ControlState};
+use control::{ControlPipe, ControlState, FrontRequests};
 use generated_config::{ConfigSettings, ConfigTarget, ConfigWriteError, ConfigWriter};
 
 /// The generated ssh config: `%LOCALAPPDATA%\penssh\ssh_config`.
@@ -69,6 +69,10 @@ impl OtherProgramsSetup {
     }
 }
 
+/// The argument of `penssh.exe` that starts it minimized, without taking the focus: `penssh ssh`
+/// starts PenSSH so when it does not run.
+pub const MINIMIZED_ARGUMENT: &str = "--minimized";
+
 /// The banner's first line when the control pipe could not be created.
 pub const CONTROL_FAILED_TITLE: &str = "Other programs cannot reach PenSSH.";
 
@@ -109,6 +113,8 @@ pub struct OtherPrograms {
     published: Option<Vec<Profile>>,
     /// Why the control pipe could not be created, until the banner takes it.
     control_problem: Arc<Mutex<Option<ProgramsProblem>>>,
+    /// The requests of `penssh open` to bring the main window to the front.
+    front: FrontRequests,
 }
 
 impl OtherPrograms {
@@ -129,6 +135,7 @@ impl OtherPrograms {
     ) -> OtherPrograms {
         let profiles = Arc::new(Mutex::new(Vec::new()));
         let known_hosts = setup.known_hosts();
+        let front = FrontRequests::new(notify.clone());
         let state = ControlState {
             profiles: profiles.clone(),
             agent,
@@ -136,6 +143,7 @@ impl OtherPrograms {
             known_hosts: known_hosts.clone(),
             version: env!("CARGO_PKG_VERSION").to_owned(),
             pid: std::process::id(),
+            front: front.clone(),
         };
         let control_pipe = setup.control_pipe.clone();
         let control_problem = Arc::new(Mutex::new(None));
@@ -181,6 +189,7 @@ impl OtherPrograms {
             writer,
             published: None,
             control_problem,
+            front,
         }
     }
 
@@ -193,7 +202,15 @@ impl OtherPrograms {
             writer: None,
             published: None,
             control_problem: Arc::new(Mutex::new(None)),
+            front: FrontRequests::new(Arc::new(|| {})),
         }
+    }
+
+    /// Takes a request of `penssh open` to bring the main window to the front.
+    ///
+    /// @return true once per request (several before the call count as one).
+    pub fn take_front_request(&self) -> bool {
+        self.front.take()
     }
 
     /// Hands over the profiles; when they changed since the last call, the control pipe answers

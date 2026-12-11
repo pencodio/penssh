@@ -5,9 +5,11 @@
 
 .DESCRIPTION
     Unpacks the zip into a new folder under target\tmp (deleted at the end) and checks: the file
-    list is exactly the one in docs/spec.md "What the zip holds", the .sha256 file matches, the
-    exe's FileVersion starts with the Cargo version, the third-party notices name the crates that
-    must be there and none that must not, and the two licence files hold their key text.
+    list is exactly the one in docs/spec.md "What the zip holds" plus the penssh command
+    cli\penssh.exe (Milestone 11), the .sha256 file matches, the exe's FileVersion starts with
+    the Cargo version, "cli\penssh.exe --version" prints "penssh <Cargo version>", the
+    third-party notices name the crates that must be there and none that must not, and the two
+    licence files hold their key text.
     It runs no cargo.
 
 .PARAMETER Zip
@@ -76,7 +78,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 # The file list: exactly these files, with docs\guide taken from the repo.
 $expected = New-Object System.Collections.Generic.List[string]
 foreach ($file in @(
-        "penssh.exe", "README.md", "CHANGELOG.md", "LICENSE",
+        "penssh.exe", "cli/penssh.exe", "README.md", "CHANGELOG.md", "LICENSE",
         "LICENSES/e-sh-MIT.txt", "LICENSES/Noto-fonts-OFL.txt", "THIRD-PARTY-NOTICES.html")) {
     $expected.Add("$name/$file")
 }
@@ -134,6 +136,15 @@ try {
         $fileVersion = (Get-Item $exe).VersionInfo.FileVersion
         if ($null -eq $fileVersion -or -not $fileVersion.StartsWith($version)) {
             Add-Failure "penssh.exe FileVersion is '$fileVersion', expected it to start with $version"
+        }
+    }
+
+    # The penssh command answers on its own, without a PenSSH or any file of the user.
+    $cliExe = Join-Path $folder "cli\penssh.exe"
+    if (Test-Path $cliExe) {
+        $cliVersion = (& $cliExe --version | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or $cliVersion -ne "penssh $version") {
+            Add-Failure "cli\penssh.exe --version printed '$cliVersion' (exit $LASTEXITCODE), expected 'penssh $version'"
         }
     }
 

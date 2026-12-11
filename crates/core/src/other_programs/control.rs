@@ -9,6 +9,7 @@
 
 use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,7 +19,7 @@ use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer};
 
 use super::alias;
 use crate::agent::security::PipeSecurity;
-use crate::agent::{AgentView, KeyState};
+use crate::agent::{AgentView, KeyState, Notify};
 use crate::profiles::{Login, Profile};
 
 /// The largest request or answer, in bytes (the JSON without its length).
@@ -55,6 +56,8 @@ pub enum ControlRequest {
         /// The key in base64 (`%K`).
         key: String,
     },
+    /// Bring PenSSH's main window to the front (`penssh open`).
+    Open,
 }
 
 /// What PenSSH answers.
@@ -69,6 +72,8 @@ pub enum ControlAnswer {
     NoProfile { host: String },
     /// What PenSSH says about a server key.
     HostKey { result: HostKeyResult },
+    /// The main window was asked to come to the front.
+    Opened,
     /// PenSSH understood the request but does not answer it yet.
     NotSupported { message: String },
     /// The request could not be read.
@@ -224,6 +229,42 @@ pub struct ControlState {
     pub version: String,
     /// The app's process id.
     pub pid: u32,
+    /// Where `penssh open` asks the main window to come to the front.
+    pub front: FrontRequests,
+}
+
+/// The requests of `penssh open` to bring the main window to the front, until the app takes
+/// them. Several requests before the app looks are one.
+#[derive(Clone)]
+pub struct FrontRequests {
+    asked: Arc<AtomicBool>,
+    notify: Notify,
+}
+
+impl FrontRequests {
+    /// Makes an empty request slot.
+    ///
+    /// @param notify wakes the app when a request comes in.
+    /// @return the slot.
+    pub fn new(notify: Notify) -> FrontRequests {
+        FrontRequests {
+            asked: Arc::new(AtomicBool::new(false)),
+            notify,
+        }
+    }
+
+    /// Records a request and wakes the app.
+    pub fn ask(&self) {
+        self.asked.store(true, Ordering::SeqCst);
+        (self.notify)();
+    }
+
+    /// Takes the request, if one came in since the last call.
+    ///
+    /// @return true once per request.
+    pub fn take(&self) -> bool {
+        self.asked.swap(false, Ordering::SeqCst)
+    }
 }
 
 impl ControlState {
@@ -249,6 +290,10 @@ impl ControlState {
                 key_type,
                 key,
             } => self.host_key(&host, port, &key_type, &key),
+            ControlRequest::Open => {
+                self.front.ask();
+                ControlAnswer::Opened
+            }
         }
     }
 
@@ -520,8 +565,8 @@ pub fn ask_blocking(
 mod tests {
     use super::{
         ANSWER_TIME, ControlAnswer, ControlError, ControlPipe, ControlRequest, ControlState,
-        FrameError, HostKeyResult, MAX_MESSAGE, NOT_SUPPORTED_YET, ask, ask_blocking, ask_over,
-        ask_with_owner, read_message, serve_connection, write_message,
+        FrameError, FrontRequests, HostKeyResult, MAX_MESSAGE, NOT_SUPPORTED_YET, ask,
+        ask_blocking, ask_over, ask_with_owner, read_message, serve_connection, write_message,
     };
     use crate::agent::{AgentSnapshot, AgentStatus, AgentView, KeyState, KeyView};
     use crate::profiles::{Login, Profile};
@@ -603,6 +648,7 @@ mod tests {
             known_hosts,
             version: "0.2.0".to_owned(),
             pid: 4812,
+            front: FrontRequests::new(Arc::new(|| {})),
         }
     }
 
@@ -627,6 +673,31 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(host_key, ControlRequest::HostKey { port: 22, .. }));
+    }
+
+    #[test]
+    fn open_asks_the_app_to_come_to_the_front_once() {
+        assert_eq!(
+            serde_json::to_string(&ControlRequest::Open).unwrap(),
+            r#"{"request":"open"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&ControlAnswer::Opened).unwrap(),
+            r#"{"answer":"opened"}"#
+        );
+        let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = woken.clone();
+        let mut control = state(None);
+        control.front = FrontRequests::new(Arc::new(move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }));
+        assert!(!control.front.take());
+        assert_eq!(control.answer(ControlRequest::Open), ControlAnswer::Opened);
+        assert_eq!(control.answer(ControlRequest::Open), ControlAnswer::Opened);
+        assert_eq!(woken.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // Two requests before the app looks are one.
+        assert!(control.front.take());
+        assert!(!control.front.take());
     }
 
     #[test]

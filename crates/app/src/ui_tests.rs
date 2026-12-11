@@ -4500,3 +4500,70 @@ fn the_profiles_go_to_the_generated_ssh_config_and_a_failed_write_shows_once() {
     drop(engine);
     let _ = std::fs::remove_dir_all(folder);
 }
+
+#[test]
+fn penssh_open_restores_and_focuses_the_main_window() {
+    use penssh_core::other_programs::OtherPrograms;
+    use penssh_core::other_programs::control::{
+        ANSWER_TIME, ControlAnswer, ControlRequest, ask_blocking,
+    };
+
+    let engine = penssh_core::engine::Engine::start().unwrap();
+    let folder = std::env::temp_dir().join(format!(
+        "penssh-test-ui-open-{}",
+        penssh_core::profiles::new_id(&[])
+    ));
+    let setup = other_programs_setup(&folder, folder.join("ssh_config"));
+    let pipe = setup.control_pipe.clone();
+    let mut harness = main_window();
+    let view = harness.state().agent.view();
+    harness.state_mut().set_other_programs(OtherPrograms::start(
+        &engine,
+        view,
+        setup,
+        Arc::new(|| {}),
+    ));
+    harness.run_steps(STEPS);
+    let commands = &harness.output().viewport_output[&ViewportId::ROOT].commands;
+    assert!(
+        !commands.contains(&ViewportCommand::Minimized(false)),
+        "{commands:?}"
+    );
+
+    let started = Instant::now();
+    let answer = loop {
+        match ask_blocking(&pipe, &ControlRequest::Open, ANSWER_TIME) {
+            Ok(answer) => break answer,
+            Err(error) => {
+                assert!(started.elapsed() < Duration::from_secs(10), "{error}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    };
+    assert_eq!(answer, ControlAnswer::Opened);
+    harness.run_steps(1);
+    let first = harness.output().viewport_output[&ViewportId::ROOT]
+        .commands
+        .clone();
+    assert!(first.contains(&ViewportCommand::Visible(true)), "{first:?}");
+    assert!(
+        first.contains(&ViewportCommand::Minimized(false)),
+        "{first:?}"
+    );
+    assert!(!first.contains(&ViewportCommand::Focus), "{first:?}");
+    harness.run_steps(1);
+    let second = harness.output().viewport_output[&ViewportId::ROOT]
+        .commands
+        .clone();
+    assert!(second.contains(&ViewportCommand::Focus), "{second:?}");
+    // One request restores once.
+    harness.run_steps(1);
+    let third = &harness.output().viewport_output[&ViewportId::ROOT].commands;
+    assert!(
+        !third.contains(&ViewportCommand::Minimized(false)),
+        "{third:?}"
+    );
+    drop(harness);
+    drop(engine);
+    let _ = std::fs::remove_dir_all(folder);
+}

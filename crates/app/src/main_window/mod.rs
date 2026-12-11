@@ -170,7 +170,8 @@ pub struct MainWindow {
     passphrase_id: egui::Id,
     pub remember_passphrase: bool,
     focus_passphrase: bool,
-    /// The main window was restored for a terminal's passphrase dialog; focus it next frame.
+    /// The main window was restored for a terminal's passphrase dialog or `penssh open`; focus it
+    /// next frame.
     focus_main_window: bool,
     /// The dialog seen last frame (key and wrong), to notice it opening and closing.
     prompt_seen: Option<(String, bool)>,
@@ -637,6 +638,8 @@ impl MainWindow {
         self.poll_ssh(ui.ctx());
         self.agent_view = self.agent.snapshot();
         self.follow_prompt(ui.ctx());
+        // After the prompt's focus: a window restored now is focused next frame.
+        self.follow_front_request(ui.ctx());
         self.follow_key_box(ui.ctx());
         self.follow_config_open(ui.ctx());
         self.follow_profile_save(ui.ctx());
@@ -841,6 +844,25 @@ impl MainWindow {
                 detail: problem.detail,
             });
         }
+    }
+
+    /// Brings the main window to the front after `penssh open` asked for it: shown and restored
+    /// now, focused next frame (winit restores it on its own thread, and ignores Focus while it
+    /// is minimized). The app also calls this while the window is minimized, when no frame is
+    /// drawn.
+    ///
+    /// @param ctx the egui context.
+    pub fn follow_front_request(&mut self, ctx: &egui::Context) {
+        if !self.programs.take_front_request() {
+            return;
+        }
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd_to(
+            egui::ViewportId::ROOT,
+            egui::ViewportCommand::Minimized(false),
+        );
+        self.focus_main_window = true;
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 
     /// Reads `~/.ssh/config` again after a change on disk.

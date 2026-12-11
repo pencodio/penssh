@@ -3,10 +3,12 @@
     Builds the portable zip dist\penssh-<version>-windows-x64.zip and its SHA-256 file.
 
 .DESCRIPTION
-    Run it from anywhere. It expects the release exe to be built already
-    (scripts\build.ps1 with no arguments, or cargo build --release in CI) and `cargo-about` to be
-    installed (cargo install cargo-about --locked --features cli). What goes into the zip is
-    listed in docs/spec.md, "What the zip holds"; scripts\check-package.ps1 checks it.
+    Run it from anywhere. It expects the release exes to be built already (scripts\build.ps1
+    with no arguments, or cargo build --release in CI): penssh.exe and, in the same folder, the
+    penssh command penssh-cli.exe, which the zip holds as cli\penssh.exe (docs/spec.md,
+    Milestone 11). It also expects `cargo-about` to be installed (cargo install cargo-about
+    --locked --features cli). What goes into the zip is listed in docs/spec.md, "What the zip
+    holds", plus cli\penssh.exe; scripts\check-package.ps1 checks it.
     It runs cargo (cargo about), so it calls scripts\clean-target.ps1 at its end.
 
 .PARAMETER Version
@@ -14,7 +16,7 @@
 
 .PARAMETER Exe
     Path to penssh.exe. Default: target\x86_64-pc-windows-msvc\release\penssh.exe, then
-    target\release\penssh.exe.
+    target\release\penssh.exe. penssh-cli.exe is taken from the same folder.
 #>
 param(
     [string]$Version = "",
@@ -63,6 +65,13 @@ try {
     if ($exeTime -lt $newestSource.LastWriteTimeUtc) {
         throw "penssh.exe is older than the sources. Build it again: scripts\build.ps1"
     }
+    $cliExe = Join-Path (Split-Path -Parent $Exe) "penssh-cli.exe"
+    if (-not (Test-Path $cliExe)) {
+        throw "penssh-cli.exe not found next to penssh.exe. Build it first: scripts\build.ps1"
+    }
+    if ((Get-Item $cliExe).LastWriteTimeUtc -lt $newestSource.LastWriteTimeUtc) {
+        throw "penssh-cli.exe is older than the sources. Build it again: scripts\build.ps1"
+    }
 
     $name = "penssh-$Version-windows-x64"
     $dist = Join-Path $root "dist"
@@ -74,7 +83,8 @@ try {
     New-Item -ItemType Directory -Force $stage | Out-Null
 
     # Third-party notices for every crate that goes into the exe (the manifest path makes it
-    # the app crate; the root Cargo.toml is a virtual workspace).
+    # the app crate; the root Cargo.toml is a virtual workspace). The penssh command's crates
+    # (penssh-core, serde, serde_json, windows-sys) are all in the app too.
     $notices = Join-Path $stage "THIRD-PARTY-NOTICES.html"
     & cargo about generate --fail --locked -c about.toml -m crates/app/Cargo.toml about.hbs -o $notices
     if ($LASTEXITCODE -ne 0) { throw "cargo about failed" }
@@ -83,6 +93,9 @@ try {
     [System.IO.File]::WriteAllText($notices, $noticesText, (New-Object System.Text.UTF8Encoding($false)))
 
     Copy-Item $Exe (Join-Path $stage "penssh.exe")
+    # Cargo builds the command as penssh-cli.exe; typing "penssh" runs it once cli\ is on PATH.
+    New-Item -ItemType Directory -Force (Join-Path $stage "cli") | Out-Null
+    Copy-Item $cliExe (Join-Path $stage "cli\penssh.exe")
     Copy-Item "LICENSE" $stage
     Copy-Item "README.md" $stage
     Copy-Item "CHANGELOG.md" $stage

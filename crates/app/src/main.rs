@@ -36,13 +36,21 @@ fn main() -> eframe::Result {
         }
     }
 
+    // `penssh ssh` starts PenSSH with `--minimized`: it must not take the focus from the
+    // terminal the command runs in.
+    let start_minimized = std::env::args()
+        .skip(1)
+        .any(|argument| argument == penssh_core::other_programs::MINIMIZED_ARGUMENT);
     // Before the window exists, so it opens where it was left, without a jump.
     let layout = window_layout::LayoutStart::read();
-    let viewport = window_layout::placed_builder(
+    let mut viewport = window_layout::placed_builder(
         main_viewport(MAIN_WINDOW_SIZE, penssh_core::DISPLAY_NAME),
         &layout.main,
         1.0,
     );
+    if start_minimized {
+        viewport = viewport.with_active(false);
+    }
     let options = eframe::NativeOptions {
         viewport,
         // PenSSH saves its windows itself (`window_layout`); eframe must not move them too.
@@ -57,10 +65,9 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |creation_context| {
             ui::fonts::install(&creation_context.egui_ctx);
-            Ok(Box::new(app::PensshApp::load(
-                &creation_context.egui_ctx,
-                layout,
-            )))
+            let mut app = app::PensshApp::load(&creation_context.egui_ctx, layout);
+            app.minimize_at_start = start_minimized;
+            Ok(Box::new(app))
         }),
     )
 }

@@ -1,0 +1,31 @@
+[package]
+name = "penssh-cli"
+description = "The penssh command: PenSSH profiles from the command line (shipped as cli\\penssh.exe)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Cargo cannot build two programs named `penssh` in one workspace, so the command is built as
+# penssh-cli.exe and renamed to cli\penssh.exe in the package (docs/spec.md, Milestone 11).
+[[bin]]
+name = "penssh-cli"
+path = "src/main.rs"
+
+[dependencies]
+penssh-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Ctrl+C and Ctrl+Break are left to ssh while it runs (SetConsoleCtrlHandler); penssh open lets
+# PenSSH take the foreground (AllowSetForegroundWindow).
+windows-sys = { workspace = true, features = ["Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+# The integration tests serve a test control pipe.
+tokio.workspace = true
+# The tests write profiles.toml.
+toml.workspace = true
+
+[lints]
+workspace = true

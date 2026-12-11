@@ -118,6 +118,26 @@ pub fn ssh_args_for_profile(
     agent_pipe: Option<&str>,
     identity_file: Option<&Path>,
 ) -> Vec<String> {
+    let mut args = ssh_options_for_profile(profile, home, agent_pipe, identity_file);
+    args.push(ssh_destination(profile));
+    args
+}
+
+/// The options of [`ssh_args_for_profile`] without the destination at its end, so a caller can
+/// put more options between them (`penssh ssh`).
+///
+/// @param profile the profile.
+/// @param home the user folder, to expand `~` in the key file.
+/// @param agent_pipe the built-in agent's pipe while it runs, for `-o IdentityAgent=`.
+/// @param identity_file the file the agent made ready for this key (its public key file), or
+///   None.
+/// @return the options.
+pub fn ssh_options_for_profile(
+    profile: &Profile,
+    home: Option<&Path>,
+    agent_pipe: Option<&str>,
+    identity_file: Option<&Path>,
+) -> Vec<String> {
     let mut args = identity_agent_args(agent_pipe);
     if profile.port != 22 {
         args.push("-p".to_owned());
@@ -143,12 +163,19 @@ pub fn ssh_args_for_profile(
         args.push("-J".to_owned());
         args.push(profile.proxy_jump.clone());
     }
-    if profile.user.is_empty() {
-        args.push(profile.host.clone());
-    } else {
-        args.push(format!("{}@{}", profile.user, profile.host));
-    }
     args
+}
+
+/// The destination ssh connects to for a profile.
+///
+/// @param profile the profile.
+/// @return `user@host`, or the host alone when the profile has no user.
+pub fn ssh_destination(profile: &Profile) -> String {
+    if profile.user.is_empty() {
+        profile.host.clone()
+    } else {
+        format!("{}@{}", profile.user, profile.host)
+    }
 }
 
 /// Builds the `ssh` arguments for a host of `~/.ssh/config`: ssh reads the rest from the config.
