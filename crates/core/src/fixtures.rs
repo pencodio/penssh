@@ -1182,6 +1182,39 @@ pub fn access_card_shop_staging(id: u64) -> AccessCard {
     }
 }
 
+/// Claude Code asks to log in to db-backup, a password profile with no saved password (screen
+/// 1.8c): no key, and a Password field.
+///
+/// @param id the card id.
+/// @return the card.
+pub fn access_card_db_backup(id: u64) -> AccessCard {
+    AccessCard {
+        command: Some("ls /backups".to_owned()),
+        profiles: vec![fixture_profile_ref(
+            "db-backup",
+            "backup",
+            "backup@10.0.4.17",
+        )],
+        key: None,
+        needs_password: true,
+        ..access_card_web_01(id)
+    }
+}
+
+/// Claude Code is allowed to use db-backup, but the server did not accept the password it got
+/// (screen 1.8f): only the password prompt, with the red line.
+///
+/// @param id the card id.
+/// @return the card.
+pub fn password_card_db_backup(id: u64) -> AccessCard {
+    AccessCard {
+        kind: CardKind::Password,
+        needs_password: false,
+        password_rejected: true,
+        ..access_card_db_backup(id)
+    }
+}
+
 /// An unsigned program whose parent has ended asks to use storage, whose key is locked and whose
 /// user is root (screen 1.8b).
 ///

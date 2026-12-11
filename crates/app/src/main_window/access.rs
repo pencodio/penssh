@@ -1,5 +1,5 @@
-// Design screens: 1.8, 1.8b, 1.8d, 1.8e, 1.8g (what other programs ask: access requests and the
-// unlock prompt of an allowed program), 1.9 (the Program access log), 1.11 and 1.11b (host keys
+// Design screens: 1.8, 1.8b, 1.8c, 1.8d, 1.8e, 1.8f, 1.8g (what other programs ask: access
+// requests, the password of a password profile and the prompts of an allowed program), 1.9 (the Program access log), 1.11 and 1.11b (host keys
 // that other programs meet, drawn like 2.3 and 2.3b).
 
 //! The prompts of other programs (docs/spec.md, Milestone 11, "Access control" and "Host keys of
@@ -23,7 +23,7 @@ use penssh_core::other_programs::signer::Signer;
 use penssh_core::secrets::Secret;
 
 use super::MainWindow;
-use super::unlock::{passphrase_box, passphrase_id};
+use super::unlock::{passphrase_box, passphrase_id, password_box, password_refused_line};
 use crate::sftp::window::{host_key_changed_body, host_key_new_body};
 use crate::ui::dialog::{self, Badge, Head};
 use crate::ui::icons::Icon;
@@ -46,7 +46,7 @@ const LABEL_WIDTH: f32 = 80.0;
 /// What the user is typing for one card or host key dialog.
 #[derive(Default)]
 struct Typed {
-    /// The passphrase; wiped when it is sent or the card goes.
+    /// The passphrase or password; wiped when it is sent or the card goes.
     text: String,
     /// "Remember in Windows Credential Manager".
     remember: bool,
@@ -59,12 +59,12 @@ struct Typed {
 pub(super) struct AccessState {
     /// What core showed at the start of this frame.
     pub view: AccessView,
-    /// The passphrases typed in cards, by card id.
+    /// The passphrases and passwords typed in cards, by card id.
     typed: HashMap<u64, Typed>,
     /// The "Save it in ~/.ssh/known_hosts" box of each host key dialog, by dialog id; ticked
     /// until the user unticks it.
     save_host_key: HashMap<u64, bool>,
-    /// The cards whose passphrase field got the keyboard when it first showed.
+    /// The cards whose passphrase or password field got the keyboard when it first showed.
     focused: HashSet<u64>,
 }
 
@@ -74,6 +74,8 @@ enum Shown {
     Requests(Vec<AccessCard>),
     /// The unlock prompt of an allowed program: screen 1.8d.
     Unlock(Box<AccessCard>),
+    /// The password prompt of an allowed program: screen 1.8f.
+    Password(Box<AccessCard>),
     /// A host key dialog: screens 1.11 and 1.11b.
     HostKey(Box<HostKeyCard>),
 }
@@ -86,7 +88,8 @@ enum Choice {
 }
 
 /// Works out which dialog shows. Access requests come first (they are the cards the user
-/// answers one by one), then the unlock prompt of an allowed program, then the host key dialogs.
+/// answers one by one), then the unlock or password prompt of an allowed program (the oldest
+/// first), then the host key dialogs.
 /// A dialog that Escape or its close button hid stays away until core shows it again.
 ///
 /// @param view what core shows.
@@ -105,7 +108,11 @@ fn choose(view: &AccessView) -> Option<Shown> {
         return Some(Shown::Requests(requests));
     }
     if let Some(card) = view.cards.first() {
-        return Some(Shown::Unlock(Box::new(card.clone())));
+        let card = Box::new(card.clone());
+        return Some(match card.kind {
+            CardKind::Password => Shown::Password(card),
+            CardKind::Access | CardKind::Unlock => Shown::Unlock(card),
+        });
     }
     view.host_keys
         .first()
@@ -139,7 +146,8 @@ fn profile_addresses(card: &AccessCard) -> String {
     addresses.join(" or ")
 }
 
-/// What the card says the program wants: "It wants to log in with the key servers_ed25519.".
+/// What the card says the program wants: "It wants to log in with the key servers_ed25519." or
+/// "It wants the password of this profile.".
 ///
 /// @param card the card.
 /// @return the sentence.
@@ -150,7 +158,7 @@ fn wants_line(card: &AccessCard) -> String {
             key.name
         ),
         Some(key) => format!("It wants to log in with the key {}.", key.name),
-        None => "It wants to log in.".to_owned(),
+        None => "It wants the password of this profile.".to_owned(),
     }
 }
 
@@ -265,7 +273,8 @@ impl AccessState {
 
 impl MainWindow {
     /// Reads what core shows of other programs' prompts, and drops what the user typed for cards
-    /// that are gone or no longer ask for a passphrase (another card unlocked the same key).
+    /// that are gone or no longer ask for a passphrase or password (another card unlocked the same
+    /// key or saved the password).
     ///
     /// @param ctx the egui context.
     pub(super) fn follow_access(&mut self, ctx: &egui::Context) {
@@ -284,7 +293,7 @@ impl MainWindow {
             self.access.focused.remove(&id);
         }
         for card in &view.cards {
-            if card.kind == CardKind::Access && !card.needs_passphrase {
+            if card.kind == CardKind::Access && !card.needs_passphrase && !card.needs_password {
                 self.access.wipe(ctx, card.id);
             }
         }
@@ -309,30 +318,33 @@ impl MainWindow {
         match choose(&self.access.view) {
             Some(Shown::Requests(cards)) => self.access_requests_dialog(ctx, &cards),
             Some(Shown::Unlock(card)) => self.unlock_for_program_dialog(ctx, &card),
+            Some(Shown::Password(card)) => self.password_for_program_dialog(ctx, &card),
             Some(Shown::HostKey(card)) => self.program_host_key_dialog(ctx, &card),
             None => {}
         }
     }
 
     /// Sends one of a card's Allow buttons: a card with a passphrase field unlocks first with the
-    /// typed text, which leaves the field here.
+    /// typed text, a card with a Password field passes the typed password; the text leaves the
+    /// field here.
     ///
     /// @param ctx the egui context.
     /// @param card the card.
     /// @param scope the button.
     fn send_allow(&mut self, ctx: &egui::Context, card: &AccessCard, scope: AllowScope) {
-        let (passphrase, remember) = if card.needs_passphrase {
-            let (secret, remember) = self.access.take(ctx, card.id);
-            (Some(secret), remember)
-        } else {
-            (None, false)
-        };
+        let (mut passphrase, mut password, mut remember) = (None, None, false);
+        if card.needs_passphrase {
+            let (secret, typed_remember) = self.access.take(ctx, card.id);
+            (passphrase, remember) = (Some(secret), typed_remember);
+        } else if card.needs_password {
+            let (secret, typed_remember) = self.access.take(ctx, card.id);
+            (password, remember) = (Some(secret), typed_remember);
+        }
         self.programs.send_access(AccessCommand::Allow {
             card: card.id,
             scope,
             passphrase,
-            // The password cards (1.8c) are drawn in the next step.
-            password: None,
+            password,
             remember,
         });
     }
@@ -416,8 +428,10 @@ impl MainWindow {
             _ => {
                 if escape {
                     // What was typed is kept only until it is sent.
-                    for card in cards {
-                        self.access.wipe(ctx, card.id);
+                    let waiting: Vec<u64> =
+                        self.access.view.cards.iter().map(|card| card.id).collect();
+                    for card in waiting {
+                        self.access.wipe(ctx, card);
                     }
                     self.programs.send_access(AccessCommand::Hide);
                 }
@@ -520,6 +534,104 @@ impl MainWindow {
             self.programs.send_access(AccessCommand::Unlock {
                 card: card.id,
                 passphrase,
+                remember,
+            });
+        }
+    }
+
+    /// Draws the password prompt of an allowed program (screen 1.8f): no password is saved for
+    /// the profile, or the server did not accept the last one. Log in sends the typed password;
+    /// Cancel and Escape send CancelPassword. Enter in the field is Log in, as in 1.8d.
+    ///
+    /// @param ctx the egui context.
+    /// @param card the card.
+    fn password_for_program_dialog(&mut self, ctx: &egui::Context, card: &AccessCard) {
+        let theme = theme();
+        let title = card.title();
+        let head = Head {
+            badge: Badge::Icon(Icon::Lock, theme.primary, theme.primary_tint),
+            title: &title,
+            subtitle: &[],
+        };
+        let program_line = format!(
+            "{} wants to log in to {}.",
+            card.program.name,
+            profile_addresses(card)
+        );
+        // A card that arrives while the user types elsewhere never takes the keyboard.
+        let focus =
+            self.access.focused.insert(card.id) && ctx.memory(|memory| memory.focused().is_none());
+        let typed = self.access.typed.entry(card.id).or_default();
+        let submit = Cell::new(false);
+        let mut cancel = false;
+        let mut field_id = None;
+        let escape = dialog::show(
+            ctx,
+            pen::id("password-for-program-dialog"),
+            440.0,
+            &head,
+            |ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    let line = pen::spans(
+                        ui,
+                        &[
+                            (
+                                &format!("{} wants to log in to ", card.program.name),
+                                theme.body(13.0),
+                                theme.ink,
+                            ),
+                            (&profile_addresses(card), theme.mono(12.0), theme.ink),
+                            (".", theme.body(13.0), theme.ink),
+                        ],
+                    );
+                    labeled(line, &program_line);
+                    if card.password_rejected {
+                        password_refused_line(ui);
+                    }
+                });
+                let boxed = password_box(
+                    ui,
+                    passphrase_id("access-password", card.id),
+                    &mut typed.text,
+                    &mut typed.remember,
+                    focus,
+                );
+                field_id = Some(boxed.id);
+                if boxed.enter {
+                    submit.set(true);
+                }
+                if card.stopped_waiting {
+                    stopped_waiting_note(ui);
+                }
+            },
+            |ui| {
+                if Button::new("Cancel").show(ui).clicked() {
+                    cancel = true;
+                }
+                dialog::right_side(ui, |ui| {
+                    if Button::primary("Log in")
+                        .enabled(!card.checking)
+                        .show(ui)
+                        .clicked()
+                    {
+                        submit.set(true);
+                    }
+                });
+            },
+        );
+        typed.field_id = field_id;
+        if cancel || escape {
+            self.access.wipe(ctx, card.id);
+            self.programs
+                .send_access(AccessCommand::CancelPassword { card: card.id });
+            return;
+        }
+        if submit.get() && !card.checking && self.access.has_text(card.id) {
+            let (password, remember) = self.access.take(ctx, card.id);
+            self.programs.send_access(AccessCommand::LogIn {
+                card: card.id,
+                password,
                 remember,
             });
         }
@@ -680,7 +792,7 @@ impl MainWindow {
     /// Puts the window in the state of a design screen of this file: other programs' prompts
     /// from the fixtures, with the status bar the mockup shows.
     ///
-    /// @param screen the screen number: 1.8, 1.8b, 1.8d, 1.8e, 1.8g, 1.9, 1.11 or 1.11b.
+    /// @param screen the screen number: 1.8, 1.8b, 1.8c, 1.8d, 1.8e, 1.8f, 1.8g, 1.9, 1.11 or 1.11b.
     /// @return false when it is not one of them.
     #[cfg(any(test, feature = "design-preview"))]
     pub(super) fn show_access_screen(&mut self, screen: &str) -> bool {
@@ -696,6 +808,12 @@ impl MainWindow {
                 // Fixture text: twelve characters typed, as the mockup shows.
                 self.type_passphrase(1, "fixture-text");
             }
+            "1.8c" => {
+                view.cards = vec![fixtures::access_card_db_backup(1)];
+                // Fixture text: eight characters typed, as the mockup shows.
+                self.type_passphrase(1, "fixture-");
+            }
+            "1.8f" => view.cards = vec![fixtures::password_card_db_backup(1)],
             "1.8d" => {
                 self.lock_every_key();
                 view.cards = vec![fixtures::unlock_card_web_01(1)];
@@ -729,7 +847,7 @@ impl MainWindow {
         true
     }
 
-    /// Fills a card's passphrase field, as if the user had typed (fixtures and tests).
+    /// Fills a card's passphrase or password field, as if the user had typed (fixtures and tests).
     ///
     /// @param card the card's id.
     /// @param text the text.
@@ -756,7 +874,7 @@ impl MainWindow {
         });
     }
 
-    /// The passphrase typed for a card (tests).
+    /// The passphrase or password typed for a card (tests).
     ///
     /// @param card the card's id.
     /// @return the text; empty when none.
@@ -769,7 +887,7 @@ impl MainWindow {
             .unwrap_or_default()
     }
 
-    /// The id the passphrase field of a card had when it was last drawn (tests).
+    /// The id the passphrase or password field of a card had when it was last drawn (tests).
     ///
     /// @param card the card's id.
     /// @return the id, or None when it was not drawn.
@@ -841,7 +959,7 @@ fn card_frame(ui: &mut Ui, card: &AccessCard, look: &mut CardLook<'_>) {
 }
 
 /// Draws what a card shows under its title: the grey box, what the program wants, the passphrase
-/// field of a locked key, the "stopped waiting" note and, in a list, the card's buttons.
+/// or password field, the "stopped waiting" note and, in a list, the card's buttons.
 ///
 /// @param ui where to draw.
 /// @param card the card.
@@ -869,18 +987,31 @@ fn card_contents(ui: &mut Ui, card: &AccessCard, in_list: bool, look: &mut CardL
     let wants = wants_line(card);
     labeled(pen::wrapped(ui, &wants, font, theme.ink), &wants);
     let mut enabled = !card.checking;
-    if card.needs_passphrase {
+    if card.needs_passphrase || card.needs_password {
         let focus =
             look.focused.insert(card.id) && ui.ctx().memory(|memory| memory.focused().is_none());
         let typed = look.typed.entry(card.id).or_default();
-        let boxed = passphrase_box(
-            ui,
-            passphrase_id("access-passphrase", card.id),
-            &mut typed.text,
-            &mut typed.remember,
-            card.wrong_passphrase,
-            focus,
-        );
+        let boxed = if card.needs_password {
+            if card.password_rejected {
+                password_refused_line(ui);
+            }
+            password_box(
+                ui,
+                passphrase_id("access-password", card.id),
+                &mut typed.text,
+                &mut typed.remember,
+                focus,
+            )
+        } else {
+            passphrase_box(
+                ui,
+                passphrase_id("access-passphrase", card.id),
+                &mut typed.text,
+                &mut typed.remember,
+                card.wrong_passphrase,
+                focus,
+            )
+        };
         typed.field_id = Some(boxed.id);
         enabled = enabled && !typed.text.is_empty();
     }

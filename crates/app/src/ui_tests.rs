@@ -5132,3 +5132,353 @@ fn the_program_host_key_dialog_adds_nothing_to_the_texts_of_2_3() {
             .is_none()
     );
 }
+
+/// Opens screen 1.8c or 1.8f with an empty password field and types a password with real key
+/// events.
+///
+/// @param screen the design screen.
+/// @param text what to type.
+/// @return the window.
+fn password_window(screen: &str, text: &str) -> Harness<'static, MainWindow> {
+    let mut harness = access_window(screen);
+    harness.state_mut().type_passphrase(1, "");
+    harness.run_steps(STEPS);
+    harness.event(Event::Text(text.to_owned()));
+    harness.run_steps(STEPS);
+    harness
+}
+
+#[test]
+fn a_password_card_allows_with_the_typed_password_and_wipes_it() {
+    use eframe::egui::text_edit::TextEditState;
+
+    let mut harness = password_window("1.8c", "s3cret-pw");
+    assert_eq!(harness.state().typed_passphrase(1), "s3cret-pw");
+    assert!(
+        harness
+            .query_by_label("It wants the password of this profile.")
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_by_label_contains("Saved at once: PenSSH cannot see whether the login works.")
+            .is_some()
+    );
+    // No red line: no password was refused yet.
+    assert!(
+        harness
+            .query_by_label_contains("The server did not accept")
+            .is_none()
+    );
+    let field = harness.state().passphrase_field_id(1).unwrap();
+    assert!(harness.ctx.memory(|memory| memory.has_focus(field)));
+    assert!(!text_box_copies(&harness.ctx, field).is_empty());
+    harness
+        .get_by_label_contains("Remember in Windows Credential Manager")
+        .click();
+    harness.run_steps(STEPS);
+    harness.get_by_label("Allow until PenSSH closes").click();
+    harness.run_steps(STEPS);
+    match harness.state().access_sent().as_slice() {
+        [
+            AccessCommand::Allow {
+                card: 1,
+                scope: AllowScope::UntilClose,
+                passphrase: None,
+                password: Some(password),
+                remember: true,
+            },
+        ] => assert_eq!(password.expose(), "s3cret-pw"),
+        other => panic!("unexpected commands {other:?}"),
+    }
+    assert_eq!(harness.state().typed_passphrase(1), "");
+    assert_eq!(text_box_copies(&harness.ctx, field), Vec::<String>::new());
+    // Core takes the answered card away: no text box state is left for its field.
+    set_access_view(&mut harness, AccessView::default());
+    assert!(TextEditState::load(&harness.ctx, field).is_none());
+}
+
+#[test]
+fn the_allow_buttons_of_a_password_card_are_off_while_its_field_is_empty() {
+    let mut harness = access_window("1.8c");
+    harness.state_mut().type_passphrase(1, "");
+    harness.run_steps(STEPS);
+    for label in [
+        "Allow once",
+        "Allow for 1 hour",
+        "Allow until PenSSH closes",
+    ] {
+        assert!(
+            harness.get_by_label(label).accesskit_node().is_disabled(),
+            "{label}"
+        );
+    }
+    assert!(!harness.get_by_label("Deny").accesskit_node().is_disabled());
+    harness.get_by_label("Allow once").click();
+    harness.run_steps(STEPS);
+    assert!(harness.state().access_sent().is_empty());
+}
+
+#[test]
+fn enter_in_a_password_field_of_an_access_card_allows_and_denies_nothing() {
+    let mut harness = password_window("1.8c", "s3cret-pw");
+    harness.key_press(Key::Enter);
+    harness.run_steps(STEPS);
+    assert!(harness.state().access_sent().is_empty());
+    assert_eq!(harness.state().typed_passphrase(1), "s3cret-pw");
+}
+
+#[test]
+fn a_password_card_with_a_saved_password_has_no_field_and_sends_no_password() {
+    let mut card = fixtures::access_card_db_backup(1);
+    card.needs_password = false;
+    let mut harness = main_window();
+    set_access_view(
+        &mut harness,
+        AccessView {
+            cards: vec![card],
+            ..AccessView::default()
+        },
+    );
+    assert!(
+        harness
+            .query_by_label("It wants the password of this profile.")
+            .is_some()
+    );
+    assert!(harness.query_by_label("Password").is_none());
+    assert!(
+        harness
+            .query_by_label_contains("Remember in Windows Credential Manager")
+            .is_none()
+    );
+    harness.get_by_label("Allow once").click();
+    harness.run_steps(STEPS);
+    assert!(matches!(
+        harness.state().access_sent().as_slice(),
+        [AccessCommand::Allow {
+            card: 1,
+            scope: AllowScope::Once,
+            passphrase: None,
+            password: None,
+            remember: false,
+        }]
+    ));
+}
+
+#[test]
+fn a_password_field_keeps_its_id_and_the_keyboard_when_the_dialog_becomes_a_list() {
+    let mut harness = password_window("1.8c", "typed-secret");
+    let single = harness.state().passphrase_field_id(1).unwrap();
+    assert!(harness.ctx.memory(|memory| memory.has_focus(single)));
+    set_access_view(
+        &mut harness,
+        AccessView {
+            cards: vec![
+                fixtures::access_card_db_backup(1),
+                fixtures::access_card_shop_staging(2),
+            ],
+            ..AccessView::default()
+        },
+    );
+    assert_eq!(harness.state().passphrase_field_id(1), Some(single));
+    assert!(harness.ctx.memory(|memory| memory.has_focus(single)));
+    assert_eq!(harness.state().typed_passphrase(1), "typed-secret");
+    harness
+        .get_all_by_label("Allow once")
+        .next()
+        .unwrap()
+        .click();
+    harness.run_steps(STEPS);
+    match harness.state().access_sent().as_slice() {
+        [
+            AccessCommand::Allow {
+                card: 1,
+                password: Some(password),
+                ..
+            },
+        ] => assert_eq!(password.expose(), "typed-secret"),
+        other => panic!("unexpected commands {other:?}"),
+    }
+    assert_eq!(text_box_copies(&harness.ctx, single), Vec::<String>::new());
+}
+
+#[test]
+fn hiding_the_dialog_wipes_a_typed_password_and_its_text_box() {
+    let mut harness = password_window("1.8c", "typed-secret");
+    let field = harness.state().passphrase_field_id(1).unwrap();
+    assert!(!text_box_copies(&harness.ctx, field).is_empty());
+    harness.key_press(Key::Escape);
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().typed_passphrase(1), "");
+    assert_eq!(text_box_copies(&harness.ctx, field), Vec::<String>::new());
+    assert!(matches!(
+        harness.state().access_sent().as_slice(),
+        [AccessCommand::Hide]
+    ));
+}
+
+#[test]
+fn a_password_card_that_stops_asking_for_a_password_loses_what_was_typed() {
+    let mut harness = password_window("1.8c", "typed-secret");
+    let field = harness.state().passphrase_field_id(1).unwrap();
+    // Another card saved the profile's password.
+    let mut card = fixtures::access_card_db_backup(1);
+    card.needs_password = false;
+    set_access_view(
+        &mut harness,
+        AccessView {
+            cards: vec![card],
+            ..AccessView::default()
+        },
+    );
+    assert_eq!(harness.state().typed_passphrase(1), "");
+    assert_eq!(text_box_copies(&harness.ctx, field), Vec::<String>::new());
+}
+
+#[test]
+fn the_password_prompt_of_an_allowed_program_logs_in_with_the_typed_password() {
+    use eframe::egui::text_edit::TextEditState;
+
+    let mut harness = password_window("1.8f", "typed-pw");
+    assert!(
+        harness
+            .query_by_label("claude.exe wants to log in to backup@10.0.4.17.")
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_by_label("The server did not accept the password. Type it again.")
+            .is_some()
+    );
+    // The prompt has no Allow or Deny buttons.
+    assert!(harness.query_by_label("Allow once").is_none());
+    assert!(harness.query_by_label("Deny").is_none());
+    let field = harness.state().passphrase_field_id(1).unwrap();
+    assert!(harness.ctx.memory(|memory| memory.has_focus(field)));
+    harness
+        .get_by_label_contains("Remember in Windows Credential Manager")
+        .click();
+    harness.run_steps(STEPS);
+    harness.get_by_label("Log in").click();
+    harness.run_steps(STEPS);
+    match harness.state().access_sent().as_slice() {
+        [
+            AccessCommand::LogIn {
+                card: 1,
+                password,
+                remember: true,
+            },
+        ] => assert_eq!(password.expose(), "typed-pw"),
+        other => panic!("unexpected commands {other:?}"),
+    }
+    assert_eq!(harness.state().typed_passphrase(1), "");
+    assert_eq!(text_box_copies(&harness.ctx, field), Vec::<String>::new());
+    set_access_view(&mut harness, AccessView::default());
+    assert!(TextEditState::load(&harness.ctx, field).is_none());
+}
+
+#[test]
+fn the_password_prompt_ignores_an_empty_field_and_enter_logs_in_with_the_typed_text() {
+    let mut harness = access_window("1.8f");
+    harness.get_by_label("Log in").click();
+    harness.run_steps(STEPS);
+    assert!(harness.state().access_sent().is_empty());
+    // Enter with text in the field is Log in, as in the unlock prompt.
+    let mut harness = password_window("1.8f", "typed-pw");
+    harness.key_press(Key::Enter);
+    harness.run_steps(STEPS);
+    assert!(matches!(
+        harness.state().access_sent().as_slice(),
+        [AccessCommand::LogIn { card: 1, .. }]
+    ));
+}
+
+#[test]
+fn cancel_and_escape_cancel_the_password_prompt_and_wipe_the_field() {
+    let mut harness = password_window("1.8f", "typed-pw");
+    let field = harness.state().passphrase_field_id(1).unwrap();
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(STEPS);
+    assert!(matches!(
+        harness.state().access_sent().as_slice(),
+        [AccessCommand::CancelPassword { card: 1 }]
+    ));
+    assert_eq!(harness.state().typed_passphrase(1), "");
+    assert_eq!(text_box_copies(&harness.ctx, field), Vec::<String>::new());
+
+    let mut harness = password_window("1.8f", "typed-pw");
+    let field = harness.state().passphrase_field_id(1).unwrap();
+    harness.key_press(Key::Escape);
+    harness.run_steps(STEPS);
+    assert!(matches!(
+        harness.state().access_sent().as_slice(),
+        [AccessCommand::CancelPassword { card: 1 }]
+    ));
+    assert_eq!(harness.state().typed_passphrase(1), "");
+    assert_eq!(text_box_copies(&harness.ctx, field), Vec::<String>::new());
+}
+
+#[test]
+fn the_password_prompt_without_a_refusal_has_no_red_line_and_shows_the_stopped_note() {
+    let mut card = fixtures::password_card_db_backup(1);
+    card.password_rejected = false;
+    card.stopped_waiting = true;
+    let mut harness = main_window();
+    set_access_view(
+        &mut harness,
+        AccessView {
+            cards: vec![card],
+            ..AccessView::default()
+        },
+    );
+    assert!(
+        harness
+            .query_by_label_contains("The server did not accept")
+            .is_none()
+    );
+    assert!(
+        harness
+            .query_by_label("The program stopped waiting. Your answer counts for its next try.")
+            .is_some()
+    );
+}
+
+#[test]
+fn access_requests_come_before_a_password_prompt_and_a_new_one_keeps_the_keyboard() {
+    let mut harness = access_window("1.8f");
+    set_access_view(
+        &mut harness,
+        AccessView {
+            cards: vec![
+                fixtures::password_card_db_backup(1),
+                fixtures::access_card_web_01(2),
+            ],
+            ..AccessView::default()
+        },
+    );
+    assert!(harness.query_by_label("Allow once").is_some());
+    assert!(harness.query_by_label("Log in").is_none());
+
+    // A password card that arrives while the user types elsewhere never takes the keyboard.
+    let mut harness = main_window();
+    set_access_view(
+        &mut harness,
+        AccessView {
+            cards: vec![fixtures::access_card_storage(1)],
+            ..AccessView::default()
+        },
+    );
+    let focused = harness.ctx.memory(|memory| memory.focused());
+    assert!(focused.is_some());
+    set_access_view(
+        &mut harness,
+        AccessView {
+            cards: vec![
+                fixtures::access_card_storage(1),
+                fixtures::access_card_db_backup(2),
+            ],
+            ..AccessView::default()
+        },
+    );
+    assert_eq!(harness.ctx.memory(|memory| memory.focused()), focused);
+}

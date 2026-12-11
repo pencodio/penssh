@@ -1,4 +1,5 @@
-// Design screens: 1.6, 1.6b.
+// Design screens: 1.6, 1.6b (the passphrase dialog), 1.8c and 1.8f (the Password field and its
+// Remember box, shared with the access cards).
 
 //! The passphrase dialog asked before a terminal: "Unlock <key file>" with the passphrase field
 //! and "Remember in Windows Credential Manager". The key, the profile and the dialog's state
@@ -113,6 +114,89 @@ pub(super) fn passphrase_box(
                 theme.body(12.0),
                 theme.muted,
             );
+        });
+    });
+    found
+}
+
+/// The hint under "Remember in Windows Credential Manager" of the password prompts.
+const PASSWORD_HINT: &str =
+    "Saved at once: PenSSH cannot see whether the login works. Forget it in Edit profile.";
+
+/// The red line of 1.8f, shown above the Password field after the server refused a password.
+const PASSWORD_REFUSED: &str = "The server did not accept the password. Type it again.";
+
+/// Draws the red "The server did not accept the password" line (screen 1.8f).
+///
+/// @param ui the dialog body.
+pub(super) fn password_refused_line(ui: &mut egui::Ui) {
+    let theme = theme();
+    let line = pen::wrapped(ui, PASSWORD_REFUSED, theme.body(12.0), theme.error_text);
+    line.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, PASSWORD_REFUSED));
+}
+
+/// Draws the Password field, the "Remember in Windows Credential Manager" box and its hint: the
+/// same block in the access card of a password profile with none saved (1.8c) and in the
+/// password prompt of an allowed program (1.8f). Enter is only reported; the caller decides
+/// whether it means anything.
+///
+/// @param ui the dialog body.
+/// @param id the text box's id, from [`passphrase_id`].
+/// @param password the typed text.
+/// @param remember the state of the box.
+/// @param focus give the field the keyboard now.
+/// @return the field's id and whether Enter was pressed in it.
+pub(super) fn password_box(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    password: &mut String,
+    remember: &mut bool,
+    focus: bool,
+) -> PassphraseBox {
+    let theme = theme();
+    let mut found = PassphraseBox {
+        id: egui::Id::NULL,
+        enter: false,
+    };
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 5.0;
+        pen::field_label(ui, "Password");
+        let width = ui.available_width();
+        let response = pen::text_input_with_id(
+            ui,
+            id,
+            password,
+            "",
+            width,
+            InputStyle {
+                password: true,
+                ..InputStyle::default()
+            },
+        );
+        found.id = response.id;
+        if focus {
+            response.request_focus();
+        }
+        if response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+            found.enter = true;
+        }
+    });
+    ui.vertical(|ui| {
+        // The hint sits close under the checkbox (`margin-top:-6px` in the mockup).
+        ui.spacing_mut().item_spacing.y = 2.0;
+        pen::checkbox(
+            ui,
+            remember,
+            &[(
+                "Remember in Windows Credential Manager",
+                theme.body(13.0),
+                theme.ink,
+            )],
+        );
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            let hint = pen::wrapped(ui, PASSWORD_HINT, theme.body(12.0), theme.muted);
+            hint.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, PASSWORD_HINT));
         });
     });
     found
