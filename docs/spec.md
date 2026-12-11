@@ -3245,6 +3245,9 @@ reads and sends.
     A failed Remove from PATH has no dialog: the UI shows it under the row.
   - `ssh_config_file` (1.7d's full path, `C:\Users\dev\.ssh\config`), `include_lines` (1.7d's
     two lines), `cli_folder` (1.7e's code block).
+  - `old_copy_left`: `~/.ssh/config.penssh-old` is left by a change that did not finish
+    (found by `Check` and after every edit); the UI shows "~/.ssh/config.penssh-old is left
+    from an earlier try; check it, then delete it." in red under the ssh row.
 - **Send** `OtherPrograms::send_settings_rows(RowsCommand)`: `Check` (when Settings opens;
   both rows start as `Checking`), `AddInclude` (1.7d's Add), `AddToPath` (1.7e's Add to
   PATH), `RemoveFromPath` (the row's button), `ClearError` (a confirmation opened again or
@@ -3262,17 +3265,22 @@ reads and sends.
   change the old text is copied to `~/.ssh/config.penssh-old` (ACL for the current user,
   SYSTEM and Administrators) and the copy is deleted afterwards; it stays only when PenSSH is
   killed halfway or the old text could not be written back. A copy left by such an earlier try
-  is never overwritten: Add refuses until the user deleted it. A new `~/.ssh` gets an
-  inherited ACL for the current user, SYSTEM and Administrators (removed again when the ACL
-  cannot be set), a new `config` the same ACL. An `Include` through `*` or `?` (not `[…]`)
-  that matches the generated config counts as set up.
+  is never overwritten: Add looks for it before reading the file (which may already start
+  with the Include after a killed write) and refuses until the user deleted it. A new
+  `~/.ssh` gets an inherited ACL for the current user, SYSTEM and Administrators (removed
+  again when the ACL cannot be set; a folder that someone else made meanwhile is left as it
+  is), a new `config` the same ACL. An `Include` through `*` or `?` (not `[…]`) that matches
+  the generated config counts as set up; the match goes one folder name at a time without
+  recursion, so a long or tricky pattern cannot hang or crash PenSSH.
 - **PATH** (`user_path`): entries are split on `;` outside double quotes; an entry names the
   `cli` folder in any case, with or without a `\` at the end or quotes, and with `%VAR%`
   expanded in a `REG_EXPAND_SZ` value. Add writes nothing when an entry names it already and
   appends without a doubled `;`; Remove takes out every entry that names it and keeps the
   others as written. The value is read again just before the write; when another program
-  changed it meanwhile, the edit starts again from the new value (three tries). A value longer
-  than 32767 characters is not written. Each write is followed by `WM_SETTINGCHANGE`
+  changed it meanwhile, the edit starts again from the new value (three tries). A user `Path`
+  value longer than 32767 characters (the limit of one environment variable) is not written;
+  this checks the user value only, and Windows puts the system `Path` in front of it, so a
+  shorter user value can still make the whole PATH too long. Each write is followed by `WM_SETTINGCHANGE`
   "Environment" (`SendMessageTimeoutW`, `SMTO_ABORTIFHUNG`, 5 s), sent from a thread of its
   own so the row does not wait for slow windows. Tests use `MemoryEnvironment` and a test key
   `HKCU\Software\penssh-test-<id>\Environment`, never the user's PATH or `~/.ssh/config`.

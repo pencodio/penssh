@@ -68,40 +68,56 @@ pub fn text_includes(text: &str, generated: &Path, home: &Path) -> bool {
 /// @param path the file's path in its comparable form.
 /// @return true when it matches.
 fn pattern_matches(pattern: &str, path: &str) -> bool {
-    let pattern: Vec<char> = pattern.chars().collect();
-    let path: Vec<char> = path.chars().collect();
-    matches_from(&pattern, &path)
+    let pattern_parts: Vec<&str> = pattern.split('\\').collect();
+    let path_parts: Vec<&str> = path.split('\\').collect();
+    pattern_parts.len() == path_parts.len()
+        && pattern_parts
+            .iter()
+            .zip(&path_parts)
+            .all(|(pattern_part, path_part)| part_matches(pattern_part, path_part))
 }
 
-/// [`pattern_matches`] on letters.
+/// Matches one folder or file name against one part of a pattern, without recursion: on a
+/// mismatch it goes back to the last `*` and lets it take one more letter, so even text written
+/// to be hard takes at most (pattern length × name length) steps.
 ///
-/// @param pattern the rest of the pattern.
-/// @param path the rest of the path.
+/// @param pattern the pattern part (`*` and `?` are wildcards).
+/// @param name the name.
 /// @return true when it matches.
-fn matches_from(pattern: &[char], path: &[char]) -> bool {
-    match pattern.split_first() {
-        None => path.is_empty(),
-        Some(('*', rest)) => {
-            let mut taken = 0;
-            loop {
-                if matches_from(rest, path.get(taken..).unwrap_or(&[])) {
-                    return true;
-                }
-                match path.get(taken) {
-                    Some('\\') | None => return false,
-                    Some(_) => taken += 1,
-                }
+fn part_matches(pattern: &str, name: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let name: Vec<char> = name.chars().collect();
+    let mut at_pattern = 0;
+    let mut at_name = 0;
+    // The position after the last `*`, and the name position it was tried from.
+    let mut last_star: Option<(usize, usize)> = None;
+    while at_name < name.len() {
+        match (pattern.get(at_pattern), name.get(at_name)) {
+            (Some('*'), _) => {
+                at_pattern += 1;
+                last_star = Some((at_pattern, at_name));
             }
+            (Some('?'), _) => {
+                at_pattern += 1;
+                at_name += 1;
+            }
+            (Some(wanted), Some(letter)) if wanted == letter => {
+                at_pattern += 1;
+                at_name += 1;
+            }
+            _ => match last_star {
+                Some((after_star, tried_from)) => {
+                    at_pattern = after_star;
+                    at_name = tried_from + 1;
+                    last_star = Some((after_star, tried_from + 1));
+                }
+                None => return false,
+            },
         }
-        Some(('?', rest)) => match path.split_first() {
-            Some((letter, path_rest)) if *letter != '\\' => matches_from(rest, path_rest),
-            _ => false,
-        },
-        Some((letter, rest)) => match path.split_first() {
-            Some((other, path_rest)) if other == letter => matches_from(rest, path_rest),
-            _ => false,
-        },
     }
+    pattern
+        .get(at_pattern..)
+        .is_some_and(|rest| rest.iter().all(|letter| *letter == '*'))
 }
 
 /// Splits a config line into its keyword and value: `Keyword value` or `Keyword=value`.
@@ -319,6 +335,10 @@ fn add_include_lines(
     use std::io::Read;
 
     let lines = include_lines(generated, home)?;
+    // First: after a killed write the file may already start with the Include.
+    if old_copy_left(config_file) {
+        return Err(old_copy_left_reason(config_file));
+    }
     let (mut file, created) = open_or_create(config_file)?;
     let mut old = Vec::new();
     file.read_to_end(&mut old)
@@ -374,6 +394,29 @@ fn old_copy_name(config_file: &Path) -> String {
     format!("{name}{OLD_COPY_SUFFIX}")
 }
 
+/// Tells whether a copy of the old text is left next to `~/.ssh/config` by a change that did not
+/// finish (PenSSH was killed halfway, or the old text could not be written back). Settings shows
+/// it, and Add refuses until the user deleted it.
+///
+/// @param config_file `~/.ssh/config`.
+/// @return true when `config.penssh-old` is there.
+pub fn old_copy_left(config_file: &Path) -> bool {
+    config_file
+        .with_file_name(old_copy_name(config_file))
+        .exists()
+}
+
+/// The reason Add refuses while a copy is left.
+///
+/// @param config_file `~/.ssh/config`.
+/// @return "~/.ssh/config.penssh-old is left from an earlier try; check it, then delete it".
+pub fn old_copy_left_reason(config_file: &Path) -> String {
+    format!(
+        "~/.ssh/{} is left from an earlier try; check it, then delete it",
+        old_copy_name(config_file)
+    )
+}
+
 /// Writes the old text to `config.penssh-old` next to the file, with an ACL for the current user,
 /// SYSTEM and Administrators, so that a PenSSH killed halfway through the change leaves the
 /// user's text behind. A copy left by such an earlier try is never overwritten.
@@ -392,10 +435,7 @@ fn keep_old_copy(config_file: &Path, old: &[u8]) -> Result<PathBuf, String> {
     let mut file = match made {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            return Err(format!(
-                "~/.ssh/{} is left from an earlier try; check it, then delete it",
-                old_copy_name(config_file)
-            ));
+            return Err(old_copy_left_reason(config_file));
         }
         Err(error) => return Err(crate::errors::io_reason(&error)),
     };
@@ -550,10 +590,15 @@ fn make_folder(
     folder: &Path,
     restrict: &dyn Fn(&Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    if folder.exists() {
-        return Ok(());
+    if let Some(parent) = folder.parent() {
+        std::fs::create_dir_all(parent)?;
     }
-    std::fs::create_dir_all(folder)?;
+    match std::fs::create_dir(folder) {
+        Ok(()) => {}
+        // Made by the user or another program: not PenSSH's to change or remove.
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
+        Err(error) => return Err(error),
+    }
     if let Err(error) = restrict(folder) {
         // Best effort: the folder was made just now and is empty.
         let _ = std::fs::remove_dir(folder);
@@ -742,6 +787,46 @@ mod tests {
         std::fs::remove_file(&copy).unwrap();
         assert_eq!(home.add(), Ok(IncludeAdded::Added));
         assert!(!copy.exists());
+
+        // After a killed write the file may start with the Include already: the copy still
+        // stops Add, so it is not taken as set up.
+        std::fs::write(&copy, "Host web\n").unwrap();
+        assert!(super::old_copy_left(&home.config()));
+        assert!(
+            home.add()
+                .unwrap_err()
+                .contains("config.penssh-old is left")
+        );
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "Host web\n");
+    }
+
+    #[test]
+    fn wildcards_written_to_be_slow_finish_at_once() {
+        let started = std::time::Instant::now();
+        let many_stars = format!("Include ~/{}\n", "*".repeat(100_000));
+        assert!(!includes(&many_stars));
+        let one_part = format!("Include ~/AppData/Local/penssh/{}\n", "*".repeat(100_000));
+        assert!(includes(&one_part));
+        let backtracking = format!("Include ~/AppData/Local/penssh/{}b\n", "*a".repeat(30));
+        assert!(!includes(&backtracking));
+        let long_name = format!("Include ~/AppData/Local/{}*b\n", "*a".repeat(30));
+        assert!(!includes(&long_name));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_folder_made_by_someone_else_meanwhile_is_left_alone() {
+        let home = Home::new();
+        let folder = home.folder.join(".ssh");
+        std::fs::create_dir(&folder).unwrap();
+        let restricted = std::cell::Cell::new(false);
+        super::make_folder(&folder, &|_folder: &Path| {
+            restricted.set(true);
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        })
+        .unwrap();
+        assert!(!restricted.get());
+        assert!(folder.is_dir());
     }
 
     #[test]

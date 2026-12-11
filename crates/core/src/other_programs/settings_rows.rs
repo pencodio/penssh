@@ -81,6 +81,10 @@ pub struct RowsView {
     pub include_lines: Option<[String; 2]>,
     /// The `cli` folder for 1.7e's code block; None in a build from source.
     pub cli_folder: Option<PathBuf>,
+    /// `~/.ssh/config.penssh-old` is left by a change that did not finish: shown in red under
+    /// the ssh row ([`include::old_copy_left_reason`] as a sentence); Add refuses until the
+    /// user deleted it.
+    pub old_copy_left: bool,
 }
 
 impl RowsView {
@@ -97,6 +101,7 @@ impl RowsView {
             ssh_config_file: None,
             include_lines: None,
             cli_folder: None,
+            old_copy_left: false,
         }
     }
 }
@@ -175,6 +180,7 @@ impl RowsPlaces {
             ssh_config_file: self.ssh_config_file(),
             include_lines,
             cli_folder: self.cli_folder.clone(),
+            old_copy_left: false,
         }
     }
 }
@@ -322,10 +328,14 @@ fn run(
         };
         let include = include_row(places);
         let path = path_row(places);
+        let old_copy_left = places
+            .ssh_config_file()
+            .is_some_and(|config| include::old_copy_left(&config));
         {
             let mut shown = lock(view);
             shown.include = include;
             shown.path = path;
+            shown.old_copy_left = old_copy_left;
             if shown.busy == action_of(command) {
                 shown.busy = None;
             }
@@ -469,12 +479,22 @@ mod tests {
         let view = rows.view();
         assert_eq!(view.include, IncludeRow::NotSetUp { file_exists: false });
         assert_eq!(view.path, PathRow::NotOnPath);
+        assert!(!view.old_copy_left);
 
         send_and_wait(&mut rows, &wakes, RowsCommand::AddInclude);
         let view = rows.view();
         assert_eq!(view.include, IncludeRow::SetUp);
         assert_eq!(view.busy, None);
         assert_eq!(view.error, None);
+
+        // A copy left by a change that did not finish shows on Check.
+        let copy = home.0.join(".ssh").join("config.penssh-old");
+        std::fs::write(&copy, "Host web\n").unwrap();
+        send_and_wait(&mut rows, &wakes, RowsCommand::Check);
+        assert!(rows.view().old_copy_left);
+        std::fs::remove_file(&copy).unwrap();
+        send_and_wait(&mut rows, &wakes, RowsCommand::Check);
+        assert!(!rows.view().old_copy_left);
 
         send_and_wait(&mut rows, &wakes, RowsCommand::AddToPath);
         assert_eq!(rows.view().path, PathRow::OnPath);
@@ -544,6 +564,7 @@ mod tests {
             ssh_config_file: None,
             include_lines: None,
             cli_folder: None,
+            old_copy_left: false,
         });
         rows.send(RowsCommand::RemoveFromPath);
         assert_eq!(rows.sent(), [RowsCommand::RemoveFromPath]);
