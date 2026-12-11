@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::file_write::write_replacing;
+use crate::file_write::write_replacing_shared;
 use crate::terminal::TerminalKind;
 
 /// The number of parallel transfers when the file says nothing usable.
@@ -225,14 +225,15 @@ pub struct SettingsChange {
 /// @param change what to change.
 /// @return the message when the file could not be read or written.
 pub fn save_change(path: &Path, change: &SettingsChange) -> Result<(), String> {
-    let mut table = read_for_writing(path)?;
-    if let Some(lock_after) = change.lock_after {
-        set_value(&mut table, "keys", "lock_after", Some(lock_after))?;
-    }
-    if let Some(default_terminal) = change.default_terminal {
-        set_value(&mut table, "terminal", "default", default_terminal)?;
-    }
-    write_table(path, &table)
+    change_file(path, &|table| {
+        if let Some(lock_after) = change.lock_after {
+            set_value(table, "keys", "lock_after", Some(lock_after))?;
+        }
+        if let Some(default_terminal) = change.default_terminal {
+            set_value(table, "terminal", "default", default_terminal)?;
+        }
+        Ok(())
+    })
 }
 
 /// Saves settings on a thread of its own, one change after the other in the order they were
@@ -296,7 +297,7 @@ pub fn read_at_start(path: Option<&Path>, old_keys: Option<&Path>) -> ReadSettin
     let Some(path) = path else {
         return settings;
     };
-    let Ok(mut table) = read_for_writing(path) else {
+    let Ok(table) = read_for_writing(path) else {
         return settings;
     };
     if value_in(&table, "keys", "lock_after").is_some() {
@@ -310,9 +311,12 @@ pub fn read_at_start(path: Option<&Path>, old_keys: Option<&Path>) -> ReadSettin
     };
     settings.lock_after = Some(old_lock_after);
     // A failed copy keeps the old time for this run and is tried again at the next start.
-    if set_value(&mut table, "keys", "lock_after", Some(old_lock_after)).is_ok() {
-        let _ = write_table(path, &table);
-    }
+    let _ = change_file(path, &|table| {
+        if value_in(table, "keys", "lock_after").is_some() {
+            return Ok(());
+        }
+        set_value(table, "keys", "lock_after", Some(old_lock_after))
+    });
     settings
 }
 
@@ -348,13 +352,40 @@ pub fn read_path_folders(path: &Path) -> Vec<PathBuf> {
 /// @param folders the folders.
 /// @return the message when the file could not be read or written.
 pub fn save_path_folders(path: &Path, folders: &[PathBuf]) -> Result<(), String> {
-    let mut table = read_for_writing(path)?;
     let texts: Vec<String> = folders
         .iter()
         .map(|folder| folder.display().to_string())
         .collect();
-    let value = if texts.is_empty() { None } else { Some(texts) };
-    set_value(&mut table, "other_programs", "path_folders", value)?;
+    change_file(path, &|table| {
+        let value = if texts.is_empty() {
+            None
+        } else {
+            Some(texts.clone())
+        };
+        set_value(table, "other_programs", "path_folders", value)
+    })
+}
+
+/// Every change of `settings.toml` in this process goes through this lock: the Settings
+/// dialog's writer thread and the Other programs rows' thread both change the file, and each
+/// must read it again and write it without the other in between.
+static FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Reads `settings.toml`, changes the table and writes it, all under [`FILE_LOCK`].
+///
+/// @param path the file.
+/// @param edit changes the table.
+/// @return the message when the file could not be read or written, or the edit's own.
+fn change_file(
+    path: &Path,
+    edit: &dyn Fn(&mut toml::Table) -> Result<(), String>,
+) -> Result<(), String> {
+    let _guard = match FILE_LOCK.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let mut table = read_for_writing(path)?;
+    edit(&mut table)?;
     write_table(path, &table)
 }
 
@@ -408,14 +439,15 @@ fn set_value<T: Serialize>(
     Ok(())
 }
 
-/// Writes the table: a `.tmp` file renamed over the old one.
+/// Writes the table: a `.tmp` file of its own name renamed over the old one, tried again while
+/// another process holds the file open.
 ///
 /// @param path the file.
 /// @param table the whole file.
 /// @return the message when it could not be written.
 fn write_table(path: &Path, table: &toml::Table) -> Result<(), String> {
     let text = toml::to_string(table).map_err(|error| error.to_string())?;
-    write_replacing(path, &text).map_err(|error| {
+    write_replacing_shared(path, &text, &|_temporary| Ok(())).map_err(|error| {
         format!(
             "{} could not be saved: {}",
             path.display(),
@@ -451,6 +483,54 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn the_dialog_and_the_path_record_write_at_once_without_losing_a_value() {
+        let folder = Folder::new();
+        let path = folder.0.join("settings.toml");
+        let rounds = 40;
+        let dialog_path = path.clone();
+        let dialog = std::thread::spawn(move || {
+            for round in 0..rounds {
+                let lock_after = if round % 2 == 0 {
+                    LockAfter::Hours4
+                } else {
+                    LockAfter::Minutes15
+                };
+                super::save_change(
+                    &dialog_path,
+                    &SettingsChange {
+                        lock_after: Some(lock_after),
+                        default_terminal: Some(Some(TerminalKind::Pwsh)),
+                    },
+                )
+                .unwrap();
+            }
+        });
+        let rows_path = path.clone();
+        let rows = std::thread::spawn(move || {
+            for round in 0..rounds {
+                let folders = vec![PathBuf::from(format!(r"D:\PenSSH-{round}\cli"))];
+                super::save_path_folders(&rows_path, &folders).unwrap();
+            }
+        });
+        dialog.join().unwrap();
+        rows.join().unwrap();
+        // Each writer's last value is there: neither wrote over the other's.
+        let settings = read(Some(&path));
+        assert_eq!(settings.lock_after, Some(LockAfter::Minutes15));
+        assert_eq!(settings.default_terminal, Some(TerminalKind::Pwsh));
+        assert_eq!(
+            super::read_path_folders(&path),
+            [PathBuf::from(format!(r"D:\PenSSH-{}\cli", rounds - 1))]
+        );
+        // No temporary file is left.
+        let names: Vec<String> = std::fs::read_dir(&folder.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["settings.toml"]);
     }
 
     #[test]

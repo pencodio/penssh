@@ -42,6 +42,16 @@ impl Confirm {
         }
     }
 
+    /// The edit of the confirmation's primary button, whose error keeps it open.
+    ///
+    /// @return the edit.
+    fn action(self) -> RowAction {
+        match self {
+            Confirm::AddInclude => RowAction::AddInclude,
+            Confirm::AddToPath => RowAction::AddToPath,
+        }
+    }
+
     /// Tells whether the row behind the confirmation is done.
     ///
     /// @param view what the rows show.
@@ -248,7 +258,8 @@ fn error_of<'a>(view: &'a RowsView, actions: &[RowAction]) -> Option<&'a str> {
 /// @param view what the rows show; nothing is drawn without old folders.
 /// @return true when "Remove old folder" was clicked.
 fn old_folder_line(ui: &mut Ui, view: &RowsView) -> bool {
-    if view.old_path_folders.is_empty() {
+    // A build from source has no folder of its own on PATH: it never offers to remove one.
+    if view.old_path_folders.is_empty() || view.path == PathRow::NotAvailable {
         return false;
     }
     let theme = theme();
@@ -368,10 +379,16 @@ pub(super) fn section(ui: &mut Ui, view: &RowsView, covered: bool) -> SectionCli
         PathRow::Checking | PathRow::NotAvailable => {}
     }
     if !covered {
-        clicks.remove_old = old_folder_line(ui, view);
-        if let Some(text) = error_of(view, &[RowAction::AddToPath, RowAction::RemoveFromPath]) {
+        // The row's own errors right under it, then the moved-folder line with its error.
+        let row_actions = [
+            RowAction::AddToPath,
+            RowAction::RemoveFromPath,
+            RowAction::RecordPathFolder,
+        ];
+        if let Some(text) = error_of(view, &row_actions) {
             error_line(ui, text);
         }
+        clicks.remove_old = old_folder_line(ui, view);
     }
     pen::spans(
         ui,
@@ -586,7 +603,10 @@ impl MainWindow {
     pub(super) fn close_done_confirm(&mut self, view: &RowsView) {
         if let Some(confirm) = self.settings_dialog.confirm
             && confirm.row_is_done(view)
-            && view.error.is_none()
+            && view
+                .error
+                .as_ref()
+                .is_none_or(|error| error.action != confirm.action())
         {
             self.settings_dialog.confirm = None;
         }

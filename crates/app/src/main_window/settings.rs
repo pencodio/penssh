@@ -220,7 +220,6 @@ impl MainWindow {
         let mut terminal_box = None;
         let state = &self.settings_dialog;
         let pipe_name = self.agent_view.pipe_name.clone();
-        let rows = self.programs.settings_rows();
         let covered = state.confirm.is_some();
         let mut section_clicks = SectionClicks::default();
         let head = Head {

@@ -54,7 +54,15 @@ pub enum RowAction {
     RemoveFromPath,
     /// "Remove old folder" in the note about the folder of a PenSSH that moved.
     RemoveOldFromPath,
+    /// Not a button: after Add to PATH the folder is on PATH, but its record in settings.toml
+    /// could not be saved. The confirmation closes; the error shows under the PATH row.
+    RecordPathFolder,
 }
+
+/// The start of the error when the folder is on PATH but could not be recorded; the message of
+/// settings.toml follows.
+pub const RECORD_FAILED_START: &str =
+    "The folder is on PATH, but PenSSH could not note it to offer its removal after a move: ";
 
 /// An edit that failed, until the next command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -332,20 +340,34 @@ fn run(
         let failure = match command {
             RowsCommand::ClearError => None,
             RowsCommand::Check => None,
-            RowsCommand::AddInclude => add_include(places).err(),
+            RowsCommand::AddInclude => add_include(places)
+                .err()
+                .map(|text| (RowAction::AddInclude, text)),
             RowsCommand::AddToPath => match &places.cli_folder {
-                Some(folder) => user_path::add_folder(places.environment.as_ref(), folder)
-                    .and_then(|()| record_folder(places, folder))
-                    .err(),
+                Some(folder) => match user_path::add_folder(places.environment.as_ref(), folder) {
+                    // On PATH now: the confirmation closes, and a record that could not be
+                    // saved shows under the PATH row.
+                    Ok(()) => record_folder(places, folder).err().map(|message| {
+                        (
+                            RowAction::RecordPathFolder,
+                            format!("{RECORD_FAILED_START}{message}"),
+                        )
+                    }),
+                    Err(text) => Some((RowAction::AddToPath, text)),
+                },
                 None => None,
             },
             RowsCommand::RemoveFromPath => match &places.cli_folder {
-                Some(folder) => user_path::remove_folder(places.environment.as_ref(), folder).err(),
+                Some(folder) => user_path::remove_folder(places.environment.as_ref(), folder)
+                    .err()
+                    .map(|text| (RowAction::RemoveFromPath, text)),
                 None => None,
             },
             RowsCommand::RemoveOldFromPath => {
                 let old = old_path_folders(places, &recorded_on_path(places));
-                user_path::remove_folders(places.environment.as_ref(), &old).err()
+                user_path::remove_folders(places.environment.as_ref(), &old)
+                    .err()
+                    .map(|text| (RowAction::RemoveOldFromPath, text))
             }
         };
         let include = include_row(places);
@@ -365,7 +387,7 @@ fn run(
             if shown.busy == action_of(command) {
                 shown.busy = None;
             }
-            if let (Some(action), Some(text)) = (action_of(command), failure) {
+            if let Some((action, text)) = failure {
                 shown.error = Some(RowError { action, text });
             }
         }
@@ -444,16 +466,15 @@ fn recorded_on_path(places: &RowsPlaces) -> Vec<PathBuf> {
 ///
 /// @param places where this PenSSH's folder is.
 /// @param recorded the recorded folders still on PATH.
-/// @return the old folders.
+/// @return the old folders; none in a build from source, which has no folder of its own on
+///   PATH and must never offer to remove the folder of an installed PenSSH.
 fn old_path_folders(places: &RowsPlaces, recorded: &[PathBuf]) -> Vec<PathBuf> {
+    let Some(current) = &places.cli_folder else {
+        return Vec::new();
+    };
     recorded
         .iter()
-        .filter(|folder| {
-            places
-                .cli_folder
-                .as_ref()
-                .is_none_or(|current| !user_path::same_folder(folder, current))
-        })
+        .filter(|folder| !user_path::same_folder(folder, current))
         .cloned()
         .collect()
 }
@@ -751,5 +772,55 @@ mod tests {
         send_and_wait(&mut rows, &wakes, RowsCommand::Check);
         assert!(rows.view().old_path_folders.is_empty());
         assert!(crate::settings::read_path_folders(&settings_file).is_empty());
+    }
+
+    #[test]
+    fn a_build_from_source_offers_no_old_folder_and_removes_none() {
+        let home = folder();
+        let installed = PathBuf::from(r"C:\Users\dev\Apps\PenSSH\cli");
+        let path_text = format!(r"C:\Tools;{}", installed.display());
+        let environment = Arc::new(MemoryEnvironment::with_path(Some(PathValue {
+            text: path_text.clone(),
+            expand: true,
+        })));
+        let mut places = places(&home, environment.clone());
+        places.cli_folder = None;
+        let settings_file = places.settings_file.clone().unwrap();
+        // The installed PenSSH recorded its folder in the shared settings.toml.
+        crate::settings::save_path_folders(&settings_file, std::slice::from_ref(&installed))
+            .unwrap();
+        let (mut rows, wakes) = live(places);
+        send_and_wait(&mut rows, &wakes, RowsCommand::Check);
+        assert!(rows.view().old_path_folders.is_empty());
+        send_and_wait(&mut rows, &wakes, RowsCommand::RemoveOldFromPath);
+        assert_eq!(environment.path_now().unwrap().text, path_text);
+        assert_eq!(
+            crate::settings::read_path_folders(&settings_file),
+            [installed]
+        );
+    }
+
+    #[test]
+    fn a_folder_on_path_that_could_not_be_recorded_is_its_own_error() {
+        let home = folder();
+        let environment = Arc::new(MemoryEnvironment::with_path(Some(PathValue {
+            text: r"C:\Tools".to_owned(),
+            expand: true,
+        })));
+        let places = places(&home, environment);
+        // A settings.toml that cannot be read is never overwritten, so the record fails.
+        std::fs::write(places.settings_file.as_ref().unwrap(), "= broken").unwrap();
+        let (mut rows, wakes) = live(places);
+        send_and_wait(&mut rows, &wakes, RowsCommand::AddToPath);
+        let view = rows.view();
+        assert_eq!(view.path, PathRow::OnPath);
+        let error = view.error.unwrap();
+        assert_eq!(error.action, RowAction::RecordPathFolder);
+        assert!(
+            error.text.starts_with(super::RECORD_FAILED_START),
+            "{}",
+            error.text
+        );
+        assert!(error.text.contains("could not be read"), "{}", error.text);
     }
 }

@@ -5846,3 +5846,48 @@ fn settings_has_no_moved_penssh_line_without_old_folders() {
     let harness = settings_screen("1.7");
     assert!(harness.query_by_label("Remove old folder").is_none());
 }
+
+#[test]
+fn a_build_from_source_never_offers_to_remove_an_old_folder() {
+    let mut harness = settings_screen("1.7f");
+    change_rows(&mut harness, |view| {
+        view.old_path_folders = vec![std::path::PathBuf::from("D:\\Apps\\PenSSH\\cli")];
+    });
+    assert!(harness.query_by_label("Remove old folder").is_none());
+}
+
+#[test]
+fn a_folder_on_path_that_could_not_be_recorded_closes_the_confirmation_and_shows_under_the_row() {
+    use penssh_core::other_programs::settings_rows::{PathRow, RowAction, RowError};
+    let mut harness = settings_screen("1.7e");
+    let text = "The folder is on PATH, but PenSSH could not note it to offer its removal after a move: C:\\Users\\dev\\AppData\\Roaming\\penssh\\settings.toml could not be saved: Permission denied.";
+    change_rows(&mut harness, |view| {
+        view.path = PathRow::OnPath;
+        view.error = Some(RowError {
+            action: RowAction::RecordPathFolder,
+            text: text.to_owned(),
+        });
+    });
+    assert!(harness.state().settings_confirm().is_none());
+    assert_eq!(harness.query_all_by_label(text).count(), 1);
+}
+
+#[test]
+fn a_path_row_error_comes_right_under_the_row_before_the_moved_penssh_line() {
+    use penssh_core::other_programs::settings_rows::{RowAction, RowError};
+    let mut harness = settings_screen("1.7c");
+    let text = "PATH could not be changed: access is denied.";
+    change_rows(&mut harness, |view| {
+        view.old_path_folders = vec![std::path::PathBuf::from("D:\\Old\\PenSSH\\cli")];
+        view.error = Some(RowError {
+            action: RowAction::RemoveFromPath,
+            text: text.to_owned(),
+        });
+    });
+    let error_top = harness.get_by_label(text).rect().top();
+    let line_top = harness
+        .get_by_label("PATH still has the folder of a moved PenSSH: D:\\Old\\PenSSH\\cli")
+        .rect()
+        .top();
+    assert!(error_top < line_top, "{error_top} < {line_top}");
+}

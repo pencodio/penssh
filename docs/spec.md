@@ -3256,7 +3256,7 @@ reads and sends.
   PATH), `RemoveFromPath` (the row's button), `RemoveOldFromPath` ("Remove old folder"),
   `ClearError` (a confirmation opened again or
   cancelled). Every command clears the error. A confirmation closes when its row turns
-  `SetUp` or `OnPath` with no error.
+  `SetUp` or `OnPath` with no error of its own action (`AddInclude`, `AddToPath`).
 - **Fixtures**: `OtherPrograms::set_settings_rows(SettingsRows::fixed(view))` shows a fixed
   state; `settings_rows_sent()` lists the commands it got. The app starts the live rows with
   `SettingsRows::start(RowsPlaces::from_environment(), repaint)`.
@@ -3305,22 +3305,31 @@ reads and sends.
   records whose entry is no longer on PATH are taken out (when the PATH can be read), and
   `RowsView::old_path_folders: Vec<PathBuf>` lists the recorded folders still on PATH that
   are not this PenSSH's `cli` folder; they come before it on PATH, so `penssh` may run the
-  old copy. A copy moved elsewhere is a new folder: its row shows "Not on PATH" (or "On PATH"
+  old copy. A build from source (no `cli` folder, 1.7f) lists none and removes none, so it
+  never offers to remove the folder of an installed PenSSH. A copy moved elsewhere is a new folder: its row shows "Not on PATH" (or "On PATH"
   once added), and the old entry stays until it is removed:
   - The UI shows, when `old_path_folders` is not empty, in 1.7e under the hint and also under
     the PATH row of Settings (so the row never says just "On PATH" while `penssh` may run the
     old copy), the warning line of screen 1.7e: warning icon, "PATH still has the folder of a
     moved PenSSH: <folder>" (the folder in mono; several joined with ", "), and at the right
     the small button "Remove old folder", which sends `RowsCommand::RemoveOldFromPath`
-    (`RowAction::RemoveOldFromPath` while it runs, its error as for Remove from PATH, under
-    the line).
+    (`RowAction::RemoveOldFromPath` while it runs, its error under the line). Under the PATH
+    row of Settings the row's own error (Add to PATH, Remove from PATH, the record below)
+    comes first, right under the row, then this line.
+  - When Add to PATH put the folder on PATH but its record could not be saved, the error has
+    `RowAction::RecordPathFolder` and the text "The folder is on PATH, but PenSSH could not
+    note it to offer its removal after a move: <the settings.toml message>"
+    (`settings_rows::RECORD_FAILED_START`). The row is `OnPath`, so 1.7e closes (it stays open
+    only for an error of its own action), and the error shows under the PATH row.
   - `RemoveOldFromPath` takes exactly the folders of `old_path_folders` out of the user PATH
     in one write, with the same re-read, length check and `WM_SETTINGCHANGE` as Remove from
     PATH, and forgets their records. Remove from PATH of this PenSSH's own entry forgets its
     record too; Add to PATH keeps the older records next to the new one, so the old folder is
     still offered after the new one was added.
-  - `settings.toml` is written by the rows' thread here and by the Settings dialog's Save;
-    each reads the file again just before it writes, so neither drops the other's values.
+  - `settings.toml` is written by the rows' thread here and by the Settings dialog's Save.
+    Every read-change-write of the file in one PenSSH holds one lock (`settings::change_file`),
+    so neither drops the other's values, and each write goes through a `.tmp` file of its own
+    name (`write_replacing_shared`), so two writers never share one.
 
 ### Settings dialog (screens 1.7, 1.7c, 1.7f)
 
