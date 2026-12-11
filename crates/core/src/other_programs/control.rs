@@ -543,6 +543,19 @@ async fn ask_with_owner(
     .unwrap_or(Err(ControlError::TimedOut))
 }
 
+/// Tells whether a control pipe exists: a PenSSH (or another program) has the name. A PenSSH
+/// started with `--minimized` checks this first and ends when the pipe is taken, so it never
+/// runs beside the PenSSH that has it.
+///
+/// @param pipe the control pipe's name.
+/// @return true unless no program has the pipe.
+pub fn pipe_taken(pipe: &str) -> bool {
+    !matches!(
+        ask_blocking(pipe, &ControlRequest::Status, ANSWER_TIME),
+        Err(ControlError::NotRunning)
+    )
+}
+
 /// [`ask`] for a program without a tokio runtime (`penssh`, `penssh-askpass`).
 ///
 /// @param pipe the control pipe's name.
@@ -566,7 +579,8 @@ mod tests {
     use super::{
         ANSWER_TIME, ControlAnswer, ControlError, ControlPipe, ControlRequest, ControlState,
         FrameError, FrontRequests, HostKeyResult, MAX_MESSAGE, NOT_SUPPORTED_YET, ask,
-        ask_blocking, ask_over, ask_with_owner, read_message, serve_connection, write_message,
+        ask_blocking, ask_over, ask_with_owner, pipe_taken, read_message, serve_connection,
+        write_message,
     };
     use crate::agent::{AgentSnapshot, AgentStatus, AgentView, KeyState, KeyView};
     use crate::profiles::{Login, Profile};
@@ -953,6 +967,7 @@ mod tests {
             crate::profiles::new_id(&[])
         );
         // Nobody has the pipe yet.
+        assert!(!pipe_taken(&pipe));
         assert_eq!(
             ask_blocking(&pipe, &ControlRequest::Status, ANSWER_TIME),
             Err(ControlError::NotRunning)
@@ -982,6 +997,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(answer, ControlAnswer::Profile(_)));
+        assert!(pipe_taken(&pipe));
         // A pipe owned by another account (SYSTEM here) is not this user's PenSSH: nothing is
         // sent to it.
         let runtime = runtime();

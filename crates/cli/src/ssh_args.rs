@@ -44,6 +44,29 @@ pub const REFUSED_OPTIONS: [&str; 25] = [
     "HostName",
 ];
 
+/// Old names ssh still reads for refused options (OpenSSH `readconf.c`, its keyword table),
+/// refused like the options they stand for.
+pub const REFUSED_OLD_NAMES: [&str; 8] = [
+    // IdentityFile.
+    "IdentityFile2",
+    // PKCS11Provider.
+    "SmartcardDevice",
+    // KbdInteractiveAuthentication.
+    "ChallengeResponseAuthentication",
+    "SKeyAuthentication",
+    "TISAuthentication",
+    // PubkeyAuthentication.
+    "DSAAuthentication",
+    // GlobalKnownHostsFile and UserKnownHostsFile in older versions.
+    "GlobalKnownHostsFile2",
+    "UserKnownHostsFile2",
+];
+
+/// The failure for a `-o` value whose option name is not plain letters and digits. ssh strips
+/// quotes and reads more than one spelling of a name, so only a plain name can be checked.
+pub const NOT_A_PLAIN_NAME: &str =
+    "-o needs an option name of letters and digits, like -o ServerAliveInterval=30.";
+
 /// The words of one `penssh ssh` call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SshCall {
@@ -69,15 +92,23 @@ fn refused(option: &str) -> Failure {
 /// Checks the value of a `-o` option: `Key=value`, `Key value` or `Key = value`.
 ///
 /// @param value the option's value.
-/// @return Ok, or the exit 2 failure when the option is refused.
+/// @return Ok, or the exit 2 failure when the option is refused or its name is not plain.
 fn check_option_value(value: &str) -> Result<(), Failure> {
     let key: String = value
         .trim_start()
         .chars()
         .take_while(|character| *character != '=' && !character.is_whitespace())
         .collect();
+    if key.is_empty()
+        || !key
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric())
+    {
+        return Err(Failure::new(Exit::WrongArguments, NOT_A_PLAIN_NAME));
+    }
     let found = REFUSED_OPTIONS
         .iter()
+        .chain(REFUSED_OLD_NAMES.iter())
         .find(|name| name.eq_ignore_ascii_case(&key));
     match found {
         Some(name) => Err(refused(&format!("-o {name}"))),
@@ -197,7 +228,7 @@ pub fn build(
 
 #[cfg(test)]
 mod tests {
-    use super::{REFUSED_OPTIONS, SshCall, build, parse};
+    use super::{NOT_A_PLAIN_NAME, REFUSED_OLD_NAMES, REFUSED_OPTIONS, SshCall, build, parse};
     use crate::exit::Exit;
     use crate::test_support::profile;
     use penssh_core::profiles::Login;
@@ -283,7 +314,7 @@ mod tests {
                 );
             }
         }
-        for name in REFUSED_OPTIONS {
+        for name in REFUSED_OPTIONS.iter().chain(REFUSED_OLD_NAMES.iter()) {
             let upper = name.to_uppercase();
             let lower = name.to_lowercase();
             for spelling in [
@@ -313,6 +344,30 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(call.command, words(&["-i", "-oBatchMode=no"]));
+    }
+
+    #[test]
+    fn an_option_name_that_is_not_plain_is_refused() {
+        for value in [
+            "\"UserKnownHostsFile\" C:/x/kh",
+            "'StrictHostKeyChecking'=no",
+            "\"\"",
+            "=no",
+            "Identity-File x",
+            "Batch\u{130}Mode=no",
+        ] {
+            for spelling in [
+                words(&["-o", value, "web-01"]),
+                words(&[&format!("-o{value}"), "web-01"]),
+            ] {
+                let failure = parse(&spelling).unwrap_err();
+                assert_eq!(failure.exit, Exit::WrongArguments, "{spelling:?}");
+                assert_eq!(failure.message, NOT_A_PLAIN_NAME, "{spelling:?}");
+            }
+        }
+        // Plain names with values that hold quotes, spaces or `=` go through.
+        let call = parse(&words(&["-o", "SetEnv FOO=\"a b\"", "web-01"])).unwrap();
+        assert_eq!(call.options, words(&["-o", "SetEnv FOO=\"a b\""]));
     }
 
     #[test]

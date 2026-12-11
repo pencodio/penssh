@@ -41,6 +41,13 @@ fn main() -> eframe::Result {
     let start_minimized = std::env::args()
         .skip(1)
         .any(|argument| argument == penssh_core::other_programs::MINIMIZED_ARGUMENT);
+    // A PenSSH started for `penssh ssh` never runs beside one that has the control pipe (or
+    // beside another program that took its name): it would only show the "taken" banner.
+    if start_minimized
+        && penssh_core::other_programs::control::pipe_taken(&penssh_core::pipe_names::control_pipe())
+    {
+        return Ok(());
+    }
     // Before the window exists, so it opens where it was left, without a jump.
     let layout = window_layout::LayoutStart::read();
     let mut viewport = window_layout::placed_builder(

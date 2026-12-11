@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use penssh_core::other_programs::control::{ControlAnswer, ControlError, ControlRequest};
 
-use context::{Context, Places, System};
+use context::{Context, Places, StartLock, System};
 
 /// The system as it is: the real control pipe, processes and console.
 struct RealSystem;
@@ -80,6 +80,42 @@ impl System for RealSystem {
         let status = std::process::Command::new(ssh).args(args).status()?;
         // A process killed without an exit code reads as ssh's own failure.
         Ok(status.code().unwrap_or(255))
+    }
+
+    fn lock_start(&self, name: &str, wait: Duration) -> io::Result<Option<StartLock>> {
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_ABANDONED, WAIT_OBJECT_0};
+        use windows_sys::Win32::System::Threading::{
+            CreateMutexW, ReleaseMutex, WaitForSingleObject,
+        };
+
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: `wide` is a NUL-terminated UTF-16 name that outlives the call; no security
+        // attributes (the default: this user), not owned at creation.
+        let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, wide.as_ptr()) };
+        if mutex.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let milliseconds = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX);
+        // SAFETY: `mutex` is the valid handle made above.
+        let waited = unsafe { WaitForSingleObject(mutex, milliseconds) };
+        // A command that ended while it held the lock leaves it abandoned: it is ours now.
+        if waited == WAIT_OBJECT_0 || waited == WAIT_ABANDONED {
+            return Ok(Some(StartLock::new(move || {
+                // SAFETY: this thread owns the mutex it waited for.
+                unsafe {
+                    ReleaseMutex(mutex);
+                }
+                // SAFETY: the handle is still open and closed only here.
+                unsafe {
+                    CloseHandle(mutex);
+                }
+            })));
+        }
+        // SAFETY: the handle is still open and closed only here.
+        unsafe {
+            CloseHandle(mutex);
+        }
+        Ok(None)
     }
 
     fn allow_foreground(&self, pid: u32) {
@@ -144,4 +180,47 @@ fn main() {
         commands::run(&mut context, &args)
     };
     std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::RealSystem;
+    use crate::context::System;
+
+    #[test]
+    fn the_start_lock_is_held_by_one_command_at_a_time() {
+        let name = format!(
+            r"Local\penssh-start-test-{}",
+            penssh_core::profiles::new_id(&[])
+        );
+        let held = RealSystem
+            .lock_start(&name, Duration::from_millis(50))
+            .unwrap();
+        assert!(held.is_some());
+        // Another command (thread) waits and gets nothing while the lock is held...
+        let other = name.clone();
+        let waited = std::thread::spawn(move || {
+            RealSystem
+                .lock_start(&other, Duration::from_millis(50))
+                .unwrap()
+                .is_some()
+        })
+        .join()
+        .unwrap();
+        assert!(!waited);
+        // ...and gets it once the first lets it go.
+        drop(held);
+        let other = name;
+        let waited = std::thread::spawn(move || {
+            RealSystem
+                .lock_start(&other, Duration::from_millis(50))
+                .unwrap()
+                .is_some()
+        })
+        .join()
+        .unwrap();
+        assert!(waited);
+    }
 }

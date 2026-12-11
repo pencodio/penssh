@@ -2627,7 +2627,7 @@ or whose length is over 64 KiB, is closed without an answer; JSON that cannot be
   and calls `AllowSetForegroundWindow` with its `pid`, so Windows lets PenSSH come to the
   front. `penssh ssh` starts PenSSH as `penssh.exe --minimized`
   (`other_programs::MINIMIZED_ARGUMENT`): the app opens without taking the focus and
-  minimizes itself after its first frame.
+  minimizes itself after its first frame, unless a `penssh open` came first.
 - Step 3 adds the messages of `penssh ssh` (the started `ssh.exe`, waiting for a prompt, what
   happened to it); step 4 the password request of askpass.
 - Other core helpers of step 1 for `crates/cli`: `pipe_names` (every pipe name with the test
@@ -2640,7 +2640,10 @@ or whose length is over 64 KiB, is closed without an answer; JSON that cannot be
   with "\"penssh <command>\" is not available in this version of penssh yet." until their
   step. Every command gets a `Context` with `Places` (files, pipes, the System32 ssh, the app)
   and a `System` (control pipe, starting the app, running ssh, `AllowSetForegroundWindow`),
-  so tests use fakes. `running::ensure_running` starts and waits for PenSSH (exit 3);
+  so tests use fakes. `running::ensure_running` starts and waits for PenSSH (exit 3) under the
+  per-user start mutex (`pipe_names::start_mutex`, `Local\penssh-start-<user>`), so parallel
+  commands start one PenSSH; a `--minimized` PenSSH ends at once when the control pipe is
+  taken (`control::pipe_taken`). `penssh open` needs the answer `opened`;
   `ssh_args::parse` splits and checks the caller's words, `ssh_args::build` puts PenSSH's
   options first (step 3 adds `KnownHostsCommand` there) and a `--` before the remote command,
   because ssh also reads options after the destination. `profiles::store::read_profiles`

@@ -53,7 +53,9 @@ fn status(context: &mut Context) -> Result<Option<u32>, Failure> {
     }
 }
 
-/// Makes sure PenSSH runs, starting it when no PenSSH has the control pipe.
+/// Makes sure PenSSH runs, starting it when no PenSSH has the control pipe. The start happens
+/// under the per-user start lock, so two commands at once start one PenSSH: the second finds
+/// it running once it gets the lock.
 ///
 /// @param context the command's context.
 /// @param start_as how to start PenSSH when it does not run.
@@ -63,8 +65,20 @@ pub fn ensure_running(context: &mut Context, start_as: StartAs) -> Result<u32, F
     if let Some(pid) = status(context)? {
         return Ok(pid);
     }
-    context.say(STARTING);
     let not_started = || Failure::new(Exit::NotRunning, NOT_STARTED);
+    let lock_wait = context.places.start_wait + ANSWER_TIME;
+    let lock = context
+        .system
+        .lock_start(&context.places.start_mutex, lock_wait)
+        .map_err(|_| not_started())?;
+    let Some(_lock) = lock else {
+        return Err(not_started());
+    };
+    // Another command may have started PenSSH while this one waited for the lock.
+    if let Some(pid) = status(context)? {
+        return Ok(pid);
+    }
+    context.say(STARTING);
     let Some(exe) = context.places.app_exe.clone() else {
         return Err(not_started());
     };
@@ -84,5 +98,46 @@ pub fn ensure_running(context: &mut Context, start_as: StartAs) -> Result<u32, F
             return Err(not_started());
         }
         context.system.sleep(POLL_TIME);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NOT_STARTED;
+    use crate::test_support::{Call, TestSetup};
+    use penssh_core::other_programs::control::ControlRequest;
+
+    #[test]
+    fn a_penssh_started_by_another_command_during_the_lock_wait_is_not_started_again() {
+        let setup = TestSetup::new("running-lock-started");
+        setup.system.lock_makes_running(true);
+        let result = setup.run(&["open"]);
+        assert_eq!(result.code, 0, "{}", result.err);
+        // No "starting PenSSH..." line: this command did not start it.
+        assert_eq!(result.err, "");
+        assert_eq!(
+            setup.system.calls(),
+            vec![
+                Call::Ask(ControlRequest::Status),
+                Call::LockStart,
+                Call::Ask(ControlRequest::Status),
+                Call::AllowForeground(4812),
+                Call::Ask(ControlRequest::Open),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_start_lock_that_stays_taken_ends_with_3_and_starts_nothing() {
+        let setup = TestSetup::new("running-lock-taken");
+        setup.system.set_lock_taken(true);
+        setup.system.start_makes_running(true);
+        let result = setup.run(&["open"]);
+        assert_eq!(result.code, 3);
+        assert_eq!(result.err, format!("penssh: {NOT_STARTED}\n"));
+        assert_eq!(
+            setup.system.calls(),
+            vec![Call::Ask(ControlRequest::Status), Call::LockStart]
+        );
     }
 }

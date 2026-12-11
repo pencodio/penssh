@@ -352,14 +352,17 @@ impl PensshApp {
     }
 }
 
-impl eframe::App for PensshApp {
-    /// Runs before every frame and also while the main window is minimized, when `ui` does not
-    /// run: `penssh open` must restore a minimized window. A PenSSH started by `penssh ssh`
-    /// minimizes itself here.
+impl PensshApp {
+    /// Follows `penssh open` and the `--minimized` start, before every frame and while the main
+    /// window is minimized. A `penssh open` that comes before the start's minimize wins: the
+    /// window stays up.
     ///
     /// @param ctx the egui context.
-    /// @param _frame the eframe frame.
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn follow_start_and_front_requests(&mut self, ctx: &egui::Context) {
+        self.main.follow_front_request(ctx);
+        if self.main.front_requested {
+            self.minimize_at_start = false;
+        }
         if self.minimize_at_start {
             // eframe shows the window, restored, after its first frame: minimizing before that
             // is undone, so it happens in the second frame.
@@ -373,7 +376,18 @@ impl eframe::App for PensshApp {
                 );
             }
         }
-        self.main.follow_front_request(ctx);
+    }
+}
+
+impl eframe::App for PensshApp {
+    /// Runs before every frame and also while the main window is minimized, when `ui` does not
+    /// run: `penssh open` must restore a minimized window. A PenSSH started by `penssh ssh`
+    /// minimizes itself here.
+    ///
+    /// @param ctx the egui context.
+    /// @param _frame the eframe frame.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.follow_start_and_front_requests(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -433,6 +447,46 @@ mod tests {
         app.store_layouts_on_close();
         assert_eq!(app.places.layout(), WindowLayout::default());
         assert!(app.places.take_save_error().is_none());
+    }
+
+    /// Runs one frame of the start and front logic.
+    ///
+    /// @param app the app.
+    /// @param ctx the egui context.
+    /// @return the viewport commands the frame sent to the main window.
+    fn start_frame(app: &mut PensshApp, ctx: &egui::Context) -> Vec<egui::ViewportCommand> {
+        let mut output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            app.follow_start_and_front_requests(ctx);
+        });
+        // No painter here: the font textures are not uploaded.
+        output.textures_delta.clear();
+        output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|viewport| viewport.commands.clone())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_minimized_start_minimizes_in_the_second_frame_unless_penssh_open_came_first() {
+        let minimized = egui::ViewportCommand::Minimized(true);
+
+        let mut app = PensshApp::with_fixtures();
+        app.minimize_at_start = true;
+        let ctx = egui::Context::default();
+        assert!(!start_frame(&mut app, &ctx).contains(&minimized));
+        assert!(start_frame(&mut app, &ctx).contains(&minimized));
+        // Once only.
+        assert!(!start_frame(&mut app, &ctx).contains(&minimized));
+
+        // `penssh open` in the first frame: the window is not minimized after it.
+        let mut app = PensshApp::with_fixtures();
+        app.minimize_at_start = true;
+        let ctx = egui::Context::default();
+        assert!(!start_frame(&mut app, &ctx).contains(&minimized));
+        app.main.front_requested = true;
+        assert!(!start_frame(&mut app, &ctx).contains(&minimized));
+        assert!(!app.minimize_at_start);
     }
 
     #[test]

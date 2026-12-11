@@ -12,7 +12,7 @@ use penssh_core::other_programs::control::{
 use penssh_core::profiles::store::KeySources;
 use penssh_core::profiles::{Login, Profile};
 
-use crate::context::{Context, Places, System};
+use crate::context::{Context, Places, StartLock, System};
 
 /// A plain ED25519 test key (the agent's test key of penssh-core).
 pub const TEST_KEY: &str = include_str!("../../core/src/agent/test_keys/ed25519_plain");
@@ -26,6 +26,8 @@ pub enum Call {
     StartApp(PathBuf, bool),
     /// PenSSH was allowed the foreground: its process id.
     AllowForeground(u32),
+    /// The start lock was asked for.
+    LockStart,
     /// ssh ran: the program and its arguments.
     Ssh(PathBuf, Vec<String>),
 }
@@ -35,6 +37,10 @@ pub enum Call {
 struct FakeState {
     running: bool,
     start_makes_running: bool,
+    lock_taken: bool,
+    lock_makes_running: bool,
+    /// The answer to `open` when it is not `opened`.
+    open_answer: Option<ControlAnswer>,
     ssh_exit: i32,
     calls: Vec<Call>,
 }
@@ -49,6 +55,21 @@ impl FakeSystem {
     /// Says whether PenSSH answers its control pipe.
     pub fn set_running(&self, running: bool) {
         self.state.borrow_mut().running = running;
+    }
+
+    /// Sets what PenSSH answers to `open` (an older PenSSH: not `opened`).
+    pub fn set_open_answer(&self, answer: ControlAnswer) {
+        self.state.borrow_mut().open_answer = Some(answer);
+    }
+
+    /// Says that another command holds the start lock until the wait runs out.
+    pub fn set_lock_taken(&self, taken: bool) {
+        self.state.borrow_mut().lock_taken = taken;
+    }
+
+    /// Says that another command started PenSSH while this one waited for the lock.
+    pub fn lock_makes_running(&self, makes_running: bool) {
+        self.state.borrow_mut().lock_makes_running = makes_running;
     }
 
     /// Says whether starting PenSSH makes it answer.
@@ -80,7 +101,7 @@ impl System for FakeSystem {
             return Err(ControlError::NotRunning);
         }
         Ok(match request {
-            ControlRequest::Open => ControlAnswer::Opened,
+            ControlRequest::Open => state.open_answer.clone().unwrap_or(ControlAnswer::Opened),
             _ => ControlAnswer::Status(StatusAnswer {
                 version: "0.2.0".to_owned(),
                 pid: 4812,
@@ -107,6 +128,18 @@ impl System for FakeSystem {
             .calls
             .push(Call::Ssh(ssh.to_path_buf(), args.to_vec()));
         Ok(state.ssh_exit)
+    }
+
+    fn lock_start(&self, _name: &str, _wait: Duration) -> io::Result<Option<StartLock>> {
+        let mut state = self.state.borrow_mut();
+        state.calls.push(Call::LockStart);
+        if state.lock_taken {
+            return Ok(None);
+        }
+        if state.lock_makes_running {
+            state.running = true;
+        }
+        Ok(Some(StartLock::new(|| {})))
     }
 
     fn allow_foreground(&self, pid: u32) {
@@ -166,6 +199,7 @@ impl TestSetup {
             agent_pipe: r"\\.\pipe\penssh-agent-test".to_owned(),
             system_ssh: Some(folder.join("System32").join("OpenSSH").join("ssh.exe")),
             app_exe: Some(folder.join("penssh.exe")),
+            start_mutex: r"Local\penssh-start-test".to_owned(),
             start_wait: Duration::from_millis(50),
         };
         TestSetup {

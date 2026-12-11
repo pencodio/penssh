@@ -102,6 +102,25 @@ pub fn control_pipe() -> String {
     control_pipe_for(&current_user(), test_pipe_suffix().as_deref())
 }
 
+/// The named mutex `penssh` holds while it checks for PenSSH, starts it and waits for its
+/// control pipe, so two commands never start two PenSSH: `Local\penssh-start-<user>[-<suffix>]`.
+///
+/// @param user the Windows user name.
+/// @param suffix the test pipe suffix, if any.
+/// @return the mutex name.
+pub fn start_mutex_for(user: &str, suffix: Option<&str>) -> String {
+    let name = format!(r"Local\{}-start-{}", crate::APP_NAME, safe_user(user));
+    with_suffix(name, suffix)
+}
+
+/// The start mutex of this Windows user and process (with the test pipe suffix of a debug
+/// build).
+///
+/// @return the mutex name.
+pub fn start_mutex() -> String {
+    start_mutex_for(&current_user(), test_pipe_suffix().as_deref())
+}
+
 /// The agent pipe of PenSSH's own terminals: the pipe for other programs and 16 random hex
 /// digits, made new at each start of PenSSH and never written to a file.
 ///
@@ -114,7 +133,8 @@ pub fn terminal_pipe_for(programs_pipe: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        agent_pipe_for, control_pipe_for, terminal_pipe_for, test_pipe_suffix_from, with_suffix,
+        agent_pipe_for, control_pipe_for, start_mutex_for, terminal_pipe_for,
+        test_pipe_suffix_from, with_suffix,
     };
 
     #[test]
@@ -140,6 +160,14 @@ mod tests {
 
     #[test]
     fn every_pipe_gets_the_suffix() {
+        assert_eq!(
+            start_mutex_for("John Doe", None),
+            r"Local\penssh-start-John_Doe"
+        );
+        assert_eq!(
+            start_mutex_for("dev", Some("t1")),
+            r"Local\penssh-start-dev-t1"
+        );
         assert_eq!(agent_pipe_for("dev", None), r"\\.\pipe\penssh-agent-dev");
         assert_eq!(
             agent_pipe_for("dev", Some("t1")),

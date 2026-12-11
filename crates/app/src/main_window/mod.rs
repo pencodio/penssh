@@ -173,6 +173,9 @@ pub struct MainWindow {
     /// The main window was restored for a terminal's passphrase dialog or `penssh open`; focus it
     /// next frame.
     focus_main_window: bool,
+    /// `penssh open` has asked for the main window at least once; a `--minimized` start then
+    /// leaves the window up.
+    pub front_requested: bool,
     /// The dialog seen last frame (key and wrong), to notice it opening and closing.
     prompt_seen: Option<(String, bool)>,
     /// The terminal of config hosts and new profiles.
@@ -339,6 +342,7 @@ impl MainWindow {
             remember_passphrase: false,
             focus_passphrase: false,
             focus_main_window: false,
+            front_requested: false,
             prompt_seen: None,
             default_terminal,
             selected,
@@ -862,6 +866,7 @@ impl MainWindow {
             egui::ViewportCommand::Minimized(false),
         );
         self.focus_main_window = true;
+        self.front_requested = true;
         ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 

@@ -34,6 +34,8 @@ pub struct Places {
     pub system_ssh: Option<PathBuf>,
     /// The PenSSH app to start, or None when this program's own path is unknown.
     pub app_exe: Option<PathBuf>,
+    /// The named mutex held while PenSSH is started: `Local\penssh-start-<user>`.
+    pub start_mutex: String,
     /// How long to wait for a started PenSSH: [`START_WAIT`].
     pub start_wait: Duration,
 }
@@ -56,6 +58,7 @@ impl Places {
             agent_pipe: penssh_core::agent::pipe::pipe_name(),
             system_ssh: penssh_core::other_programs::system_ssh::find(),
             app_exe,
+            start_mutex: penssh_core::pipe_names::start_mutex(),
             start_wait: START_WAIT,
         }
     }
@@ -73,6 +76,31 @@ pub fn app_exe_for(command_exe: &Path) -> Option<PathBuf> {
         .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("cli"));
     let app_folder = if in_cli { folder.parent()? } else { folder };
     Some(app_folder.join("penssh.exe"))
+}
+
+/// The held start lock; dropping it lets the next command take it.
+pub struct StartLock {
+    release: Option<Box<dyn FnOnce()>>,
+}
+
+impl StartLock {
+    /// Makes a held lock.
+    ///
+    /// @param release lets the lock go; called once, when the lock is dropped.
+    /// @return the lock.
+    pub fn new(release: impl FnOnce() + 'static) -> StartLock {
+        StartLock {
+            release: Some(Box::new(release)),
+        }
+    }
+}
+
+impl Drop for StartLock {
+    fn drop(&mut self) {
+        if let Some(release) = self.release.take() {
+            release();
+        }
+    }
 }
 
 /// What a command does outside its own process.
@@ -114,6 +142,15 @@ pub trait System {
     ///
     /// @param time how long.
     fn sleep(&self, time: Duration);
+
+    /// Takes the per-user start lock, so only one command at a time checks for PenSSH, starts
+    /// it and waits for it.
+    ///
+    /// @param name the named mutex (`pipe_names::start_mutex`).
+    /// @param wait how long to wait for another command to let it go.
+    /// @return the held lock, None when the wait ran out, or an error when the mutex could not
+    ///   be made.
+    fn lock_start(&self, name: &str, wait: Duration) -> io::Result<Option<StartLock>>;
 }
 
 /// Everything a command needs.
