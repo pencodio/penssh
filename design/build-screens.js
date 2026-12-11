@@ -564,11 +564,10 @@ function mainWindow(o) {
   if (o.keys === 'down') {
     status = '<div class="status"><span class="dot" style="background:#C2372B"></span><b style="font-weight:600;color:#A3301F">Agent not running.</b>' +
       '<span class="muted">Another PenSSH already uses the agent pipe; terminals ask for passphrases.</span></div>';
-  } else if (o.keys === 'waiting') {
-    // Milestone 11: a request of another program waits; Open brings the Access requests dialog back.
-    status = '<div class="status"><span class="dot" style="background:#267A4A"></span>1 key unlocked<span class="muted">· locks in 47 min ·</span>' +
-      '<span style="color:#7A5200">1 access request waiting</span><span class="btn btn-t" style="height:20px">Open</span>' +
-      '<span class="btn btn-t" style="height:20px">' + icon('shield', 12) + 'Activity</span>' +
+  } else if (o.keys === 'single') {
+    // Milestone 11: one key unlocked, no program allowed. While an access dialog is up the bar stays as it
+    // is; only after Escape hid the dialog does it name the waiting requests and offer Open.
+    status = '<div class="status"><span class="dot" style="background:#267A4A"></span>1 key unlocked<span class="muted">· locks in 47 min</span>' +
       '<span class="btn btn-t" style="height:20px">' + icon('lock', 12) + 'Lock all</span></div>';
   } else if (o.keys === 'allowed') {
     // Milestone 11: a program was allowed to use a key; Activity opens the Program access log.
@@ -1915,10 +1914,10 @@ screens.push({
 
 screens.push({
   number: '1.8g', file: '1.8g-access-stopped-waiting.html', title: 'Access prompt after the program stopped waiting', size: [900, 600],
-  description: 'The program\'s ssh stopped waiting after 60 s (milestone 11): the prompt stays 10 more minutes with a line saying so, and an Allow now counts for the program\'s next try. The status bar shows the waiting request; its Open button brings the dialog back after Escape hid it.',
+  description: 'The program\'s ssh stopped waiting after 60 s (milestone 11): the prompt stays 10 more minutes with a line saying so, and an Allow now counts for the program\'s next try. While the dialog is up the status bar stays as it is; after Escape hid the dialog it names the waiting request and offers Open.',
   css: MAIN_CSS,
   body: mainWindow({
-    search: '', keys: 'waiting',
+    search: '', keys: 'single',
     overlay: dialog({
       title: 'Allow access to web-01 (deploy)', icon: icon('shield', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 600,
       body: callerBox({ command: 'uptime', profile: 'web-01', address: 'deploy@web-01.example.com' }) +

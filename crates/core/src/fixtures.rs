@@ -1230,7 +1230,7 @@ pub fn unlock_card_web_01(id: u64) -> AccessCard {
     AccessCard {
         kind: CardKind::Unlock,
         key: Some(key),
-        needs_passphrase: true,
+        needs_passphrase: false,
         ..access_card_web_01(id)
     }
 }

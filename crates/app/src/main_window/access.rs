@@ -284,7 +284,7 @@ impl MainWindow {
             self.access.focused.remove(&id);
         }
         for card in &view.cards {
-            if !card.needs_passphrase {
+            if card.kind == CardKind::Access && !card.needs_passphrase {
                 self.access.wipe(ctx, card.id);
             }
         }
@@ -413,6 +413,10 @@ impl MainWindow {
             Some(Choice::Deny(id)) => self.programs.send_access(AccessCommand::Deny { card: id }),
             _ => {
                 if escape {
+                    // What was typed is kept only until it is sent.
+                    for card in cards {
+                        self.access.wipe(ctx, card.id);
+                    }
                     self.programs.send_access(AccessCommand::Hide);
                 }
             }
@@ -458,7 +462,9 @@ impl MainWindow {
             card.program.name,
             profile_names(card)
         );
-        let focus = self.access.focused.insert(card.id);
+        // A card that arrives while the user types elsewhere never takes the keyboard.
+        let focus =
+            self.access.focused.insert(card.id) && ctx.memory(|memory| memory.focused().is_none());
         let typed = self.access.typed.entry(card.id).or_default();
         let submit = Cell::new(false);
         let mut cancel = false;
@@ -481,6 +487,9 @@ impl MainWindow {
                 field_id = Some(boxed.id);
                 if boxed.enter {
                     submit.set(true);
+                }
+                if card.stopped_waiting {
+                    stopped_waiting_note(ui);
                 }
             },
             |ui| {
@@ -563,14 +572,6 @@ impl MainWindow {
                     ],
                 );
                 labeled(line, &connecting);
-                if card.requests > 1 {
-                    pen::wrapped(
-                        ui,
-                        &format!("{} connections wait for this answer.", card.requests),
-                        theme.body(12.0),
-                        theme.muted,
-                    );
-                }
                 if card.changed {
                     host_key_changed_body(
                         ui,
@@ -855,7 +856,8 @@ fn card_contents(ui: &mut Ui, card: &AccessCard, in_list: bool, look: &mut CardL
     labeled(pen::wrapped(ui, &wants, font, theme.ink), &wants);
     let mut enabled = !card.checking;
     if card.needs_passphrase {
-        let focus = look.focused.insert(card.id);
+        let focus =
+            look.focused.insert(card.id) && ui.ctx().memory(|memory| memory.focused().is_none());
         let typed = look.typed.entry(card.id).or_default();
         let boxed = passphrase_box(
             ui,

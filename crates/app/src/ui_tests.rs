@@ -4808,6 +4808,12 @@ fn the_dialog_says_when_the_program_stopped_waiting() {
 #[test]
 fn the_unlock_prompt_of_an_allowed_program_unlocks_or_cancels() {
     let mut harness = access_window("1.8d");
+    // Real core gives this card needs_passphrase: false; what the user types must survive the
+    // frames and reach the command.
+    harness.state_mut().type_passphrase(1, "");
+    harness.event(Event::Text("hunter2".to_owned()));
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().typed_passphrase(1), "hunter2");
     harness.get_by_label("Unlock").click();
     harness.run_steps(STEPS);
     match harness.state().access_sent().as_slice() {
@@ -4817,7 +4823,7 @@ fn the_unlock_prompt_of_an_allowed_program_unlocks_or_cancels() {
                 passphrase,
                 remember: false,
             },
-        ] => assert_eq!(passphrase.expose(), "fixture-text"),
+        ] => assert_eq!(passphrase.expose(), "hunter2"),
         other => panic!("unexpected commands {other:?}"),
     }
     assert_eq!(harness.state().typed_passphrase(1), "");
@@ -4973,4 +4979,71 @@ fn the_program_access_log_lists_lines_and_clear_asks_core() {
     harness.run_steps(STEPS);
     choose_in_file_menu(&mut harness, "Program access…");
     assert_eq!(harness.state().dialog, Some(MainDialog::ProgramAccess));
+}
+
+#[test]
+fn the_unlock_prompt_shows_the_stopped_waiting_note() {
+    let mut harness = access_window("1.8d");
+    assert!(
+        harness
+            .query_by_label_contains("The program stopped waiting")
+            .is_none()
+    );
+    let mut card = fixtures::unlock_card_web_01(1);
+    card.stopped_waiting = true;
+    set_access_view(
+        &mut harness,
+        AccessView {
+            cards: vec![card],
+            ..AccessView::default()
+        },
+    );
+    assert!(
+        harness
+            .query_by_label("The program stopped waiting. Your answer counts for its next try.")
+            .is_some()
+    );
+}
+
+#[test]
+fn a_new_card_does_not_take_the_keyboard_from_the_one_being_typed_in() {
+    let two = |count: u64| AccessView {
+        cards: (1..=count).map(fixtures::access_card_storage).collect(),
+        ..AccessView::default()
+    };
+    let mut harness = main_window();
+    set_access_view(&mut harness, two(2));
+    let focused = harness.ctx.memory(|memory| memory.focused());
+    assert!(focused.is_some());
+    // A third request arrives while the user is typing in one of the first two.
+    set_access_view(&mut harness, two(3));
+    assert_eq!(harness.ctx.memory(|memory| memory.focused()), focused);
+}
+
+#[test]
+fn hiding_the_dialog_wipes_what_was_typed_in_its_cards() {
+    let mut harness = access_window("1.8b");
+    assert_eq!(harness.state().typed_passphrase(1), "fixture-text");
+    harness.key_press(Key::Escape);
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().typed_passphrase(1), "");
+}
+
+#[test]
+fn the_program_host_key_dialog_adds_nothing_to_the_texts_of_2_3() {
+    let mut harness = access_window("1.11");
+    let mut card = fixtures::host_key_card(1, false);
+    card.requests = 2;
+    set_access_view(
+        &mut harness,
+        AccessView {
+            host_keys: vec![card],
+            ..AccessView::default()
+        },
+    );
+    assert!(
+        harness
+            .query_by_label_contains("connections wait")
+            .is_none()
+    );
 }
