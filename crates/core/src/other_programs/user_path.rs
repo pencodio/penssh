@@ -320,6 +320,40 @@ pub fn remove_folder(environment: &dyn UserEnvironment, folder: &Path) -> Result
     })
 }
 
+/// Takes several folders out of the user's PATH in one write (Settings, the old folder of a
+/// PenSSH that moved) and tells Windows. Nothing is written when none of them is there.
+///
+/// @param environment the user's environment.
+/// @param folders the folders.
+/// @return the error text: "PATH could not be changed: <reason>."
+pub fn remove_folders(
+    environment: &dyn UserEnvironment,
+    folders: &[PathBuf],
+) -> Result<(), String> {
+    let variable = |name: &str| environment.variable(name);
+    change_path(environment, &|value| {
+        let mut current = value.cloned();
+        let mut changed = false;
+        for folder in folders {
+            if let Some(new) = without_folder(current.as_ref(), folder, &variable) {
+                current = Some(new);
+                changed = true;
+            }
+        }
+        if changed { current } else { None }
+    })
+}
+
+/// Tells whether two folders are the same as PATH entries: any case, `/` or `\`, with or
+/// without a `\` at the end.
+///
+/// @param first a folder.
+/// @param second another folder.
+/// @return true when they are the same.
+pub fn same_folder(first: &Path, second: &Path) -> bool {
+    comparable(&first.display().to_string()) == comparable(&second.display().to_string())
+}
+
 /// The error text for a reason.
 ///
 /// @param reason the reason.

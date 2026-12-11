@@ -3238,7 +3238,10 @@ reads and sends.
     shows why.
   - `path: PathRow`: `Checking`, `NotOnPath`, `OnPath`, `NotAvailable` (no `cli\penssh.exe`
     next to `penssh.exe`: 1.7f). A `Path` value that cannot be read counts as `NotOnPath`.
-  - `busy: Option<RowAction>` (`AddInclude`, `AddToPath`, `RemoveFromPath`): an edit runs;
+  - `old_path_folders: Vec<PathBuf>`: the folders of a PenSSH that moved, still on PATH (see
+    "A PenSSH that moved" below); empty when there is none.
+  - `busy: Option<RowAction>` (`AddInclude`, `AddToPath`, `RemoveFromPath`,
+    `RemoveOldFromPath`): an edit runs;
     its buttons are off meanwhile.
   - `error: Option<RowError>` (`action`, `text`): the red line, "~/.ssh/config could not be
     changed: <reason>." or "PATH could not be changed: <reason>.", until the next command.
@@ -3250,7 +3253,8 @@ reads and sends.
     from an earlier try; check it, then delete it." in red under the ssh row.
 - **Send** `OtherPrograms::send_settings_rows(RowsCommand)`: `Check` (when Settings opens;
   both rows start as `Checking`), `AddInclude` (1.7d's Add), `AddToPath` (1.7e's Add to
-  PATH), `RemoveFromPath` (the row's button), `ClearError` (a confirmation opened again or
+  PATH), `RemoveFromPath` (the row's button), `RemoveOldFromPath` ("Remove old folder"),
+  `ClearError` (a confirmation opened again or
   cancelled). Every command clears the error. A confirmation closes when its row turns
   `SetUp` or `OnPath` with no error.
 - **Fixtures**: `OtherPrograms::set_settings_rows(SettingsRows::fixed(view))` shows a fixed
@@ -3293,8 +3297,30 @@ reads and sends.
   PATH "the Path value in HKCU\Environment is not text" (or "is not valid text"), "it would be
   longer than 32767 characters" and "another program keeps changing it; try again in a
   moment"; other reasons are the system's, in lower case.
-- A folder that moved (a portable PenSSH unzipped elsewhere) is a new folder: its row shows
-  "Not on PATH", and Add leaves the old folder's entry in place.
+- **A PenSSH that moved** (owner, 2026-12-11: remember the folder and offer to remove the old
+  entry). When Add to PATH succeeds, PenSSH records this exact `cli` folder in
+  `settings.toml` as `[other_programs] path_folders = ["…"]` (plain paths, no secret;
+  `settings::read_path_folders`, `save_path_folders`). Only a recorded folder can count as
+  old; an entry is never guessed from its name. After every command (Check included) the
+  records whose entry is no longer on PATH are taken out (when the PATH can be read), and
+  `RowsView::old_path_folders: Vec<PathBuf>` lists the recorded folders still on PATH that
+  are not this PenSSH's `cli` folder; they come before it on PATH, so `penssh` may run the
+  old copy. A copy moved elsewhere is a new folder: its row shows "Not on PATH" (or "On PATH"
+  once added), and the old entry stays until it is removed:
+  - The UI shows, when `old_path_folders` is not empty, in 1.7e under the hint and also under
+    the PATH row of Settings (so the row never says just "On PATH" while `penssh` may run the
+    old copy), the warning line of screen 1.7e: warning icon, "PATH still has the folder of a
+    moved PenSSH: <folder>" (the folder in mono; several joined with ", "), and at the right
+    the small button "Remove old folder", which sends `RowsCommand::RemoveOldFromPath`
+    (`RowAction::RemoveOldFromPath` while it runs, its error as for Remove from PATH, under
+    the line).
+  - `RemoveOldFromPath` takes exactly the folders of `old_path_folders` out of the user PATH
+    in one write, with the same re-read, length check and `WM_SETTINGCHANGE` as Remove from
+    PATH, and forgets their records. Remove from PATH of this PenSSH's own entry forgets its
+    record too; Add to PATH keeps the older records next to the new one, so the old folder is
+    still offered after the new one was added.
+  - `settings.toml` is written by the rows' thread here and by the Settings dialog's Save;
+    each reads the file again just before it writes, so neither drops the other's values.
 
 ### Settings dialog (screens 1.7, 1.7c, 1.7f)
 

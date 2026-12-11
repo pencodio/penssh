@@ -316,6 +316,48 @@ pub fn read_at_start(path: Option<&Path>, old_keys: Option<&Path>) -> ReadSettin
     settings
 }
 
+/// Reads `[other_programs] path_folders`: the `cli` folders PenSSH added to the user's PATH
+/// itself (docs/spec.md, Milestone 11, "Core API for Settings (step 5)"). Plain paths, no secret.
+///
+/// @param path the file: `%APPDATA%\penssh\settings.toml`.
+/// @return the folders; empty when the file, the key or a usable value is missing.
+pub fn read_path_folders(path: &Path) -> Vec<PathBuf> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(table) = text.parse::<toml::Table>() else {
+        return Vec::new();
+    };
+    value_in(&table, "other_programs", "path_folders")
+        .and_then(toml::Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(toml::Value::as_str)
+                .filter(|text| !text.is_empty())
+                .map(PathBuf::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Writes `[other_programs] path_folders`, keeping the file's other values; an empty list takes
+/// the key out.
+///
+/// @param path the file.
+/// @param folders the folders.
+/// @return the message when the file could not be read or written.
+pub fn save_path_folders(path: &Path, folders: &[PathBuf]) -> Result<(), String> {
+    let mut table = read_for_writing(path)?;
+    let texts: Vec<String> = folders
+        .iter()
+        .map(|folder| folder.display().to_string())
+        .collect();
+    let value = if texts.is_empty() { None } else { Some(texts) };
+    set_value(&mut table, "other_programs", "path_folders", value)?;
+    write_table(path, &table)
+}
+
 /// Reads the file as a table to change, refusing a file that exists but cannot be read.
 ///
 /// @param path the file.

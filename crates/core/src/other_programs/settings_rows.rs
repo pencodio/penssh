@@ -52,6 +52,8 @@ pub enum RowAction {
     AddToPath,
     /// "Remove from PATH" in the row (no confirmation).
     RemoveFromPath,
+    /// "Remove old folder" in the note about the folder of a PenSSH that moved.
+    RemoveOldFromPath,
 }
 
 /// An edit that failed, until the next command.
@@ -85,6 +87,11 @@ pub struct RowsView {
     /// the ssh row ([`include::old_copy_left_reason`] as a sentence); Add refuses until the
     /// user deleted it.
     pub old_copy_left: bool,
+    /// `cli` folders that PenSSH itself added to the user's PATH earlier, that are not this
+    /// PenSSH's folder and are still on PATH (PenSSH was moved): `penssh` may run the old
+    /// copy. Shown as a note under the PATH row with "Remove old folder"
+    /// ([`RowsCommand::RemoveOldFromPath`]); empty when there is none.
+    pub old_path_folders: Vec<PathBuf>,
 }
 
 impl RowsView {
@@ -102,6 +109,7 @@ impl RowsView {
             include_lines: None,
             cli_folder: None,
             old_copy_left: false,
+            old_path_folders: Vec::new(),
         }
     }
 }
@@ -117,6 +125,8 @@ pub enum RowsCommand {
     AddToPath,
     /// Takes the `cli` folder out of the user's PATH.
     RemoveFromPath,
+    /// Takes the old folders of [`RowsView::old_path_folders`] out of the user's PATH.
+    RemoveOldFromPath,
     /// Forgets the last error (a confirmation opened again or cancelled).
     ClearError,
 }
@@ -132,6 +142,9 @@ pub struct RowsPlaces {
     pub cli_folder: Option<PathBuf>,
     /// The user's PATH: the registry, or memory in tests.
     pub environment: Arc<dyn UserEnvironment>,
+    /// `settings.toml`, where the folders PenSSH added to PATH are recorded; None records
+    /// nothing.
+    pub settings_file: Option<PathBuf>,
 }
 
 impl RowsPlaces {
@@ -144,6 +157,7 @@ impl RowsPlaces {
             generated: super::generated_config_file(),
             cli_folder: user_path::cli_folder(),
             environment: Arc::new(user_path::RegistryEnvironment::user()),
+            settings_file: crate::paths::settings_file(),
         }
     }
 
@@ -181,6 +195,7 @@ impl RowsPlaces {
             include_lines,
             cli_folder: self.cli_folder.clone(),
             old_copy_left: false,
+            old_path_folders: Vec::new(),
         }
     }
 }
@@ -296,6 +311,7 @@ fn action_of(command: RowsCommand) -> Option<RowAction> {
         RowsCommand::AddInclude => Some(RowAction::AddInclude),
         RowsCommand::AddToPath => Some(RowAction::AddToPath),
         RowsCommand::RemoveFromPath => Some(RowAction::RemoveFromPath),
+        RowsCommand::RemoveOldFromPath => Some(RowAction::RemoveOldFromPath),
         RowsCommand::Check | RowsCommand::ClearError => None,
     }
 }
@@ -318,16 +334,25 @@ fn run(
             RowsCommand::Check => None,
             RowsCommand::AddInclude => add_include(places).err(),
             RowsCommand::AddToPath => match &places.cli_folder {
-                Some(folder) => user_path::add_folder(places.environment.as_ref(), folder).err(),
+                Some(folder) => user_path::add_folder(places.environment.as_ref(), folder)
+                    .and_then(|()| record_folder(places, folder))
+                    .err(),
                 None => None,
             },
             RowsCommand::RemoveFromPath => match &places.cli_folder {
                 Some(folder) => user_path::remove_folder(places.environment.as_ref(), folder).err(),
                 None => None,
             },
+            RowsCommand::RemoveOldFromPath => {
+                let old = old_path_folders(places, &recorded_on_path(places));
+                user_path::remove_folders(places.environment.as_ref(), &old).err()
+            }
         };
         let include = include_row(places);
         let path = path_row(places);
+        // Records whose entry is gone (removed here or by hand) are forgotten.
+        let recorded = recorded_on_path(places);
+        let old_path_folders = old_path_folders(places, &recorded);
         let old_copy_left = places
             .ssh_config_file()
             .is_some_and(|config| include::old_copy_left(&config));
@@ -336,6 +361,7 @@ fn run(
             shown.include = include;
             shown.path = path;
             shown.old_copy_left = old_copy_left;
+            shown.old_path_folders = old_path_folders;
             if shown.busy == action_of(command) {
                 shown.busy = None;
             }
@@ -361,6 +387,75 @@ fn add_include(places: &RowsPlaces) -> Result<IncludeAdded, String> {
             include::ADD_FAILED_START
         )),
     }
+}
+
+/// Records the folder PenSSH just put on PATH in `settings.toml`, next to the ones recorded
+/// before that are still on PATH.
+///
+/// @param places where to look and write.
+/// @param folder this PenSSH's `cli` folder.
+/// @return the message when `settings.toml` could not be written.
+fn record_folder(places: &RowsPlaces, folder: &std::path::Path) -> Result<(), String> {
+    let Some(settings_file) = &places.settings_file else {
+        return Ok(());
+    };
+    let mut folders = recorded_on_path(places);
+    if !folders
+        .iter()
+        .any(|recorded| user_path::same_folder(recorded, folder))
+    {
+        folders.push(folder.to_path_buf());
+        crate::settings::save_path_folders(settings_file, &folders)?;
+    }
+    Ok(())
+}
+
+/// The recorded folders that are still on PATH. Records whose entry is gone are taken out of
+/// `settings.toml`; when the PATH cannot be read, nothing is taken out.
+///
+/// @param places where to look and write.
+/// @return the recorded folders still on PATH.
+fn recorded_on_path(places: &RowsPlaces) -> Vec<PathBuf> {
+    let Some(settings_file) = &places.settings_file else {
+        return Vec::new();
+    };
+    let recorded = crate::settings::read_path_folders(settings_file);
+    if recorded.is_empty() {
+        return recorded;
+    }
+    let Ok(value) = places.environment.read_path() else {
+        return recorded;
+    };
+    let environment = places.environment.as_ref();
+    let variable = |name: &str| environment.variable(name);
+    let kept: Vec<PathBuf> = recorded
+        .iter()
+        .filter(|folder| user_path::has_folder(value.as_ref(), folder, &variable))
+        .cloned()
+        .collect();
+    if kept.len() != recorded.len() {
+        // Best effort: a record left over is checked again next time.
+        let _ = crate::settings::save_path_folders(settings_file, &kept);
+    }
+    kept
+}
+
+/// The recorded folders on PATH that are not this PenSSH's own.
+///
+/// @param places where this PenSSH's folder is.
+/// @param recorded the recorded folders still on PATH.
+/// @return the old folders.
+fn old_path_folders(places: &RowsPlaces, recorded: &[PathBuf]) -> Vec<PathBuf> {
+    recorded
+        .iter()
+        .filter(|folder| {
+            places
+                .cli_folder
+                .as_ref()
+                .is_none_or(|current| !user_path::same_folder(folder, current))
+        })
+        .cloned()
+        .collect()
 }
 
 /// Checks the ssh row.
@@ -431,6 +526,7 @@ mod tests {
             ),
             cli_folder: Some(home.0.join("Apps").join("PenSSH").join("cli")),
             environment,
+            settings_file: Some(home.0.join("settings.toml")),
         }
     }
 
@@ -545,6 +641,7 @@ mod tests {
                 generated: None,
                 cli_folder: None,
                 environment: Arc::new(MemoryEnvironment::default()),
+                settings_file: None,
             },
             Arc::new(|| {}),
         );
@@ -565,9 +662,94 @@ mod tests {
             include_lines: None,
             cli_folder: None,
             old_copy_left: false,
+            old_path_folders: Vec::new(),
         });
         rows.send(RowsCommand::RemoveFromPath);
         assert_eq!(rows.sent(), [RowsCommand::RemoveFromPath]);
         assert_eq!(rows.view().path, PathRow::OnPath);
+    }
+
+    /// Starts live rows and counts their wake-ups.
+    fn live(places: RowsPlaces) -> (SettingsRows, Arc<AtomicU32>) {
+        let wakes = Arc::new(AtomicU32::new(0));
+        let counter = wakes.clone();
+        let rows = SettingsRows::start(
+            places,
+            Arc::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        (rows, wakes)
+    }
+
+    #[test]
+    fn the_folder_of_a_penssh_that_moved_is_offered_and_removed() {
+        let home = folder();
+        let old = PathBuf::from(r"D:\Old\PenSSH\cli");
+        let manual = PathBuf::from(r"E:\Other\PenSSH\cli");
+        let environment = Arc::new(MemoryEnvironment::with_path(Some(PathValue {
+            text: format!(r"C:\Tools;{};{}", old.display(), manual.display()),
+            expand: true,
+        })));
+        let places = places(&home, environment.clone());
+        let settings_file = places.settings_file.clone().unwrap();
+        let cli = places.cli_folder.clone().unwrap();
+        // The old folder was recorded when the earlier PenSSH added it; the other one was put on
+        // PATH by hand and is never offered.
+        std::fs::write(&settings_file, "[keys]\nlock_after = \"1h\"\n").unwrap();
+        crate::settings::save_path_folders(&settings_file, std::slice::from_ref(&old)).unwrap();
+        let (mut rows, wakes) = live(places);
+
+        send_and_wait(&mut rows, &wakes, RowsCommand::Check);
+        let view = rows.view();
+        assert_eq!(view.path, PathRow::NotOnPath);
+        assert_eq!(view.old_path_folders, std::slice::from_ref(&old));
+
+        // Adding this PenSSH's folder records it next to the old one, which is still offered.
+        send_and_wait(&mut rows, &wakes, RowsCommand::AddToPath);
+        let view = rows.view();
+        assert_eq!(view.path, PathRow::OnPath);
+        assert_eq!(view.old_path_folders, std::slice::from_ref(&old));
+        assert_eq!(
+            crate::settings::read_path_folders(&settings_file),
+            [old, cli.clone()]
+        );
+
+        // Removing the old folder takes out exactly that entry and forgets it.
+        let announced = environment.announced_now();
+        send_and_wait(&mut rows, &wakes, RowsCommand::RemoveOldFromPath);
+        let view = rows.view();
+        assert_eq!(view.error, None);
+        assert!(view.old_path_folders.is_empty());
+        assert_eq!(view.path, PathRow::OnPath);
+        assert_eq!(
+            environment.path_now().unwrap().text,
+            format!(r"C:\Tools;{};{}", manual.display(), cli.display())
+        );
+        assert_eq!(environment.announced_now(), announced + 1);
+        assert_eq!(crate::settings::read_path_folders(&settings_file), [cli]);
+
+        // Removing this PenSSH's own entry clears the record; other settings stay.
+        send_and_wait(&mut rows, &wakes, RowsCommand::RemoveFromPath);
+        assert!(crate::settings::read_path_folders(&settings_file).is_empty());
+        let text = std::fs::read_to_string(&settings_file).unwrap();
+        assert!(text.contains("lock_after"), "{text}");
+    }
+
+    #[test]
+    fn a_recorded_folder_taken_off_path_by_hand_is_forgotten_on_check() {
+        let home = folder();
+        let old = PathBuf::from(r"D:\Old\PenSSH\cli");
+        let environment = Arc::new(MemoryEnvironment::with_path(Some(PathValue {
+            text: r"C:\Tools".to_owned(),
+            expand: true,
+        })));
+        let places = places(&home, environment);
+        let settings_file = places.settings_file.clone().unwrap();
+        crate::settings::save_path_folders(&settings_file, std::slice::from_ref(&old)).unwrap();
+        let (mut rows, wakes) = live(places);
+        send_and_wait(&mut rows, &wakes, RowsCommand::Check);
+        assert!(rows.view().old_path_folders.is_empty());
+        assert!(crate::settings::read_path_folders(&settings_file).is_empty());
     }
 }

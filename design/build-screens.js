@@ -1742,7 +1742,7 @@ screens.push({
 
 screens.push({
   number: '1.7e', file: '1.7e-add-path.html', title: 'Add the penssh command to PATH', size: [900, 600],
-  description: 'Confirmation before PenSSH adds the folder of the penssh command to the user PATH (milestone 11).',
+  description: 'Confirmation before PenSSH adds the folder of the penssh command to the user PATH (milestone 11). Here PenSSH was moved: the folder an older PenSSH added is still on PATH, ahead of the new one, so a note names it with Remove old folder (only a folder PenSSH recorded when it added it; without one the note is left out).',
   css: MAIN_CSS,
   body: mainWindow({
     search: '',
@@ -1750,7 +1750,11 @@ screens.push({
       title: 'Add the penssh command to PATH?', icon: icon('settings', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 460,
       body: '<div>PenSSH adds this folder to your user PATH (HKCU\\Environment):</div>' +
         '<div class="code">C:\\Users\\dev\\Apps\\PenSSH\\cli</div>' +
-        '<div class="hint">Terminals and programs started after this find the penssh command. Nothing else changes.</div>',
+        '<div class="hint">Terminals and programs started after this find the penssh command. Nothing else changes.</div>' +
+        // Milestone 11: the recorded folder of a PenSSH that was moved, still on PATH.
+        '<div class="small" style="color:#7A5200;display:flex;align-items:center;gap:6px">' + icon('warn', 12, '#E3AE34') +
+        '<span>PATH still has the folder of a moved PenSSH: <span class="mono">D:\\Old\\PenSSH\\cli</span></span>' +
+        '<span style="flex:1"></span><span class="btn btn-t">Remove old folder</span></div>',
       foot: '<span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Add to PATH</span>'
     })
   })
