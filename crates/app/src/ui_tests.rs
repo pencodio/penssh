@@ -20,8 +20,8 @@ use penssh_core::openssh::{LaunchResult, OpenSshTools};
 use penssh_core::other_programs::OtherPrograms;
 use penssh_core::other_programs::access::{AccessCommand, AccessView, AllowScope};
 use penssh_core::places::BookmarkList;
-use penssh_core::sftp::ConnectionState;
 use penssh_core::sftp::permissions::BitBox;
+use penssh_core::sftp::{ConnectionState, Folder, ListKind, Listing};
 use penssh_core::terminal::SshFound;
 use penssh_core::transfer::Direction;
 use penssh_core::transfer::conflict::{ClashAnswer, FileExistsQuestion};
@@ -4136,6 +4136,138 @@ fn stored_bookmarks(window: &SftpWindow, local: bool) -> Vec<String> {
 /// @return the path text.
 fn remote_folder(window: &SftpWindow) -> String {
     window.pane_state(false).path_text()
+}
+
+/// An SFTP window whose panes have not listed yet: core tries `/srv/missing` on the server and
+/// `D:\Photos` on this PC.
+///
+/// @return the harness, after a few frames.
+fn window_trying_start_folders() -> Harness<'static, SftpWindow> {
+    let window = SftpWindow::with_fixtures_changed("web-01", |snapshot| {
+        for local in [true, false] {
+            let pane = snapshot.pane_mut(local);
+            pane.listing = None;
+            pane.loading = true;
+        }
+        snapshot.remote.opening = Some(Folder::from_remote_path("/srv/missing"));
+        snapshot.local.opening = Some(Folder::local("D:", vec!["Photos".to_owned()]));
+    });
+    let mut harness = Harness::builder()
+        .with_size([1100.0, 640.0])
+        .with_accessibility_check(false)
+        .with_context_setup(crate::ui::fonts::install)
+        .build_ui_state(
+            |ui, window: &mut SftpWindow| {
+                window.show(ui);
+            },
+            window,
+        );
+    harness.run_steps(STEPS);
+    harness
+}
+
+/// The middle of a part of the remote address bar, measured as the bar lays it out.
+///
+/// @param harness the window.
+/// @param index the part after the root "/": 0 for the first folder.
+/// @return the point.
+fn remote_path_part(harness: &Harness<'static, SftpWindow>, index: usize) -> Pos2 {
+    let pane = harness.state().pane_rect(false);
+    // The bar: under the 8 px padding and the 28 px tools row, 6 px gap, 28 px high.
+    let bar_left = pane.left() + 1.0 + 8.0;
+    let bar_middle = pane.top() + 1.0 + 8.0 + 28.0 + 6.0 + 14.0;
+    let font = crate::ui::theme::theme().mono(12.0);
+    let width = |text: &str| {
+        harness.ctx.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(text.to_owned(), font.clone(), eframe::egui::Color32::BLACK)
+                .size()
+                .x
+        })
+    };
+    let parts = &harness.state().pane_state(false).path;
+    // The root "/" part, then each folder: a gap or a separator, and the part with 3 px sides.
+    let mut x = bar_left + 8.0 + width("/") + 6.0;
+    for (position, part) in parts.iter().enumerate() {
+        if position == 0 {
+            x += 2.0;
+        } else {
+            x += width("/") + 4.0;
+        }
+        let part_width = width(part) + 6.0;
+        if position == index {
+            return Pos2::new(x + part_width / 2.0, bar_middle);
+        }
+        x += part_width;
+    }
+    panic!("the bar has no part {index}");
+}
+
+#[test]
+fn the_address_bars_show_the_start_folder_being_tried_not_the_root() {
+    let mut harness = window_trying_start_folders();
+    assert!(!harness.state().pane_state(false).loaded);
+    assert_eq!(remote_folder(harness.state()), "/srv/missing");
+    assert_eq!(harness.state().pane_state(true).path_text(), r"D:\Photos");
+    // That folder failed: the bar moves on to the next try.
+    harness.state_mut().change_snapshot(|snapshot| {
+        snapshot.remote.opening = Some(Folder::from_remote_path("/var/www/shop"));
+    });
+    harness.run_steps(STEPS);
+    assert_eq!(remote_folder(harness.state()), "/var/www/shop");
+    // The listing arrives: the pane shows it, and later tries no longer move the bar.
+    harness.state_mut().change_snapshot(|snapshot| {
+        snapshot.remote.opening = None;
+        snapshot.remote.loading = false;
+        snapshot.remote.listing = Some(Listing {
+            serial: 100,
+            folder: Folder::from_remote_path("/var/www/shop"),
+            entries: Arc::new(Vec::new()),
+            kind: ListKind::Open,
+            select: None,
+        });
+    });
+    harness.run_steps(STEPS);
+    assert!(harness.state().pane_state(false).loaded);
+    harness.state_mut().change_snapshot(|snapshot| {
+        snapshot.remote.opening = Some(Folder::from_remote_path("/home/deploy"));
+    });
+    harness.run_steps(STEPS);
+    assert_eq!(remote_folder(harness.state()), "/var/www/shop");
+}
+
+#[test]
+fn a_part_of_the_folder_being_tried_can_be_clicked_while_it_loads() {
+    let mut harness = window_trying_start_folders();
+    harness.state_mut().change_snapshot(|snapshot| {
+        snapshot.remote.opening = Some(Folder::from_remote_path("/var/www/shop"));
+    });
+    harness.run_steps(STEPS);
+    // "www" of /var/www/shop: the user's folder wins over the start folder.
+    let www = remote_path_part(&harness, 1);
+    click_at(&mut harness, www, PointerButton::Primary);
+    assert!(harness.state().pane_state(false).loaded);
+    assert_eq!(remote_folder(harness.state()), "/var/www");
+    assert_eq!(harness.state().snapshot().remote.opening, None);
+}
+
+#[test]
+fn a_path_typed_while_the_start_folder_loads_is_opened() {
+    let mut harness = window_trying_start_folders();
+    // A click on the bar past its parts edits the folder being tried.
+    let pane = harness.state().pane_rect(false);
+    let bar_end = Pos2::new(
+        pane.right() - 30.0,
+        pane.top() + 1.0 + 8.0 + 28.0 + 6.0 + 14.0,
+    );
+    click_at(&mut harness, bar_end, PointerButton::Primary);
+    harness.event(Event::Text("/var/log".to_owned()));
+    harness.run_steps(1);
+    harness.key_press(Key::Enter);
+    harness.run_steps(STEPS);
+    assert!(harness.state().pane_state(false).loaded);
+    assert_eq!(remote_folder(harness.state()), "/var/log");
+    assert_eq!(harness.state().snapshot().remote.opening, None);
 }
 
 #[test]

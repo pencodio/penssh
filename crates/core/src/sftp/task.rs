@@ -18,7 +18,8 @@ use super::permissions::{
 use super::remote::{self, Lister};
 use super::transfers::{self, Transfers};
 use super::{
-    ErrorBanner, Folder, ListKind, Listing, OpenPrompt, SftpCommand, SftpSnapshot, Shared,
+    ErrorBanner, Folder, ListKind, Listing, OpenPrompt, PaneSnapshot, SftpCommand, SftpSnapshot,
+    Shared,
 };
 use crate::agent::{AgentKeys, Notify};
 use crate::entry::Entry;
@@ -74,6 +75,13 @@ enum Done {
     },
     /// The permissions change ended.
     PermissionsEnded { serial: u64, outcome: ChmodOutcome },
+    /// A start folder of a pane is being tried (the address bar shows it until a listing
+    /// arrives).
+    Opening {
+        local: bool,
+        request: u64,
+        folder: Folder,
+    },
     /// A Log line from work that runs on its own (a last folder that did not open).
     Log(LogLevel, String),
     /// A bookmark change was saved, or not.
@@ -305,7 +313,8 @@ impl Core {
                 tries.push(StartTry::last(last));
             }
             tries.push(StartTry::open(home));
-            let outcome = first_that_lists(tries, local_list).await;
+            let trying = opening_sender(&done, true, request);
+            let outcome = first_that_lists(tries, local_list, trying).await;
             outcome.send(&done, true, request);
         });
     }
@@ -762,7 +771,7 @@ impl Core {
         } else {
             self.latest_remote = self.requests;
         }
-        self.snapshot.pane_mut(local).loading = true;
+        start_request(self.snapshot.pane_mut(local));
         self.requests
     }
 
@@ -1001,7 +1010,7 @@ impl Core {
                     self.latest_remote
                 };
                 if request == latest {
-                    self.snapshot.pane_mut(local).loading = false;
+                    finish_request(self.snapshot.pane_mut(local));
                     match listing {
                         Ok((folder, entries)) => {
                             self.show_listing(local, folder, entries, kind, select)
@@ -1015,6 +1024,18 @@ impl Core {
             }
             Done::Drives(drives) => self.snapshot.drives = drives,
             Done::Banner(banner) => self.snapshot.show_error(&banner.title, &banner.reason),
+            Done::Opening {
+                local,
+                request,
+                folder,
+            } => {
+                let latest = if local {
+                    self.latest_local
+                } else {
+                    self.latest_remote
+                };
+                show_opening(self.snapshot.pane_mut(local), request, latest, folder);
+            }
             Done::Log(level, text) => self.log(level, &text),
             Done::Bookmark { path, add, result } => {
                 super::report_bookmark(&mut self.snapshot, &path, add, &result);
@@ -1121,10 +1142,15 @@ impl Core {
                 None
             };
             let tries = remote_start_tries(previous, last.as_deref(), start, home);
-            let outcome = first_that_lists(tries, |folder| {
-                let lister = lister.clone();
-                async move { remote_list(&lister, folder).await }
-            })
+            let trying = opening_sender(&done, false, request);
+            let outcome = first_that_lists(
+                tries,
+                |folder| {
+                    let lister = lister.clone();
+                    async move { remote_list(&lister, folder).await }
+                },
+                trying,
+            )
             .await;
             outcome.send(&done, false, request);
         });
@@ -1503,15 +1529,72 @@ impl StartOutcome {
     }
 }
 
+/// Marks a pane as waiting for a new listing. A newer request (a typed path, a clicked folder)
+/// replaces the start folder being tried, so the address bar no longer shows it.
+///
+/// @param pane the pane's snapshot.
+fn start_request(pane: &mut PaneSnapshot) {
+    pane.loading = true;
+    pane.opening = None;
+}
+
+/// Marks a pane's newest listing as arrived (or failed): the folder being tried no longer
+/// shows; the listing's folder (or the one shown before) does.
+///
+/// @param pane the pane's snapshot.
+fn finish_request(pane: &mut PaneSnapshot) {
+    pane.loading = false;
+    pane.opening = None;
+}
+
+/// Shows the start folder a pane tries now, unless a newer request replaced the start listing.
+///
+/// @param pane the pane's snapshot.
+/// @param request the request number of the start listing.
+/// @param latest the pane's newest request number.
+/// @param folder the folder being tried.
+fn show_opening(pane: &mut PaneSnapshot, request: u64, latest: u64, folder: Folder) {
+    if request == latest {
+        pane.opening = Some(folder);
+    }
+}
+
+/// Makes the callback that tells the task which start folder a pane tries now.
+///
+/// @param done the task's channel.
+/// @param local the pane.
+/// @param request the request number of the start listing.
+/// @return the callback for `first_that_lists`.
+fn opening_sender(
+    done: &mpsc::UnboundedSender<Done>,
+    local: bool,
+    request: u64,
+) -> impl FnMut(&Folder) + use<> {
+    let done = done.clone();
+    move |folder: &Folder| {
+        let _ = done.send(Done::Opening {
+            local,
+            request,
+            folder: folder.clone(),
+        });
+    }
+}
+
 /// Lists the start tries in order until one opens.
 ///
 /// @param tries the folders.
 /// @param list lists one folder.
+/// @param trying told each folder just before it is listed.
 /// @return the first listing, or the last failure when none opened.
-pub(crate) async fn first_that_lists<F, Fut>(tries: Vec<StartTry>, list: F) -> StartOutcome
+pub(crate) async fn first_that_lists<F, Fut, T>(
+    tries: Vec<StartTry>,
+    list: F,
+    mut trying: T,
+) -> StartOutcome
 where
     F: Fn(Folder) -> Fut,
     Fut: std::future::Future<Output = ListResult>,
+    T: FnMut(&Folder),
 {
     let mut outcome = StartOutcome {
         listing: Err(ErrorBanner {
@@ -1524,6 +1607,7 @@ where
     };
     let mut first_failure: Option<ErrorBanner> = None;
     for start in tries {
+        trying(&start.folder);
         match list(start.folder.clone()).await {
             Ok(found) => {
                 outcome.listing = Ok(found);
@@ -1592,17 +1676,130 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
-        runtime.block_on(first_that_lists(tries, |folder: Folder| {
-            let opens = opening.contains(&folder.text());
-            async move {
-                let result: ListResult = if opens {
-                    Ok((folder, Vec::new()))
-                } else {
-                    Err(crate::errors::NOT_FOUND.to_owned())
-                };
-                result
-            }
-        }))
+        runtime.block_on(first_that_lists(
+            tries,
+            |folder: Folder| {
+                let opens = opening.contains(&folder.text());
+                async move {
+                    let result: ListResult = if opens {
+                        Ok((folder, Vec::new()))
+                    } else {
+                        Err(crate::errors::NOT_FOUND.to_owned())
+                    };
+                    result
+                }
+            },
+            |_: &Folder| {},
+        ))
+    }
+
+    /// Runs the start tries of a pane (start request 1) with the task's rules for the folder
+    /// shown in the address bar.
+    ///
+    /// @param tries the folders.
+    /// @param opening the folders that open.
+    /// @param newer the index of the try just before which the user asks for another folder
+    ///   (request 2), if any.
+    /// @return for each try, the folder the pane showed while it was listed; and the pane after
+    ///   the start outcome arrived.
+    fn run_shown(
+        tries: Vec<StartTry>,
+        opening: &[&str],
+        newer: Option<usize>,
+    ) -> (Vec<Option<String>>, super::PaneSnapshot) {
+        use std::cell::{Cell, RefCell};
+        let opening: Vec<String> = opening.iter().map(|path| (*path).to_owned()).collect();
+        let pane = RefCell::new(super::PaneSnapshot::default());
+        let latest = Cell::new(1_u64);
+        let index = Cell::new(0_usize);
+        let shown = RefCell::new(Vec::new());
+        super::start_request(&mut pane.borrow_mut());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(first_that_lists(
+            tries,
+            |folder: Folder| {
+                shown
+                    .borrow_mut()
+                    .push(pane.borrow().opening.as_ref().map(Folder::text));
+                let opens = opening.contains(&folder.text());
+                async move {
+                    let result: ListResult = if opens {
+                        Ok((folder, Vec::new()))
+                    } else {
+                        Err(crate::errors::NOT_FOUND.to_owned())
+                    };
+                    result
+                }
+            },
+            |folder: &Folder| {
+                if newer == Some(index.get()) {
+                    // The user clicks a crumb or types a path: a newer request.
+                    latest.set(2);
+                    super::start_request(&mut pane.borrow_mut());
+                }
+                index.set(index.get() + 1);
+                super::show_opening(&mut pane.borrow_mut(), 1, latest.get(), folder.clone());
+            },
+        ));
+        // The start outcome arrives; it counts only while it is the newest request.
+        if latest.get() == 1 {
+            super::finish_request(&mut pane.borrow_mut());
+        }
+        (shown.into_inner(), pane.into_inner())
+    }
+
+    #[test]
+    fn the_pane_shows_each_start_folder_while_it_is_tried() {
+        let home = Folder::from_remote_path("/home/deploy");
+        let profile = Folder::from_remote_path("/var/www");
+        let tries = remote_start_tries(None, Some("/srv/shop"), profile, home);
+        // The last folder opens: only it was shown.
+        let (shown, _) = run_shown(tries.clone(), &["/srv/shop"], None);
+        assert_eq!(shown, vec![Some("/srv/shop".to_owned())]);
+        // Two fail: the bar moves on to each next folder.
+        let (shown, pane) = run_shown(tries, &["/home/deploy"], None);
+        assert_eq!(
+            shown,
+            vec![
+                Some("/srv/shop".to_owned()),
+                Some("/var/www".to_owned()),
+                Some("/home/deploy".to_owned()),
+            ]
+        );
+        // The listing arrived: the bar shows the listing's folder, not a try.
+        assert_eq!(pane.opening, None);
+        assert!(!pane.loading);
+        // The local pane: the last local folder, then the Windows user folder.
+        let local_tries = vec![
+            StartTry::last(Folder::local("D:", vec!["Photos".to_owned()])),
+            StartTry::open(Folder::local(
+                "C:",
+                vec!["Users".to_owned(), "an".to_owned()],
+            )),
+        ];
+        let (shown, _) = run_shown(local_tries, &[r"C:\Users\an"], None);
+        assert_eq!(
+            shown,
+            vec![
+                Some(r"D:\Photos".to_owned()),
+                Some(r"C:\Users\an".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_newer_request_hides_the_start_folder_being_tried() {
+        let home = Folder::from_remote_path("/home/deploy");
+        let profile = Folder::from_remote_path("/var/www");
+        let tries = remote_start_tries(None, Some("/srv/shop"), profile, home);
+        // The user asks for a folder after the last folder failed: the later tries of the
+        // start listing no longer show.
+        let (shown, pane) = run_shown(tries, &["/home/deploy"], Some(1));
+        assert_eq!(shown, vec![Some("/srv/shop".to_owned()), None, None]);
+        assert_eq!(pane.opening, None);
+        assert!(pane.loading);
     }
 
     #[test]

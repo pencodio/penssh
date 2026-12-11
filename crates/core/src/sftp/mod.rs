@@ -173,6 +173,10 @@ pub struct PaneSnapshot {
     pub listing: Option<Listing>,
     /// A listing was asked for and has not arrived.
     pub loading: bool,
+    /// The start folder being tried while the pane has none (the window opens, or reconnects):
+    /// the address bar shows it until a listing arrives. None otherwise, also once the user asks
+    /// for another folder.
+    pub opening: Option<Folder>,
     /// A delete or a permissions change runs (the footer spinner).
     pub busy: bool,
 }

@@ -127,6 +127,8 @@ impl Fake {
                 folder,
                 kind,
             } => {
+                // As in the task: the user's folder replaces a start folder being tried.
+                snapshot.pane_mut(local).opening = None;
                 if !self.list(snapshot, local, &folder, kind, None) {
                     snapshot.show_error(
                         &format!("Could not open {}.", folder.text()),

@@ -152,6 +152,19 @@ impl Pane {
         }
     }
 
+    /// Shows the start folder core tries in the address bar while the pane has no listing yet,
+    /// so the bar does not look like the root and its parts can be clicked. A pane that shows a
+    /// listing keeps its folder.
+    ///
+    /// @param folder the folder being tried.
+    pub fn show_opening(&mut self, folder: &Folder) {
+        if self.loaded {
+            return;
+        }
+        self.drive.clone_from(&folder.drive);
+        self.path.clone_from(&folder.parts);
+    }
+
     /// Shows a listing from core, once. Opening another folder clears the filter and the
     /// selection and remembers the folder before for Back; going up selects the folder left;
     /// a refresh keeps the selection by name.

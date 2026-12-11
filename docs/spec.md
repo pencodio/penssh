@@ -1734,6 +1734,10 @@ Cancel, Discard or a mismatch.
     <path>: <reason>" and falls back without the error banner.
   - Local: the host's `last_local` if it lists, otherwise the Windows user folder.
   - After a reconnect the window opens the folder it showed before, as in M6.
+  - While a pane that has not listed yet tries its start folders, its address bar shows the
+    folder being tried (`PaneSnapshot::opening`), the next one when a try fails, never "/". The
+    bar stays usable: a clicked part or a typed path wins over the start folders (request
+    numbers). No mockup shows this state; the bar keeps its normal style.
 - **When last folders are saved**: when the window closes (also when PenSSH quits), from the
   folders the panes show then. A window whose remote pane never listed leaves `last_remote` as
   it was. Two windows of one host: the one closed last wins. After a crash the last folders of

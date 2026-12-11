@@ -334,6 +334,23 @@ impl SftpWindow {
         window
     }
 
+    /// An SFTP window on the fixture data whose snapshot is changed before the window first
+    /// reads it (tests: a pane that has not listed yet).
+    ///
+    /// @param title the profile name, for the window title.
+    /// @param change what to change in the first snapshot.
+    /// @return the window state.
+    #[cfg(test)]
+    pub fn with_fixtures_changed(
+        title: &str,
+        change: impl FnOnce(&mut SftpSnapshot),
+    ) -> SftpWindow {
+        let target = Some(HostRef::Profile(title.to_owned()));
+        let mut handle = SftpHandle::fixtures(title);
+        handle.edit_fixed(change);
+        SftpWindow::around(title, target, handle, false)
+    }
+
     /// An SFTP window filled with fixture data, as on screen 2.1.
     ///
     /// @param title the profile name, for the window title.
@@ -443,6 +460,9 @@ impl SftpWindow {
                 && self.pane(local).apply(listing)
             {
                 self.view(local).scroll_to_cursor = true;
+            }
+            if let Some(folder) = pane_snapshot.opening.as_ref() {
+                self.pane(local).show_opening(folder);
             }
             let waiting = if local {
                 &mut self.local_waiting
@@ -3348,6 +3368,19 @@ impl SftpWindow {
     #[cfg(test)]
     pub fn pane_state(&self, local: bool) -> &Pane {
         if local { &self.local } else { &self.remote }
+    }
+
+    /// Gives where a pane was drawn last (tests).
+    ///
+    /// @param local true for the local pane.
+    /// @return the pane's rectangle.
+    #[cfg(test)]
+    pub fn pane_rect(&self, local: bool) -> Rect {
+        if local {
+            self.local_view.rect
+        } else {
+            self.remote_view.rect
+        }
     }
 
     /// Gives the snapshot shown (tests).
