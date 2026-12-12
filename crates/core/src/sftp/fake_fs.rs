@@ -40,6 +40,9 @@ pub struct FakeFs {
     failing: HashSet<String>,
     running: AtomicUsize,
     most: AtomicUsize,
+    /// Folder handles open: a folder read opens one and closes it when it ends, as
+    /// russh-sftp's `read_dir` does (a read dropped before its end leaves it open).
+    open: AtomicUsize,
     /// The requests, as "<request> <path>".
     requests: Mutex<Vec<String>>,
 }
@@ -148,6 +151,13 @@ impl FakeFs {
         self.most.load(Ordering::Relaxed)
     }
 
+    /// The folder handles open now.
+    ///
+    /// @return the number.
+    pub fn open_handles(&self) -> usize {
+        self.open.load(Ordering::Relaxed)
+    }
+
     /// The requests made so far, as "<request> <path>".
     ///
     /// @return the requests in the order they were made.
@@ -208,7 +218,10 @@ impl RemoteFs for FakeFs {
     }
 
     async fn read_folder(&self, path: &str) -> Result<Vec<(String, FileAttributes)>, String> {
-        self.start("read", path).await?;
+        self.open.fetch_add(1, Ordering::Relaxed);
+        let started = self.start("read", path).await;
+        self.open.fetch_sub(1, Ordering::Relaxed);
+        started?;
         let nodes = locked(&self.nodes);
         if !matches!(nodes.get(path), Some(Node::Folder { .. })) {
             return Err(MISSING.to_owned());

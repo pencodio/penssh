@@ -10,32 +10,44 @@ use std::task::Poll;
 /// The most requests a walk, a listing or a folder step keeps in flight on one session.
 pub const REMOTE_REQUESTS: usize = 16;
 
-/// Work run together, at most a fixed number at a time; the rest waits its turn in the order
-/// it was added. Each finished piece is given back as soon as it ends.
-pub struct InFlight<Work: Future> {
+/// Work run together, at most a fixed number at a time. Only the inputs of work that has not
+/// started wait (in the order they were added); each piece of work is made from its input when a
+/// place is free, and given back as soon as it ends.
+pub struct InFlight<Input, Work, Start>
+where
+    Work: Future,
+    Start: FnMut(Input) -> Work,
+{
     limit: usize,
-    waiting: VecDeque<Work>,
+    start: Start,
+    waiting: VecDeque<Input>,
     running: Vec<Pin<Box<Work>>>,
 }
 
-impl<Work: Future> InFlight<Work> {
+impl<Input, Work, Start> InFlight<Input, Work, Start>
+where
+    Work: Future,
+    Start: FnMut(Input) -> Work,
+{
     /// An empty set.
     ///
     /// @param limit the most pieces running at once (at least one).
+    /// @param start makes the work of an input.
     /// @return the set.
-    pub fn new(limit: usize) -> InFlight<Work> {
+    pub fn new(limit: usize, start: Start) -> InFlight<Input, Work, Start> {
         InFlight {
             limit: limit.max(1),
+            start,
             waiting: VecDeque::new(),
             running: Vec::new(),
         }
     }
 
-    /// Adds a piece of work; it starts when a place is free.
+    /// Adds the input of a piece of work; the work starts when a place is free.
     ///
-    /// @param work the work.
-    pub fn push(&mut self, work: Work) {
-        self.waiting.push_back(work);
+    /// @param input the input.
+    pub fn push(&mut self, input: Input) {
+        self.waiting.push_back(input);
     }
 
     /// Waits for the next piece of work to end.
@@ -44,8 +56,9 @@ impl<Work: Future> InFlight<Work> {
     pub async fn next(&mut self) -> Option<Work::Output> {
         poll_fn(|context| {
             while self.running.len() < self.limit
-                && let Some(work) = self.waiting.pop_front()
+                && let Some(input) = self.waiting.pop_front()
             {
+                let work = (self.start)(input);
                 self.running.push(Box::pin(work));
             }
             if self.running.is_empty() {
@@ -71,20 +84,28 @@ impl<Work: Future> InFlight<Work> {
     }
 }
 
-/// Runs all the work, at most `limit` pieces at a time.
+/// Runs a piece of work for each input, at most `limit` at a time; each piece is made from its
+/// input just before it starts.
 ///
-/// @param works the work, in order.
+/// @param inputs the inputs, in order.
 /// @param limit the most pieces running at once.
-/// @return the outputs in the order of the work.
-pub async fn all_in_order<Work: Future>(
-    works: impl IntoIterator<Item = Work>,
+/// @param start makes the work of an input.
+/// @return the outputs in the order of the inputs.
+pub async fn all_in_order<Input, Work, Start>(
+    inputs: Vec<Input>,
     limit: usize,
-) -> Vec<Work::Output> {
-    let mut in_flight = InFlight::new(limit);
-    let mut count = 0;
-    for (index, work) in works.into_iter().enumerate() {
-        in_flight.push(numbered(index, work));
-        count += 1;
+    mut start: Start,
+) -> Vec<Work::Output>
+where
+    Work: Future,
+    Start: FnMut(Input) -> Work,
+{
+    let count = inputs.len();
+    let mut in_flight = InFlight::new(limit, |(index, input): (usize, Input)| {
+        numbered(index, start(input))
+    });
+    for numbered_input in inputs.into_iter().enumerate() {
+        in_flight.push(numbered_input);
     }
     let mut outputs: Vec<Option<Work::Output>> = (0..count).map(|_| None).collect();
     while let Some((index, output)) = in_flight.next().await {
@@ -131,34 +152,43 @@ mod tests {
         runtime().block_on(async {
             let running = Cell::new(0_usize);
             let most = Cell::new(0_usize);
+            // Work made but not ended: the work is made only when a place is free.
+            let made = Cell::new(0_usize);
+            let most_made = Cell::new(0_usize);
             let work = |index: usize| {
                 let running = &running;
                 let most = &most;
+                let made = &made;
+                let most_made = &most_made;
+                made.set(made.get() + 1);
+                most_made.set(most_made.get().max(made.get()));
                 async move {
                     running.set(running.get() + 1);
                     most.set(most.get().max(running.get()));
                     // Later work ends first.
                     give_way(40 - index).await;
                     running.set(running.get() - 1);
+                    made.set(made.get() - 1);
                     index * 10
                 }
             };
-            let outputs = all_in_order((0..40).map(work), 6).await;
+            let outputs = all_in_order((0..40).collect(), 6, work).await;
             assert_eq!(outputs, (0..40).map(|index| index * 10).collect::<Vec<_>>());
             assert_eq!(most.get(), 6, "six at a time, never more");
+            assert!(most_made.get() <= 7, "made {} ahead", most_made.get());
         });
     }
 
     #[test]
     fn work_added_while_running_starts_and_ends() {
         runtime().block_on(async {
-            let mut in_flight = InFlight::new(2);
-            in_flight.push(give_way(3));
+            let mut in_flight = InFlight::new(2, give_way);
+            in_flight.push(3);
             let mut ended = 0;
             while in_flight.next().await.is_some() {
                 ended += 1;
                 if ended < 5 {
-                    in_flight.push(give_way(ended));
+                    in_flight.push(ended);
                 }
             }
             assert_eq!(ended, 5);

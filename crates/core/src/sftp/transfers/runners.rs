@@ -41,7 +41,17 @@ pub(super) async fn run_file(
         {
             recorded.path.clone()
         }
-        (Direction::Upload, _) => upload_part(pool, &lease.session, job).await,
+        (Direction::Upload, _) => {
+            // The rename try may be another job's: a stop does not wait for it.
+            tokio::select! {
+                part = upload_part(pool, &lease.session, job) => part,
+                () = stopped(stop) => {
+                    // A try of this job may still have requests in flight on the session.
+                    discard(pool, lease);
+                    return FileOutcome::Cancelled;
+                }
+            }
+        }
         (Direction::Download, _) => String::new(),
     };
     let (protect, mut protected) = pipelined::Protect::new();
@@ -326,14 +336,16 @@ pub(super) async fn run_batch(
 /// @param job the batch.
 /// @return what each of the batch's files finds at its path: (index in the job's files, what
 ///   is there).
-pub(super) async fn present_files<S: RemoteFs>(sftp: &S, job: &TarJob) -> Vec<(usize, DestEntry)> {
+pub(super) async fn present_files<S: RemoteFs + Send + 'static>(
+    sftp: &Arc<S>,
+    job: &TarJob,
+) -> Vec<(usize, DestEntry)> {
     let mut present: std::collections::HashMap<String, DestEntry> =
         std::collections::HashMap::new();
     let listings = all_in_order(
-        job.existing_folders
-            .iter()
-            .map(|folder| crate::sftp::remote::list_kinds(sftp, folder)),
+        job.existing_folders.clone(),
         REMOTE_REQUESTS,
+        |folder: String| list_present(sftp, folder),
     )
     .await;
     for (folder, listing) in job.existing_folders.iter().zip(listings) {
@@ -356,6 +368,18 @@ pub(super) async fn present_files<S: RemoteFs>(sftp: &S, job: &TarJob) -> Vec<(u
                 .map(|entry| (index, entry.clone()))
         })
         .collect()
+}
+
+/// Lists one folder a batch looks at.
+///
+/// @param sftp the window's first session.
+/// @param folder the folder.
+/// @return its entries, or the reason.
+async fn list_present<S: RemoteFs + Send + 'static>(
+    sftp: &Arc<S>,
+    folder: String,
+) -> Result<Vec<crate::entry::Entry>, String> {
+    crate::sftp::remote::list_kinds(sftp, &folder).await
 }
 
 /// Sorts what a batch found at its files' paths: on a restart a file with the same size and

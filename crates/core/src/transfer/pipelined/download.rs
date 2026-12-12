@@ -8,7 +8,7 @@ use super::{
 };
 use std::sync::atomic::AtomicU64;
 
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 /// The local paths of a download: the real file and its part file.
 ///
@@ -261,12 +261,15 @@ pub(super) async fn receive(
     .unwrap_or_else(|_| Err(STOPPED.to_owned()))
 }
 
-/// Copies a download into its part file. Each read gives at most one request's bytes; they are
-/// gathered and written a [`BUFFER`] at a time, so the disk is not asked for each request.
+/// Copies a download into its part file. Each read gives at most one request's bytes; the
+/// bytes that are already there are gathered and written up to a [`BUFFER`] at a time, so the
+/// disk is not asked for each request. Before waiting for the server, what was gathered is
+/// written: a stop (which drops this future while it waits) never loses bytes, and the progress
+/// counts only bytes handed to the part file.
 ///
 /// @param remote the remote file.
 /// @param local the part file.
-/// @param progress the bytes done so far, counted as they arrive.
+/// @param progress the bytes written so far.
 /// @return the reason as a sentence when a read or a write failed.
 pub(super) async fn copy_gathered<Remote, Local>(
     remote: &mut Remote,
@@ -281,18 +284,30 @@ where
     let mut filled = 0;
     loop {
         let free = buffer.get_mut(filled..).unwrap_or_default();
-        let read = match remote.read(free).await {
+        let read = match read_now(remote, free).await {
+            Some(result) => result,
+            None => {
+                write_gathered(local, &buffer, filled, progress).await?;
+                filled = 0;
+                remote.read(&mut buffer).await
+            }
+        };
+        let read = match read {
             Ok(read) => read,
             Err(error) => {
-                // What was read before the failure goes to the part file, for the next try.
-                write_gathered(local, &buffer, filled).await?;
+                // What was read before the failure goes to the part file, for the next try;
+                // the flush lets a failed earlier write show and end before the next try.
+                write_gathered(local, &buffer, filled, progress).await?;
+                local
+                    .flush()
+                    .await
+                    .map_err(|flush_error| errors::io_text(&flush_error))?;
                 return Err(errors::io_text(&error));
             }
         };
         filled += read;
-        progress.fetch_add(u64::try_from(read).unwrap_or(0), Ordering::Relaxed);
         if read == 0 || filled >= BUFFER {
-            write_gathered(local, &buffer, filled).await?;
+            write_gathered(local, &buffer, filled, progress).await?;
             filled = 0;
         }
         if read == 0 {
@@ -301,16 +316,39 @@ where
     }
 }
 
-/// Writes the gathered bytes of a download to its part file.
+/// Reads from the remote file only when bytes are there without waiting.
+///
+/// @param remote the remote file.
+/// @param free where the bytes go (not empty).
+/// @return the bytes read or the error, or None when the read would wait.
+async fn read_now<Remote: AsyncRead + Unpin>(
+    remote: &mut Remote,
+    free: &mut [u8],
+) -> Option<std::io::Result<usize>> {
+    std::future::poll_fn(|context| {
+        let mut read = ReadBuf::new(free);
+        match std::pin::Pin::new(&mut *remote).poll_read(context, &mut read) {
+            std::task::Poll::Ready(result) => {
+                std::task::Poll::Ready(Some(result.map(|()| read.filled().len())))
+            }
+            std::task::Poll::Pending => std::task::Poll::Ready(None),
+        }
+    })
+    .await
+}
+
+/// Writes the gathered bytes of a download to its part file and counts them.
 ///
 /// @param local the part file.
 /// @param buffer the buffer.
 /// @param filled the bytes at its start to write.
+/// @param progress the bytes written so far.
 /// @return the reason as a sentence when the write failed.
 async fn write_gathered<Local: AsyncWrite + Unpin>(
     local: &mut Local,
     buffer: &[u8],
     filled: usize,
+    progress: &AtomicU64,
 ) -> Result<(), String> {
     let Some(gathered) = buffer.get(..filled).filter(|gathered| !gathered.is_empty()) else {
         return Ok(());
@@ -318,7 +356,9 @@ async fn write_gathered<Local: AsyncWrite + Unpin>(
     local
         .write_all(gathered)
         .await
-        .map_err(|error| errors::io_text(&error))
+        .map_err(|error| errors::io_text(&error))?;
+    progress.fetch_add(u64::try_from(filled).unwrap_or(0), Ordering::Relaxed);
+    Ok(())
 }
 
 /// Deletes a local file off the async loop (best effort).
@@ -353,6 +393,8 @@ mod tests {
         at: usize,
         request: usize,
         fail_at: Option<usize>,
+        /// After this many bytes the server goes quiet: reads wait for ever.
+        quiet_at: Option<usize>,
     }
 
     impl AsyncRead for Requests {
@@ -361,6 +403,9 @@ mod tests {
             _context: &mut Context<'_>,
             buffer: &mut ReadBuf<'_>,
         ) -> Poll<std::io::Result<()>> {
+            if self.quiet_at.is_some_and(|quiet_at| self.at >= quiet_at) {
+                return Poll::Pending;
+            }
             if self.fail_at.is_some_and(|fail_at| self.at >= fail_at) {
                 return Poll::Ready(Err(std::io::Error::other("connection lost")));
             }
@@ -379,6 +424,7 @@ mod tests {
     struct Disk {
         data: Vec<u8>,
         writes: usize,
+        flushes: usize,
     }
 
     impl AsyncWrite for Disk {
@@ -393,9 +439,10 @@ mod tests {
         }
 
         fn poll_flush(
-            self: Pin<&mut Self>,
+            mut self: Pin<&mut Self>,
             _context: &mut Context<'_>,
         ) -> Poll<std::io::Result<()>> {
+            self.flushes += 1;
             Poll::Ready(Ok(()))
         }
 
@@ -427,6 +474,7 @@ mod tests {
             at: 0,
             request: 128 * 1024,
             fail_at: None,
+            quiet_at: None,
         };
         let mut disk = Disk::default();
         let progress = AtomicU64::new(0);
@@ -448,6 +496,7 @@ mod tests {
             at: 0,
             request: 100 * 1024,
             fail_at: Some(300 * 1024),
+            quiet_at: None,
         };
         let mut disk = Disk::default();
         let progress = AtomicU64::new(0);
@@ -459,6 +508,33 @@ mod tests {
             )))
         );
         assert_eq!(disk.data, data(300 * 1024));
+        assert_eq!(progress.load(Ordering::Relaxed), 300 * 1024);
+        assert_eq!(
+            disk.flushes, 1,
+            "the part file is flushed before the failure is given"
+        );
+    }
+
+    #[test]
+    fn a_stop_while_the_server_is_quiet_loses_nothing_that_was_counted() {
+        let mut remote = Requests {
+            data: data(1024 * 1024),
+            at: 0,
+            request: 100 * 1024,
+            fail_at: None,
+            quiet_at: Some(300 * 1024),
+        };
+        let mut disk = Disk::default();
+        let progress = AtomicU64::new(0);
+        runtime().block_on(async {
+            tokio::select! {
+                _ = copy_gathered(&mut remote, &mut disk, &progress) => {
+                    panic!("the copy ended while the server was quiet");
+                }
+                () = tokio::task::yield_now() => {}
+            }
+        });
+        assert_eq!(disk.data, data(300 * 1024), "what came is in the part file");
         assert_eq!(progress.load(Ordering::Relaxed), 300 * 1024);
     }
 }

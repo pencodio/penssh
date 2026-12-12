@@ -313,10 +313,9 @@ async fn list_raw(raw: &RawSftpSession, folder: &str) -> Result<Vec<Entry>, RawF
         entries.push(entry);
     }
     let links = link_paths(&entries, folder);
-    let looked = all_in_order(
-        links.iter().map(|(_, path)| look_up_raw_link(raw, path)),
-        LINKS_IN_FLIGHT,
-    )
+    let looked = all_in_order(paths_of(&links), LINKS_IN_FLIGHT, |path: String| {
+        look_up_raw_link(raw, path)
+    })
     .await;
     fill_links(&mut entries, &links, looked);
     Ok(entries)
@@ -327,8 +326,8 @@ async fn list_raw(raw: &RawSftpSession, folder: &str) -> Result<Vec<Entry>, RawF
 /// @param raw the listing session.
 /// @param path the link.
 /// @return (its target, when it could be read; whether it leads to a folder).
-async fn look_up_raw_link(raw: &RawSftpSession, path: &str) -> (Option<String>, bool) {
-    let (target, attributes) = tokio::join!(raw.readlink(path), raw.stat(path));
+async fn look_up_raw_link(raw: &RawSftpSession, path: String) -> (Option<String>, bool) {
+    let (target, attributes) = tokio::join!(raw.readlink(path.as_str()), raw.stat(path.as_str()));
     (
         target
             .ok()
@@ -350,6 +349,14 @@ fn link_paths(entries: &[Entry], folder: &str) -> Vec<(usize, String)> {
         .filter(|(_, entry)| entry.kind == EntryKind::Symlink)
         .map(|(index, entry)| (index, join(folder, &entry.name)))
         .collect()
+}
+
+/// The paths of a listing's links.
+///
+/// @param links (index in the listing, path) of each link.
+/// @return the paths, in the same order.
+fn paths_of(links: &[(usize, String)]) -> Vec<String> {
+    links.iter().map(|(_, path)| path.clone()).collect()
 }
 
 /// Gives the links of a listing what their lookups found.
@@ -378,47 +385,71 @@ fn fill_links(
 /// @param folder the folder path.
 /// @return the entries without `.` and `..`, or the reason as a sentence.
 pub async fn list<S: RemoteFs>(sftp: &S, folder: &str) -> Result<Vec<Entry>, String> {
-    list_with(sftp, folder, true).await
+    let items = sftp.read_folder(folder).await?;
+    Ok(with_links(sftp, folder, items, true).await)
 }
 
 /// Lists a folder for a transfer, which needs only to know whether a link leads to a folder:
-/// as [`list`], but without `read_link` (the entries have no link target).
+/// as [`list`], but without `read_link` (the entries have no link target). The folder is read
+/// as with [`read_folder_to_end`], so a transfer that stops leaves no folder handle open.
 ///
 /// @param sftp the session.
 /// @param folder the folder path.
 /// @return the entries without `.` and `..`, or the reason as a sentence.
-pub async fn list_kinds<S: RemoteFs>(sftp: &S, folder: &str) -> Result<Vec<Entry>, String> {
-    list_with(sftp, folder, false).await
+pub async fn list_kinds<S: RemoteFs + Send + 'static>(
+    sftp: &Arc<S>,
+    folder: &str,
+) -> Result<Vec<Entry>, String> {
+    let items = read_folder_to_end(sftp, folder).await?;
+    Ok(with_links(sftp.as_ref(), folder, items, false).await)
 }
 
-/// Lists a folder, looking up up to [`LINKS_IN_FLIGHT`] links at a time.
+/// The sentence when a folder read ended without an answer.
+const READ_STOPPED: &str = "The folder could not be read.";
+
+/// Reads a folder in a task of its own: when the caller stops waiting (a stopped Checking or
+/// batch), the read still runs to its end, so the folder handle it opened is closed.
 ///
 /// @param sftp the session.
 /// @param folder the folder path.
+/// @return the names and own attributes as [`RemoteFs::read_folder`] gives them, or the
+///   reason.
+pub async fn read_folder_to_end<S: RemoteFs + Send + 'static>(
+    sftp: &Arc<S>,
+    folder: &str,
+) -> Result<Vec<(String, FileAttributes)>, String> {
+    let sftp = Arc::clone(sftp);
+    let folder = folder.to_owned();
+    tokio::spawn(async move { sftp.as_ref().read_folder(&folder).await })
+        .await
+        .unwrap_or_else(|_| Err(READ_STOPPED.to_owned()))
+}
+
+/// Makes the entries of a read folder and looks up up to [`LINKS_IN_FLIGHT`] links at a time.
+///
+/// @param sftp the session.
+/// @param folder the folder path.
+/// @param items the names and attributes the server sent.
 /// @param targets read each link's target too.
-/// @return the entries without `.` and `..`, or the reason as a sentence.
-async fn list_with<S: RemoteFs>(
+/// @return the entries without `.` and `..`.
+async fn with_links<S: RemoteFs>(
     sftp: &S,
     folder: &str,
+    items: Vec<(String, FileAttributes)>,
     targets: bool,
-) -> Result<Vec<Entry>, String> {
-    let mut entries: Vec<Entry> = sftp
-        .read_folder(folder)
-        .await?
+) -> Vec<Entry> {
+    let mut entries: Vec<Entry> = items
         .into_iter()
         .filter(|(name, _)| name != "." && name != "..")
         .map(|(name, attributes)| entry_of(&name, &attributes))
         .collect();
     let links = link_paths(&entries, folder);
-    let looked = all_in_order(
-        links
-            .iter()
-            .map(|(_, path)| look_up_link(sftp, path, targets)),
-        LINKS_IN_FLIGHT,
-    )
+    let looked = all_in_order(paths_of(&links), LINKS_IN_FLIGHT, |path: String| {
+        look_up_link(sftp, path, targets)
+    })
     .await;
     fill_links(&mut entries, &links, looked);
-    Ok(entries)
+    entries
 }
 
 /// Where a link leads: `read_link` (when asked) and `metadata` sent together.
@@ -427,10 +458,10 @@ async fn list_with<S: RemoteFs>(
 /// @param path the link.
 /// @param target read the link's target too.
 /// @return (its target, when read; whether it leads to a folder).
-async fn look_up_link<S: RemoteFs>(sftp: &S, path: &str, target: bool) -> (Option<String>, bool) {
-    let leads_to_folder = async { sftp.stat(path).await.is_ok_and(|found| found.is_dir()) };
+async fn look_up_link<S: RemoteFs>(sftp: &S, path: String, target: bool) -> (Option<String>, bool) {
+    let leads_to_folder = async { sftp.stat(&path).await.is_ok_and(|found| found.is_dir()) };
     if target {
-        let (target, to_folder) = tokio::join!(sftp.read_link(path), leads_to_folder);
+        let (target, to_folder) = tokio::join!(sftp.read_link(&path), leads_to_folder);
         (target.ok(), to_folder)
     } else {
         (None, leads_to_folder.await)
@@ -589,7 +620,7 @@ mod tests {
 
     #[test]
     fn a_listing_for_a_transfer_does_not_read_link_targets() {
-        let tree = tree();
+        let tree = std::sync::Arc::new(tree());
         let entries = runtime().block_on(list_kinds(&tree, "/srv")).unwrap();
         let to_b = entries.iter().find(|entry| entry.name == "to-b").unwrap();
         assert!(to_b.link_to_folder);

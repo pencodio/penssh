@@ -2416,7 +2416,7 @@ fn prints_the_time_of_walking_listing_and_making_a_tree_of_200_folders() {
     let live = connect_live(&window, &runtime);
     let handle = live.handles.last().unwrap().clone();
     runtime.block_on(async {
-        let sftp = pipelined::open_session(&handle).await.unwrap();
+        let sftp = Arc::new(pipelined::open_session(&handle).await.unwrap());
 
         let started = Instant::now();
         let walked = walk::walk_remote(&sftp, &format!("{root}/tree")).await;

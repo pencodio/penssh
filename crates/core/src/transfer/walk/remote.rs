@@ -2,15 +2,17 @@
 //! [`REMOTE_REQUESTS`] at a time on the one session, and the links found are looked up along
 //! with them; the entries still come out in the order a walk of one folder after another gives:
 //! each folder before its content, the folders in the order they were found, the names of a
-//! folder sorted.
+//! folder sorted. Each folder is read in a task of its own (`read_folder_to_end`), so a stopped
+//! Checking leaves no folder handle open on the session.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use russh_sftp::protocol::FileAttributes;
 
 use super::{WalkEntry, WalkKind, Walked, remote_name, skipped_line};
 use crate::sftp::in_flight::{InFlight, REMOTE_REQUESTS};
-use crate::sftp::remote::{RemoteFs, join};
+use crate::sftp::remote::{RemoteFs, join, read_folder_to_end};
 
 /// A folder of the walk and what reading it gave.
 struct FolderNode {
@@ -62,11 +64,11 @@ enum Answer {
 /// @param sftp the session.
 /// @param request the request.
 /// @return the answer.
-async fn ask<S: RemoteFs>(sftp: &S, request: Request) -> Answer {
+async fn ask<S: RemoteFs + Send + 'static>(sftp: &Arc<S>, request: Request) -> Answer {
     match request {
         Request::Folder { folder, path } => Answer::Folder {
             folder,
-            read: sftp.read_folder(&path).await,
+            read: read_folder_to_end(sftp, &path).await,
         },
         Request::Link {
             folder,
@@ -86,7 +88,7 @@ async fn ask<S: RemoteFs>(sftp: &S, request: Request) -> Answer {
 /// @param sftp the session.
 /// @param path the picked path.
 /// @return the tree.
-pub async fn walk_remote<S: RemoteFs>(sftp: &S, path: &str) -> Walked {
+pub async fn walk_remote<S: RemoteFs + Send + 'static>(sftp: &Arc<S>, path: &str) -> Walked {
     let mut walked = Walked::default();
     let top = vec![remote_name(path)];
     let metadata = match sftp.stat(path).await {
@@ -130,20 +132,21 @@ pub async fn walk_remote<S: RemoteFs>(sftp: &S, path: &str) -> Walked {
 /// @param path the top folder.
 /// @param top its path parts.
 /// @return the folders, the top one first.
-async fn read_tree<S: RemoteFs>(sftp: &S, path: &str, top: Vec<String>) -> Vec<FolderNode> {
+async fn read_tree<S: RemoteFs + Send + 'static>(
+    sftp: &Arc<S>,
+    path: &str,
+    top: Vec<String>,
+) -> Vec<FolderNode> {
     let mut folders = vec![FolderNode {
         path: path.to_owned(),
         relative: top,
         read: None,
     }];
-    let mut in_flight = InFlight::new(REMOTE_REQUESTS);
-    in_flight.push(ask(
-        sftp,
-        Request::Folder {
-            folder: 0,
-            path: path.to_owned(),
-        },
-    ));
+    let mut in_flight = InFlight::new(REMOTE_REQUESTS, |request| ask(sftp, request));
+    in_flight.push(Request::Folder {
+        folder: 0,
+        path: path.to_owned(),
+    });
     while let Some(answer) = in_flight.next().await {
         match answer {
             Answer::Folder { folder, read } => {
@@ -154,14 +157,11 @@ async fn read_tree<S: RemoteFs>(sftp: &S, path: &str, top: Vec<String>) -> Vec<F
                 if let Ok(children) = &mut read {
                     for (index, child) in children.iter_mut().enumerate() {
                         if child.own.is_symlink() {
-                            in_flight.push(ask(
-                                sftp,
-                                Request::Link {
-                                    folder,
-                                    child: index,
-                                    path: child.path.clone(),
-                                },
-                            ));
+                            in_flight.push(Request::Link {
+                                folder,
+                                child: index,
+                                path: child.path.clone(),
+                            });
                         } else if child.own.is_dir() {
                             let place = folders.len();
                             child.folder = Some(place);
@@ -170,13 +170,10 @@ async fn read_tree<S: RemoteFs>(sftp: &S, path: &str, top: Vec<String>) -> Vec<F
                                 relative: child.relative.clone(),
                                 read: None,
                             });
-                            in_flight.push(ask(
-                                sftp,
-                                Request::Folder {
-                                    folder: place,
-                                    path: child.path.clone(),
-                                },
-                            ));
+                            in_flight.push(Request::Folder {
+                                folder: place,
+                                path: child.path.clone(),
+                            });
                         }
                     }
                 }
@@ -309,6 +306,8 @@ fn put_in_order(walked: &mut Walked, folders: Vec<FolderNode>) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::walk_remote;
     use crate::sftp::fake_fs::{FakeFs, MISSING, REFUSED};
     use crate::sftp::in_flight::REMOTE_REQUESTS;
@@ -370,6 +369,7 @@ mod tests {
             .file("/srv/top/d/x.txt", 9)
             .link("/srv/top/link-dir", "/srv/top/b")
             .link("/srv/top/link-file", "/srv/top/a.txt");
+        let tree = Arc::new(tree);
         let walked = runtime().block_on(walk_remote(&tree, "/srv/top"));
         assert_eq!(
             walked,
@@ -412,6 +412,7 @@ mod tests {
         }
         expected.extend(second);
         expected.extend(third);
+        let tree = Arc::new(tree);
         let walked = runtime().block_on(walk_remote(&tree, "/w"));
         assert_eq!(walked.entries, expected);
         let most = tree.most_in_flight();
@@ -428,8 +429,35 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_walk_leaves_no_folder_handle_open() {
+        let mut tree = FakeFs::default().folder("/w", 1);
+        for first in 0..40 {
+            tree = tree.folder(&format!("/w/f{first:02}"), 2);
+            for inner in 0..3 {
+                tree = tree.folder(&format!("/w/f{first:02}/s{inner}"), 3);
+            }
+        }
+        let tree = Arc::new(tree);
+        runtime().block_on(async {
+            // Stopped while several folders are being read.
+            tokio::select! {
+                _ = walk_remote(&tree, "/w") => panic!("the walk ended before the stop"),
+                () = async {
+                    while tree.open_handles() < 5 {
+                        tokio::task::yield_now().await;
+                    }
+                } => {}
+            }
+            for _ in 0..50 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(tree.open_handles(), 0, "each read ran to its end");
+        });
+    }
+
+    #[test]
     fn a_picked_file_or_missing_path_is_one_entry() {
-        let tree = FakeFs::default().folder("/srv", 1).file("/srv/a.txt", 3);
+        let tree = Arc::new(FakeFs::default().folder("/srv", 1).file("/srv/a.txt", 3));
         let walked = runtime().block_on(walk_remote(&tree, "/srv/a.txt"));
         assert_eq!(walked.entries, vec![file("a.txt", "/srv/a.txt", 3)]);
         let walked = runtime().block_on(walk_remote(&tree, "/srv/gone"));

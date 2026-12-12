@@ -616,12 +616,13 @@ pub async fn make_remote_folders<S: RemoteFs>(
                         .any(|(_, parent, _)| relative.starts_with(parent))
             })
             .collect();
-        let made = all_in_order(
-            level
-                .iter()
-                .map(|(_, _, path)| make_remote_folder(sftp, path)),
-            REMOTE_REQUESTS,
-        )
+        let paths: Vec<String> = level
+            .iter()
+            .map(|(_, _, path)| (*path).to_owned())
+            .collect();
+        let made = all_in_order(paths, REMOTE_REQUESTS, |path: String| {
+            make_remote_folder(sftp, path)
+        })
         .await;
         for ((index, relative, _), result) in level.into_iter().zip(made) {
             if let Err(reason) = result {
@@ -641,12 +642,12 @@ pub async fn make_remote_folders<S: RemoteFs>(
 /// @param sftp the session.
 /// @param path the folder.
 /// @return the reason when it could not be made.
-async fn make_remote_folder<S: RemoteFs>(sftp: &S, path: &str) -> Result<(), String> {
-    let Err(reason) = sftp.make_folder(path).await else {
+async fn make_remote_folder<S: RemoteFs>(sftp: &S, path: String) -> Result<(), String> {
+    let Err(reason) = sftp.make_folder(&path).await else {
         return Ok(());
     };
     let there = sftp
-        .stat(path)
+        .stat(&path)
         .await
         .is_ok_and(|attributes| attributes.is_dir());
     if there { Ok(()) } else { Err(reason) }
@@ -680,18 +681,34 @@ pub fn make_local_folders(folders: &[(Vec<String>, String)]) -> Vec<(Vec<String>
 /// @param sftp the session.
 /// @param times (full path, seconds since 1970).
 pub async fn set_remote_folder_times<S: RemoteFs>(sftp: &S, times: &[(String, i64)]) {
-    let settings = times.iter().filter_map(|(path, time)| {
-        sftp_time(Some(*time)).map(|time| {
-            let attributes = FileAttributes {
-                atime: Some(time),
-                mtime: Some(time),
-                ..FileAttributes::empty()
-            };
-            sftp.set_attributes(path, attributes)
-        })
-    });
+    let settings: Vec<(String, u32)> = times
+        .iter()
+        .filter_map(|(path, time)| sftp_time(Some(*time)).map(|time| (path.clone(), time)))
+        .collect();
     // A time that could not be set is left.
-    let _ = all_in_order(settings, REMOTE_REQUESTS).await;
+    let _ = all_in_order(settings, REMOTE_REQUESTS, |(path, time): (String, u32)| {
+        set_remote_folder_time(sftp, path, time)
+    })
+    .await;
+}
+
+/// Gives one remote folder a time.
+///
+/// @param sftp the session.
+/// @param path the folder.
+/// @param time the time.
+/// @return the reason when it could not be set.
+async fn set_remote_folder_time<S: RemoteFs>(
+    sftp: &S,
+    path: String,
+    time: u32,
+) -> Result<(), String> {
+    let attributes = FileAttributes {
+        atime: Some(time),
+        mtime: Some(time),
+        ..FileAttributes::empty()
+    };
+    sftp.set_attributes(&path, attributes).await
 }
 
 /// Gives new local folders their source times (deepest first). Blocks: run it in

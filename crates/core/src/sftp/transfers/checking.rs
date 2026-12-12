@@ -2,6 +2,7 @@
 //! sources and listing the destination folders the tree merges into.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use super::Checked;
 use crate::entry::{Entry, EntryKind};
@@ -19,7 +20,10 @@ use crate::transfer::walk::{self, WalkEntry, WalkKind, Walked};
 /// @param sftp the window's first session.
 /// @param request the row.
 /// @return the planned files and folders, or why the destination could not be listed.
-pub(super) async fn check<S: RemoteFs>(sftp: &S, request: RowRequest) -> Result<Checked, String> {
+pub(super) async fn check<S: RemoteFs + Send + 'static>(
+    sftp: &Arc<S>,
+    request: RowRequest,
+) -> Result<Checked, String> {
     let direction = request.direction;
     let walked = match direction {
         Direction::Upload => {
@@ -66,8 +70,8 @@ pub(super) async fn check<S: RemoteFs>(sftp: &S, request: RowRequest) -> Result<
 /// @param request the row.
 /// @param entries the source tree.
 /// @return the listings by relative path, or why the destination itself could not be listed.
-async fn list_destination<S: RemoteFs>(
-    sftp: &S,
+async fn list_destination<S: RemoteFs + Send + 'static>(
+    sftp: &Arc<S>,
     request: &RowRequest,
     entries: &[WalkEntry],
 ) -> Result<HashMap<Vec<String>, Vec<DestEntry>>, String> {
@@ -90,7 +94,9 @@ async fn list_destination<S: RemoteFs>(
         }
     }
     let mut listings = HashMap::new();
-    let mut in_flight = InFlight::new(REMOTE_REQUESTS);
+    let mut in_flight = InFlight::new(REMOTE_REQUESTS, |(relative, folder)| {
+        list_merged(sftp, direction, relative, folder)
+    });
     let mut listed = vec![(Vec::new(), root)];
     loop {
         for (relative, list) in listed.drain(..) {
@@ -105,7 +111,7 @@ async fn list_destination<S: RemoteFs>(
                 if merges {
                     let mut folder = request.destination.clone();
                     folder.parts.extend(child.iter().cloned());
-                    in_flight.push(list_merged(sftp, direction, child.to_vec(), folder));
+                    in_flight.push((child.to_vec(), folder));
                 }
             }
             listings.insert(relative, list);
@@ -127,8 +133,8 @@ async fn list_destination<S: RemoteFs>(
 /// @param relative its path below the destination.
 /// @param folder the folder.
 /// @return (its relative path, its entries or the reason).
-async fn list_merged<S: RemoteFs>(
-    sftp: &S,
+async fn list_merged<S: RemoteFs + Send + 'static>(
+    sftp: &Arc<S>,
     direction: Direction,
     relative: Vec<String>,
     folder: Folder,
@@ -166,8 +172,8 @@ fn name_key(name: &str, direction: Direction) -> String {
 /// @param direction an upload lists the server, a download this PC.
 /// @param folder the folder.
 /// @return its entries, or the reason.
-async fn list_one<S: RemoteFs>(
-    sftp: &S,
+async fn list_one<S: RemoteFs + Send + 'static>(
+    sftp: &Arc<S>,
     direction: Direction,
     folder: Folder,
 ) -> Result<Vec<DestEntry>, String> {
@@ -220,16 +226,18 @@ mod tests {
 
     #[test]
     fn the_destination_folders_the_tree_merges_into_are_listed_once_each() {
-        let tree = FakeFs::default()
-            .folder("/dst", 1)
-            .file("/dst/notes.txt", 1)
-            .folder("/dst/Photos", 1)
-            .folder("/dst/Photos/2024", 1)
-            .folder("/dst/Photos/2024/x", 1)
-            .folder("/dst/Photos/2025", 1)
-            .folder("/dst/Locked", 1)
-            .failing("/dst/Locked")
-            .folder("/dst/Locked/in", 1);
+        let tree = std::sync::Arc::new(
+            FakeFs::default()
+                .folder("/dst", 1)
+                .file("/dst/notes.txt", 1)
+                .folder("/dst/Photos", 1)
+                .folder("/dst/Photos/2024", 1)
+                .folder("/dst/Photos/2024/x", 1)
+                .folder("/dst/Photos/2025", 1)
+                .folder("/dst/Locked", 1)
+                .failing("/dst/Locked")
+                .folder("/dst/Locked/in", 1),
+        );
         let request = RowRequest {
             direction: Direction::Upload,
             sources: vec![r"D:\Photos".to_owned()],
@@ -280,7 +288,7 @@ mod tests {
             "a folder that cannot be listed is left out with what is under it"
         );
         // The destination itself cannot be listed: Checking fails with the reason.
-        let tree = FakeFs::default().folder("/dst", 1).failing("/dst");
+        let tree = std::sync::Arc::new(FakeFs::default().folder("/dst", 1).failing("/dst"));
         let failed = runtime.block_on(list_destination(&tree, &request, &entries));
         assert_eq!(failed, Err(crate::sftp::fake_fs::REFUSED.to_owned()));
     }
