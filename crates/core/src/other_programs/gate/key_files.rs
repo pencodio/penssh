@@ -1,5 +1,6 @@
 //! What the gate knows of the profiles' key files: the public part and the type label of each,
-//! read once and read again only when the file's length or modified time changes. Every key list
+//! read once and read again only when the length or modified time of the file, or of the `.pub`
+//! file next to it (the public part of an encrypted PEM key), changes. Every key list
 //! and sign request of the pipe for other programs needs them, so reading and parsing every key
 //! file each time would be wasted work.
 
@@ -20,10 +21,15 @@ pub(super) struct KeyFileFacts {
     pub type_label: Option<String>,
 }
 
-/// The facts of one file, with the length and modified time they were read at.
+/// The length and modified time of a file.
+type Stamp = (u64, SystemTime);
+
+/// The facts of one file, with the stamps they were read at.
 struct Cached {
-    length: u64,
-    modified: SystemTime,
+    /// The key file's stamp.
+    key: Stamp,
+    /// The `.pub` file's stamp; None when there was none.
+    public: Option<Stamp>,
     facts: KeyFileFacts,
 }
 
@@ -34,8 +40,8 @@ pub(super) struct KeyFileCache {
 }
 
 impl KeyFileCache {
-    /// The facts of a key file: from the cache while its length and modified time are the same,
-    /// else read again. Reads files: run it off the async tasks.
+    /// The facts of a key file: from the cache while it and its `.pub` file have the same length
+    /// and modified time, else read again. Reads files: run it off the async tasks.
     ///
     /// @param file the key file's full path.
     /// @return the facts.
@@ -53,17 +59,17 @@ impl KeyFileCache {
         file: &Path,
         read: &dyn Fn(&Path) -> KeyFileFacts,
     ) -> KeyFileFacts {
-        let stamp = std::fs::metadata(file)
-            .ok()
-            .and_then(|metadata| Some((metadata.len(), metadata.modified().ok()?)));
-        let Some((length, modified)) = stamp else {
+        let Some(key) = stamp(file) else {
             // A file that is gone (or cannot be asked) is not cached.
             self.lock().remove(file);
             return read(file);
         };
+        let mut public_file = file.as_os_str().to_owned();
+        public_file.push(".pub");
+        let public = stamp(Path::new(&public_file));
         if let Some(cached) = self.lock().get(file)
-            && cached.length == length
-            && cached.modified == modified
+            && cached.key == key
+            && cached.public == public
         {
             return cached.facts.clone();
         }
@@ -71,8 +77,8 @@ impl KeyFileCache {
         self.lock().insert(
             file.to_path_buf(),
             Cached {
-                length,
-                modified,
+                key,
+                public,
                 facts: facts.clone(),
             },
         );
@@ -88,6 +94,15 @@ impl KeyFileCache {
             Err(poisoned) => poisoned.into_inner(),
         }
     }
+}
+
+/// The length and modified time of a file.
+///
+/// @param file the file.
+/// @return its stamp, or None when it is gone or cannot be asked.
+fn stamp(file: &Path) -> Option<Stamp> {
+    let metadata = std::fs::metadata(file).ok()?;
+    Some((metadata.len(), metadata.modified().ok()?))
 }
 
 /// Reads a key file's public part and type label.
@@ -161,10 +176,29 @@ mod tests {
         cache.facts_with(&file, &counted);
         assert_eq!(reads.load(Ordering::SeqCst), 3);
 
+        // A `.pub` file added next to the key (the public part of an encrypted PEM key) is
+        // noticed though the key file is the same; so is a change of it.
+        let public_file = folder.join("id.pub");
+        std::fs::write(&public_file, "ssh-ed25519 AAAA test").unwrap();
+        cache.facts_with(&file, &counted);
+        assert_eq!(reads.load(Ordering::SeqCst), 4);
+        cache.facts_with(&file, &counted);
+        assert_eq!(reads.load(Ordering::SeqCst), 4, "cached again");
+        std::fs::write(&public_file, "ssh-ed25519 AAAAC3 test").unwrap();
+        cache.facts_with(&file, &counted);
+        assert_eq!(reads.load(Ordering::SeqCst), 5);
+        std::fs::remove_file(&public_file).unwrap();
+        cache.facts_with(&file, &counted);
+        assert_eq!(
+            reads.load(Ordering::SeqCst),
+            6,
+            "a removed .pub file counts too"
+        );
+
         // A file that is gone is read (and fails) each time.
         std::fs::remove_file(&file).unwrap();
         assert_eq!(cache.facts_with(&file, &counted).public, None);
-        assert_eq!(reads.load(Ordering::SeqCst), 4);
+        assert_eq!(reads.load(Ordering::SeqCst), 7);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }
