@@ -237,14 +237,18 @@ pub fn save_change(path: &Path, change: &SettingsChange) -> Result<(), String> {
 }
 
 /// Saves settings on a thread of its own, one change after the other in the order they were
-/// sent, so the UI never waits for the disk.
+/// sent, so the UI never waits for the disk. Dropping it waits for the changes already sent, so
+/// one made just before PenSSH quits is not lost.
 pub struct SettingsWriter {
-    changes: std::sync::mpsc::Sender<SettingsChange>,
+    /// None once the writer is being dropped.
+    changes: Option<std::sync::mpsc::Sender<SettingsChange>>,
     results: std::sync::mpsc::Receiver<Result<(), String>>,
+    /// The writer thread; None once joined.
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl SettingsWriter {
-    /// Starts the writer. Its thread ends when the writer is dropped.
+    /// Starts the writer. Its thread ends when the writer is dropped, after the last change.
     ///
     /// @param path the file: `%APPDATA%\penssh\settings.toml`.
     /// @param notify called after each save, so the UI looks at the result.
@@ -252,7 +256,7 @@ impl SettingsWriter {
     pub fn start(path: PathBuf, notify: Arc<dyn Fn() + Send + Sync>) -> SettingsWriter {
         let (changes, change_receiver) = std::sync::mpsc::channel::<SettingsChange>();
         let (result_sender, results) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let thread = std::thread::spawn(move || {
             while let Ok(change) = change_receiver.recv() {
                 if result_sender.send(save_change(&path, &change)).is_err() {
                     return;
@@ -260,7 +264,11 @@ impl SettingsWriter {
                 notify();
             }
         });
-        SettingsWriter { changes, results }
+        SettingsWriter {
+            changes: Some(changes),
+            results,
+            thread: Some(thread),
+        }
     }
 
     /// Sends a change to be saved.
@@ -268,7 +276,9 @@ impl SettingsWriter {
     /// @param change what to change.
     pub fn save(&self, change: SettingsChange) {
         // The thread only stops when the writer is dropped, so a failed send changes nothing.
-        let _ = self.changes.send(change);
+        if let Some(changes) = &self.changes {
+            let _ = changes.send(change);
+        }
     }
 
     /// Takes the results of the saves done since the last call.
@@ -282,6 +292,18 @@ impl SettingsWriter {
             }
         }
         error
+    }
+}
+
+impl Drop for SettingsWriter {
+    /// Lets the thread save the changes already sent, then waits for it to end.
+    fn drop(&mut self) {
+        // No sender left: the thread's loop ends after the last change.
+        self.changes = None;
+        if let Some(thread) = self.thread.take() {
+            // A panic in the writer has nothing left to report to.
+            let _ = thread.join();
+        }
     }
 }
 
@@ -757,6 +779,28 @@ mod tests {
         let error = writer.take_error().unwrap();
         assert!(error.contains("does not overwrite it"), "{error}");
         assert_eq!(writer.take_error(), None);
+    }
+
+    #[test]
+    fn dropping_the_writer_saves_the_changes_already_sent() {
+        let folder = Folder::new();
+        let path = folder.0.join("settings.toml");
+        // Each save takes a while, as on a slow disk.
+        let notify = std::sync::Arc::new(|| {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        });
+        let writer = SettingsWriter::start(path.clone(), notify);
+        writer.save(SettingsChange {
+            lock_after: Some(LockAfter::Minutes15),
+            default_terminal: None,
+        });
+        writer.save(SettingsChange {
+            lock_after: Some(LockAfter::Hours4),
+            default_terminal: None,
+        });
+        // PenSSH quits right away.
+        drop(writer);
+        assert_eq!(read(Some(&path)).lock_after, Some(LockAfter::Hours4));
     }
 
     #[test]
