@@ -1452,7 +1452,7 @@ are created. `check-package.ps1`'s exact file list keeps anything of the owner's
 - CI is checked by the owner after the first push: both jobs green.
 - No real-server tests: nothing here talks to a server.
 
-## Milestone 9: resume, permissions, places and shared connections
+## Milestone 9: resume, permissions and places
 
 The last "Later" items of the brief, as the owner set them on 2026-12-10 (resume and pause were
 added back that day, after Bitvise). After this milestone queue rows can be paused and resumed;
@@ -1460,17 +1460,20 @@ an upload or download cut off by a dropped network, a lost server or a closed or
 goes on from the byte where it stopped, and unfinished rows come back when PenSSH starts again;
 the remote pane shows each entry's permissions and owner and can change permissions (one item,
 several, or a whole folder tree); each host remembers the last local and remote folder and keeps
-a list of bookmarked folders; and the SFTP windows of one host use one SSH connection, so a
-second window opens without a new login. Left out: changing owner or group (chown), Windows
+a list of bookmarked folders. Left out: changing owner or group (chown), Windows
 permissions in the local pane, a Settings page, Bitvise's preset overwrite rules and file
-filters (not wanted by the owner), resuming inside a tar batch (a batch is sent again whole).
+filters (not wanted by the owner), resuming inside a tar batch (a batch is sent again whole),
+and one SSH connection shared by the SFTP windows of a host (dropped, see "Status").
 
 ### Status
 
 Built: pause and resume, the queue journal, the Permissions and Owner columns, the Permissions
-dialog and chmod, last folders and bookmarks. Step 7, "One connection for the windows of a host",
-was paused by the owner on 2026-12-10 and is not built: each SFTP window still makes its own SSH
-connection. Its section below is the plan, not the behaviour. User docs: `docs/guide/transfers.md`,
+dialog and chmod, last folders and bookmarks.
+
+**Shared connection dropped** (owner, 2026-12-12). Step 7, "One connection for the windows of a
+host", paused on 2026-12-10, will not be built: each SFTP window keeps its own SSH connection,
+as M6 and M7 built it. Its section, Decisions, Secrets and Tests are taken out of this
+milestone. User docs: `docs/guide/transfers.md`,
 `docs/guide/permissions.md`, `docs/guide/places.md`.
 
 ### Decisions
@@ -1505,17 +1508,6 @@ override" follow the planner's recommendation.
 - **Local side too**: the local pane gets the last local folder per host and its own
   bookmarks, shared by all hosts (local folders are the same whichever server is open)
   (recommended, owner may override).
-- **One connection per host, always** (no setting; recommended, owner may override). Prompts
-  show in every waiting window and the first answer wins (recommended, owner may override).
-  The parallel limit stays per window (recommended, owner may override: the other way is one
-  limit per connection). Windows share a connection when their
-  plans are equal (`ssh/plan.rs:73`: same target, same hops). A window opened after the profile
-  was edited gets a new connection; windows already open keep theirs.
-- **What is shared and what is not**: the SSH chain, its keepalive, the reconnect state
-  (`sftp/link.rs:70`), the answers of the connection's prompts (`ssh/mod.rs:151`), the tar probe
-  and the server temp folder clean-up (`sftp/transfers.rs:377`). Each window keeps its own SFTP
-  channels (first session, listing session, slot sessions), its own queue and parallel limit
-  (M7, "Parallel limit"), its opened files, panes and Log.
 - **Resume keeps part files** instead of deleting them, except on Cancel and Discard, and
   checks them before going on (see "Pause, resume and interrupted transfers"). A **journal** in
   `%LOCALAPPDATA%\penssh\queue\` keeps unfinished rows across a restart or crash.
@@ -1528,17 +1520,12 @@ override" follow the planner's recommendation.
   all of it when shorter) is byte for byte the same as the source at the same place
   (recommended, owner may override: size and time alone are cheaper but miss a part file
   changed by something else). Anything else starts the file again from its beginning.
-- **Code layout**: `crates/core/src/sftp/shared.rs` (the connection registry and one task per
-  shared connection), `crates/core/src/places.rs`, `crates/core/src/sftp/permissions.rs`
+- **Code layout**: `crates/core/src/places.rs`, `crates/core/src/sftp/permissions.rs`
   (mode text, masks, the chmod walk), `crates/core/src/transfer/journal.rs` (the queue
   journal). In the app, `crates/app/src/sftp/permissions_dialog.rs` (screens 2.12, 2.12b), so
   `window.rs` stops growing.
 
 These change earlier milestones (owner's request of 2026-12-10, or follow from it):
-- M6 "Connection states" and "Host keys" say answers and a key trusted without saving are kept
-  "for this window only"; they become "for this connection" (all its windows) and are wiped
-  when its last window closes. M6 "One connection per SFTP window … Closing the window
-  disconnects" becomes "closing the last window of the connection disconnects".
 - M7 "Never a half file under the real name": "A part file is deleted when its transfer fails
   or is cancelled" becomes "deleted when it is cancelled or discarded, or found not to match".
   The part file names stay; a half file is still never under the real name.
@@ -1900,48 +1887,10 @@ folder names while a path is typed, like `ls <prefix><Tab>` in bash.
   ignoring letter case) and forgotten when editing ends, so typing on in the same folder does not read it again. Answers for a folder
   the text no longer names are kept but not shown.
 
-### One connection for the windows of a host
-
-- **Opening**: "New SFTP" for a host whose plan equals that of a live, connecting or
-  reconnecting shared connection attaches the new window to it (`app.rs:125` opens windows
-  today; `SftpHandle::start`, `sftp/mod.rs:410`, gets the registry). Otherwise a new shared
-  connection starts.
-  - Connected: the window opens its own SFTP channels on the destination, lists its start
-    folders and logs "Using the connection to <user@host:port> that another window opened."
-    No host key check, no login.
-  - Connecting or reconnecting: the window shows the same state and waits.
-  - Failed (2.1d) or Disconnected (2.5): opening a window counts as Retry / Reconnect for the
-    connection, so every window of it follows the new attempt.
-- **Every window of a connection shows the same connection state** (2.1d, 2.5, 2.5b, the
-  status line). Retry, Reconnect, Reconnect now and Stop in any window act on the connection.
-- **Prompts** (2.3, 2.3b, 2.4 and the passphrase dialog) appear in every window that waits for
-  the connection. The first answer is used and the dialog closes in the others (the serial of
-  `OpenPrompt`, `sftp/mod.rs:187`). Cancel in any window cancels the attempt for all, as a
-  Cancel does today. If every waiting window closes, the attempt stops.
-- **Log**: connection lines (connecting, each hop, host key result, login method, lost,
-  reconnected) go to the Log of every window attached at that moment.
-- **Answers** (trusted keys, keys unlocked from files, passwords typed) belong to the
-  connection and are wiped when it ends (today per window, `task.rs:67`, `:218`).
-- **Channels**: each window opens its first session, its listing session and its slot
-  sessions on the shared destination handle. If the server refuses a window's first session
-  (OpenSSH allows 10 sessions per connection by default, `MaxSessions`), that window makes its
-  own connection instead, logs "The server allows no more channels on the shared connection;
-  this window connects on its own.", and from then on behaves as in M6 (its own prompts and
-  reconnects). Refused listing or slot sessions fall back as described above and in M7.
-- **Lost connection**: every window pauses its rows (M7 "Disconnect"). After reconnecting, the
-  connection probes tar and cleans the server temp folder once, then each window opens its
-  channels again, opens its folder of before and goes on with its paused rows.
-- **Closing**: a window stops its own transfers and opened files as in M7 (2.10 counts only
-  its own work) and closes its channels. The connection says goodbye to the servers (as
-  `task.rs:243` does today) when its last window has closed. Quit (1.5) is unchanged.
-- **Fixture windows** (`SftpHandle::fixtures`, `sftp/mod.rs:464`) never share.
-
 ### Secrets
 
 The places file and the queue journals hold folder and file paths, sizes, times and byte counts
-only, never file contents or secrets. Passwords and passphrases typed for a shared
-connection stay in memory as before, now for the connection's lifetime instead of one window's,
-and are wiped when its last window closes. Nothing new goes to files, logs, the Log tab, command
+only, never file contents or secrets. Nothing new goes to files, logs, the Log tab, command
 lines or environment variables; permissions changes send only paths and mode bits.
 
 ### Tests
@@ -1952,10 +1901,7 @@ lines or environment variables; permissions changes send only paths and mode bit
   text (3 and 4 digits, `8`, empty); the recursive filter (files only, folders only) and link
   skipping on a fake tree; `places.toml` read, write, the per-entry merge with two writers, the
   50 limit, a broken file not written over, a deleted profile's entry removed; start folder
-  order (last, profile, login) with a failing last folder; the registry: equal plans share,
-  different plans do not, the last window leaving ends the connection, a prompt answered in one
-  of two windows closes in the other, Stop and Reconnect from either window, a refused first
-  session gives the window its own connection (fake channels).
+  order (last, profile, login) with a failing last folder.
 - Unit (resume): row states and buttons for Pause, Resume, Pause all and Resume all; a user
   pause survives a fake reconnect, a lost-connection pause does not; the part check (same tail,
   a changed byte in the tail, a part longer than the source, a changed source time, a missing
@@ -1986,11 +1932,7 @@ lines or environment variables; permissions changes send only paths and mode bit
     matches the source byte for byte with its time kept; the same after the handle is dropped
     and a new one adopts the journal (a restart); a part file changed on the server before the
     resume makes the file start again from byte 0; Pause and Resume of a running upload; Cancel
-    of a paused row leaves no part file;
-  - two handles on one plan: the second connects without a host key check or login (Log line),
-    each uploads a file, closing the first leaves the second working, closing the second ends
-    the connection; a dropped connection (the test closes the destination handle) brings both
-    back through the reconnect.
+    of a paused row leaves no part file.
 
 ## Milestone 10: keys made simple
 
@@ -2299,7 +2241,7 @@ One after another (they share `hosts.rs`, `mod.rs` and the agent):
    removing the Keys page, previews and UI tests.
 4. Docs (penssh-docs): user guide and the brief changes listed above.
 
-## Milestone 11: PenSSH keeps the keys, other programs use the profiles
+## Milestone 11: Other programs use the profiles
 
 The owner's goal of 2026-12-10: PenSSH profiles cover every SSH login. The owner, and normal
 users on other PCs (who usually have no `~/.ssh/config` and no loose key files), should not have
@@ -2307,11 +2249,15 @@ to care about any other config. Any AI coding agent on the PC (Claude Code, Code
 should be able to reuse the profiles to connect, learning how from PenSSH itself, without
 instruction files written for each AI.
 
+**Key store dropped** (owner, 2026-12-12). The milestone first planned a store of private keys
+copied into PenSSH and encrypted with DPAPI (Import, Export, a `key` field in profiles, step 6).
+It is not built. Profiles keep the path of their private key file, as M10 says
+(`Profile::key_file`, `crates/core/src/profiles/mod.rs:48`), with the passphrase optionally in
+Credential Manager. Reasons: everything works with key files already; a DPAPI copy is lost when
+the Windows account or the PC changes; and it only protects against other Windows accounts and a
+stolen disk, not against programs of the same user.
+
 After this milestone:
-- **PenSSH keeps keys itself.** Import key… copies the private key file into PenSSH's own
-  store, encrypted with DPAPI for the Windows account; an encrypted key also keeps its
-  passphrase. The original file can then be deleted. Export… writes a backup. Profiles that
-  still name a key file keep working and are offered an import.
 - **Plain ssh reaches every profile.** PenSSH writes `%LOCALAPPDATA%\penssh\ssh_config` with one
   Host block per profile. One click (after a confirmation) adds an `Include` of it to
   `~/.ssh/config`, so `ssh web-01`, `scp` and `sftp` work wherever the ssh of Windows
@@ -2334,7 +2280,7 @@ After this milestone:
 
 Left out (owner, 2026-12-10): an editor for `~/.ssh/config`, key tools (generate, convert, copy
 to a server), instruction files for each AI, an MCP server. The "Open ~/.ssh/config" button of
-M10 stays. M9 step 7 (shared connection) stays paused. Terminals of password profiles still let
+M10 stays. M9 step 7 (shared connection) was dropped (owner, 2026-12-12). Terminals of password profiles still let
 `ssh.exe` ask in the console (see Decisions).
 
 ### Decisions
@@ -2345,30 +2291,14 @@ on 2026-12-10 (see "Agreed with the owner"). Points marked "open" came from the 
 2026-12-10 and are listed under "Questions for the owner"; the spec follows the recommendation
 until the owner answers.
 
-- **Keys are copied into PenSSH's store** (owner, 2026-12-10; this changes M10's "only the path
-  is stored" and the brief, see "Brief and earlier milestones"). The store is
-  `%APPDATA%\penssh\keys\`, next to `profiles.toml` (`paths::app_data_dir`,
-  `crates/core/src/paths.rs:32`). Each key is the file's bytes exactly as imported (OpenSSH,
-  PEM or PPK, encrypted or not), protected with `CryptProtectData` for the current user
-  (feature `Win32_Security_Cryptography` of windows-sys 0.61). An encrypted key stays encrypted
-  inside: DPAPI is a second lock, not a replacement for its passphrase. Decrypted keys stay in
-  memory only, as M5 says. **What DPAPI does not do**: it keeps the copy from other Windows
-  accounts, other PCs and a copied disk, but any program running as the same Windows user can
-  call `CryptUnprotectData` too (the entropy `penssh key v1` is in the source code, not a
-  secret). Against such a program only a key's passphrase helps; the guide says so.
-- **A profile names its stored key by fingerprint**: a new `key` field in `profiles.toml`
-  (`SHA256:…`). `key_file` (`Profile::key_file`, `crates/core/src/profiles/mod.rs:47`) stays for
-  profiles that were not imported yet; a profile has one or the other. Several profiles with the
-  same key share one stored copy, one unlock and one saved passphrase (as M10).
-- **PenSSH never deletes the user's key files** (owner, 2026-12-10: "the original file can then
-  be deleted by the user"). After an import the key box says the original can be deleted.
-- **Unused stored keys are kept** (recommended). A stored key is deleted only when the user
-  ticks "Also delete PenSSH's copy of the key" in the Delete profile dialog, which shows only
-  when no other profile uses that key (screen 1.2h). Change… on a profile leaves the old copy.
+- **Keys stay where they are** (owner, 2026-12-12, see above): a profile names its private key
+  file, as M10 says; PenSSH never copies, moves or deletes it. The Decisions of 2026-12-10 about
+  a key store (keys copied into `%APPDATA%\penssh\keys\` with DPAPI, a `key` field naming a
+  stored key, unused stored keys kept) are withdrawn.
 - **The generated ssh config** (owner, 2026-12-10) is `%LOCALAPPDATA%\penssh\ssh_config`
   (`paths::local_data_dir`, `paths.rs:41`), written by core on a thread of its own, atomically
   (temporary file, then rename, `file_write::write_replacing`, `crates/core/src/file_write.rs:11`),
-  at start and after every change of the profiles or the stored keys.
+  at start and after every change of the profiles.
 - **Add to ~/.ssh/config** (owner, 2026-12-10; this changes the brief's "never write that file"
   and M10's "PenSSH still never writes or creates it"): after a confirmation that shows the exact
   lines, PenSSH puts two lines at the top of `~/.ssh/config` (a comment and the `Include`) and
@@ -2448,12 +2378,9 @@ until the owner answers.
 ### Brief and earlier milestones
 
 The owner agreed to these changes on 2026-12-10; docs/brief.md was updated with them when this
-section was written.
-- Brief, "Private keys: the app never copies, converts or writes key files, except the public
-  key … profiles keep the path" becomes "Import key… copies the private key file, unchanged,
-  into `%APPDATA%\penssh\keys\`, encrypted with DPAPI for the Windows account; profiles name
-  the stored key. Export… writes it back out. Public keys are written to
-  `%LOCALAPPDATA%\penssh\public\` for `ssh.exe`."
+section was written. The changes for the key store (the brief's "Private keys", M4's
+"Profile store" and M10's "Only the path is stored") were withdrawn with it on 2026-12-12:
+those texts stay as M10 left them.
 - Brief, main window: "the hosts of `~/.ssh/config` (…; read and import only, never write that
   file)" gets "except the two lines Add to ~/.ssh/config puts at its top after the user
   confirms".
@@ -2464,10 +2391,6 @@ section was written.
   `penssh` command (`cli\penssh.exe`) and `penssh-askpass.exe`".
 - Brief, libraries: the `windows` crate (WinRT toasts, "Telling the user") joins windows-sys;
   its version is read from the cargo registry and it passes `cargo deny check`.
-- Brief, private keys: DPAPI does not protect a key from programs of the same Windows user.
-- M4 "Profile store": a profile has a `key` (stored key) or a `key_file`.
-- M10 Decisions, "Each profile owns its key … Only the path is stored": the key is stored by
-  PenSSH; path profiles keep working until imported.
 - M10 "Open ~/.ssh/config": the tooltip for a missing file becomes "There is no ~/.ssh/config
   file." (today with "PenSSH never creates or writes it.",
   `crates/app/src/main_window/config_open.rs:13`).
@@ -2485,120 +2408,20 @@ section was written.
 - M10 "Profile dialog": the profile form's rows are 10 px apart (12 today) so the dialog fits
   600 px with the new Name hint.
 
-### The key store
+### The key store (dropped)
 
-- Folder `%APPDATA%\penssh\keys\`, made when the first key is imported, with an explicit ACL
-  that allows only the current user (built like the pipe's, `PipeSecurity::current_user_only`,
-  `crates/core/src/agent/security.rs:142`).
-- One file per key, `<name>.key`, where `<name>` is the fingerprint made safe for a file name as
-  M10's public files do (`public_keys::public_file_name` without `.pub`,
-  `crates/core/src/agent/public_keys.rs:20`). Its content is the DPAPI blob of the imported
-  file's bytes, made with `CRYPTPROTECT_UI_FORBIDDEN` and the entropy bytes `penssh key v1`.
-- `index.toml` in the same folder, no secrets, one `[[key]]` per stored key:
-  `fingerprint`, `name` (the original file name, "servers_ed25519"), `type` (the type chip,
-  "ED25519", "RSA 4096 · PPK v3"), `encrypted` (true when it has a passphrase),
-  `imported_from` (the path as shown, `~` form) and `imported` (the date, `2026-12-10`).
-  The `.key` file is written before `index.toml`; both through `write_replacing`.
-- Reading a stored key (agent unlock, SFTP login, Export) decrypts the blob into a wiped buffer
-  (`Zeroizing`), then goes on as M5's reading of a file (`keys::inspect`, `keys::unlock`,
-  `crates/core/src/agent/keys.rs:117`, `:204`). Errors, shown where the file errors show today
-  (key box, terminal banner, SFTP banner):
-  - `.key` missing: "PenSSH's copy of <name> is missing. Import the key again."
-  - DPAPI refuses (another Windows account, a copied profile folder, a reset password):
-    "PenSSH's copy of <name> cannot be opened by this Windows account. Import the key again
-    from a backup."
-- The public file of every stored key is written to `%LOCALAPPDATA%\penssh\public\` (M10
-  "Public key files") at import and again whenever the ssh config is written, so `ssh.exe`
-  finds it even when PenSSH has not unlocked the key since it started.
-- `index.toml` is read off the UI thread; the profile dialog and the key list of the agent use
-  the index, never the blobs, to show a key.
+Dropped (owner, 2026-12-12): the key store, Import into PenSSH, Import keys (screen 1.1i), the
+passphrase prompt for importing a PEM key (1.6c), Export (1.10) and deleting a stored key with
+its profile (1.2h) are not built. The key box, its hint, Change… and Delete profile stay as M10
+draws them (`crates/app/src/main_window/key_field.rs`; the hint "The private key file this
+server accepts. PenSSH keeps only its path.", `key_field.rs:516`).
 
-### Importing a key (screens 1.2, 1.2e, 1.2f, 1.6c)
+### Name hint (screens 1.2, 1.2b, 1.2e, 1.2f)
 
-- **Import key… and Change…** open M10's picker ("Choose the key file", in `~/.ssh`,
-  `crates/app/src/main_window/key_field.rs:158`) and check the file as M10 does
-  (`key_info::check_key_file`, `crates/core/src/agent/key_info.rs:38`, with its refusal texts).
-  A good file is imported at once, off the UI thread, before Save:
-  1. its public part gives the fingerprint. An encrypted PEM key without a `.pub` shows none,
-     so the dialog of screen 1.6c asks for its passphrase first: title "Import <name>", the
-     path and "PEM" under it, the line "This key shows its public part only when it is
-     unlocked. Type its passphrase once so PenSSH can import it.", Passphrase, buttons Cancel
-     and Import (primary, import icon). A wrong passphrase: "Wrong passphrase. Try again." as
-     1.6b. The decrypted key is dropped at once; the passphrase is not saved. Cancel imports
-     nothing.
-  2. A key with that fingerprint already in the store is not written again.
-  3. Otherwise the `.key` file, the index line and the public file are written.
-  A failed write keeps the old value and shows the red line under the box: "<name> could not be
-  imported: <reason>."
-- **The hint** under an empty Key box (screen 1.2e) becomes "The private key file this server
-  accepts. PenSSH keeps its own copy, protected for your Windows account." (M10's text ends
-  "PenSSH keeps only its path.").
-- **Stored key box** (screens 1.2, 1.2f): as M10 (key icon, name in bold, type chip, state
-  chip). The second line, 12 px: a green shield icon and "Kept by PenSSH" in green, then,
-  muted, "· from ~/.ssh/servers_ed25519" (path in mono, elided at the end when too long; its
-  full text and the import date in the tooltip). Buttons Export… and Change…, one above the
-  other, at the right. Under the box:
-  - for a key without a passphrase, in the warning style: "No passphrase: protected only by
-    your Windows account" (instead of M10's text, `keys::NO_PASSPHRASE_WARNING`, `keys.rs:15`);
-  - no loose-ACL warning (`LOOSE_ACL_WARNING`, `keys.rs:27`): the store has its own ACL;
-  - the saved passphrase line with Forget, as M10;
-  - right after an import from a file, muted: "PenSSH has its own copy now. You can delete
-    <path> if no other program uses it; Export… makes a backup." until the dialog closes.
-- **Name hint** (screens 1.2, 1.2b, 1.2e, 1.2f, 1.2g): on the Name label's line, at the right,
-  muted 12 px, "Other programs: ssh <alias>" with the alias in mono (see "Host names"), updated
-  as the name is typed; left out while the name is empty.
-- Save stores `key = "<fingerprint>"` and an empty `key_file`. Save with Password stores no key
-  (M10). Cancel after an import leaves the stored copy (an unused key, see Decisions).
-
-### Profiles that still name a key file (screens 1.1i, 1.2g)
-
-- They work as in M10: the agent and SFTP windows read the file each time.
-- **Key box** (screen 1.2g): M10's box (path, warnings), and under it a line in the warning
-  style "PenSSH reads this file each time." with a small primary button "Import into PenSSH"
-  (import icon) at the right; its tooltip: "PenSSH keeps its own copy, protected for your
-  Windows account." It imports the file as "Importing a key"
-  says; on success the box becomes the stored key box and Save stores `key`.
-- **Hosts page note** (screen 1.1i), at start when at least one profile names a key file that
-  exists: under the toolbar, in the style of the unfinished-transfers note (1.1h,
-  `crates/app/src/main_window/unfinished.rs`): key icon, bold "<N> profiles use key files
-  outside PenSSH." ("1 profile uses a key file outside PenSSH."), then "Import the keys so
-  PenSSH keeps its own copies; the files can then be deleted." Buttons Later and "Import keys"
-  (primary).
-  - Later hides the note until PenSSH starts again.
-  - Import keys imports each different file once (encrypted PEM keys without `.pub` ask with
-    1.6c, one after the other), then sets `key` and empties `key_file` of every profile whose
-    file was imported, in one write of `profiles.toml`. Before that write, the file as it was is
-    copied once to `%APPDATA%\penssh\profiles.toml.before-key-store` (never overwritten, like
-    M10's backup, `store::backup_path`, `crates/core/src/profiles/store.rs:154`). Files that
-    fail stay as they are, and the error banner (1.1c) says "<N> keys were not imported." with
-    "<path>: <reason>" for each (at most three, then "and <M> more").
-  - A profile whose file is gone counts as no key (M10 "Migration" step 5) and is not offered.
-- An older PenSSH reading a profile with `key` and no `key_file` shows it as "No key".
-
-### Export (screen 1.10)
-
-- Export… in the stored key box opens a dialog: title "Export <name>" (download icon), 460 px.
-  - Encrypted key: "PenSSH writes the key file as it was imported. It stays protected by its
-    passphrase."
-  - Key without a passphrase: an error note "This key has no passphrase: anyone who gets the
-    exported file can log in with it."
-  - Then: "Keep the copy outside this PC, for example on a USB stick or in your password
-    manager. PenSSH's own copy opens only for your Windows account on this PC: if the account
-    or the PC is lost, so is the key."
-  - Buttons Cancel and "Choose where to save…" (primary).
-- That opens the Windows save picker (rfd, titled "Export the key file", the original file
-  name, in Documents). The file gets the imported bytes and an ACL for the current user only;
-  a path inside the store folder is refused. Afterwards, under the key box: "Exported to
-  <path>." (green) or "<name> could not be exported: <reason>." (red).
-
-### Delete profile (screen 1.2h)
-
-M4's confirmation (screen 1.2c) gets, when the profile has a stored key that no other profile
-uses, a checkbox (off) "Also delete PenSSH's copy of the key <name>" with the hint "Export it
-first if you have no other copy. Without it, the key is gone." Ticked, Delete also removes the
-`.key` file, its index line and its saved passphrase (`secrets::delete`,
-`crates/core/src/secrets.rs:173`). The text "Key files and ~/.ssh/config are not changed."
-stays for the unticked case and is left out when ticked.
+On the Name label's line of the profile dialog, at the right, muted 12 px, "Other programs: ssh
+<alias>" with the alias in mono (see "Host names"), updated as the name is typed; left out while
+the name is empty. The profile form's rows are 10 px apart so the dialog still fits 600 px (see
+"Brief and earlier milestones").
 
 ### Host names
 
@@ -2654,7 +2477,7 @@ Host db-backup
 - `Port` only when not 22, `User` only when set, `ProxyJump` only when set (as the terminal
   arguments, `terminal.rs:122`-`:145`).
 - Key profiles: `IdentityFile` is the key's public file (M10); for a key file whose public part
-  is unknown (encrypted PEM without `.pub`, not imported), the private file. `IdentityAgent` is
+  is unknown (encrypted PEM without `.pub`), the private file. `IdentityAgent` is
   the pipe for other programs, escaped as on the command line (`pipe::identity_agent_value`,
   `pipe.rs:43`).
 - Password profiles: the options of the terminal's arguments (`terminal.rs:137`-`:140`), no
@@ -2854,13 +2677,14 @@ Exit codes (each comes with a "penssh: " line on stderr):
  12  status <host>: the user must approve or unlock in PenSSH first
 ```
 
-**`penssh list [--json]`** reads `profiles.toml` and the key index; PenSSH need not run.
+**`penssh list [--json]`** reads `profiles.toml` and the public part of each key file
+(`list::profile_json`, `crates/cli/src/list.rs:104`); PenSSH need not run.
 Text: a header `HOST  LOGIN  ADDRESS  KEY` and one line per profile (alias, `key` or
 `password`, the address as `Profile::address` writes it, `profiles/mod.rs:70`, the key's name
 or `none`). JSON: `{"format": 1, "profiles": [...]}`, each profile an object with `host`
 (alias), `name`, `hostname`, `port`, `user`, `login`, `proxy_jump`, `key` (`null`, or `name`,
-`type`, `fingerprint`, `stored` true or false). No secrets and no paths of private key files.
-Until step 6 (the key store) `stored` is always false.
+`type`, `fingerprint`). No secrets and no paths of private key files. (A `stored` field, planned
+for the key store and always false today, `list.rs:53`, is dropped with it, owner, 2026-12-12.)
 
 **`penssh status [--json]`** asks the control pipe. Text, for example:
 
@@ -3099,8 +2923,8 @@ give two cards; nothing is answered for both at once (there is no "Allow all").
   screen; hiding the dialog never does.
 
 **Keys on the pipe for other programs.**
-- The key list answers with the public keys of every profile's key, locked or not (stored keys
-  from the index, key files from their public part), each once. The terminal pipe answers as
+- The key list answers with the public keys of every profile's key, locked or not (from the
+  key file's public part), each once. The terminal pipe answers as
   today (`server::respond`, `crates/core/src/agent/server.rs:108`): unlocked keys only.
 - A sign request finds its key and profile, then (owner, 2026-12-10):
   - **not allowed yet, key unlocked**, or a key without a passphrase, or a locked key whose
@@ -3112,8 +2936,7 @@ give two cards; nothing is answered for both at once (there is no "Allow all").
     (wrong: the field is emptied and marked "Wrong passphrase. Try again.", the prompt stays)
     and are off while the field is empty. Never two dialogs in a row;
   - **allowed already and the key locked**: only the unlock prompt (screen 1.8d), drawn like
-    1.6: title "Unlock <key name>", under it "Kept by PenSSH · <type>" for a stored key (the
-    path and type for a key file, as 1.6), the line "<program> wants to use this key for
+    1.6: title "Unlock <key name>", under it the key file's path and type, as 1.6, the line "<program> wants to use this key for
     <profile>.", Passphrase, Remember, buttons Cancel and Unlock. Escape is Cancel;
   - **allowed and unlocked**: signs at once.
 - A request that ends without a signature (Deny, Cancel, no answer, a key that stayed locked)
@@ -3256,8 +3079,8 @@ needs; the UI only reads and sends.
   `started` "12:31:05", `command_line`); `chain` ("ssh.exe ← bash.exe ← claude.exe", ending in
   "(ended)"); `command` (the Command row, `penssh ssh` only); `profiles: Vec<ProfileRef>` (`name`,
   `user`, `address`; several joined with " or "); `key: Option<KeyRef>` (`name`, `file`,
-  `fingerprint`, `type_label`, for "It wants to log in with the key <name>" and 1.8d's "Kept by
-  PenSSH · <type>" or the path and type); `needs_passphrase` (1.8b's field; the Allow buttons are
+  `fingerprint`, `type_label`, for "It wants to log in with the key <name>" and 1.8d's path and
+  type); `needs_passphrase` (1.8b's field; the Allow buttons are
   off while it is empty); `wrong_passphrase` ("Wrong passphrase. Try again.", field emptied);
   `checking` (a passphrase is being checked: buttons off); `requests` (the "N requests" chip
   when above 1); `stopped_waiting` (1.8g's note); `root` (Allow once is primary).
@@ -3472,23 +3295,19 @@ only, and ask first." The two buttons act at once (after their confirmation), no
 ### Terminals
 
 - Key profiles (M10 "Using a key") are unchanged, except that `-o IdentityAgent=` names the
-  terminal pipe and a stored key is read from the store. Config hosts' terminals
-  (`ssh_args_for_config_host`, `terminal.rs:159`) also get the terminal pipe.
-- When the agent does not run, a stored key cannot be handed to `ssh.exe` (there is no file):
-  the error banner "Could not open a terminal for <profile>." with "The key agent is not
-  running, and PenSSH keeps this key itself. Close the other PenSSH and try again."
+  terminal pipe. Config hosts' terminals (`ssh_args_for_config_host`, `terminal.rs:186`) also
+  get the terminal pipe.
 
 ### SFTP windows
 
-`LoginPlan::KeyFile` (`crates/core/src/ssh/plan.rs:141`) gets a stored-key sibling; login
-(`ssh::auth::login`, `crates/core/src/ssh/auth.rs:36`) unlocks it from the store exactly as a
-file today (saved passphrase, else the 2.4 prompt, then the key goes to the agent,
-`auth.rs:91`). SFTP windows never use the pipes, so they never see the access prompts.
+Unchanged: they log in with the key file as M10 says (`LoginPlan::KeyFile`,
+`crates/core/src/ssh/plan.rs:31`; `ssh::auth::login`, `crates/core/src/ssh/auth.rs:37`).
+SFTP windows never use the pipes, so they never see the access prompts.
 
 ### Secrets
 
-- Private keys rest only in DPAPI blobs in `%APPDATA%\penssh\keys\`; decrypted bytes and keys
-  only in memory, wiped after use. Exported files are written only where the user chose.
+- Private keys stay in the user's key files, read as M5 and M10 say; decrypted keys only in
+  memory, wiped after use.
 - Passwords go from Credential Manager to `penssh-askpass` only through the control pipe
   (current user only) and on to ssh only through the helper's standard output pipe.
   `PENSSH_PROFILE`, `SSH_ASKPASS` and `SSH_ASKPASS_REQUIRE` hold no secret. A password typed
@@ -3502,7 +3321,7 @@ file today (saved passphrase, else the 2.4 prompt, then the key goes to the agen
   `penssh` command, ssh or the helper), which Windows allows within one user.
 - The toast holds program, profile and user names only; `PENSSH_TEST_PIPE_SUFFIX` is not a
   secret and works only in debug builds.
-- The generated ssh config, `index.toml`, the public files, the Include lines, the Program
+- The generated ssh config, the public files, the Include lines, the Program
   access log and `penssh` output hold no secret. Command lines shown in the prompts and the
   log are other programs' own command lines: shown, never written to a file.
 
@@ -3514,12 +3333,8 @@ and add `-<suffix>` to the names of the control pipe and both agent pipes, and t
 config's `IdentityAgent`. Release builds ignore it. Real and integration tests set it for the
 processes they start, so they never talk to a PenSSH the user runs.
 
-- Unit (core and cli): the store (import and read back the same bytes; a second import of the
-  same key writes nothing; wrong entropy fails with its message; a missing `.key`); the
-  encrypted PEM import asks and drops the key; Import keys of several profiles (one write,
-  backup once, a failing file stays); unused keys kept, deleted only with the box; aliases (the
-  examples, clashes, empty names, non-ASCII names); the generated config text for key, stored
-  key, password, no-key and ProxyJump profiles (`%` and spaces in paths, the full path of
+- Unit (core and cli): aliases (the examples, clashes, empty names, non-ASCII names); the
+  generated config text for key, password, no-key and ProxyJump profiles (`%` and spaces in paths, the full path of
   `KnownHostsCommand`, `PreferredAuthentications publickey` for keys); the Include edit
   (missing file, empty file, BOM, `\r\n`, already included in another spelling, nothing else
   changes); PATH add and remove on strings; `penssh ssh` arguments (ssh's option letters with
@@ -3545,22 +3360,18 @@ processes they start, so they never talk to a PenSSH the user runs.
   `ORDER` and three arguments (nothing printed, PenSSH not asked), and for a known, unknown and
   changed key (the printed line; nothing printed on Cancel); the help text against the spec and
   the `format` of every JSON output.
-- UI (`egui_kittest`, fixtures): the stored key box (Kept by PenSSH, Export…, the delete line
-  after an import); the Name hint (empty name, typing); 1.2g's Import into PenSSH; 1.1i Later
-  and Import keys; Export's two texts; Delete profile with and without the checkbox; the Other
-  programs rows in each state (1.7, 1.7c, 1.7f) and their confirmations over Settings; 1.8,
+- UI (`egui_kittest`, fixtures): the Name hint (empty name, typing); the Other programs rows in each state (1.7, 1.7c, 1.7f) and their confirmations over Settings; 1.8,
   1.8b, 1.8c, 1.8d and 1.8f answers send the right commands; Allow once is the primary button
   for root; 1.8e: each card answers only its own requests, a second request for the same profile
   joins its card, one unlock clears the passphrase field of every card on that key, the
   same-program line; Escape hides the dialog and denies nothing, Open in the status bar brings
   it back; "Not signed" and "(ended)"; the "stopped waiting" note (1.8g); the "server did not
   accept" line (1.8f); the status bar's programs and waiting parts and Activity; 1.9 lines;
-  1.11 and 1.11b with 2.3's and 2.3b's texts; previews of 1.1i, 1.2, 1.2b, 1.2e, 1.2f, 1.2g,
-  1.2h, 1.6, 1.6c, 1.7, 1.7c, 1.7d, 1.7e, 1.7f, 1.8, 1.8b, 1.8c, 1.8d, 1.8e, 1.8f, 1.8g, 1.9,
-  1.10, 1.11 and 1.11b against the mockups.
+  1.11 and 1.11b with 2.3's and 2.3b's texts; previews of 1.2, 1.2b, 1.2e, 1.2f, 1.6, 1.7,
+  1.7c, 1.7d, 1.7e, 1.7f, 1.8, 1.8b, 1.8c, 1.8d, 1.8e, 1.8f, 1.8g, 1.9, 1.11 and 1.11b against
+  the mockups.
 - Real (`--ignored`, `cayhost-buondua` only, nothing changes on the server; temp folders for
-  every file PenSSH writes, `PENSSH_TEST_PIPE_SUFFIX` set): `~/.ssh/servers_rsa` imported into a
-  temp store and unlocked from it; a generated config in a temp folder; `ssh -G <alias>` through
+  every file PenSSH writes, `PENSSH_TEST_PIPE_SUFFIX` set): a generated config in a temp folder; `ssh -G <alias>` through
   a temp config that Includes it shows the right HostName, User, IdentityFile, IdentityAgent and
   PreferredAuthentications; `ssh -F <temp config> -o BatchMode=yes <alias> true` succeeds when a
   test hook answers Allow and fails at once when it answers Deny; with an empty temp
@@ -3588,8 +3399,7 @@ added: for a root profile, Allow once is the primary button.
    askpass (the terminal runs `penssh ssh`, and Windows Terminal asks once an hour).
 6. Include: two lines (a comment naming `penssh --help`, then `Include`) at the top / only
    the `Include` line / at the bottom (then `~/.ssh/config` hosts win).
-7. Unused stored keys: kept, deleted only from Delete profile's checkbox / deleted with the last
-   profile that uses them / a list in Settings.
+7. Unused stored keys: withdrawn with the key store (owner, 2026-12-12).
 8. Lock all also ends grants: yes / no (grants end only by time or closing).
 9. Wait for the user: 60 s per request, the prompt kept 10 more minutes so a late answer
    counts for the next try / 90 s and the prompt closes (ssh's 120 s LoginGraceTime allows it,
@@ -3615,7 +3425,7 @@ New after the review of 2026-12-10; the spec follows the first option of each.
 ### Steps
 
 A vertical slice first (owner, 2026-12-10): programs can use today's path-key profiles after
-step 2, and the key store comes last. One after another: they share the agent, the control
+step 2. One after another: they share the agent, the control
 pipe, the profiles code and the main window.
 1. Core plumbing (penssh-coder): the control pipe in core (status, profile lookup, approval and
    host-key requests as messages, no prompts yet), the test pipe suffix, aliases, the generated
@@ -3643,10 +3453,12 @@ pipe, the profiles code and the main window.
 5. Add to ~/.ssh/config and Add to PATH (penssh-coder for the file and registry edits with their
    ACLs and the broadcast; penssh-coder-sonnet for Settings 1.7, 1.7c, 1.7d, 1.7e, 1.7f and the
    tooltip change).
-6. Key store (penssh-coder: DPAPI store, index, `key` in profiles, import with 1.6c, Import
-   keys with the backup, Export, deleting a stored key, and the agent, SFTP, config, CLI and the
-   terminal banner reading stored keys; then penssh-coder-sonnet, reviewed: 1.1i, 1.2, 1.2b,
-   1.2e, 1.2f, 1.2g, 1.2h, 1.6c, 1.10, the name hint).
+6. Key store: dropped (owner, 2026-12-12). What is left of the step (penssh-coder-sonnet,
+   reviewed): the Name hint with the profile form's rows 10 px apart (1.2, 1.2b, 1.2e, 1.2f);
+   `stored` taken out of `penssh list --json` (`list.rs:53`); the "Kept by PenSSH" subtitle of
+   1.8d for a key without a file and its fixture taken out
+   (`crates/app/src/main_window/access/program_dialogs.rs:30`-`:39`,
+   `fixtures::unlock_card_web_01`, `crates/core/src/fixtures.rs:1265`), so 1.8d shows the path.
 7. Docs (penssh-docs): a guide for other programs and AI agents (`penssh ssh` not plain ssh in
-   Git Bash, `status` then `request`, the honest limits of the prompt and of DPAPI, the `reg
-   delete` line for the toast's app id), the keys guide, README and changelog.
+   Git Bash, `status` then `request`, the honest limits of the prompt, the `reg delete` line for
+   the toast's app id), the keys guide (keys stay in their files), README and changelog.

@@ -154,12 +154,9 @@ big).
   `penssh/<profile-id>`. Saved only when the user ticks "Remember" and the login succeeded; asked
   again and replaced when rejected; deleted with the profile or by "Forget password". Never in the
   TOML, logs, the Log tab, command lines or environment variables. No master password.
-- **Private keys** (milestone 11): Import key… copies the private key file, unchanged, into
-  `%APPDATA%\penssh\keys\`, encrypted with DPAPI for the Windows account; profiles name the
-  stored key (profiles from before keep a path until imported). Export… writes it back out.
-  The app never converts key files. Public keys are written to `%LOCALAPPDATA%\penssh\public\`
-  for `ssh.exe`. DPAPI keeps the copy from other Windows accounts and other PCs, not from
-  programs running as the same user.
+- **Private keys**: the app never copies, converts or writes key files, except the public key,
+  written to `%LOCALAPPDATA%\penssh\public\` for `ssh.exe`; profiles keep the path (no key store
+  of PenSSH's own, owner, 2026-12-12).
   `.ppk` (PPK v2 and v3, with passphrase) is read directly (russh 0.62 → `ssh-key` `from_ppk`), so
   no OpenSSH copy is needed. Warn about keys without a passphrase and key files with loose ACLs.
   No agent forwarding.

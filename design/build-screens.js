@@ -775,20 +775,11 @@ function keyField(k) {
     var state = k.state === 'unlocked'
       ? '<span class="chip chip-ok" style="height:20px">' + icon('unlock', 12) + 'Unlocked</span>'
       : '<span class="chip" style="height:20px">' + icon('lock', 12) + 'Locked</span>';
-    // Milestone 11: a key kept in PenSSH's store shows where it came from and has Export….
-    var kept = '';
-    var second = k.stored
-      ? '<div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:4px">' +
-        '<span style="color:#267A4A;display:inline-flex;align-items:center;gap:4px">' + icon('shield', 12, '#267A4A') + 'Kept by PenSSH</span>' +
-        ' · from <span class="mono" style="overflow:hidden;text-overflow:ellipsis">' + k.path + '</span></div>'
-      : '<div class="small muted mono" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + k.path + '</div>';
-    // A stored key has two buttons, stacked so the name, chips and path keep their room.
-    var buttons = k.stored
-      ? '<div style="display:flex;flex-direction:column;gap:4px;flex:none"><span class="btn btn-s">Export…</span><span class="btn btn-s">Change…</span></div>'
-      : '<span class="btn btn-s">Change…</span>';
-    box = '<div style="display:flex;align-items:center;gap:8px;padding:7px 8px 7px 12px;border-radius:7px;border:1px solid #B5B5AF;background:#FFFFFF">' +
-      icon('key', 16, '#6B6B66') + '<div style="flex:1;min-width:0"><div style="display:flex;align-items:center;gap:6px;font-weight:600">' + k.name +
-      ' <span class="chip" style="height:20px">' + k.type + '</span>' + state + kept + '</div>' + second + '</div>' + buttons + '</div>';
+    box = '<div style="display:flex;align-items:center;gap:10px;padding:7px 8px 7px 12px;border-radius:7px;border:1px solid #B5B5AF;background:#FFFFFF">' +
+      icon('key', 16, '#6B6B66') + '<div style="flex:1;min-width:0"><div style="display:flex;align-items:center;gap:8px;font-weight:600">' + k.name +
+      ' <span class="chip" style="height:20px">' + k.type + '</span>' + state + '</div>' +
+      '<div class="small muted mono" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + k.path + '</div></div>' +
+      '<span class="btn btn-s">Change…</span></div>';
   }
   var extra = '';
   (k.warnings || []).forEach(function (text) {
@@ -798,16 +789,10 @@ function keyField(k) {
     extra += '<div class="small" style="display:flex;align-items:center;gap:6px">' + icon('lock', 12, '#267A4A') +
       'Passphrase saved in Windows Credential Manager<span class="btn btn-t" style="margin-left:4px">Forget</span></div>';
   }
-  if (k.offer) {
-    // Milestone 11: a key file outside PenSSH's store.
-    extra += '<div class="small" style="color:#7A5200;display:flex;align-items:center;gap:6px">' + icon('warn', 12, '#E3AE34') +
-      'PenSSH reads this file each time.<span style="flex:1"></span>' +
-      '<span class="btn btn-t btn-p">' + icon('import', 12) + 'Import into PenSSH</span></div>';
-  }
   if (k.error) {
     extra += '<div class="hint err">' + k.error + '</div>';
   } else if (!k.name) {
-    extra += '<div class="hint">The private key file this server accepts. PenSSH keeps its own copy, protected for your Windows account.</div>';
+    extra += '<div class="hint">The private key file this server accepts. PenSSH keeps only its path.</div>';
   }
   return box + (extra ? '<div style="display:flex;flex-direction:column;gap:4px;margin-top:2px">' + extra + '</div>' : '');
 }
@@ -847,31 +832,21 @@ function profileForm(f) {
     field('Remote folder', '<span class="input mono small">/var/www/shop</span>', '') + '</div></div>';
 }
 
-/** The key of web-01 and shop-staging before it was imported, with the loose-ACL warning (screen 1.2g). */
+/** The key of the fixture profiles web-01 and shop-staging, with the loose-ACL warning. */
 var SERVERS_KEY_LOOSE = {
   name: 'servers_ed25519', type: 'ED25519', path: '~/.ssh/servers_ed25519', state: 'unlocked',
-  warnings: ['Other Windows accounts can read this file'], offer: true
-};
-
-/** The same key file with no loose ACL, as screen 1.2g shows it (milestone 11). */
-var SERVERS_KEY_FILE = {
-  name: 'servers_ed25519', type: 'ED25519', path: '~/.ssh/servers_ed25519', state: 'unlocked', offer: true
-};
-
-/** The same key kept by PenSSH (milestone 11). */
-var SERVERS_KEY_STORED = {
-  name: 'servers_ed25519', type: 'ED25519', path: '~/.ssh/servers_ed25519', imported: '2026-12-10', stored: true, state: 'unlocked'
+  warnings: ['Other Windows accounts can read this file']
 };
 
 screens.push({
   number: '1.2', file: '1.2-profile-edit.html', title: 'Edit profile', size: [900, 600],
-  description: 'Edit profile dialog over the main window. Login with Key: the profile\'s key, kept by PenSSH, with Export… and Change…, its state and where it was imported from; the hint under Name gives the host name for other programs (milestone 11).',
+  description: 'Edit profile dialog over the main window. Login with Key: the profile\'s own key file with Change…, its state and a warning under it (milestone 10); the hint at the right of Name gives the host name for other programs (milestone 11).',
   css: MAIN_CSS,
   body: mainWindow({
     search: '',
     overlay: dialog({
       title: 'Edit profile', subtitle: 'Saved in %APPDATA%\\penssh\\profiles.toml, with no passwords.',
-      body: profileForm({ name: 'shop-staging', alias: 'shop-staging', host: 'staging.shop.example.com', port: '2222', user: 'deploy', hostError: '', portError: '', key: SERVERS_KEY_STORED }), width: 500,
+      body: profileForm({ name: 'shop-staging', alias: 'shop-staging', host: 'staging.shop.example.com', port: '2222', user: 'deploy', hostError: '', portError: '', key: SERVERS_KEY_LOOSE }), width: 500,
       foot: '<span class="btn btn-d">' + icon('trash', 14) + 'Delete profile</span><span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Save</span>'
     })
   })
@@ -921,14 +896,14 @@ screens.push({
 
 screens.push({
   number: '1.2f', file: '1.2f-profile-key-saved.html', title: 'Edit profile, passphrase saved', size: [900, 600],
-  description: 'Edit profile with a .ppk key kept by PenSSH, locked, whose passphrase is saved in Credential Manager: Forget deletes the saved passphrase (milestones 10 and 11).',
+  description: 'Edit profile with a .ppk key that is locked and whose passphrase is saved in Credential Manager: Forget deletes the saved passphrase (milestone 10).',
   css: MAIN_CSS,
   body: mainWindow({
     search: '',
     overlay: dialog({
       title: 'Edit profile', subtitle: 'Saved in %APPDATA%\\penssh\\profiles.toml, with no passwords.',
       body: profileForm({ name: 'storage', alias: 'storage', host: 'storage.example.net', port: '22', user: 'files', hostError: '', portError: '',
-        key: { name: 'storage.ppk', type: 'RSA 4096 · PPK v3', path: 'D:\\keys\\storage.ppk', imported: '2026-12-10', stored: true, state: 'locked', saved: true } }), width: 500,
+        key: { name: 'storage.ppk', type: 'RSA 4096 · PPK v3', path: 'D:\\keys\\storage.ppk', state: 'locked', saved: true } }), width: 500,
       foot: '<span class="btn btn-d">' + icon('trash', 14) + 'Delete profile</span><span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Save</span>'
     })
   })
@@ -1697,65 +1672,6 @@ screens.push({
 // ---------------------------------------------------------------- milestone 11
 
 screens.push({
-  number: '1.1i', file: '1.1i-main-import-keys.html', title: 'Main window · Hosts, keys to import', size: [900, 600],
-  description: 'At start, when profiles still name key files outside PenSSH (milestone 11): Import keys copies them into PenSSH\'s store and the profiles then name the stored keys; Later hides the note until the next start.',
-  css: MAIN_CSS,
-  body: mainWindow({
-    search: '',
-    banner: '<div class="banner note-info" style="border:1px solid #E7E6E0">' + icon('key', 16, '#4E4E4A') +
-      '<span><b style="font-weight:600">2 profiles use key files outside PenSSH.</b> Import the keys so PenSSH keeps its own copies; the files can then be deleted.</span><span style="flex:1"></span>' +
-      '<span class="btn btn-t">Later</span><span class="btn btn-t btn-p">' + icon('import', 12) + 'Import keys</span></div>'
-  })
-});
-
-screens.push({
-  number: '1.2g', file: '1.2g-profile-key-file.html', title: 'Edit profile, key file outside PenSSH', size: [900, 600],
-  description: 'Edit profile of a profile that still names a key file (milestone 11): PenSSH reads the file each time; Import into PenSSH copies it into the store.',
-  css: MAIN_CSS,
-  body: mainWindow({
-    search: '',
-    overlay: dialog({
-      title: 'Edit profile', subtitle: 'Saved in %APPDATA%\\penssh\\profiles.toml, with no passwords.',
-      body: profileForm({ name: 'web-01', alias: 'web-01', host: 'web-01.example.com', port: '22', user: 'deploy', hostError: '', portError: '', key: SERVERS_KEY_FILE }), width: 500,
-      foot: '<span class="btn btn-d">' + icon('trash', 14) + 'Delete profile</span><span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Save</span>'
-    })
-  })
-});
-
-screens.push({
-  number: '1.2h', file: '1.2h-profile-delete-key.html', title: 'Delete profile with its stored key', size: [900, 600],
-  description: 'Delete profile when no other profile uses its stored key (milestone 11): the box, off by default, also deletes PenSSH\'s copy of the key. Cancel is the default.',
-  css: MAIN_CSS,
-  body: mainWindow({
-    search: '',
-    overlay: dialog({
-      title: 'Delete profile storage?', icon: icon('trash', 20, '#C2372B'), iconBg: '#FBEAE7', width: 440,
-      body: '<div>The profile is removed from profiles.toml.</div>' +
-        '<div class="check"><span class="box"></span>Also delete PenSSH\'s copy of the key storage.ppk</div>' +
-        '<div class="hint" style="margin-top:-6px;padding-left:24px">Export it first if you have no other copy. Without it, the key is gone.</div>' +
-        '<div class="hint">Key files and ~/.ssh/config are not changed.</div>',
-      foot: '<span class="btn btn-dp">Delete</span><span style="flex:1"></span><span class="btn btn-p">Cancel</span>'
-    })
-  })
-});
-
-screens.push({
-  number: '1.6c', file: '1.6c-import-passphrase.html', title: 'Passphrase to import a PEM key', size: [900, 600],
-  description: 'Import key… on an encrypted PEM key without a .pub file (milestone 11): its public part shows only when it is unlocked, so PenSSH asks for the passphrase once. The passphrase is not saved.',
-  css: MAIN_CSS,
-  body: mainWindow({
-    search: '', keys: 'none',
-    overlay: dialog({
-      title: 'Import old_rsa', icon: icon('import', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 440,
-      subtitle: '<span class="mono small">D:\\keys\\old_rsa</span> · PEM',
-      body: '<div>This key shows its public part only when it is unlocked. Type its passphrase once so PenSSH can import it.</div>' +
-        field('Passphrase', '<span class="input focus" style="letter-spacing:2px">••••••••••<span style="width:1px;height:16px;background:#2B2B28;margin-left:1px"></span></span>', ''),
-      foot: '<span class="btn">Cancel</span><span style="flex:1"></span><span class="btn btn-p">' + icon('import', 14) + 'Import</span>'
-    })
-  })
-});
-
-screens.push({
   number: '1.7c', file: '1.7c-settings-set-up.html', title: 'Settings, other programs set up', size: [900, 600],
   description: 'Settings after Add to ~/.ssh/config and Add to PATH (milestone 11): both rows are green; the PATH row offers Remove from PATH.',
   css: MAIN_CSS,
@@ -1913,13 +1829,13 @@ screens.push({
 
 screens.push({
   number: '1.8d', file: '1.8d-unlock-for-program.html', title: 'Passphrase for an allowed program', size: [900, 600],
-  description: 'The program is allowed already but the key is locked (milestone 11): only the unlock prompt, naming the program and the profile. A stored key shows "Kept by PenSSH" where M10 shows the path. After 60 s the request fails (penssh ssh exits with 8); the prompt stays 10 more minutes and a late unlock counts for the next try.',
+  description: 'The program is allowed already but the key is locked (milestone 11): only the unlock prompt, naming the program and the profile. Under the title, the key file\'s path and type, as 1.6. After 60 s the request fails (penssh ssh exits with 8); the prompt stays 10 more minutes and a late unlock counts for the next try.',
   css: MAIN_CSS,
   body: mainWindow({
     search: '', keys: 'none',
     overlay: dialog({
       title: 'Unlock servers_ed25519', icon: icon('unlock', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 440,
-      subtitle: 'Kept by PenSSH · ED25519',
+      subtitle: '<span class="mono small">~/.ssh/servers_ed25519</span> · ED25519',
       body: '<div>claude.exe wants to use this key for web-01.</div>' + unlockBody(''),
       foot: '<span class="btn">Cancel</span><span style="flex:1"></span><span class="btn btn-p">' + icon('unlock', 14) + 'Unlock</span>'
     })
@@ -2029,21 +1945,6 @@ screens.push({
           ['12:30:02', 'node.exe', 'storage', 'key storage.ppk', 'no answer']
         ].map(accessLine).join('') + '</div>',
       foot: '<span class="btn">Clear</span><span style="flex:1"></span><span class="btn btn-p">Close</span>'
-    })
-  })
-});
-
-screens.push({
-  number: '1.10', file: '1.10-export-key.html', title: 'Export a key', size: [900, 600],
-  description: 'Export… in a stored key box (milestone 11), for a key without a passphrase: the warning, then where to keep the copy. An encrypted key says it stays protected by its passphrase instead.',
-  css: MAIN_CSS,
-  body: mainWindow({
-    search: '',
-    overlay: dialog({
-      title: 'Export deploy_ed25519', icon: icon('download', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 460,
-      body: '<div class="note note-err">' + icon('warn', 16, '#C2372B') + '<div>This key has no passphrase: anyone who gets the exported file can log in with it.</div></div>' +
-        '<div>Keep the copy outside this PC, for example on a USB stick or in your password manager. PenSSH\'s own copy opens only for your Windows account on this PC: if the account or the PC is lost, so is the key.</div>',
-      foot: '<span class="btn">Cancel</span><span style="flex:1"></span><span class="btn btn-p">' + icon('download', 14) + 'Choose where to save…</span>'
     })
   })
 });
