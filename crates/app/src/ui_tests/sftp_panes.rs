@@ -205,7 +205,7 @@ fn upload_is_on_with_a_local_selection_and_download_waits_for_a_server_selection
 fn upload_sends_the_local_selection_and_shows_the_queue_tab() {
     let mut harness = sftp_window();
     harness.run_steps(STEPS);
-    harness.state_mut().bottom_tab = 1;
+    harness.state_mut().bottom_tab = BottomTab::Log;
     harness.get_by_label("Upload").click();
     harness.run_steps(STEPS);
     assert_eq!(
@@ -216,7 +216,7 @@ fn upload_sends_the_local_selection_and_shows_the_queue_tab() {
             "IMG_20261124_181744.jpg"
         ]
     );
-    assert_eq!(harness.state().bottom_tab(), 0);
+    assert_eq!(harness.state().bottom_tab(), BottomTab::Queue);
     let last = harness
         .state()
         .snapshot()
@@ -231,11 +231,11 @@ fn download_sends_the_server_selection_to_the_local_folder() {
     let mut harness = sftp_window();
     harness.run_steps(STEPS);
     click_at(&mut harness, REMOTE_FILE_ROW, PointerButton::Primary);
-    harness.state_mut().bottom_tab = 1;
+    harness.state_mut().bottom_tab = BottomTab::Log;
     harness.get_by_label("Download").click();
     harness.run_steps(STEPS);
     assert_eq!(queue_names(harness.state()), ["composer.json"]);
-    assert_eq!(harness.state().bottom_tab(), 0);
+    assert_eq!(harness.state().bottom_tab(), BottomTab::Queue);
     let last = harness
         .state()
         .snapshot()
@@ -273,7 +273,7 @@ fn the_local_row_menu_uploads_to_the_remote_folder() {
     harness.get_by_label("Upload to /var/www/shop").click();
     harness.run_steps(STEPS);
     assert_eq!(queue_names(harness.state()).len(), 3);
-    assert_eq!(harness.state().bottom_tab(), 0);
+    assert_eq!(harness.state().bottom_tab(), BottomTab::Queue);
     assert!(!harness.state().menu_open());
 }
 
@@ -294,7 +294,7 @@ fn the_remote_row_menu_has_both_download_lines() {
 fn dragging_local_rows_onto_the_remote_pane_starts_an_upload() {
     let mut harness = sftp_window();
     harness.run_steps(STEPS);
-    harness.state_mut().bottom_tab = 1;
+    harness.state_mut().bottom_tab = BottomTab::Log;
     drag_rows(
         &mut harness,
         LOCAL_SELECTED_ROW,
@@ -302,7 +302,7 @@ fn dragging_local_rows_onto_the_remote_pane_starts_an_upload() {
         false,
     );
     assert_eq!(queue_names(harness.state()).len(), 3);
-    assert_eq!(harness.state().bottom_tab(), 0);
+    assert_eq!(harness.state().bottom_tab(), BottomTab::Queue);
 }
 
 #[test]

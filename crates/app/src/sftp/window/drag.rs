@@ -3,6 +3,7 @@
 //! Dragging rows between the panes, dropping files from Explorer onto the window and dragging
 //! rows out to Explorer.
 
+use super::BottomTab;
 use super::{
     Drag, DragOutcome, DropLookup, ExplorerHover, Folder, Icon, Marker, Path, PathBuf, Pos2, Rect,
     SftpCommand, SftpWindow, TryRecvError, Ui, Vec2, describe, describe_paths, drag_out, egui,
@@ -193,7 +194,7 @@ impl SftpWindow {
         }
         let to = self.remote.folder();
         self.handle.send(SftpCommand::Upload { paths, to });
-        self.bottom_tab = 0;
+        self.bottom_tab = BottomTab::Queue;
     }
 
     // ------------------------------------------------------------------ dragging out to Explorer
@@ -313,7 +314,7 @@ impl SftpWindow {
             return;
         }
         self.handle.send(SftpCommand::Download { from, names, to });
-        self.bottom_tab = 0;
+        self.bottom_tab = BottomTab::Queue;
     }
 }
 

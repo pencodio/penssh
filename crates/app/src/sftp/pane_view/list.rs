@@ -54,16 +54,9 @@ pub(super) fn draw_columns(ui: &mut Ui, rect: Rect, pane: &Pane, events: &mut Ve
             Pos2::new(left - 4.0, rect.top()),
             Pos2::new(right, rect.bottom()),
         );
-        let index = match column {
-            SortColumn::Name => 0,
-            SortColumn::Size => 1,
-            SortColumn::Modified => 2,
-            SortColumn::Permissions => 3,
-            SortColumn::Owner => 4,
-        };
         let response = ui.interact(
             area,
-            ui.scope_id().with(("sort", pane.local, index)),
+            ui.scope_id().with(("sort", pane.local, label)),
             Sense::click(),
         );
         let sorted = pane.sort == column;
@@ -93,7 +86,7 @@ pub(super) fn draw_columns(ui: &mut Ui, rect: Rect, pane: &Pane, events: &mut Ve
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
         {
-            events.push(PaneEvent::Sort(index));
+            events.push(PaneEvent::Sort(column));
         }
     }
 }
@@ -209,14 +202,14 @@ pub(super) fn draw_list(
     let background = ui.interact(rect, id.with("free-space"), Sense::click());
     if background.hovered() && pressed {
         events.push(PaneEvent::Pressed {
-            row: -1,
+            row: None,
             control,
             shift,
         });
     }
     if background.secondary_clicked() {
         events.push(PaneEvent::ContextMenu {
-            row: -1,
+            row: None,
             pos: pointer.unwrap_or(rect.center()),
         });
     }
@@ -294,10 +287,9 @@ pub(super) fn draw_list(
                             response.clone().on_hover_text(tip);
                         }
                     }
-                    let row_index = i32::try_from(index).unwrap_or(i32::MAX);
                     if response.hovered() && pressed {
                         events.push(PaneEvent::Pressed {
-                            row: row_index,
+                            row: Some(index),
                             control,
                             shift,
                         });
@@ -307,7 +299,7 @@ pub(super) fn draw_list(
                     }
                     if response.secondary_clicked() {
                         events.push(PaneEvent::ContextMenu {
-                            row: row_index,
+                            row: Some(index),
                             pos: pointer.unwrap_or(line.center()),
                         });
                     }

@@ -9,6 +9,48 @@ use super::{
     SftpWindow, Ui, Vec2, egui, pen, queue_view, restored, theme,
 };
 
+/// The tabs of the bottom panel, in their order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BottomTab {
+    /// The transfers (shown first).
+    #[default]
+    Queue,
+    /// The connection's log lines.
+    Log,
+}
+
+impl BottomTab {
+    /// The tabs in the order the segmented control shows them.
+    const ALL: [BottomTab; 2] = [BottomTab::Queue, BottomTab::Log];
+
+    /// The tab's place in the segmented control.
+    ///
+    /// @return 0 for Queue, 1 for Log.
+    fn index(self) -> usize {
+        match self {
+            BottomTab::Queue => 0,
+            BottomTab::Log => 1,
+        }
+    }
+
+    /// The tab at a place in the segmented control.
+    ///
+    /// @param index the place.
+    /// @return the tab, or None past the last one.
+    fn at(index: usize) -> Option<BottomTab> {
+        BottomTab::ALL.get(index).copied()
+    }
+}
+
+/// A button in the Log tab's header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LogTool {
+    /// Empties the log.
+    Clear,
+    /// Copies the log lines.
+    Copy,
+}
+
 impl SftpWindow {
     // ------------------------------------------------------------------ toolbar and banners
 
@@ -419,15 +461,16 @@ impl SftpWindow {
                         count: "",
                     },
                 ];
-                tab_clicked = pen::segmented(ui, &segments, self.bottom_tab, 28.0, None);
-                if self.bottom_tab == 0
+                tab_clicked = pen::segmented(ui, &segments, self.bottom_tab.index(), 28.0, None)
+                    .and_then(BottomTab::at);
+                if self.bottom_tab == BottomTab::Queue
                     && let Some(summary) = &self.snapshot.queue_summary
                 {
                     queue_view::summary(ui, summary);
                 }
                 ui.with_layout(pen::row_from_right(), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    if self.bottom_tab == 0 {
+                    if self.bottom_tab == BottomTab::Queue {
                         queue_tool = queue_view::header_buttons(ui, &queue);
                     } else {
                         if Button::new("Clear")
@@ -435,7 +478,7 @@ impl SftpWindow {
                             .show(ui)
                             .clicked()
                         {
-                            tool = Some("clear-log");
+                            tool = Some(LogTool::Clear);
                         }
                         if Button::new("Copy")
                             .icon(Icon::Copy)
@@ -444,7 +487,7 @@ impl SftpWindow {
                             .show(ui)
                             .clicked()
                         {
-                            tool = Some("copy-log");
+                            tool = Some(LogTool::Copy);
                         }
                     }
                 });
@@ -457,8 +500,8 @@ impl SftpWindow {
             self.handle.send(queue_tool.command());
         }
         match tool {
-            Some("clear-log") => self.handle.send(SftpCommand::ClearLog),
-            Some(_) => {
+            Some(LogTool::Clear) => self.handle.send(SftpCommand::ClearLog),
+            Some(LogTool::Copy) => {
                 let text: Vec<String> = self
                     .snapshot
                     .log
@@ -474,7 +517,7 @@ impl SftpWindow {
             Pos2::new(rect.left() + 1.0, tabs.bottom()),
             rect.max - Vec2::splat(1.0),
         );
-        if self.bottom_tab == 1 {
+        if self.bottom_tab == BottomTab::Log {
             self.log_tab(ui, body);
         } else if queue.is_empty() {
             pen::empty_state(
@@ -552,5 +595,20 @@ impl SftpWindow {
                     });
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BottomTab;
+
+    #[test]
+    fn the_bottom_tabs_keep_their_places_in_the_segmented_control() {
+        assert_eq!(BottomTab::default(), BottomTab::Queue);
+        for tab in BottomTab::ALL {
+            assert_eq!(BottomTab::at(tab.index()), Some(tab));
+        }
+        assert_eq!(BottomTab::Log.index(), 1);
+        assert_eq!(BottomTab::at(2), None);
     }
 }

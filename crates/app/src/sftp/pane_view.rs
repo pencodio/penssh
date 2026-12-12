@@ -47,8 +47,8 @@ pub enum PaneEvent {
     DriveMenu(Pos2),
     /// The Bookmarks button was clicked; the list opens under this point (screen 2.13).
     BookmarksMenu(Pos2),
-    /// A part of the path was clicked: -1 for the root.
-    PathPart(i32),
+    /// A part of the path was clicked: its index, or None for the root (the drive or `/`).
+    PathPart(Option<usize>),
     /// A path was typed and Enter pressed (or a suggestion was opened).
     PathTyped(String),
     /// Editing the address bar or the filter ended with Tab or Escape: the pane's list gets
@@ -58,24 +58,24 @@ pub enum PaneEvent {
     ListFolders(Folder),
     /// The filter text changed.
     Filter(String),
-    /// A column head was clicked: 0 name, 1 size, 2 modified, 3 permissions, 4 owner.
-    Sort(i32),
-    /// The primary button went down on a row (-1 for the free space below the rows).
+    /// A column head was clicked.
+    Sort(SortColumn),
+    /// The primary button went down on a row (None for the free space below the rows).
     Pressed {
-        row: i32,
+        row: Option<usize>,
         control: bool,
         shift: bool,
     },
     /// The primary button came up after a press.
     Released {
-        row: i32,
+        row: Option<usize>,
         dragged: bool,
     },
     /// A row was double-clicked.
     Opened(usize),
-    /// A right-click on a row (-1 for the free space) at a point of the window.
+    /// A right-click on a row (None for the free space) at a point of the window.
     ContextMenu {
-        row: i32,
+        row: Option<usize>,
         pos: Pos2,
     },
     /// The press on a selected row became a drag.
@@ -132,7 +132,7 @@ pub struct PaneView {
     /// Outline the cursor row: the keyboard moved it last.
     pub show_cursor: bool,
     /// The row of the press that is still held, and whether it became a drag.
-    pressed: Option<(i32, bool)>,
+    pressed: Option<(Option<usize>, bool)>,
     /// The list's scroll offset last frame.
     offset: f32,
     /// Where the pane was drawn last frame, in window points.

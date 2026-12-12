@@ -62,6 +62,7 @@ mod drag;
 mod menus;
 mod pane_actions;
 mod panels;
+pub use panels::BottomTab;
 #[cfg(any(test, feature = "design-preview"))]
 mod preview;
 
@@ -225,8 +226,8 @@ pub struct SftpWindow {
     name: Option<NameDialog>,
     /// The open Permissions dialog.
     permissions: Option<PermissionsDialog>,
-    /// 0 Queue, 1 Log.
-    pub bottom_tab: usize,
+    /// The tab shown in the bottom panel.
+    pub bottom_tab: BottomTab,
     drag: Option<Drag>,
     /// Files from Explorer hovering the window, looked at once when they come in.
     explorer: Option<ExplorerHover>,
@@ -313,7 +314,7 @@ impl SftpWindow {
             delete: DeleteInfo::default(),
             name: None,
             permissions: None,
-            bottom_tab: 0,
+            bottom_tab: BottomTab::Queue,
             drag: None,
             explorer: None,
             #[cfg(test)]
@@ -373,8 +374,8 @@ impl SftpWindow {
         let target = Some(HostRef::Profile(title.to_owned()));
         let mut window = SftpWindow::around(title, target, SftpHandle::fixtures(title), false);
         // Screen 2.1 shows three photos selected in the local pane.
-        window.local.press(3, false, false);
-        window.local.press(5, false, true);
+        window.local.press(Some(3), false, false);
+        window.local.press(Some(5), false, true);
         window.local.cursor = None;
         window
     }

@@ -209,14 +209,14 @@ pub(super) fn draw_path(
     let separator = if pane.local { "\\" } else { "/" };
     // While a folder loads, the bar already shows it.
     let shown = pane.bar_folder();
-    let mut parts: Vec<(String, i32)> = Vec::new();
+    let mut parts: Vec<(String, Option<usize>)> = Vec::new();
     if pane.local {
-        parts.push((shown.drive.clone(), -1));
+        parts.push((shown.drive.clone(), None));
     } else {
-        parts.push(("/".to_owned(), -1));
+        parts.push(("/".to_owned(), None));
     }
     for (index, part) in shown.parts.iter().enumerate() {
-        parts.push((part.clone(), i32::try_from(index).unwrap_or(i32::MAX)));
+        parts.push((part.clone(), Some(index)));
     }
     let font = theme.mono(12.0);
     let clip = ui.painter().with_clip_rect(rect.shrink(1.0));

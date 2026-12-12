@@ -191,13 +191,13 @@ fn files_and_folders_dropped_on_the_remote_pane_are_uploaded_to_its_folder() {
     let mut harness = sftp_window();
     place_window(&mut harness, 100);
     harness.run_steps(STEPS);
-    harness.state_mut().bottom_tab = 1;
+    harness.state_mut().bottom_tab = BottomTab::Log;
     point_at(&mut harness, OVER_REMOTE, 100);
     let paths = folder.paths(&["a.txt", "Holiday"]);
     hover_files(&mut harness, &paths);
     drop_files(&mut harness, &paths);
     assert_eq!(queue_names(harness.state()), ["a.txt", "Holiday"]);
-    assert_eq!(harness.state().bottom_tab(), 0);
+    assert_eq!(harness.state().bottom_tab(), BottomTab::Queue);
     assert_eq!(harness.state().explorer_hint(), None);
     assert!(harness.state().snapshot().error.is_none());
 }

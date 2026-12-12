@@ -17,6 +17,31 @@ use penssh_core::sftp::{Folder, ListKind, Listing, completion};
 pub use rows::{FileRow, RowKind, format_size, group_thousands};
 use shown::ShownList;
 
+/// A key of the list, as `Pane::key` handles it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListKey {
+    /// The cursor goes one row up.
+    Up,
+    /// The cursor goes one row down.
+    Down,
+    /// The cursor goes to the first row.
+    Home,
+    /// The cursor goes to the last row.
+    End,
+    /// Opens the row under the cursor.
+    Open,
+    /// Goes to the parent folder.
+    Parent,
+    /// Renames the selection.
+    Rename,
+    /// Deletes the selection.
+    Delete,
+    /// Reloads the listing.
+    Refresh,
+    /// Selects every row.
+    SelectAll,
+}
+
 /// What a key press in the list asks the window to do, after the pane handled what it can.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyOutcome {
@@ -262,12 +287,12 @@ impl Pane {
 
     /// A part of the path, as clicked in the path box.
     ///
-    /// @param index -1 for the root, else the index of the path part.
+    /// @param index the index of the path part, or None for the root (the drive or `/`).
     /// @return the folder.
-    pub fn part_target(&self, index: i32) -> Folder {
+    pub fn part_target(&self, index: Option<usize>) -> Folder {
         let shown = self.bar_folder();
-        let keep = usize::try_from(index.saturating_add(1))
-            .unwrap_or(0)
+        let keep = index
+            .map_or(0, |index| index.saturating_add(1))
             .min(shown.parts.len());
         Folder {
             drive: shown.drive,
@@ -316,15 +341,8 @@ impl Pane {
 
     /// Sorts by a column; the same column again flips the direction.
     ///
-    /// @param column 0 name, 1 size, 2 modified, 3 permissions, 4 owner.
-    pub fn sort_by(&mut self, column: i32) {
-        let column = match column {
-            1 => SortColumn::Size,
-            2 => SortColumn::Modified,
-            3 => SortColumn::Permissions,
-            4 => SortColumn::Owner,
-            _ => SortColumn::Name,
-        };
+    /// @param column the column whose head was clicked.
+    pub fn sort_by(&mut self, column: SortColumn) {
         if column == self.sort {
             self.descending = !self.descending;
         } else {
@@ -402,13 +420,13 @@ impl Pane {
     /// toggles it, Shift+click selects the range from the anchor. A plain press on a selected
     /// row waits for the release, so a drag can carry the whole selection.
     ///
-    /// @param row the row index, or -1 for the free space below the rows.
+    /// @param row the row index, or None for the free space below the rows.
     /// @param control true when Ctrl was held.
     /// @param shift true when Shift was held.
-    pub fn press(&mut self, row: i32, control: bool, shift: bool) {
+    pub fn press(&mut self, row: Option<usize>, control: bool, shift: bool) {
         self.notice = None;
         let count = self.list.len();
-        let Some(row) = usize::try_from(row).ok().filter(|row| *row < count) else {
+        let Some(row) = row.filter(|row| *row < count) else {
             if !control && !shift {
                 self.select_only(None);
             }
@@ -436,13 +454,13 @@ impl Pane {
 
     /// Handles the release after `press`.
     ///
-    /// @param row the row the press was on.
+    /// @param row the row the press was on, or None for the free space.
     /// @param dragged true when the press became a drag.
-    pub fn release(&mut self, row: i32, dragged: bool) {
+    pub fn release(&mut self, row: Option<usize>, dragged: bool) {
         let Some(pending) = self.pending.take() else {
             return;
         };
-        if !dragged && usize::try_from(row).ok() == Some(pending) {
+        if !dragged && row == Some(pending) {
             self.select_only(Some(pending));
             self.anchor = Some(pending);
         }
@@ -451,13 +469,10 @@ impl Pane {
     /// Prepares the selection for a right-click, like Explorer: a click on an unselected row
     /// selects only that row, a click on a selected row keeps the selection.
     ///
-    /// @param row the row, or -1 for the free space.
+    /// @param row the row, or None for the free space.
     /// @return true for the menu of the selected files, false for the menu of the folder.
-    pub fn select_for_menu(&mut self, row: i32) -> bool {
-        let Some(row) = usize::try_from(row)
-            .ok()
-            .filter(|row| *row < self.list.len())
-        else {
+    pub fn select_for_menu(&mut self, row: Option<usize>) -> bool {
+        let Some(row) = row.filter(|row| *row < self.list.len()) else {
             self.select_only(None);
             return false;
         };
@@ -471,37 +486,37 @@ impl Pane {
 
     /// Handles a key of the list.
     ///
-    /// @param action up, down, home, end, open, parent, rename, delete, refresh or select-all.
+    /// @param key the key.
     /// @param shift true when Shift was held (extends the selection with the cursor keys).
     /// @return what the window still has to do.
-    pub fn key(&mut self, action: &str, shift: bool) -> KeyOutcome {
+    pub fn key(&mut self, key: ListKey, shift: bool) -> KeyOutcome {
         let count = self.list.len();
         let last = count.saturating_sub(1);
-        let target = match action {
-            "up" => Some(self.cursor.map_or(0, |row| row.saturating_sub(1))),
-            "down" => Some(self.cursor.map_or(0, |row| (row + 1).min(last))),
-            "home" => Some(0),
-            "end" => Some(last),
-            "open" => return self.cursor.map_or(KeyOutcome::Done, KeyOutcome::Open),
-            "parent" => return KeyOutcome::Parent,
-            "rename" => return KeyOutcome::Rename,
-            "delete" => return KeyOutcome::Delete,
-            "refresh" => return KeyOutcome::Refresh,
-            "select-all" => {
+        let row = match key {
+            ListKey::Up => self.cursor.map_or(0, |row| row.saturating_sub(1)),
+            ListKey::Down => self.cursor.map_or(0, |row| (row + 1).min(last)),
+            ListKey::Home => 0,
+            ListKey::End => last,
+            ListKey::Open => return self.cursor.map_or(KeyOutcome::Done, KeyOutcome::Open),
+            ListKey::Parent => return KeyOutcome::Parent,
+            ListKey::Rename => return KeyOutcome::Rename,
+            ListKey::Delete => return KeyOutcome::Delete,
+            ListKey::Refresh => return KeyOutcome::Refresh,
+            ListKey::SelectAll => {
                 self.select_all();
                 return KeyOutcome::Done;
             }
-            _ => None,
         };
-        if let Some(row) = target.filter(|_| count > 0) {
-            self.cursor = Some(row);
-            if shift {
-                let anchor = self.anchor.unwrap_or(row);
-                self.select_range(anchor, row);
-            } else {
-                self.select_only(Some(row));
-                self.anchor = Some(row);
-            }
+        if count == 0 {
+            return KeyOutcome::Done;
+        }
+        self.cursor = Some(row);
+        if shift {
+            let anchor = self.anchor.unwrap_or(row);
+            self.select_range(anchor, row);
+        } else {
+            self.select_only(Some(row));
+            self.anchor = Some(row);
         }
         KeyOutcome::Done
     }

@@ -34,7 +34,7 @@ use crate::sftp::queue_view;
 use crate::sftp::transfer_dialogs::{
     self, CloseAnswer, CloseBusyInfo, EditChangedInfo, EditChoice, FileExistsAnswer, FileFacts,
 };
-use crate::sftp::window::{SftpDialog, SftpWindow};
+use crate::sftp::window::{BottomTab, SftpDialog, SftpWindow};
 
 mod bookmarks;
 mod dialogs;

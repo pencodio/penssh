@@ -3,10 +3,12 @@
 //! What the SFTP window does with the events of its panes and its keys: opening, going up and
 //! back, refreshing, copying paths, and starting a transfer.
 
+use super::BottomTab;
 use super::{
     Event, Folder, Key, KeyOutcome, ListKind, Modifiers, Opened, Pane, PaneEvent, PathBuf,
     SftpCommand, SftpWindow, describe, egui,
 };
+use crate::sftp::pane::ListKey;
 
 impl SftpWindow {
     // ------------------------------------------------------------------ pane events and keys
@@ -116,17 +118,17 @@ impl SftpWindow {
         }
         let presses = ctx.input(key_presses);
         for (key, modifiers) in presses {
-            let action = match key {
-                Key::ArrowUp => "up",
-                Key::ArrowDown => "down",
-                Key::Home => "home",
-                Key::End => "end",
-                Key::Enter => "open",
-                Key::Backspace => "parent",
-                Key::F2 => "rename",
-                Key::Delete => "delete",
-                Key::F5 => "refresh",
-                Key::A if modifiers.command => "select-all",
+            let list_key = match key {
+                Key::ArrowUp => ListKey::Up,
+                Key::ArrowDown => ListKey::Down,
+                Key::Home => ListKey::Home,
+                Key::End => ListKey::End,
+                Key::Enter => ListKey::Open,
+                Key::Backspace => ListKey::Parent,
+                Key::F2 => ListKey::Rename,
+                Key::Delete => ListKey::Delete,
+                Key::F5 => ListKey::Refresh,
+                Key::A if modifiers.command => ListKey::SelectAll,
                 Key::D if modifiers.command => {
                     self.toggle_bookmark(self.active_local);
                     continue;
@@ -144,7 +146,7 @@ impl SftpWindow {
                 _ => continue,
             };
             let local = self.active_local;
-            let outcome = self.pane(local).key(action, modifiers.shift);
+            let outcome = self.pane(local).key(list_key, modifiers.shift);
             let view = self.view(local);
             view.show_cursor = true;
             view.scroll_to_cursor = true;
@@ -178,7 +180,7 @@ impl SftpWindow {
                     });
                 } else {
                     self.handle.send(SftpCommand::OpenRemote { folder, name });
-                    self.bottom_tab = 0;
+                    self.bottom_tab = BottomTab::Queue;
                 }
             }
             Opened::Nothing => {}
@@ -320,7 +322,7 @@ impl SftpWindow {
             let to = folder.unwrap_or_else(|| self.local.folder());
             self.handle.send(SftpCommand::Download { from, names, to });
         }
-        self.bottom_tab = 0;
+        self.bottom_tab = BottomTab::Queue;
     }
 
     /// Asks for a local folder with the Windows folder picker (starting in the local pane's

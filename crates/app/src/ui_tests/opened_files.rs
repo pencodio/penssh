@@ -27,7 +27,7 @@ fn enter_on_a_remote_file_opens_it_for_editing_and_stop_ends_it() {
     assert_eq!(row.buttons, vec![RowButton::Stop]);
     assert_eq!(
         harness.state().bottom_tab(),
-        0,
+        BottomTab::Queue,
         "the Queue tab shows the row"
     );
     assert!(

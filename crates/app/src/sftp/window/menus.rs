@@ -15,13 +15,13 @@ impl SftpWindow {
     ///
     /// @param ctx the egui context.
     /// @param local the pane.
-    /// @param row the row, or -1 for the free space.
+    /// @param row the row, or None for the free space.
     /// @param pos where the click was.
     pub(super) fn open_context_menu(
         &mut self,
         ctx: &egui::Context,
         local: bool,
-        row: i32,
+        row: Option<usize>,
         pos: Pos2,
     ) {
         self.active_local = local;

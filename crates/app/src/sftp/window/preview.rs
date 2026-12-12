@@ -9,6 +9,7 @@ use super::{
     QueueRow, QueueSummary, SftpCommand, SftpSnapshot, SftpWindow, egui, fixtures, queue,
 };
 
+use super::BottomTab;
 #[cfg(test)]
 use super::{ClashAnswer, Pane, PermissionsDialog, Places, Rect, SftpDialog, Shell};
 
@@ -34,9 +35,8 @@ impl SftpWindow {
     #[cfg(any(test, feature = "design-preview"))]
     pub(super) fn select_remote_rows(&mut self, rows: &[usize]) {
         for (position, row) in rows.iter().enumerate() {
-            let row = i32::try_from(*row).unwrap_or(0);
-            self.remote.press(row, position > 0, false);
-            self.remote.release(row, false);
+            self.remote.press(Some(*row), position > 0, false);
+            self.remote.release(Some(*row), false);
         }
     }
 
@@ -104,7 +104,7 @@ impl SftpWindow {
             "2.1c" => {
                 let (rows, summary) = fixtures::queue_2_1b(false);
                 self.show_fixture_queue(rows, summary);
-                self.bottom_tab = 1;
+                self.bottom_tab = BottomTab::Log;
             }
             "2.1f" => {
                 let (rows, summary) = fixtures::queue_2_1f();
@@ -193,8 +193,8 @@ impl SftpWindow {
                     };
                 });
             }
-            "2.6" => self.open_context_menu(ctx, true, 4, Pos2::new(236.0, 320.0)),
-            "2.6b" => self.open_context_menu(ctx, false, -1, Pos2::new(760.0, 334.0)),
+            "2.6" => self.open_context_menu(ctx, true, Some(4), Pos2::new(236.0, 320.0)),
+            "2.6b" => self.open_context_menu(ctx, false, None, Pos2::new(760.0, 334.0)),
             // Under the drive box, which sits after the Bookmarks button (milestone 9).
             "2.6c" => self.open_drive_menu(ctx, Pos2::new(122.0, 102.0)),
             // The remote Bookmarks list under its button; /var/www/shop is bookmarked.
@@ -209,11 +209,11 @@ impl SftpWindow {
                 self.remote_view.show_cursor = true;
                 self.active_local = false;
             }
-            "2.6d" => self.open_context_menu(ctx, false, 5, Pos2::new(760.0, 364.0)),
+            "2.6d" => self.open_context_menu(ctx, false, Some(5), Pos2::new(760.0, 364.0)),
             "2.7" => self.show_delete(true),
             "2.11" => {
                 self.select_remote_rows(&[6]);
-                self.open_context_menu(ctx, false, 6, Pos2::new(760.0, 344.0));
+                self.open_context_menu(ctx, false, Some(6), Pos2::new(760.0, 344.0));
             }
             "2.12" => {
                 self.select_remote_rows(&[6]);
@@ -236,8 +236,8 @@ impl SftpWindow {
                 });
             }),
             "2.8" => {
-                self.local.press(3, false, false);
-                self.local.release(3, false);
+                self.local.press(Some(3), false, false);
+                self.local.release(Some(3), false);
                 self.local.cursor = Some(3);
                 self.show_rename(true);
             }
@@ -352,9 +352,9 @@ impl SftpWindow {
 
     /// Gives the tab shown in the bottom panel (tests).
     ///
-    /// @return 0 for Queue, 1 for Log.
+    /// @return the tab.
     #[cfg(test)]
-    pub fn bottom_tab(&self) -> usize {
+    pub fn bottom_tab(&self) -> BottomTab {
         self.bottom_tab
     }
 

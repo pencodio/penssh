@@ -170,7 +170,7 @@ fn rows_dropped_on_an_explorer_folder_are_downloaded_there() {
     let target = EmptyFolder::new();
     let explorer = explorer_that(dropped_in(&target.0));
     let mut harness = drag_out_window(&explorer, &temp.0);
-    harness.state_mut().bottom_tab = 1;
+    harness.state_mut().bottom_tab = BottomTab::Log;
     drag_rows(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW, false);
     wait_for_drop_folder(&mut harness);
 
@@ -179,7 +179,7 @@ fn rows_dropped_on_an_explorer_folder_are_downloaded_there() {
     assert!(dragged.starts_with(&temp.0), "{dragged:?}");
     assert!(existed, "the marker is there while it is dragged");
     assert_eq!(queue_names(harness.state()), ["composer.json"]);
-    assert_eq!(harness.state().bottom_tab(), 0);
+    assert_eq!(harness.state().bottom_tab(), BottomTab::Queue);
     assert_eq!(
         last_log(harness.state()),
         Some(format!("Download composer.json to {}", target.0.display()))

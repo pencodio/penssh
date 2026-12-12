@@ -1,6 +1,7 @@
 //! Unit tests of the pane state.
 
-use super::{KeyOutcome, Opened, Pane, format_size, group_thousands};
+use super::{KeyOutcome, ListKey, Opened, Pane, format_size, group_thousands};
+use penssh_core::entry::SortColumn;
 use penssh_core::fixtures;
 use penssh_core::sftp::{Folder, ListKind, Listing};
 use std::sync::Arc;
@@ -66,15 +67,17 @@ fn the_bar_shows_the_folder_asked_for_until_it_lists_or_fails() {
         "D:",
         vec!["Photos".to_owned(), "2025".to_owned()],
     ));
-    assert_eq!(pane.part_target(0).text(), r"D:\Photos");
+    assert_eq!(pane.part_target(Some(0)).text(), r"D:\Photos");
+    // The drive itself is the root part.
+    assert_eq!(pane.part_target(None).text(), r"D:\");
 }
 
 #[test]
 fn a_filter_that_hid_the_cursor_row_gives_it_back_when_cleared() {
     let mut pane = photos();
     let other = pane.row(2).unwrap().name.clone();
-    pane.press(1, false, false);
-    pane.release(1, false);
+    pane.press(Some(1), false, false);
+    pane.release(Some(1), false);
     assert_eq!(pane.cursor, Some(1));
     pane.set_filter(&other);
     assert_eq!(pane.cursor, None);
@@ -105,14 +108,14 @@ fn the_remote_list_has_no_parent_row() {
         Opened::Folder(Folder::from_remote_path("/var/www/shop/html"))
     );
     // Ctrl+A selects every row, the first one included.
-    remote.key("select-all", false);
+    remote.key(ListKey::SelectAll, false);
     assert_eq!(remote.selected_entries().len(), 12);
     assert!(remote.is_selected(0));
     // A right-click on the first row is a menu of that row.
-    assert!(remote.select_for_menu(0));
+    assert!(remote.select_for_menu(Some(0)));
     assert_eq!(remote.selected_entries()[0].name, "html");
     // The parent folder stays one key away.
-    assert_eq!(remote.key("parent", false), KeyOutcome::Parent);
+    assert_eq!(remote.key(ListKey::Parent, false), KeyOutcome::Parent);
     assert_eq!(remote.parent_target().unwrap().text(), "/var/www");
 }
 
@@ -180,8 +183,8 @@ fn opening_and_going_back_and_up() {
 #[test]
 fn a_refresh_keeps_the_selection_and_selects_a_new_name() {
     let mut pane = photos();
-    pane.press(3, false, false);
-    pane.press(4, false, true);
+    pane.press(Some(3), false, false);
+    pane.press(Some(4), false, true);
     assert!(pane.apply(&listing(2, &["Photos", "2026"], ListKind::Refresh, None)));
     assert_eq!(pane.selected_entries().len(), 2);
     assert!(pane.apply(&listing(
@@ -196,17 +199,17 @@ fn a_refresh_keeps_the_selection_and_selects_a_new_name() {
 #[test]
 fn shift_arrows_extend_and_press_on_selection_waits_for_release() {
     let mut pane = photos();
-    pane.press(3, false, false);
-    assert_eq!(pane.key("down", true), KeyOutcome::Done);
-    assert_eq!(pane.key("down", true), KeyOutcome::Done);
+    pane.press(Some(3), false, false);
+    assert_eq!(pane.key(ListKey::Down, true), KeyOutcome::Done);
+    assert_eq!(pane.key(ListKey::Down, true), KeyOutcome::Done);
     assert_eq!(pane.selected_entries().len(), 3);
-    pane.press(4, false, false);
+    pane.press(Some(4), false, false);
     assert_eq!(
         pane.selected_entries().len(),
         3,
         "a press on the selection keeps it for a drag"
     );
-    pane.release(4, false);
+    pane.release(Some(4), false);
     assert_eq!(pane.selected_entries().len(), 1);
 }
 
@@ -241,8 +244,8 @@ fn cursor_name(pane: &Pane) -> Option<String> {
 fn a_filter_keeps_the_selection_it_shows_and_clearing_it_brings_the_cursor_back() {
     let mut pane = photos();
     // Two photos selected, the cursor on the second.
-    pane.press(3, false, false);
-    pane.press(5, true, false);
+    pane.press(Some(3), false, false);
+    pane.press(Some(5), true, false);
     let first = pane.row(3).unwrap().name.clone();
     let second = pane.row(5).unwrap().name.clone();
     assert_eq!(selected_names(&pane), [first, second.clone()]);
@@ -264,12 +267,12 @@ fn a_filter_keeps_the_selection_it_shows_and_clearing_it_brings_the_cursor_back(
 #[test]
 fn a_sort_change_keeps_the_selection_and_the_cursor_on_their_entries() {
     let mut pane = photos();
-    pane.press(3, false, false);
-    pane.press(4, false, true);
+    pane.press(Some(3), false, false);
+    pane.press(Some(4), false, true);
     let mut before = selected_names(&pane);
     let cursor = cursor_name(&pane);
-    pane.sort_by(1);
-    pane.sort_by(1);
+    pane.sort_by(SortColumn::Size);
+    pane.sort_by(SortColumn::Size);
     assert!(pane.descending);
     let mut after = selected_names(&pane);
     before.sort();
@@ -294,7 +297,7 @@ fn a_sort_change_keeps_the_selection_and_the_cursor_on_their_entries() {
 fn a_refresh_under_a_filter_keeps_the_selection_and_cursor_by_name() {
     let mut pane = photos();
     pane.set_filter("holi");
-    pane.press(0, false, false);
+    pane.press(Some(0), false, false);
     assert_eq!(selected_names(&pane), ["Holiday"]);
     // The new listing has one more match, sorted before Holiday: the names find their rows.
     let mut entries = fixtures::local_folder("D:", &["Photos", "2026"]).unwrap();
@@ -329,7 +332,7 @@ fn the_pane_shares_the_listing_instead_of_copying_it() {
     });
     assert_eq!(Arc::strong_count(&entries), 2);
     pane.set_filter("img");
-    pane.sort_by(2);
+    pane.sort_by(SortColumn::Modified);
     assert_eq!(Arc::strong_count(&entries), 2);
 }
 
@@ -337,14 +340,14 @@ fn the_pane_shares_the_listing_instead_of_copying_it() {
 fn the_footer_follows_selection_changes() {
     let mut pane = photos();
     assert_eq!(pane.footer(), "10 512 items");
-    pane.press(0, false, false);
+    pane.press(Some(0), false, false);
     assert_eq!(pane.footer(), "10 512 items · 1 selected");
-    pane.key("select-all", false);
+    pane.key(ListKey::SelectAll, false);
     assert!(
         pane.footer()
             .starts_with("10 512 items · 10 512 selected (")
     );
-    pane.press(-1, false, false);
+    pane.press(None, false, false);
     assert_eq!(pane.footer(), "10 512 items");
     pane.notice = Some("Copied.".to_owned());
     assert_eq!(pane.footer(), "Copied.");
