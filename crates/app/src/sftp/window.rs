@@ -40,6 +40,7 @@ use penssh_core::transfer::queue::{self, QueueRow, QueueSummary};
 use crate::main_window::quit::BusyWindow;
 use crate::sftp::explorer_drag::{DragOutcome, Shell};
 use crate::sftp::explorer_drop;
+use crate::sftp::loading_cover::cover;
 use crate::sftp::pane::{KeyOutcome, Opened, Pane, group_thousands};
 use crate::sftp::pane_view::{self, PaneEvent, PaneLook, PaneView};
 use crate::sftp::permissions_dialog::{self, PermissionsDialog};
@@ -57,8 +58,6 @@ use crate::win::drag_out::WindowsShell;
 
 /// The height of the bottom panel with its border (`.bottom`).
 const BOTTOM_HEIGHT: f32 = 172.0;
-/// A listing that takes longer than this (seconds) gets the spinner cover.
-const COVER_AFTER: f64 = 0.2;
 
 /// The dialog open over the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3484,22 +3483,6 @@ impl SftpWindow {
     #[cfg(test)]
     pub fn places_store(&self) -> Option<&Places> {
         self.handle.places()
-    }
-}
-
-/// Whether a pane gets the spinner cover: its listing has been on the way for a while, or it
-/// has never had one.
-///
-/// @param waiting when it started waiting, or None.
-/// @param now the egui time.
-/// @param loaded the pane has shown a listing.
-/// @return the cover text, or None.
-fn cover(waiting: Option<f64>, now: f64, loaded: bool) -> Option<&'static str> {
-    let since = waiting?;
-    if !loaded || now - since > COVER_AFTER {
-        Some("Loading…")
-    } else {
-        None
     }
 }
 

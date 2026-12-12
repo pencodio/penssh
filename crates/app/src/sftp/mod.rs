@@ -3,6 +3,7 @@
 
 pub mod explorer_drag;
 pub mod explorer_drop;
+mod loading_cover;
 pub mod pane;
 pub mod pane_view;
 pub mod path_suggest;
