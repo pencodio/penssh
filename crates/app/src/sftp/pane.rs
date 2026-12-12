@@ -110,6 +110,15 @@ pub struct Pane {
     history: Vec<Folder>,
     /// The home folder that `~` names in a typed path, from core; None while unknown.
     pub home: Option<Folder>,
+    /// The name of the row the cursor was last on in this folder: a filter that hides it and is
+    /// cleared again brings the cursor back to it.
+    remembered: Option<String>,
+    /// A folder asked for that has not listed yet: the address bar shows it meanwhile.
+    requested: Option<Folder>,
+    /// Core was seen loading the requested folder.
+    requested_loading: bool,
+    /// The count of failed listings seen in core's snapshot.
+    failed_seen: u64,
 }
 
 impl Pane {
@@ -138,6 +147,10 @@ impl Pane {
             pending: None,
             history: Vec::new(),
             home: None,
+            remembered: None,
+            requested: None,
+            requested_loading: false,
+            failed_seen: 0,
         }
     }
 
@@ -150,6 +163,42 @@ impl Pane {
         Folder {
             drive: self.drive.clone(),
             parts: self.path.clone(),
+        }
+    }
+
+    /// Remembers a folder asked for (opened, Back, a part of the bar, a typed path): the
+    /// address bar shows it until its listing arrives or fails.
+    ///
+    /// @param folder the folder asked for.
+    pub fn request(&mut self, folder: Folder) {
+        self.requested = Some(folder);
+        self.requested_loading = false;
+    }
+
+    /// The folder the address bar shows: the one asked for while it loads, else the pane's.
+    ///
+    /// @return the folder.
+    pub fn bar_folder(&self) -> Folder {
+        self.requested.clone().unwrap_or_else(|| self.folder())
+    }
+
+    /// Follows core's loading state: a listing that failed (or ended without a listing) puts
+    /// the pane's own folder back in the address bar.
+    ///
+    /// @param loading core is loading a listing of the pane.
+    /// @param failed_lists core's count of failed listings of the pane.
+    pub fn follow_request(&mut self, loading: bool, failed_lists: u64) {
+        if failed_lists != self.failed_seen {
+            self.failed_seen = failed_lists;
+            self.requested = None;
+        }
+        if self.requested.is_none() {
+            return;
+        }
+        if loading {
+            self.requested_loading = true;
+        } else if self.requested_loading {
+            self.requested = None;
         }
     }
 
@@ -177,6 +226,9 @@ impl Pane {
             return false;
         }
         self.serial = listing.serial;
+        if listing.kind != ListKind::Refresh {
+            self.requested = None;
+        }
         let same =
             self.loaded && listing.folder.drive == self.drive && listing.folder.parts == self.path;
         let old = self.folder();
@@ -191,6 +243,7 @@ impl Pane {
             self.path.clone_from(&listing.folder.parts);
             self.filter.clear();
             self.cursor = None;
+            self.remembered = None;
             self.anchor = None;
             self.pending = None;
             self.rebuild_keeping(&HashSet::new(), None);
@@ -234,12 +287,13 @@ impl Pane {
     /// @param index -1 for the root, else the index of the path part.
     /// @return the folder.
     pub fn part_target(&self, index: i32) -> Folder {
+        let shown = self.bar_folder();
         let keep = usize::try_from(index.saturating_add(1))
             .unwrap_or(0)
-            .min(self.path.len());
+            .min(shown.parts.len());
         Folder {
-            drive: self.drive.clone(),
-            parts: self.path[..keep].to_vec(),
+            drive: shown.drive,
+            parts: shown.parts.get(..keep).unwrap_or_default().to_vec(),
         }
     }
 
@@ -317,11 +371,23 @@ impl Pane {
             .into_iter()
             .map(|entry| entry.name.clone())
             .collect();
-        let cursor = self
+        let current = self
             .cursor
             .and_then(|row| self.entry_at_row(row))
             .map(|entry| entry.name.clone());
+        if current.is_some() {
+            self.remembered.clone_from(&current);
+        }
+        let cursor = current.or_else(|| self.remembered.clone());
         self.rebuild_keeping(&selected, cursor.as_deref());
+    }
+
+    /// Gives the list the keyboard cursor: the row it was on, else the first row.
+    pub fn cursor_or_first(&mut self) {
+        if self.cursor.is_none() && !self.rows.is_empty() {
+            self.cursor = Some(0);
+            self.anchor = Some(0);
+        }
     }
 
     /// Rebuilds the rows and selects the given names.
@@ -349,6 +415,9 @@ impl Pane {
         }
         self.rows = rows;
         self.cursor = cursor.and_then(|name| self.row_of(name));
+        if self.cursor.is_some() {
+            self.remembered = cursor.map(str::to_owned);
+        }
         self.anchor = self.cursor;
         self.pending = None;
     }
@@ -747,6 +816,70 @@ mod tests {
             kind,
             select: select.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn the_bar_shows_the_folder_asked_for_until_it_lists_or_fails() {
+        let mut pane = photos();
+        let wanted = Folder::local("D:", vec!["Backups".to_owned()]);
+        pane.request(wanted.clone());
+        assert_eq!(pane.bar_folder(), wanted);
+        // Core loads it, then the listing arrives.
+        pane.follow_request(true, 0);
+        assert_eq!(pane.bar_folder(), wanted);
+        pane.apply(&Listing {
+            serial: 100,
+            folder: wanted.clone(),
+            entries: Arc::new(Vec::new()),
+            kind: ListKind::Open,
+            select: None,
+        });
+        pane.follow_request(false, 0);
+        assert_eq!(pane.bar_folder().text(), r"D:\Backups");
+
+        // A refresh of the old folder does not hide the folder asked for.
+        let other = Folder::local("D:", vec!["Projects".to_owned()]);
+        pane.request(other.clone());
+        pane.apply(&Listing {
+            serial: 101,
+            folder: wanted,
+            entries: Arc::new(Vec::new()),
+            kind: ListKind::Refresh,
+            select: None,
+        });
+        assert_eq!(pane.bar_folder(), other);
+        // It failed: the pane's own folder is back.
+        pane.follow_request(false, 1);
+        assert_eq!(pane.bar_folder().text(), r"D:\Backups");
+
+        // Loading ended without a listing (the connection dropped): the same.
+        pane.request(other);
+        pane.follow_request(true, 1);
+        pane.follow_request(false, 1);
+        assert_eq!(pane.bar_folder().text(), r"D:\Backups");
+        // A part clicked while a folder loads is a part of that folder.
+        pane.request(Folder::local(
+            "D:",
+            vec!["Photos".to_owned(), "2025".to_owned()],
+        ));
+        assert_eq!(pane.part_target(0).text(), r"D:\Photos");
+    }
+
+    #[test]
+    fn a_filter_that_hid_the_cursor_row_gives_it_back_when_cleared() {
+        let mut pane = photos();
+        let other = pane.rows[2].name.clone();
+        pane.press(1, false, false);
+        pane.release(1, false);
+        assert_eq!(pane.cursor, Some(1));
+        pane.set_filter(&other);
+        assert_eq!(pane.cursor, None);
+        pane.set_filter("");
+        assert_eq!(pane.cursor, Some(1));
+        // Without a cursor, the list gets one on its first row.
+        pane.set_filter(&other);
+        pane.cursor_or_first();
+        assert_eq!(pane.cursor, Some(0));
     }
 
     #[test]

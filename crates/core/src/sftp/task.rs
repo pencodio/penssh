@@ -692,6 +692,7 @@ impl Core {
         let Some(lister) = self.lister() else {
             if request == self.latest_remote {
                 self.snapshot.remote.loading = false;
+                self.snapshot.remote.failed_lists += 1;
             }
             return;
         };
@@ -1093,7 +1094,10 @@ impl Core {
                         Ok((folder, entries)) => {
                             self.show_listing(local, folder, entries, kind, select)
                         }
-                        Err(banner) => self.snapshot.show_error(&banner.title, &banner.reason),
+                        Err(banner) => {
+                            self.snapshot.pane_mut(local).failed_lists += 1;
+                            self.snapshot.show_error(&banner.title, &banner.reason);
+                        }
                     }
                 }
                 if let Some(held) = waiting {

@@ -4485,6 +4485,170 @@ fn a_click_on_the_suggestion_list_outside_its_lines_keeps_editing() {
 }
 
 #[test]
+fn a_folder_that_does_not_open_puts_the_old_folder_back_in_the_bar() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    type_in_bar(&mut harness, false, "/nowhere");
+    press(&mut harness, Modifiers::NONE, Key::Enter);
+    assert_eq!(remote_folder(harness.state()), "/var/www/shop");
+    assert_eq!(
+        harness.state().pane_state(false).bar_folder().text(),
+        "/var/www/shop"
+    );
+    assert!(harness.state().snapshot().error.is_some());
+    // A folder that opens is in the bar at once.
+    type_in_bar(&mut harness, false, "/var/log");
+    press(&mut harness, Modifiers::NONE, Key::Enter);
+    assert_eq!(
+        harness.state().pane_state(false).bar_folder().text(),
+        "/var/log"
+    );
+}
+
+#[test]
+fn ctrl_l_edits_the_active_bar_and_tab_gives_the_keyboard_back_to_the_list() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    // The local pane is active at first.
+    press(&mut harness, Modifiers::COMMAND, Key::L);
+    assert_eq!(
+        harness.state().path_edit(true).as_deref(),
+        Some(r"D:\Photos\2026")
+    );
+    // Nothing typed: Tab leaves the bar, and the arrows move in the local list.
+    press(&mut harness, Modifiers::NONE, Key::Tab);
+    assert_eq!(harness.state().path_edit(true), None);
+    assert!(harness.ctx.memory(|memory| memory.focused().is_none()));
+    let before = harness.state().pane_state(true).cursor;
+    press(&mut harness, Modifiers::NONE, Key::ArrowDown);
+    assert_ne!(harness.state().pane_state(true).cursor, before);
+    assert!(harness.state().pane_state(true).cursor.is_some());
+    // Escape that ends editing gives the list the keyboard too.
+    press(&mut harness, Modifiers::COMMAND, Key::L);
+    assert!(harness.state().path_edit(true).is_some());
+    press(&mut harness, Modifiers::NONE, Key::Escape);
+    assert_eq!(harness.state().path_edit(true), None);
+    let before = harness.state().pane_state(true).cursor;
+    press(&mut harness, Modifiers::NONE, Key::ArrowDown);
+    assert_ne!(harness.state().pane_state(true).cursor, before);
+    // Once something is typed, Tab completes instead of leaving.
+    press(&mut harness, Modifiers::COMMAND, Key::L);
+    harness.event(Event::Text(r"D:\Pho".to_owned()));
+    harness.run_steps(STEPS);
+    press(&mut harness, Modifiers::NONE, Key::Tab);
+    assert_eq!(
+        harness.state().path_edit(true).as_deref(),
+        Some(r"D:\Photos\")
+    );
+}
+
+#[test]
+fn tab_switches_panes_and_each_keeps_its_cursor_and_selection() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    click_at(
+        &mut harness,
+        Pos2::new(150.0, row_y(4)),
+        PointerButton::Primary,
+    );
+    press(&mut harness, Modifiers::NONE, Key::ArrowDown);
+    let local_cursor = harness.state().pane_state(true).cursor;
+    let local_selection = selected(harness.state(), true);
+    assert_eq!(local_selection.len(), 1);
+    // Tab: the remote list has the keyboard, no button took it.
+    press(&mut harness, Modifiers::NONE, Key::Tab);
+    assert!(harness.ctx.memory(|memory| memory.focused().is_none()));
+    press(&mut harness, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(harness.state().pane_state(false).cursor, Some(0));
+    assert_eq!(selected(harness.state(), false), ["html"]);
+    // The local pane kept its row and selection meanwhile.
+    assert_eq!(harness.state().pane_state(true).cursor, local_cursor);
+    assert_eq!(selected(harness.state(), true), local_selection);
+    // Back to the local pane: Down goes on from where it was.
+    press(&mut harness, Modifiers::NONE, Key::Tab);
+    press(&mut harness, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(
+        harness.state().pane_state(true).cursor,
+        local_cursor.map(|row| row + 1)
+    );
+    // And the remote pane kept its own.
+    press(&mut harness, Modifiers::NONE, Key::Tab);
+    press(&mut harness, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(selected(harness.state(), false), ["logs"]);
+}
+
+/// The name of the row under a pane's keyboard cursor.
+///
+/// @param window the SFTP window.
+/// @param local true for the local pane.
+/// @return the name, or None without a cursor.
+fn cursor_name(window: &SftpWindow, local: bool) -> Option<String> {
+    let pane = window.pane_state(local);
+    pane.cursor
+        .and_then(|row| pane.rows.get(row))
+        .map(|row| row.name.clone())
+}
+
+#[test]
+fn ctrl_f_filters_and_tab_or_escape_give_the_keyboard_back_to_the_list() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    click_at(
+        &mut harness,
+        Pos2::new(150.0, row_y(4)),
+        PointerButton::Primary,
+    );
+    press(&mut harness, Modifiers::NONE, Key::ArrowDown);
+    let old = cursor_name(harness.state(), true).expect("a cursor row");
+    let first = harness.state().pane_state(true).rows[0].name.clone();
+    assert_ne!(old, first);
+
+    // A filter that keeps the cursor row: Tab leaves the box, the cursor stays on it.
+    press(&mut harness, Modifiers::COMMAND, Key::F);
+    harness.event(Event::Text(old.clone()));
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().pane_state(true).filter, old);
+    press(&mut harness, Modifiers::NONE, Key::Tab);
+    assert!(harness.ctx.memory(|memory| memory.focused().is_none()));
+    assert_eq!(harness.state().pane_state(true).filter, old);
+    assert_eq!(
+        cursor_name(harness.state(), true).as_deref(),
+        Some(old.as_str())
+    );
+
+    // Escape clears the filter; the cursor is still on the old row.
+    press(&mut harness, Modifiers::COMMAND, Key::F);
+    // All the text was selected: typing replaces it.
+    harness.event(Event::Text(first.clone()));
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().pane_state(true).filter, first);
+    assert_eq!(cursor_name(harness.state(), true), None);
+    press(&mut harness, Modifiers::NONE, Key::Escape);
+    assert_eq!(harness.state().pane_state(true).filter, "");
+    assert!(harness.ctx.memory(|memory| memory.focused().is_none()));
+    assert_eq!(
+        cursor_name(harness.state(), true).as_deref(),
+        Some(old.as_str())
+    );
+    press(&mut harness, Modifiers::NONE, Key::ArrowDown);
+    assert_ne!(
+        cursor_name(harness.state(), true).as_deref(),
+        Some(old.as_str())
+    );
+
+    // A filter without the cursor row: Tab puts the cursor on the first row left.
+    press(&mut harness, Modifiers::COMMAND, Key::F);
+    harness.event(Event::Text(first.clone()));
+    harness.run_steps(STEPS);
+    press(&mut harness, Modifiers::NONE, Key::Tab);
+    assert_eq!(harness.state().pane_state(true).cursor, Some(0));
+    assert_eq!(
+        cursor_name(harness.state(), true).as_deref(),
+        Some(first.as_str())
+    );
+}
+
+#[test]
 fn a_typed_tilde_opens_the_home_folder() {
     let mut harness = sftp_window();
     harness.run_steps(STEPS);

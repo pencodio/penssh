@@ -1832,6 +1832,27 @@ folder names while a path is typed, like `ls <prefix><Tab>` in bash.
   opens what is in the box; a click on a line opens it. Escape closes the list and keeps the
   text; a second Escape ends editing as before. A click elsewhere ends editing as before, a click
   inside the list (scroll track, margin) keeps editing.
+- **Keyboard into and out of the bar** (owner, 2026-12-12): Ctrl+L edits the active pane's
+  bar with all its text selected (again while it is edited). While the text is still what it
+  was when editing started (nothing typed, no line chosen), Tab and Shift+Tab leave the bar and
+  give the keyboard to that pane's list (its cursor shows); once something was typed or chosen,
+  Tab completes or walks the matches as above. An Escape that ends editing also gives the
+  keyboard to the pane's list. The bar has no tooltip, so Ctrl+L is not shown there.
+- **While a folder loads** (owner, 2026-12-12): a folder asked for (Enter on a typed path or a
+  chosen line, a bar part, a bookmark, a row, Back, Up) shows in the bar at once and stays
+  there until its listing arrives; when it does not open, the bar shows the pane's folder again
+  and the banner says why (`PaneSnapshot::failed_lists` counts those failures; a load that
+  ends without a listing, as when the connection drops, does the same).
+- **Tab between the lists**: with the keyboard in a pane's list (no text box focused), Tab
+  switches to the other pane's list and no button takes the keyboard. Each pane keeps its own
+  cursor row and selection while its folder stays the same; a refresh keeps them by name.
+- **Filter box keys** (owner, 2026-12-12): Ctrl+F gives the active pane's filter box the
+  keyboard with all its text selected; its tooltip says "Filter by name (Ctrl+F)" (the
+  placeholder stays "Filter", as in the mockups). Tab in the filter box gives the keyboard to
+  that pane's list and the filter stays applied: the cursor stays on its row when the filtered
+  list still has it, else it goes to the first row. Escape in the filter box clears the filter
+  and gives the keyboard to the list, the cursor back on the row it was on before filtering
+  (each pane remembers that row by name while its folder stays the same).
 - **Reading folders** (core): the bar sends `SftpCommand::ListFolders { local, folder }` the
   first time the text needs a folder; the answer is added to `PaneSnapshot::folder_names`
   (`FolderNames { serial, folder, names }`, the newest 16 kept; `names` None when the folder

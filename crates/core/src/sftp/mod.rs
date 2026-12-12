@@ -183,6 +183,9 @@ pub struct PaneSnapshot {
     /// The answers to [`SftpCommand::ListFolders`] for the path suggestions (screen 2.14),
     /// oldest first, at most [`MAX_FOLDER_NAMES`].
     pub folder_names: Vec<FolderNames>,
+    /// Counts the listings of the pane that ended without a listing (the folder did not open):
+    /// the address bar then shows the pane's folder again instead of the one asked for.
+    pub failed_lists: u64,
     /// The home folder that `~` names in a typed path: the Windows user folder, or the login
     /// folder once connected. None while unknown.
     pub home: Option<Folder>,

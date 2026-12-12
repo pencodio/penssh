@@ -139,6 +139,7 @@ impl Fake {
                 // As in the task: the user's folder replaces a start folder being tried.
                 snapshot.pane_mut(local).opening = None;
                 if !self.list(snapshot, local, &folder, kind, None) {
+                    snapshot.pane_mut(local).failed_lists += 1;
                     snapshot.show_error(
                         &format!("Could not open {}.", folder.text()),
                         crate::errors::NOT_FOUND,

@@ -44,6 +44,9 @@ pub enum PaneEvent {
     PathPart(i32),
     /// A path was typed and Enter pressed (or a suggestion was opened).
     PathTyped(String),
+    /// Editing the address bar or the filter ended with Tab or Escape: the pane's list gets
+    /// the keyboard.
+    FocusList,
     /// The path suggestions need the folder names of a folder (screen 2.14).
     ListFolders(Folder),
     /// The filter text changed.
@@ -106,10 +109,15 @@ pub struct PaneView {
     editing_path: Option<String>,
     /// The path box was just opened for editing: give it the keyboard.
     focus_path: bool,
+    /// Give the filter box the keyboard, all its text selected, on the next frame (Ctrl+F).
+    pub focus_filter: bool,
     /// The path suggestions of the path box (screen 2.14).
     suggestions: Suggestions,
     /// Put the cursor at the end of the path box's text on the next frame (after a Tab).
     cursor_to_end: bool,
+    /// Something was typed or chosen since editing started (Tab then completes instead of
+    /// leaving the bar).
+    path_edited: bool,
     /// Scroll so the cursor row is visible on the next frame.
     pub scroll_to_cursor: bool,
     /// Outline the cursor row: the keyboard moved it last.
@@ -127,8 +135,10 @@ impl Default for PaneView {
         PaneView {
             editing_path: None,
             focus_path: false,
+            focus_filter: false,
             suggestions: Suggestions::default(),
             cursor_to_end: false,
+            path_edited: false,
             scroll_to_cursor: false,
             show_cursor: false,
             pressed: None,
@@ -139,6 +149,20 @@ impl Default for PaneView {
 }
 
 impl PaneView {
+    /// Starts editing the address bar with a text, all of it selected (a click on the bar,
+    /// Ctrl+L). While the bar is edited already, its text is selected again.
+    ///
+    /// @param text the folder the bar shows.
+    pub fn edit_path(&mut self, text: String) {
+        self.focus_path = true;
+        if self.editing_path.is_some() {
+            return;
+        }
+        self.editing_path = Some(text);
+        self.path_edited = false;
+        self.suggestions.begin();
+    }
+
     /// Hands the folder names core read for the path suggestions to the path box.
     ///
     /// @param answers the pane snapshot's answers, oldest first.
@@ -157,6 +181,7 @@ impl PaneView {
         self.suggestions.begin();
         self.suggestions.typed();
         self.cursor_to_end = true;
+        self.path_edited = true;
     }
 
     /// Chooses a line of the open suggestion list, as Down does (design preview 2.14).
@@ -448,13 +473,33 @@ fn draw_head(
                 small: true,
                 ..InputStyle::default()
             };
-            let response = pen::text_input(ui, "filter", &mut filter, "Filter", 180.0, style);
+            let filter_id = ui.scope_id().with("filter");
+            let focused = ui.memory(|memory| memory.has_focus(filter_id));
+            if focused && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Tab)) {
+                // Tab: the list gets the keyboard and the filter stays applied. egui would
+                // move the keyboard to the next widget instead.
+                ui.memory_mut(|memory| {
+                    memory.surrender_focus(filter_id);
+                    memory.move_focus(egui::FocusDirection::None);
+                });
+                events.push(PaneEvent::FocusList);
+            }
+            let response = pen::text_input(ui, "filter", &mut filter, "Filter", 180.0, style)
+                .on_hover_text("Filter by name (Ctrl+F)");
+            if std::mem::take(&mut view.focus_filter) {
+                response.request_focus();
+                select_all_text(ui.ctx(), filter_id, &filter);
+            }
             if response.changed() {
                 events.push(PaneEvent::Filter(filter));
             }
-            if response.has_focus() && ui.input(|input| input.key_pressed(Key::Escape)) {
+            if (response.has_focus() || response.lost_focus())
+                && ui.input(|input| input.key_pressed(Key::Escape))
+            {
+                // Escape: the filter is cleared and the list gets the keyboard back.
                 events.push(PaneEvent::Filter(String::new()));
                 response.surrender_focus();
+                events.push(PaneEvent::FocusList);
             }
         });
     });
@@ -514,13 +559,15 @@ fn draw_path(
         StrokeKind::Inside,
     );
     let separator = if pane.local { "\\" } else { "/" };
+    // While a folder loads, the bar already shows it.
+    let shown = pane.bar_folder();
     let mut parts: Vec<(String, i32)> = Vec::new();
     if pane.local {
-        parts.push((pane.drive.clone(), -1));
+        parts.push((shown.drive.clone(), -1));
     } else {
         parts.push(("/".to_owned(), -1));
     }
-    for (index, part) in pane.path.iter().enumerate() {
+    for (index, part) in shown.parts.iter().enumerate() {
         parts.push((part.clone(), i32::try_from(index).unwrap_or(i32::MAX)));
     }
     let font = theme.mono(12.0);
@@ -573,9 +620,7 @@ fn draw_path(
         x = part.right();
     }
     if background.on_hover_cursor(egui::CursorIcon::Text).clicked() && !clicked_part {
-        view.editing_path = Some(pane.path_text());
-        view.focus_path = true;
-        view.suggestions.begin();
+        view.edit_path(shown.text());
     }
 }
 
@@ -616,11 +661,19 @@ fn draw_path_edit(
                 input.consume_key(Modifiers::NONE, Key::ArrowDown),
             )
         });
+        if (tab || back_tab) && !view.path_edited {
+            // Nothing typed or chosen yet: Tab leaves the bar for the pane's list.
+            view.suggestions.end();
+            ui.memory_mut(|memory| memory.surrender_focus(edit_id));
+            events.push(PaneEvent::FocusList);
+            return;
+        }
         if (tab || back_tab) && view.suggestions.tab(&mut text, &place, back_tab) {
             view.cursor_to_end = true;
         }
         if (up || down) && view.suggestions.step(&mut text, &place, down) {
             view.cursor_to_end = true;
+            view.path_edited = true;
         }
     }
     if let Some(folder) = view.suggestions.folder_to_ask(&text, &place) {
@@ -674,6 +727,7 @@ fn draw_path_edit(
     }
     if response.changed() {
         view.suggestions.typed();
+        view.path_edited = true;
     }
     let (enter, escape) = ui.input(|input| {
         (
@@ -687,6 +741,7 @@ fn draw_path_edit(
         } else {
             view.suggestions.end();
             response.surrender_focus();
+            events.push(PaneEvent::FocusList);
         }
         return;
     }

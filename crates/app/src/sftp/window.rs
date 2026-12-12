@@ -14,7 +14,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Instant;
 
-use eframe::egui::{self, Color32, Event, FontId, Key, Pos2, Rect, ScrollArea, Sense, Ui, Vec2};
+use eframe::egui::{
+    self, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, ScrollArea, Sense, Ui, Vec2,
+};
 use penssh_core::agent::{AgentKeys, Notify};
 use penssh_core::drag_out::{self, Marker};
 use penssh_core::engine::Engine;
@@ -464,6 +466,8 @@ impl SftpWindow {
             if let Some(folder) = pane_snapshot.opening.as_ref() {
                 self.pane(local).show_opening(folder);
             }
+            self.pane(local)
+                .follow_request(pane_snapshot.loading, pane_snapshot.failed_lists);
             self.pane(local).home.clone_from(&pane_snapshot.home);
             self.view(local)
                 .take_folder_names(&pane_snapshot.folder_names);
@@ -562,6 +566,9 @@ impl SftpWindow {
     fn list(&mut self, local: bool, folder: Folder, kind: ListKind) {
         if !local && !self.connected() {
             return;
+        }
+        if kind != ListKind::Refresh {
+            self.pane(local).request(folder.clone());
         }
         self.handle.send(SftpCommand::List {
             local,
@@ -1298,6 +1305,13 @@ impl SftpWindow {
                         self.list(local, folder, ListKind::Open);
                     }
                 }
+                PaneEvent::FocusList => {
+                    self.active_local = local;
+                    self.pane(local).cursor_or_first();
+                    let view = self.view(local);
+                    view.show_cursor = true;
+                    view.scroll_to_cursor = true;
+                }
                 PaneEvent::ListFolders(folder) => {
                     self.handle.send(SftpCommand::ListFolders { local, folder });
                 }
@@ -1336,6 +1350,19 @@ impl SftpWindow {
             self.drag = None;
             return;
         }
+        if ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::L)) {
+            // Ctrl+L: the active pane's address bar, all its text selected.
+            let local = self.active_local;
+            let text = self.pane(local).bar_folder().text();
+            self.view(local).edit_path(text);
+            return;
+        }
+        if ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::F)) {
+            // Ctrl+F: the active pane's filter box, all its text selected.
+            let local = self.active_local;
+            self.view(local).focus_filter = true;
+            return;
+        }
         if ctx.memory(|memory| memory.focused().is_some()) {
             return;
         }
@@ -1366,7 +1393,13 @@ impl SftpWindow {
                     continue;
                 }
                 Key::Tab => {
+                    // The other pane's list keeps its own cursor and selection. egui would
+                    // give the keyboard to the first button: keep it in the lists.
                     self.active_local = !self.active_local;
+                    ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+                    let view = self.view(self.active_local);
+                    view.show_cursor = true;
+                    view.scroll_to_cursor = true;
                     continue;
                 }
                 _ => continue,
