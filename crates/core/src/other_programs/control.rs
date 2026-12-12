@@ -913,12 +913,10 @@ impl ControlPipe {
     /// Accepts clients for ever, each served on its own task.
     ///
     /// @param state what the answers come from.
-    /// @return only when a new pipe instance cannot be created.
-    pub async fn run(mut self, state: ControlState) -> io::Result<()> {
-        loop {
-            self.next.connect().await?;
-            let fresh = crate::agent::pipe::create_instance(&self.name, &self.security, false)?;
-            let connected = std::mem::replace(&mut self.next, fresh);
+    /// @return only when the pipe cannot get a listening instance back
+    ///   (`agent::pipe::accept_clients`).
+    pub async fn run(self, state: ControlState) -> io::Result<()> {
+        let serve = |connected: NamedPipeServer| {
             let client = crate::agent::pipe::client_process_id(&connected);
             tokio::spawn(serve_connection(
                 connected,
@@ -926,7 +924,8 @@ impl ControlPipe {
                 ANSWER_TIME,
                 client,
             ));
-        }
+        };
+        crate::agent::pipe::accept_clients(&self.name, &self.security, self.next, serve).await
     }
 }
 

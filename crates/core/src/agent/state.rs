@@ -972,21 +972,35 @@ pub(crate) async fn run(
     // (docs/spec.md, Milestone 11, "Keys on the pipe for other programs").
     let pipes = AgentPipe::create(&pipe_name)
         .and_then(|programs| Ok((programs, AgentPipe::create(&core.terminal_pipe)?)));
-    let status = match pipes {
+    // A pipe that stops for good (no new instance can be made) sends its error here, so the
+    // status bar no longer says the agent runs.
+    let (lost_sender, mut lost) = mpsc::unbounded_channel::<std::io::Error>();
+    let mut status = match pipes {
         Ok((programs, terminals)) => {
-            tokio::spawn(programs.run_for_programs(core.ring(), programs_slot));
-            tokio::spawn(terminals.run(core.ring()));
+            let programs_lost = lost_sender.clone();
+            let ring = core.ring();
+            tokio::spawn(async move {
+                if let Err(error) = programs.run_for_programs(ring, programs_slot).await {
+                    let _ = programs_lost.send(error);
+                }
+            });
+            let ring = core.ring();
+            tokio::spawn(async move {
+                if let Err(error) = terminals.run(ring).await {
+                    let _ = lost_sender.send(error);
+                }
+            });
             AgentStatus::Running
         }
         Err(error) => AgentStatus::NotRunning(pipe_error_text(&error)),
     };
-    let publish = |core: &AgentCore| {
+    let publish = |core: &AgentCore, status: &AgentStatus| {
         if let Ok(mut snapshot) = shared.lock() {
-            *snapshot = core.snapshot(&pipe_name, &status);
+            *snapshot = core.snapshot(&pipe_name, status);
         }
         notify();
     };
-    publish(&core);
+    publish(&core, &status);
     let mut timer = tokio::time::interval(TICK);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -998,7 +1012,7 @@ pub(crate) async fn run(
                 let mut next = core.handle(command, Instant::now());
                 while let Some(job) = next {
                     // Show "checking" while the key is decrypted.
-                    publish(&core);
+                    publish(&core, &status);
                     let (job, result) = match tokio::task::spawn_blocking(move || {
                         let result = job.run();
                         (job, result)
@@ -1010,17 +1024,29 @@ pub(crate) async fn run(
                     };
                     next = core.finish(job, result, Instant::now());
                 }
-                publish(&core);
+                publish(&core, &status);
+            }
+            Some(error) = lost.recv() => {
+                status = AgentStatus::NotRunning(pipe_lost_text(&error));
+                publish(&core, &status);
             }
             _ = timer.tick() => {
                 if core.tick(Instant::now()) {
-                    publish(&core);
+                    publish(&core, &status);
                 }
             }
         }
     }
     // The UI is gone: wipe every key before the task ends.
     core.handle(super::AgentCommand::LockAll, Instant::now());
+}
+
+/// The text for a pipe that stopped while PenSSH ran: Windows refused every new instance.
+///
+/// @param error the last error.
+/// @return the reason.
+fn pipe_lost_text(error: &std::io::Error) -> String {
+    format!("The agent pipe stopped working: {error}")
 }
 
 /// The text for a pipe that could not be created.

@@ -4,6 +4,7 @@
 //! pipes").
 
 use std::io;
+use std::time::Duration;
 
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 
@@ -66,14 +67,12 @@ impl AgentPipe {
     /// Accepts clients for ever, each served on its own task.
     ///
     /// @param ring the unlocked keys.
-    /// @return only when a new pipe instance cannot be created.
-    pub async fn run(mut self, ring: KeyRing) -> io::Result<()> {
-        loop {
-            self.next.connect().await?;
-            let fresh = create_instance(&self.name, &self.security, false)?;
-            let connected = std::mem::replace(&mut self.next, fresh);
+    /// @return only when the pipe cannot get a listening instance back ([`accept_clients`]).
+    pub async fn run(self, ring: KeyRing) -> io::Result<()> {
+        let serve = |connected: NamedPipeServer| {
             tokio::spawn(serve_connection(connected, ring.clone()));
-        }
+        };
+        accept_clients(&self.name, &self.security, self.next, serve).await
     }
 
     /// Accepts clients of the pipe for other programs for ever: each is served on its own task,
@@ -81,16 +80,13 @@ impl AgentPipe {
     ///
     /// @param ring the unlocked keys.
     /// @param slot where the gate is.
-    /// @return only when a new pipe instance cannot be created.
+    /// @return only when the pipe cannot get a listening instance back ([`accept_clients`]).
     pub async fn run_for_programs(
-        mut self,
+        self,
         ring: KeyRing,
         slot: super::ProgramsSlot,
     ) -> io::Result<()> {
-        loop {
-            self.next.connect().await?;
-            let fresh = create_instance(&self.name, &self.security, false)?;
-            let connected = std::mem::replace(&mut self.next, fresh);
+        let serve = |connected: NamedPipeServer| {
             let client = client_process_id(&connected);
             tokio::spawn(serve_programs(
                 connected,
@@ -98,6 +94,96 @@ impl AgentPipe {
                 ring.clone(),
                 slot.clone(),
             ));
+        };
+        accept_clients(&self.name, &self.security, self.next, serve).await
+    }
+}
+
+/// How many times in a row a new pipe instance is tried before the pipe gives up.
+const RECREATE_ATTEMPTS: u32 = 6;
+
+/// The wait before the second try to create a pipe instance; it doubles after each failure.
+const RECREATE_FIRST_WAIT: Duration = Duration::from_millis(50);
+
+/// Accepts the clients of a pipe for ever. A client that fails to connect costs only its own
+/// instance: a new one listens and the loop goes on. A new instance that Windows refuses is tried
+/// again after a short, growing wait.
+///
+/// @param name the pipe name.
+/// @param security the current-user-only security attributes.
+/// @param first the instance that already listens (made by `create`).
+/// @param serve called with each connected instance; it starts serving it on its own task.
+/// @return only when no listening instance could be made in [`RECREATE_ATTEMPTS`] tries: the
+///   last error.
+pub(crate) async fn accept_clients<F>(
+    name: &str,
+    security: &PipeSecurity,
+    first: NamedPipeServer,
+    serve: F,
+) -> io::Result<()>
+where
+    F: FnMut(NamedPipeServer),
+{
+    let make = || create_instance(name, security, false);
+    accept_with(name, first, make, serve).await
+}
+
+/// [`accept_clients`] with the way new instances are made given, so tests can make it fail.
+///
+/// @param name the pipe name, for the messages.
+/// @param first the instance that already listens.
+/// @param make creates one more instance of the pipe.
+/// @param serve called with each connected instance.
+/// @return only when `make` failed [`RECREATE_ATTEMPTS`] times in a row: the last error.
+async fn accept_with<M, F>(
+    name: &str,
+    first: NamedPipeServer,
+    mut make: M,
+    mut serve: F,
+) -> io::Result<()>
+where
+    M: FnMut() -> io::Result<NamedPipeServer>,
+    F: FnMut(NamedPipeServer),
+{
+    let mut next = first;
+    loop {
+        match next.connect().await {
+            Ok(()) => {
+                let fresh = recreate_instance(name, &mut make).await?;
+                let connected = std::mem::replace(&mut next, fresh);
+                serve(connected);
+            }
+            Err(error) => {
+                // Only the pipe name and the system error: nothing secret.
+                eprintln!("PenSSH: a client of {name} could not connect: {error}");
+                // The failed instance closes once its replacement listens.
+                next = recreate_instance(name, &mut make).await?;
+            }
+        }
+    }
+}
+
+/// Creates one more instance of a pipe, trying again with a growing wait when it fails.
+///
+/// @param name the pipe name, for the messages.
+/// @param make creates the instance.
+/// @return the instance, or the last error after [`RECREATE_ATTEMPTS`] tries.
+async fn recreate_instance<M>(name: &str, make: &mut M) -> io::Result<NamedPipeServer>
+where
+    M: FnMut() -> io::Result<NamedPipeServer>,
+{
+    let mut wait = RECREATE_FIRST_WAIT;
+    let mut attempt = 1;
+    loop {
+        match make() {
+            Ok(instance) => return Ok(instance),
+            Err(error) if attempt >= RECREATE_ATTEMPTS => return Err(error),
+            Err(error) => {
+                eprintln!("PenSSH: {name} could not make a new instance, trying again: {error}");
+                tokio::time::sleep(wait).await;
+                wait *= 2;
+                attempt += 1;
+            }
         }
     }
 }
@@ -137,7 +223,13 @@ pub(crate) fn create_instance(
 
 #[cfg(test)]
 mod tests {
-    use super::{AgentPipe, identity_agent_value, pipe_name_for};
+    use std::time::Duration;
+
+    use std::io;
+
+    use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
+
+    use super::{AgentPipe, accept_with, create_instance, identity_agent_value, pipe_name_for};
 
     #[test]
     fn pipe_names_are_safe_for_ssh() {
@@ -160,6 +252,77 @@ mod tests {
             let first = AgentPipe::create(&name).unwrap();
             assert!(AgentPipe::create(&name).is_err());
             drop(first);
+        });
+    }
+
+    /// Opens a client of a pipe, waiting up to two seconds for an instance to listen.
+    async fn open_client(name: &str) -> Option<NamedPipeClient> {
+        for _ in 0..100 {
+            match ClientOptions::new().open(name) {
+                Ok(opened) => return Some(opened),
+                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        }
+        None
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_refused_new_instance_is_tried_again_and_the_pipe_goes_on() {
+        runtime().block_on(async {
+            let name = format!(r"\\.\pipe\penssh-test-{}", crate::profiles::new_id(&[]));
+            let pipe = AgentPipe::create(&name).unwrap();
+            // Windows refuses the next two instances, then gives them again.
+            let mut refusals = 2;
+            let security = pipe.security;
+            let maker_name = name.clone();
+            let make = move || {
+                if refusals > 0 {
+                    refusals -= 1;
+                    return Err(io::Error::other("refused for the test"));
+                }
+                create_instance(&maker_name, &security, false)
+            };
+            let (served, mut connections) = tokio::sync::mpsc::unbounded_channel();
+            let serve = move |connected| {
+                let _ = served.send(connected);
+            };
+            let loop_name = name.clone();
+            let server =
+                tokio::spawn(async move { accept_with(&loop_name, pipe.next, make, serve).await });
+            for _ in 0..2 {
+                let client = open_client(&name).await;
+                assert!(client.is_some(), "no pipe instance listens");
+                let connected =
+                    tokio::time::timeout(Duration::from_secs(5), connections.recv()).await;
+                assert!(matches!(connected, Ok(Some(_))), "the pipe stopped");
+            }
+            assert!(!server.is_finished());
+        });
+    }
+
+    #[test]
+    fn a_pipe_that_cannot_make_instances_any_more_returns_the_error() {
+        runtime().block_on(async {
+            let name = format!(r"\\.\pipe\penssh-test-{}", crate::profiles::new_id(&[]));
+            let pipe = AgentPipe::create(&name).unwrap();
+            let make = || Err(io::Error::other("refused for the test"));
+            let serve = |_connected| {};
+            let loop_name = name.clone();
+            let server =
+                tokio::spawn(async move { accept_with(&loop_name, pipe.next, make, serve).await });
+            let _client = open_client(&name).await.unwrap();
+            let ended = tokio::time::timeout(Duration::from_secs(10), server)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(ended.unwrap_err().to_string(), "refused for the test");
         });
     }
 }
