@@ -296,13 +296,21 @@ impl PensshApp {
         true
     }
 
-    /// Lists the SFTP windows that still have transfers or files open for editing.
+    /// Lists the SFTP windows that still have transfers or files open for editing. Each window
+    /// first takes core's newest state: a minimized window has no frames that would.
     ///
+    /// @param now the egui time.
     /// @return one entry per busy window.
-    fn busy_windows(&self) -> Vec<BusyWindow> {
+    fn busy_windows(&self, now: f64) -> Vec<BusyWindow> {
         self.sftp_windows
             .iter()
-            .filter_map(|open| open.with_window(|window| window.busy_window()).flatten())
+            .filter_map(|open| {
+                open.with_window(|window| {
+                    window.sync(now);
+                    window.busy_window()
+                })
+                .flatten()
+            })
             .collect()
     }
 
@@ -310,7 +318,7 @@ impl PensshApp {
     ///
     /// @param ctx the egui context of the main window.
     fn quit(&mut self, ctx: &egui::Context) {
-        let busy = self.busy_windows();
+        let busy = self.busy_windows(ctx.input(|input| input.time));
         if busy.is_empty() {
             self.quit_now(ctx);
         } else {
@@ -386,12 +394,17 @@ impl PensshApp {
 impl eframe::App for PensshApp {
     /// Runs before every frame and also while the main window is minimized, when `ui` does not
     /// run: `penssh open` must restore a minimized window. A PenSSH started by `penssh ssh`
-    /// minimizes itself here.
+    /// minimizes itself here. The SFTP windows egui does not draw (minimized or covered) are
+    /// followed here too, so a close from the taskbar works while the main window is minimized.
     ///
     /// @param ctx the egui context.
     /// @param _frame the eframe frame.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.follow_start_and_front_requests(ctx);
+        for open in &self.sftp_windows {
+            open.follow_undrawn(ctx, &self.sftp_sender);
+        }
+        self.follow_sftp_events();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -406,7 +419,7 @@ impl eframe::App for PensshApp {
         self.follow_sftp_events();
         // Closing the main window with SFTP work left asks first, like File > Quit.
         if ctx.input(|input| input.viewport().close_requested()) {
-            let busy = self.busy_windows();
+            let busy = self.busy_windows(ctx.input(|input| input.time));
             if self.quit_confirmed || busy.is_empty() {
                 // The close goes through: this is the last frame.
                 self.store_layouts_on_close();
@@ -453,6 +466,35 @@ mod tests {
         app.store_layouts_on_close();
         assert_eq!(app.places.layout(), WindowLayout::default());
         assert!(app.places.take_save_error().is_none());
+    }
+
+    #[test]
+    fn quitting_reads_what_a_window_without_frames_still_has_to_do() {
+        let mut app = PensshApp::with_fixtures();
+        let id = egui::ViewportId::from_hash_of("sftp-quit-test");
+        let place = PlacedWindow::new(app.places.place_sftp(None));
+        app.sftp_windows.push(SftpViewport::new(
+            id,
+            SftpWindow::with_fixtures("web-01"),
+            egui::ViewportBuilder::default(),
+            place,
+        ));
+        let change_in_core = |app: &PensshApp, running: usize| {
+            for open in &app.sftp_windows {
+                open.with_window(|window| {
+                    window.change_core_snapshot(|snapshot| snapshot.busy.running = running);
+                });
+            }
+        };
+        // A transfer started while the window was minimized (no frames of its own).
+        change_in_core(&app, 1);
+        assert_eq!(app.busy_windows(0.0).len(), 1, "the Quit dialog lists it");
+        // It finished while the window was minimized.
+        change_in_core(&app, 0);
+        assert!(
+            app.busy_windows(0.0).is_empty(),
+            "nothing is left to ask about"
+        );
     }
 
     /// Runs one frame of the start and front logic.

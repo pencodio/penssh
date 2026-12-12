@@ -1,8 +1,14 @@
+// Design screens: 2.1 to 2.15 (every SFTP screen is drawn in this native window), 2.10 (the
+// close of a window with work left).
+
 //! The native window of one SFTP window. Each is a deferred egui viewport, so it repaints on its
 //! own: a spinner or a mouse move in one SFTP window no longer redraws the main window and every
 //! other SFTP window. The window lives in a shared cell that the viewport draws; what it hands
 //! back to the app (actions, layouts to save, the close) goes over a channel, and the app reads
 //! it in the main window's next frame.
+//!
+//! egui gives a minimized or covered window no frames of its own. The app follows such a window
+//! from the main window's frames (`follow_undrawn`): its layout, and a close from the taskbar.
 
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -146,6 +152,62 @@ impl SftpViewport {
         ctx.show_viewport_deferred(id, builder, move |ui, _class| {
             draw_window(ui, id, &shared, &events);
         });
+    }
+
+    /// Follows the window from a frame of the main window while egui gives it no frames of its
+    /// own (minimized or covered): its layout and minimized state, and a close request from the
+    /// taskbar. A window with nothing left to do closes; one with work left is shown again, and
+    /// its own frame sees the close and asks first (screen 2.10). Does nothing while the window
+    /// is drawn. Call it every frame of the main window, also while the main window is minimized.
+    ///
+    /// @param ctx the egui context, in the main window's frame.
+    /// @param events where the window sends what it hands back.
+    pub fn follow_undrawn(&self, ctx: &egui::Context, events: &EventSender) {
+        let id = self.id;
+        let Some(info) = ctx.input(|input| input.raw.viewports.get(&id).cloned()) else {
+            return;
+        };
+        if info.visible() != Some(false) {
+            return;
+        }
+        let now = Instant::now();
+        let time = ctx.input(|input| input.time);
+        let mut handed_back = Vec::new();
+        {
+            let mut guard = lock(&self.shared);
+            let shared = &mut *guard;
+            if shared.closed {
+                return;
+            }
+            let Some(window) = shared.window.as_mut() else {
+                return;
+            };
+            let (due, wait) = shared.place.follow_undrawn(&info, ctx.zoom_factor(), now);
+            if let Some(saved) = due {
+                handed_back.push(SftpEvent::Layout(saved));
+            }
+            if let Some(wait) = wait {
+                ctx.request_repaint_after_for(wait, egui::ViewportId::ROOT);
+            }
+            if info.close_requested() {
+                window.sync(time);
+                if window.may_close_now() {
+                    shared.closed = true;
+                    if let Some(saved) = shared.place.on_close() {
+                        handed_back.push(SftpEvent::Layout(saved));
+                    }
+                    handed_back.push(SftpEvent::Closed);
+                    ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Visible(false));
+                } else {
+                    // The close stays in the window's input until its next frame.
+                    ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
+                }
+            }
+        }
+        for event in handed_back {
+            let _ = events.send((id, event));
+        }
     }
 }
 
@@ -338,5 +400,123 @@ mod tests {
         );
         drop(windows);
         assert!(lock(&shared).window.is_none());
+    }
+
+    /// The viewport info the main window's frame sees for a window egui does not draw.
+    ///
+    /// @param minimized true for a minimized window, false for one covered by other windows.
+    /// @param close true when the user asked it to close (from the taskbar).
+    /// @return the info.
+    fn undrawn_info(minimized: bool, close: bool) -> egui::ViewportInfo {
+        let outer = egui::Rect::from_min_size(
+            egui::Pos2::new(200.0, 120.0),
+            egui::Vec2::new(1100.0, 680.0),
+        );
+        let events = if close {
+            vec![egui::ViewportEvent::Close]
+        } else {
+            Vec::new()
+        };
+        egui::ViewportInfo {
+            native_pixels_per_point: Some(1.0),
+            minimized: Some(minimized),
+            occluded: Some(!minimized),
+            maximized: Some(false),
+            outer_rect: Some(outer),
+            inner_rect: Some(outer.shrink(8.0)),
+            events,
+            ..Default::default()
+        }
+    }
+
+    /// Runs one frame of the main window as the app does: undrawn windows are followed, then all
+    /// are kept open. Native windows, so egui draws none of them in this frame.
+    ///
+    /// @param ctx the egui context.
+    /// @param window the window.
+    /// @param info its viewport info as the main window sees it.
+    /// @param events where it sends what it hands back.
+    /// @return the commands the frame sent to the window.
+    fn undrawn_frame(
+        ctx: &egui::Context,
+        window: &SftpViewport,
+        info: egui::ViewportInfo,
+        events: &EventSender,
+    ) -> Vec<egui::ViewportCommand> {
+        let mut input = egui::RawInput::default();
+        input.viewports.insert(window.id(), info);
+        let mut output = ctx.run_pass(input, |ctx| {
+            window.follow_undrawn(ctx, events);
+            window.show(ctx, events);
+        });
+        output.textures_delta.clear();
+        output
+            .viewport_output
+            .get(&window.id())
+            .map(|viewport| viewport.commands.clone())
+            .unwrap_or_default()
+    }
+
+    /// A native-window context and a fixture window in it.
+    ///
+    /// @return the context and the window.
+    fn native_window() -> (egui::Context, SftpViewport) {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let window = fixture_viewport(egui::ViewportId::from_hash_of("sftp-test"));
+        (ctx, window)
+    }
+
+    #[test]
+    fn a_minimized_window_with_nothing_to_do_closes_from_the_taskbar() {
+        let (ctx, window) = native_window();
+        let (sender, receiver) = channel();
+        let commands = undrawn_frame(&ctx, &window, undrawn_info(true, true), &sender);
+        let events: Vec<_> = receiver.try_iter().collect();
+        assert!(
+            events
+                .iter()
+                .any(|(_, event)| matches!(event, SftpEvent::Closed)),
+            "the app drops it: {events:?}"
+        );
+        assert!(commands.contains(&egui::ViewportCommand::Visible(false)));
+        // Later frames do not close it twice.
+        undrawn_frame(&ctx, &window, undrawn_info(true, true), &sender);
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_minimized_window_with_work_left_is_shown_again_to_ask_first() {
+        let (ctx, window) = native_window();
+        let (sender, receiver) = channel();
+        // Core started a transfer while the window was minimized: the window has not seen it.
+        window.with_window(|window| {
+            window.change_core_snapshot(|snapshot| snapshot.busy.running = 1);
+        });
+        let commands = undrawn_frame(&ctx, &window, undrawn_info(true, true), &sender);
+        assert!(receiver.try_recv().is_err(), "it does not close");
+        assert!(commands.contains(&egui::ViewportCommand::Minimized(false)));
+        assert!(commands.contains(&egui::ViewportCommand::Focus));
+    }
+
+    #[test]
+    fn a_drawn_window_handles_its_own_close() {
+        let (ctx, window) = native_window();
+        let (sender, receiver) = channel();
+        let mut info = undrawn_info(false, true);
+        info.occluded = Some(false);
+        let commands = undrawn_frame(&ctx, &window, info, &sender);
+        assert!(receiver.try_recv().is_err());
+        assert!(commands.is_empty(), "{commands:?}");
+    }
+
+    #[test]
+    fn a_minimized_window_is_no_place_to_cascade_from() {
+        let (ctx, window) = native_window();
+        let (sender, _receiver) = channel();
+        undrawn_frame(&ctx, &window, undrawn_info(false, false), &sender);
+        assert!(window.with_place(|place| place.normal_rect()).is_some());
+        undrawn_frame(&ctx, &window, undrawn_info(true, false), &sender);
+        assert!(window.with_place(|place| place.normal_rect()).is_none());
     }
 }

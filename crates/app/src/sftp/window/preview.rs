@@ -366,6 +366,15 @@ impl SftpWindow {
         self.edit_snapshot(change);
     }
 
+    /// Changes the fixture snapshot on core's side only, as core does while the window is not
+    /// drawn; the window takes it at its next `sync` (tests).
+    ///
+    /// @param change what to change.
+    #[cfg(test)]
+    pub fn change_core_snapshot(&mut self, change: impl FnOnce(&mut SftpSnapshot)) {
+        self.handle.edit_fixed(change);
+    }
+
     /// Gives a pane (tests).
     ///
     /// @param local true for the local pane.

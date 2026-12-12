@@ -103,6 +103,15 @@ struct PreviewApp {
 }
 
 impl eframe::App for PreviewApp {
+    /// Runs the app's own logic before every frame, as in the app: the SFTP windows egui does not
+    /// draw are followed there.
+    ///
+    /// @param ctx the egui context.
+    /// @param frame the eframe frame.
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        eframe::App::logic(&mut self.app, ctx, frame);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let context = ui.ctx().clone();
         let capture = self.arguments.screenshot.is_some();

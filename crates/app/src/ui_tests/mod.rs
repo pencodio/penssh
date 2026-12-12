@@ -45,6 +45,7 @@ mod opened_files;
 mod other_programs;
 mod permissions;
 mod sftp_panes;
+mod sftp_viewport;
 mod transfers;
 
 /// Frames to run after an input; the spinner and menus keep asking for more, so the harness

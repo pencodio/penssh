@@ -531,7 +531,7 @@ impl SftpWindow {
     /// @param ctx the egui context of the window.
     /// @return true when the window may close now.
     pub fn allow_close(&mut self, ctx: &egui::Context) -> bool {
-        if self.close_confirmed || !self.snapshot.busy.any() {
+        if self.may_close_now() {
             return true;
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -550,6 +550,14 @@ impl SftpWindow {
         self.dialog = Some(SftpDialog::CloseBusy);
         ctx.request_repaint();
         false
+    }
+
+    /// Whether a close request may go through without asking: nothing is left to do, or the user
+    /// already answered Close window in the 2.10 dialog.
+    ///
+    /// @return true when the window may close.
+    pub fn may_close_now(&self) -> bool {
+        self.close_confirmed || !self.snapshot.busy.any()
     }
 
     /// What this window still has to do, for the Quit dialog (screen 1.5).

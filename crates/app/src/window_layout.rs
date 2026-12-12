@@ -3,7 +3,7 @@
 //! `ViewportCommand`s. Draws nothing. See "Window positions" in `docs/spec.md`.
 
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use penssh_core::window_layout::{
@@ -248,18 +248,52 @@ impl PlacedWindow {
         if !self.corrected {
             self.correct(ctx, &sample, zoom);
         }
-        if self.tracker.is_none() {
-            self.tracker = saved_from_sample(&sample).map(WindowTracker::new);
-        }
-        self.last = Some(sample);
-        let tracker = self.tracker.as_mut()?;
-        tracker.observe(&sample);
-        let due = tracker.take_due(now);
-        if let Some(wait) = tracker.time_until_due(now) {
+        let (due, wait) = self.observe(sample, now);
+        if let Some(wait) = wait {
             // Each window has a viewport of its own: the repaint is for the window being followed.
             ctx.request_repaint_after(wait);
         }
         due
+    }
+
+    /// Follows a window that egui does not draw (minimized or covered), from the main window's
+    /// frame, so its layout and its minimized state stay known. Changes nothing on the window.
+    ///
+    /// @param info the window's viewport info, as the main window's frame sees it.
+    /// @param zoom egui's zoom factor.
+    /// @param now the time.
+    /// @return the layout to save now, if any, and how long until a waiting change is due.
+    pub fn follow_undrawn(
+        &mut self,
+        info: &egui::ViewportInfo,
+        zoom: f32,
+        now: Instant,
+    ) -> (Option<SavedWindow>, Option<Duration>) {
+        match sample_from_info(info, zoom, now) {
+            Some(sample) => self.observe(sample, now),
+            None => (None, None),
+        }
+    }
+
+    /// Takes a new sample of the window.
+    ///
+    /// @param sample the sample.
+    /// @param now the time.
+    /// @return the layout to save now, if any, and how long until a waiting change is due.
+    fn observe(
+        &mut self,
+        sample: WindowSample,
+        now: Instant,
+    ) -> (Option<SavedWindow>, Option<Duration>) {
+        if self.tracker.is_none() {
+            self.tracker = saved_from_sample(&sample).map(WindowTracker::new);
+        }
+        self.last = Some(sample);
+        let Some(tracker) = self.tracker.as_mut() else {
+            return (None, None);
+        };
+        tracker.observe(&sample);
+        (tracker.take_due(now), tracker.time_until_due(now))
     }
 
     /// The first-frame corrections: the position check, then maximize.

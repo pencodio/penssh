@@ -893,8 +893,8 @@ and Windows picks the position.
 - **Our own file, not eframe's persistence.** eframe 0.37 can save the window
   (`NativeOptions::persist_window`, `eframe-0.37.0/src/epi.rs:382`), but only with its
   `persistence` feature (`eframe-0.37.0/Cargo.toml:86`, which adds `ron` and serde to egui;
-  PenSSH builds eframe without it, `Cargo.toml:18`), only for the root window (immediate
-  viewports like the SFTP windows are never saved), into its own file
+  PenSSH builds eframe without it, `Cargo.toml:18`), only for the root window (the SFTP
+  windows, deferred viewports, are never saved), into its own file
   `%APPDATA%\<app id>\data\app.ron` (`eframe-0.37.0/src/native/file_storage.rs:17`), and it
   clamps to the whole monitor, not the work area without the taskbar
   (`egui-winit-0.37.0/src/window_settings.rs:284`). PenSSH keeps the feature off and sets
@@ -1056,9 +1056,23 @@ maximized.
 ### SFTP windows
 
 - Screens: all of 2.x, unchanged.
-- `PensshApp::open_sftp` (`app.rs:97`) works out the placement when the window opens and keeps
-  the builder in `OpenSftp` (`app.rs:16`); `show_sftp_windows` (`app.rs:174`) passes that same
-  builder every frame instead of building a new one (`app.rs:177`). egui only turns builder
+- Each SFTP window is a deferred egui viewport (`SftpViewport`, `sftp_viewport.rs:52`), so it
+  repaints on its own: a spinner or a mouse move in one window does not redraw the main window
+  or the other SFTP windows (an immediate viewport repaints its parent and every sibling). The
+  window lives in a shared cell that its viewport draws (`draw_window`, `sftp_viewport.rs:229`);
+  actions, layouts to save and the close go back to the app over a channel, read in the main
+  window's next frame (`follow_sftp_events`, `app.rs:343`). Core wakes only that window.
+- egui gives a minimized or covered window no frames of its own. Every frame of the main window
+  (also while it is minimized, in `App::logic`) follows such a window from its viewport info
+  (`follow_undrawn`, `sftp_viewport.rs:165`): its layout and minimized state, and a close from
+  the taskbar. With nothing left to do it closes; with work left it is shown again and asks
+  first (screen 2.10). The Quit check (screen 1.5) takes each window's newest state from core
+  first.
+- `PensshApp::open_sftp` (`app.rs:183`) works out the placement when the window opens and keeps
+  the builder in its `SftpViewport`; `show_sftp_windows` (`app.rs:360`) passes that same builder
+  every frame of the main window instead of building a new one (`SftpViewport::show`,
+  `sftp_viewport.rs:140`). egui closes a viewport left out of a frame of the main window, so
+  every open window is passed every frame. egui only turns builder
   fields that changed between frames into commands (`ViewportBuilder::patch`, position at
   `egui-0.37.0/src/viewport.rs:764`), so a fixed builder never pulls a moved window back.
 - Placement: the `[sftp]` entry through `place`, then the cascade:
@@ -1072,8 +1086,8 @@ maximized.
 - Saved: when the user moved, resized, maximized or restored that window (after it settles),
   and on close **only if** the user changed it since it opened. A cascaded window that was never
   touched does not overwrite the entry, so cascades do not drift from one run to the next. The
-  close is the one that goes through (`allow_close`, `app.rs:186`); quitting the app (which
-  clears all SFTP windows, `app.rs:167`) counts as closing each one.
+  close is the one that goes through (`allow_close`, `sftp_viewport.rs:255`); quitting the app
+  (which clears all SFTP windows, `app.rs:337`) counts as closing each one.
 
 ### When a layout is saved
 

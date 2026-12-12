@@ -460,10 +460,12 @@ impl SftpWindow {
         self.snapshot.connection.is_connected()
     }
 
-    /// Takes the newest snapshot from core: listings, the prompt, the connection state.
+    /// Takes the newest snapshot from core: listings, the prompt, the connection state. `show`
+    /// does it every frame; the app does it too for a window egui does not draw (minimized or
+    /// covered), before it reads what the window still has to do.
     ///
     /// @param now the egui time, for the spinner cover.
-    fn sync(&mut self, now: f64) {
+    pub fn sync(&mut self, now: f64) {
         let Some(snapshot) = self.handle.changed_since(&mut self.seen) else {
             return;
         };
