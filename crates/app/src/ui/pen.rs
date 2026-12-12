@@ -557,6 +557,10 @@ pub fn empty_state(ui: &Ui, rect: Rect, message: &str) {
         .galley(label.center() - galley.size() / 2.0, galley, theme.muted);
 }
 
+/// How often a turning spinner asks for its next frame: about 30 frames a second, smooth enough
+/// for a 1.25 s turn without drawing every frame the screen could show.
+pub const SPINNER_FRAME: std::time::Duration = std::time::Duration::from_millis(33);
+
 /// Draws a turning spinner: a light ring with a coloured quarter (`.spin`).
 ///
 /// @param ui where to draw; asks for the next frame.
@@ -577,7 +581,7 @@ pub fn spinner(ui: &Ui, center: Pos2, ring: Color32, head: Color32) {
         .collect();
     ui.painter()
         .add(Shape::line(points, Stroke::new(2.0, head)));
-    ui.ctx().request_repaint();
+    ui.ctx().request_repaint_after(SPINNER_FRAME);
 }
 
 /// The angle of the spinner's head at a time: one turn every 1.25 s.

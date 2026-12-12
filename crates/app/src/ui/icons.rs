@@ -107,7 +107,10 @@ impl Icon {
             let uv = Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0));
             painter.image(texture.id, rect, uv, color);
         } else {
-            painter.ctx().request_repaint();
+            // Not loaded yet: look again soon, without asking for every frame.
+            painter
+                .ctx()
+                .request_repaint_after(crate::ui::pen::SPINNER_FRAME);
         }
     }
 }

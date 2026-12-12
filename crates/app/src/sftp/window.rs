@@ -40,7 +40,7 @@ use penssh_core::transfer::queue::{self, QueueRow, QueueSummary};
 use crate::main_window::quit::BusyWindow;
 use crate::sftp::explorer_drag::{DragOutcome, Shell};
 use crate::sftp::explorer_drop;
-use crate::sftp::loading_cover::cover;
+use crate::sftp::loading_cover::{cover, cover_due_in};
 use crate::sftp::pane::{KeyOutcome, Opened, Pane, group_thousands};
 use crate::sftp::pane_view::{self, PaneEvent, PaneLook, PaneView};
 use crate::sftp::permissions_dialog::{self, PermissionsDialog};
@@ -673,9 +673,15 @@ impl SftpWindow {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(250));
         }
-        if self.local_waiting.is_some() || self.remote_waiting.is_some() {
+        // A pane that waits for a listing repaints once its Loading cover is due; the listing
+        // itself wakes the window when it comes.
+        let due = [
+            cover_due_in(self.local_waiting, now, self.local.loaded),
+            cover_due_in(self.remote_waiting, now, self.remote.loaded),
+        ];
+        if let Some(seconds) = due.into_iter().flatten().reduce(f64::min) {
             ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(100));
+                .request_repaint_after(std::time::Duration::from_secs_f64(seconds));
         }
         action
     }
