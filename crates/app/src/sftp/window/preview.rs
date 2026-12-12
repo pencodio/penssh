@@ -1,0 +1,450 @@
+// Design screens: 2.1, 2.1b, 2.1c, 2.1d, 2.1e, 2.1f, 2.2, 2.2b, 2.3, 2.3b, 2.4, 2.5, 2.5b, 2.6,
+// 2.6b, 2.6c, 2.6d, 2.7, 2.8, 2.9, 2.10, 2.11, 2.12, 2.12b, 2.12c, 2.13, 2.14.
+
+//! The design-preview and test side of the SFTP window: fixture rows and screens for
+//! `show_screen` and the accessors the tests read.
+
+use super::{
+    Arc, ChmodProgress, ConnectionState, Direction, Instant, OpenPrompt, PathBuf, Pos2, Prompt,
+    QueueRow, QueueSummary, SftpCommand, SftpSnapshot, SftpWindow, egui, fixtures, queue,
+};
+
+#[cfg(test)]
+use super::{ClashAnswer, Pane, PermissionsDialog, Places, Rect, SftpDialog, Shell};
+
+impl SftpWindow {
+    // ------------------------------------------------------------------ design preview
+
+    /// Fills the Queue tab with fixture rows, the way core would publish them.
+    ///
+    /// @param rows the rows.
+    /// @param summary the summary next to the tabs.
+    #[cfg(any(test, feature = "design-preview"))]
+    pub(super) fn show_fixture_queue(&mut self, rows: Vec<QueueRow>, summary: QueueSummary) {
+        self.edit_snapshot(move |snapshot| {
+            snapshot.busy = queue::busy_counts(&rows);
+            snapshot.queue = Arc::new(rows);
+            snapshot.queue_summary = Some(summary);
+        });
+    }
+
+    /// Selects rows of the remote pane (design preview and tests).
+    ///
+    /// @param rows the row indexes; the first replaces the selection, the others are added.
+    #[cfg(any(test, feature = "design-preview"))]
+    pub(super) fn select_remote_rows(&mut self, rows: &[usize]) {
+        for (position, row) in rows.iter().enumerate() {
+            let row = i32::try_from(*row).unwrap_or(0);
+            self.remote.press(row, position > 0, false);
+            self.remote.release(row, false);
+        }
+    }
+
+    /// Changes the fixture snapshot and takes it over at once (design preview and tests).
+    ///
+    /// @param change what to change.
+    #[cfg(any(test, feature = "design-preview"))]
+    pub(super) fn edit_snapshot(&mut self, change: impl FnOnce(&mut SftpSnapshot)) {
+        self.handle.edit_fixed(change);
+        self.sync(0.0);
+    }
+
+    /// Types a path in a pane's address bar with its suggestions read, and chooses a line as
+    /// Down does (design screen 2.14).
+    ///
+    /// @param local the pane.
+    /// @param text the typed text.
+    /// @param downs how many times Down is pressed.
+    #[cfg(any(test, feature = "design-preview"))]
+    pub(super) fn show_typed_path(&mut self, local: bool, text: &str, downs: usize) {
+        self.view(local).type_path(text);
+        let place = crate::sftp::path_suggest::Place::of(self.pane(local));
+        if let Some(split) = penssh_core::sftp::completion::split_typed(
+            text,
+            local,
+            &place.current,
+            place.home.as_ref(),
+        ) {
+            self.handle.send(SftpCommand::ListFolders {
+                local,
+                folder: split.folder,
+            });
+        }
+        let snapshot = self.handle.snapshot();
+        self.view(local)
+            .take_folder_names(&snapshot.pane(local).folder_names);
+        for _ in 0..downs {
+            self.view(local).step_suggestion(&place);
+        }
+    }
+
+    /// Puts the window in one of the states of the design screens, with fixture data. The menu,
+    /// dialog and drag screens go through the same code as a real click.
+    ///
+    /// @param ctx the egui context.
+    /// @param screen the design screen number: 2.1 to 2.10.
+    /// @return false when the screen is not an SFTP window screen.
+    #[cfg(any(test, feature = "design-preview"))]
+    pub fn show_screen(&mut self, ctx: &egui::Context, screen: &str) -> bool {
+        let saved = "SHA256:q3VtR0hN6l1yW8cKsB2fJ5eD0aTgUu4oMiPz8X9w";
+        let lost_at = "12:41".to_owned();
+        let reason = "Connection reset by peer.".to_owned();
+        let prompt = |prompt: Prompt| {
+            move |snapshot: &mut SftpSnapshot| {
+                snapshot.connection = ConnectionState::Connecting;
+                snapshot.prompt = Some(OpenPrompt { serial: 1, prompt });
+            }
+        };
+        match screen {
+            "2.1" => {}
+            "2.1b" => {
+                let (rows, summary) = fixtures::queue_2_1b(false);
+                self.show_fixture_queue(rows, summary);
+            }
+            "2.1c" => {
+                let (rows, summary) = fixtures::queue_2_1b(false);
+                self.show_fixture_queue(rows, summary);
+                self.bottom_tab = 1;
+            }
+            "2.1f" => {
+                let (rows, summary) = fixtures::queue_2_1f();
+                self.show_fixture_queue(rows, summary);
+            }
+            "2.1g" => {
+                let (rows, summary) = fixtures::queue_2_1g();
+                self.show_fixture_queue(rows, summary);
+            }
+            "2.1h" => {
+                let (rows, summary) = fixtures::queue_2_1h();
+                let restored = rows.len();
+                self.show_fixture_queue(rows, summary);
+                self.edit_snapshot(move |snapshot| snapshot.restored = restored);
+            }
+            "2.1d" => self.edit_snapshot(|snapshot| {
+                snapshot.connection = ConnectionState::Failed {
+                    reason: "Login failed: the server did not accept the key servers_ed25519 or the password.".to_owned(),
+                };
+            }),
+            "2.1e" => self.edit_snapshot(|snapshot| {
+                snapshot.show_error("Could not delete logs.", "Permission denied.");
+            }),
+            "2.2" => {
+                let (rows, summary) = fixtures::queue_2_1b(false);
+                self.show_fixture_queue(rows, summary);
+                self.edit_snapshot(|snapshot| {
+                    snapshot.file_exists =
+                        Some(fixtures::file_exists_question(Direction::Upload));
+                });
+            }
+            "2.2b" => {
+                let (rows, summary) = fixtures::queue_2_1f();
+                self.show_fixture_queue(rows, summary);
+                self.edit_snapshot(|snapshot| {
+                    snapshot.edit_changed = Some(fixtures::edit_changed_question());
+                });
+                self.follow_edit_changed();
+            }
+            "2.3" => self.edit_snapshot(prompt(Prompt::HostKeyNew {
+                hop: "web-01".to_owned(),
+                host: "web-01.example.com:22".to_owned(),
+                key_type: "ED25519".to_owned(),
+                fingerprint: saved.to_owned(),
+            })),
+            "2.3b" => self.edit_snapshot(prompt(Prompt::HostKeyChanged {
+                hop: "web-01".to_owned(),
+                host: "web-01.example.com:22".to_owned(),
+                key_type: "ED25519".to_owned(),
+                saved_fingerprint: saved.to_owned(),
+                fingerprint: "SHA256:H7nLw2QeR9sTzY0vXc3bK8pMaJ1uGd6fE4iO5lNq".to_owned(),
+            })),
+            "2.4" => {
+                self.edit_snapshot(|snapshot| {
+                    "backup@10.0.4.17:22".clone_into(&mut snapshot.address);
+                    prompt(Prompt::Password {
+                        target: "backup@10.0.4.17".to_owned(),
+                        wrong: false,
+                        can_remember: true,
+                    })(snapshot);
+                });
+                // Sample text so the dots show; not a real password.
+                "sample-pw!".clone_into(&mut self.password);
+            }
+            "2.5" | "2.5b" => {
+                let (rows, summary) = fixtures::queue_2_1b(true);
+                self.show_fixture_queue(rows, summary);
+                let reconnecting = screen == "2.5b";
+                self.edit_snapshot(move |snapshot| {
+                    snapshot.connection = if reconnecting {
+                        ConnectionState::Reconnecting {
+                            lost_at,
+                            reason,
+                            attempt: 2,
+                            attempts: 5,
+                            next_attempt_at: Some(
+                                Instant::now() + std::time::Duration::from_millis(3_500),
+                            ),
+                        }
+                    } else {
+                        ConnectionState::Disconnected {
+                            lost_at,
+                            reason,
+                            attempts: 5,
+                        }
+                    };
+                });
+            }
+            "2.6" => self.open_context_menu(ctx, true, 4, Pos2::new(236.0, 320.0)),
+            "2.6b" => self.open_context_menu(ctx, false, -1, Pos2::new(760.0, 334.0)),
+            // Under the drive box, which sits after the Bookmarks button (milestone 9).
+            "2.6c" => self.open_drive_menu(ctx, Pos2::new(122.0, 102.0)),
+            // The remote Bookmarks list under its button; /var/www/shop is bookmarked.
+            "2.13" => self.open_bookmarks_menu(ctx, false, Pos2::new(632.0, 104.0)),
+            // A path typed in the remote bar: the folders of /var/www/shop, "html" chosen.
+            "2.14" => self.show_typed_path(false, "/var/www/shop/", 2),
+            // Tab moved the keyboard to the remote pane: the local selection turns grey.
+            "2.15" => {
+                self.local.cursor = Some(5);
+                self.local_view.show_cursor = true;
+                self.select_remote_rows(&[5]);
+                self.remote_view.show_cursor = true;
+                self.active_local = false;
+            }
+            "2.6d" => self.open_context_menu(ctx, false, 5, Pos2::new(760.0, 364.0)),
+            "2.7" => self.show_delete(true),
+            "2.11" => {
+                self.select_remote_rows(&[6]);
+                self.open_context_menu(ctx, false, 6, Pos2::new(760.0, 344.0));
+            }
+            "2.12" => {
+                self.select_remote_rows(&[6]);
+                self.show_permissions();
+            }
+            "2.12b" => {
+                self.select_remote_rows(&[0, 2, 6]);
+                self.show_permissions();
+                // The mockup shows the folder part after the box was ticked.
+                if let Some(dialog) = self.permissions.as_mut() {
+                    dialog.set_inside(true);
+                }
+            }
+            "2.12c" => self.edit_snapshot(|snapshot| {
+                snapshot.remote.busy = true;
+                snapshot.permissions = Some(ChmodProgress {
+                    done: 340,
+                    total: 1204,
+                    more: true,
+                });
+            }),
+            "2.8" => {
+                self.local.press(3, false, false);
+                self.local.release(3, false);
+                self.local.cursor = Some(3);
+                self.show_rename(true);
+            }
+            "2.9" => self.start_drag(true, Some(Pos2::new(760.0, 312.0))),
+            "2.10" => {
+                let (rows, summary) = fixtures::queue_2_1f();
+                self.show_fixture_queue(rows, summary);
+                self.allow_close(ctx);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Gives the state of the open Permissions dialog (tests).
+    ///
+    /// @return the dialog, or None.
+    #[cfg(test)]
+    pub fn permissions_state(&self) -> Option<&PermissionsDialog> {
+        self.permissions.as_ref()
+    }
+
+    /// Gives the open dialog (tests).
+    ///
+    /// @return the dialog, or None.
+    #[cfg(test)]
+    pub fn dialog(&self) -> Option<SftpDialog> {
+        self.dialog
+    }
+
+    /// Gives the file-exists dialog's choice and the "same for the others" box (tests).
+    ///
+    /// @return the chosen option and the box.
+    #[cfg(test)]
+    pub fn conflict_answer(&self) -> (ClashAnswer, bool) {
+        (self.conflict_choice, self.conflict_same)
+    }
+
+    /// Puts the pointer at a fixed screen point instead of reading it with `GetCursorPos`, as
+    /// files dragged in from Explorer would have it (tests).
+    ///
+    /// @param pointer the point in physical screen pixels, or None for none.
+    #[cfg(test)]
+    pub fn set_screen_pointer(&mut self, pointer: Option<(i32, i32)>) {
+        self.fixed_screen_pointer = pointer;
+    }
+
+    /// Gives the drop target text drawn last frame for files from Explorer (tests).
+    ///
+    /// @return the text, or None when no target was drawn.
+    #[cfg(test)]
+    pub fn explorer_hint(&self) -> Option<&str> {
+        self.explorer_hint.as_deref()
+    }
+
+    /// Tells whether rows are being dragged (tests).
+    ///
+    /// @return true during a drag.
+    #[cfg(test)]
+    pub fn drag_active(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// Lets remote rows be dragged out to Explorer, with the marker made in a temp folder.
+    /// Real windows get this PenSSH's temp folder when they connect; the design preview uses
+    /// the user's temp folder.
+    ///
+    /// @param temp the folder to make the marker in.
+    #[cfg(any(test, feature = "design-preview"))]
+    pub fn allow_drag_out(&mut self, temp: PathBuf) {
+        self.drag_temp = Some(temp);
+    }
+
+    /// Puts a stand-in for Explorer in place of the real shell (tests).
+    ///
+    /// @param shell the stand-in.
+    #[cfg(test)]
+    pub fn set_shell(&mut self, shell: Box<dyn Shell>) {
+        self.shell = shell;
+    }
+
+    /// Sets what the folder picker answers (tests).
+    ///
+    /// @param folder the picked folder, or None for Cancel.
+    #[cfg(test)]
+    pub fn set_picked_folder(&mut self, folder: Option<PathBuf>) {
+        self.picked_folder = folder;
+    }
+
+    /// Tells how often the folder picker opened (tests).
+    ///
+    /// @return the count.
+    #[cfg(test)]
+    pub fn pickers_opened(&self) -> usize {
+        self.pickers_opened
+    }
+    /// Tells whether core is still looking for the folder of a drop on Explorer (tests).
+    ///
+    /// @return true while the answer has not been taken.
+    #[cfg(test)]
+    pub fn drop_lookup_pending(&self) -> bool {
+        self.drop_lookup.is_some()
+    }
+
+    /// Tells whether the user answered Close window in the 2.10 dialog (tests).
+    ///
+    /// @return true after that answer.
+    #[cfg(test)]
+    pub fn close_confirmed(&self) -> bool {
+        self.close_confirmed
+    }
+
+    /// Gives the tab shown in the bottom panel (tests).
+    ///
+    /// @return 0 for Queue, 1 for Log.
+    #[cfg(test)]
+    pub fn bottom_tab(&self) -> usize {
+        self.bottom_tab
+    }
+
+    /// Changes the fixture snapshot and takes it over at once (tests).
+    ///
+    /// @param change what to change.
+    #[cfg(test)]
+    pub fn change_snapshot(&mut self, change: impl FnOnce(&mut SftpSnapshot)) {
+        self.edit_snapshot(change);
+    }
+
+    /// Gives a pane (tests).
+    ///
+    /// @param local true for the local pane.
+    /// @return the pane.
+    #[cfg(test)]
+    pub fn pane_state(&self, local: bool) -> &Pane {
+        if local { &self.local } else { &self.remote }
+    }
+
+    /// Gives the text of a pane's address bar while it is edited (tests).
+    ///
+    /// @param local true for the local pane.
+    /// @return the text, or None when the bar is not edited.
+    #[cfg(test)]
+    pub fn path_edit(&self, local: bool) -> Option<String> {
+        let view = if local {
+            &self.local_view
+        } else {
+            &self.remote_view
+        };
+        view.editing_path().map(str::to_owned)
+    }
+
+    /// Gives the lines of a pane's suggestion list while it shows, and the chosen one (tests).
+    ///
+    /// @param local true for the local pane.
+    /// @return the folder names (empty when the list does not show) and the chosen index.
+    #[cfg(test)]
+    pub fn suggestion_lines(&self, local: bool) -> (Vec<String>, Option<usize>) {
+        let (view, pane) = if local {
+            (&self.local_view, &self.local)
+        } else {
+            (&self.remote_view, &self.remote)
+        };
+        view.suggestion_lines(pane)
+    }
+
+    /// Gives where a pane was drawn last (tests).
+    ///
+    /// @param local true for the local pane.
+    /// @return the pane's rectangle.
+    #[cfg(test)]
+    pub fn pane_rect(&self, local: bool) -> Rect {
+        if local {
+            self.local_view.rect
+        } else {
+            self.remote_view.rect
+        }
+    }
+
+    /// Gives the snapshot shown (tests).
+    ///
+    /// @return the snapshot.
+    #[cfg(test)]
+    pub fn snapshot(&self) -> &SftpSnapshot {
+        &self.snapshot
+    }
+
+    /// Tells whether the Password box is empty (tests).
+    ///
+    /// @return true when nothing typed is kept.
+    #[cfg(test)]
+    pub fn password_is_empty(&self) -> bool {
+        self.password.is_empty()
+    }
+
+    /// Tells whether a menu is open (tests).
+    ///
+    /// @return true when one is open.
+    #[cfg(test)]
+    pub fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    /// Gives the store of the window's bookmarks (tests fill it).
+    ///
+    /// @return the store, or None.
+    #[cfg(test)]
+    pub fn places_store(&self) -> Option<&Places> {
+        self.handle.places()
+    }
+}
