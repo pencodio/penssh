@@ -179,6 +179,11 @@ var SFTP_CSS = [
   ".row{height:22px;border-top:1px solid #EFEEE8}",
   ".row.sel{background:#E8EEFB}",
   ".row.sel .nm{color:#1E3A7B}",
+  // The keyboard cursor row; in the pane without the keyboard the selection and cursor are grey.
+  ".row.cur{box-shadow:inset 0 0 0 1px #2E54B8;border-radius:2px}",
+  ".row.off.sel{background:#E8E7E1}",
+  ".row.off.sel .nm{color:#4E4E4A}",
+  ".row.off.cur{box-shadow:inset 0 0 0 1px #C9C8C1}",
   ".nm{display:flex;align-items:center;gap:8px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}",
   ".nm .ic{display:flex;color:#6B6B66}",
   ".nm .ic.folder{color:#2E54B8}",
@@ -286,7 +291,7 @@ var REMOTE_ROWS = [
  *   Permissions and Owner columns; on unless false), bookmarks (milestone 9: both panes have the
  *   Bookmarks button, on unless false; 'remote' draws the remote one pressed), remotePath
  *   (optional HTML replacing the remote address bar), remoteOverlay (optional HTML drawn inside
- *   the remote pane, over its list).
+ *   the remote pane, over its list), localRows (optional: the local pane with other rows).
  * @returns {string} HTML of the window.
  */
 function sftpWindow(o) {
@@ -320,7 +325,7 @@ function sftpWindow(o) {
     '<span class="btn btn-s btn-i" aria-label="Delete" title="Delete">' + icon('trash') + '</span>' +
     '<span class="btn btn-s btn-i" aria-label="Refresh" title="Refresh">' + icon('refresh') + '</span>';
 
-  var localRows = LOCAL_ROWS.map(fileRow).join('');
+  var localRows = (o.localRows || LOCAL_ROWS).map(fileRow).join('');
   var localPane = '<section class="pane" aria-label="Local"><div class="pane-head"><div class="pane-tools">' +
     '<span class="btn btn-s btn-i" aria-label="Back">' + icon('back') + '</span>' +
     '<span class="btn btn-s btn-i" aria-label="Up">' + icon('up') + '</span>' +
@@ -1592,6 +1597,29 @@ screens.push({
   description: 'A path is typed in the remote address bar: the list under it offers the folders of the folder typed so far that start with the last part (here all of /var/www/shop/). Tab completes; Up and Down choose a line and put it in the bar (here html), and typing / goes on into its folders; Enter or a click opens, Escape closes the list. The local pane has the same list for local folders.',
   css: SFTP_CSS + "\n" + RIGHTS_CSS + "\n" + SUGGEST_CSS,
   body: sftpWindow({ status: 'connected', bottom: 'empty', rights: true, remotePath: typedPath, remoteOverlay: suggestions })
+});
+
+// The local pane without the keyboard: its three selected rows and its cursor row (the last
+// one) in grey; the remote pane has the keyboard, its cursor on the selected row.
+var inactiveLocalRows = LOCAL_ROWS.map(function (row, index, rows) {
+  if (row[4] !== 'sel') {
+    return row;
+  }
+  var last = index === rows.length - 1 || rows[index + 1][4] !== 'sel';
+  return row.slice(0, 4).concat([last ? 'sel off cur' : 'sel off']);
+});
+var activeRemoteRows = REMOTE_ROWS.map(function (row, index) {
+  return index === 5 ? row.slice(0, 4).concat(['sel cur']) : row;
+});
+
+screens.push({
+  number: '2.15', file: '2.15-inactive-pane.html', title: 'SFTP · Keyboard in the remote pane', size: [1100, 640],
+  description: 'Tab moved the keyboard to the remote pane: its selected row has the blue fill and the blue cursor outline. The local pane keeps its selection and cursor row, drawn in grey (selection_inactive fill, selection_inactive_ink names, cursor_inactive outline), so the pane with the keyboard shows at a glance.',
+  css: SFTP_CSS + "\n" + RIGHTS_CSS,
+  body: sftpWindow({
+    status: 'connected', bottom: 'empty', localRows: inactiveLocalRows,
+    remoteRows: activeRemoteRows, remoteFoot: '12 items · 1 selected (2.1 KB)'
+  })
 });
 
 /**

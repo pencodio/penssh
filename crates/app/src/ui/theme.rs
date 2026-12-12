@@ -29,6 +29,12 @@ pub struct Theme {
     pub primary: Color32,
     pub primary_dark: Color32,
     pub primary_tint: Color32,
+    /// Selected rows of the file pane without the keyboard (screen 2.15).
+    pub selection_inactive: Color32,
+    /// Names of those rows.
+    pub selection_inactive_ink: Color32,
+    /// The cursor outline of the file pane without the keyboard.
+    pub cursor_inactive: Color32,
     pub ok: Color32,
     pub ok_tint: Color32,
     pub warn: Color32,
@@ -99,6 +105,9 @@ pub const PENSSH: Theme = Theme {
     primary: Color32::from_rgb(0x2E, 0x54, 0xB8),
     primary_dark: Color32::from_rgb(0x1E, 0x3A, 0x7B),
     primary_tint: Color32::from_rgb(0xE8, 0xEE, 0xFB),
+    selection_inactive: Color32::from_rgb(0xE8, 0xE7, 0xE1),
+    selection_inactive_ink: Color32::from_rgb(0x4E, 0x4E, 0x4A),
+    cursor_inactive: Color32::from_rgb(0xC9, 0xC8, 0xC1),
     ok: Color32::from_rgb(0x26, 0x7A, 0x4A),
     ok_tint: Color32::from_rgb(0xE6, 0xF1, 0xEA),
     warn: Color32::from_rgb(0xE3, 0xAE, 0x34),

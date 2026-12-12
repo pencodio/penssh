@@ -630,6 +630,7 @@ impl SftpWindow {
             Rect::from_min_max(Pos2::new(local_rect.right() + 12.0, panes.top()), panes.max);
 
         let local_look = PaneLook {
+            active: self.active_local,
             show_hidden: self.show_hidden,
             cover: cover(self.local_waiting, now, self.local.loaded),
             busy: self.snapshot.local.busy,
@@ -705,6 +706,7 @@ impl SftpWindow {
             ),
         };
         PaneLook {
+            active: !self.active_local,
             dimmed,
             cover: cover_text,
             empty,
@@ -3237,6 +3239,14 @@ impl SftpWindow {
             "2.13" => self.open_bookmarks_menu(ctx, false, Pos2::new(632.0, 104.0)),
             // A path typed in the remote bar: the folders of /var/www/shop, "html" chosen.
             "2.14" => self.show_typed_path(false, "/var/www/shop/", 2),
+            // Tab moved the keyboard to the remote pane: the local selection turns grey.
+            "2.15" => {
+                self.local.cursor = Some(5);
+                self.local_view.show_cursor = true;
+                self.select_remote_rows(&[5]);
+                self.remote_view.show_cursor = true;
+                self.active_local = false;
+            }
             "2.6d" => self.open_context_menu(ctx, false, 5, Pos2::new(760.0, 364.0)),
             "2.7" => self.show_delete(true),
             "2.11" => {

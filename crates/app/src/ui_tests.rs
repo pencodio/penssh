@@ -4648,6 +4648,83 @@ fn ctrl_f_filters_and_tab_or_escape_give_the_keyboard_back_to_the_list() {
     );
 }
 
+/// Counts the rectangles of the last frame with a fill or an outline of a colour.
+///
+/// @param harness the test harness.
+/// @param color the colour looked for.
+/// @param outline true to match the outline colour, false the fill.
+/// @return how many rectangles have it.
+fn rects_in(
+    harness: &Harness<'_, SftpWindow>,
+    color: eframe::egui::Color32,
+    outline: bool,
+) -> usize {
+    /// Counts in one shape and the shapes inside it.
+    ///
+    /// @param shape the shape.
+    /// @param color the colour looked for.
+    /// @param outline true to match the outline colour.
+    /// @return the count.
+    fn count(shape: &eframe::egui::Shape, color: eframe::egui::Color32, outline: bool) -> usize {
+        match shape {
+            eframe::egui::Shape::Rect(rect) => {
+                let found = if outline {
+                    rect.stroke.color == color && rect.stroke.width > 0.0
+                } else {
+                    rect.fill == color
+                };
+                usize::from(found)
+            }
+            eframe::egui::Shape::Vec(shapes) => shapes
+                .iter()
+                .map(|inner| count(inner, color, outline))
+                .sum(),
+            _ => 0,
+        }
+    }
+    harness
+        .output()
+        .shapes
+        .iter()
+        .map(|clipped| count(&clipped.shape, color, outline))
+        .sum()
+}
+
+#[test]
+fn the_pane_without_the_keyboard_shows_its_selection_and_cursor_in_grey() {
+    let theme = crate::ui::theme::theme();
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    click_at(
+        &mut harness,
+        Pos2::new(150.0, row_y(4)),
+        PointerButton::Primary,
+    );
+    press(&mut harness, Modifiers::NONE, Key::ArrowDown);
+    harness.run_steps(STEPS);
+    // The local pane has the keyboard: blue selection and cursor, nothing grey.
+    assert!(rects_in(&harness, theme.primary_tint, false) >= 1);
+    assert!(rects_in(&harness, theme.primary, true) >= 1);
+    assert_eq!(rects_in(&harness, theme.selection_inactive, false), 0);
+    assert_eq!(rects_in(&harness, theme.cursor_inactive, true), 0);
+
+    // Tab and Down in the remote pane: the local row turns grey, the remote one is blue.
+    press(&mut harness, Modifiers::NONE, Key::Tab);
+    press(&mut harness, Modifiers::NONE, Key::ArrowDown);
+    harness.run_steps(STEPS);
+    assert_eq!(rects_in(&harness, theme.selection_inactive, false), 1);
+    assert_eq!(rects_in(&harness, theme.cursor_inactive, true), 1);
+    assert!(rects_in(&harness, theme.primary_tint, false) >= 1);
+    assert_eq!(selected(harness.state(), false), ["html"]);
+
+    // Back to the local pane: the remote row is the grey one now.
+    press(&mut harness, Modifiers::NONE, Key::Tab);
+    harness.run_steps(STEPS);
+    assert_eq!(rects_in(&harness, theme.selection_inactive, false), 1);
+    assert_eq!(rects_in(&harness, theme.cursor_inactive, true), 1);
+    assert!(harness.state().pane_state(true).cursor.is_some());
+}
+
 #[test]
 fn a_typed_tilde_opens_the_home_folder() {
     let mut harness = sftp_window();

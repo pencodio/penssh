@@ -1846,6 +1846,11 @@ folder names while a path is typed, like `ls <prefix><Tab>` in bash.
 - **Tab between the lists**: with the keyboard in a pane's list (no text box focused), Tab
   switches to the other pane's list and no button takes the keyboard. Each pane keeps its own
   cursor row and selection while its folder stays the same; a refresh keeps them by name.
+- **Which pane has the keyboard** (owner, 2026-12-12, screen 2.15): the pane with the keyboard
+  draws its selected rows with the blue fill (`primary_tint`, names in `primary_dark`) and its
+  cursor row with a 1px `primary` outline; the other pane keeps its selection and cursor but
+  draws them grey (`selection_inactive` fill, `selection_inactive_ink` names, a 1px
+  `cursor_inactive` outline).
 - **Filter box keys** (owner, 2026-12-12): Ctrl+F gives the active pane's filter box the
   keyboard with all its text selected; its tooltip says "Filter by name (Ctrl+F)" (the
   placeholder stays "Filter", as in the mockups). Tab in the filter box gives the keyboard to

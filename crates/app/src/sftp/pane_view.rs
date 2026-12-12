@@ -1,6 +1,7 @@
 // Design screens: 2.1, 2.1d (empty), 2.5 (dimmed), 2.3 (connecting cover), 2.6, 2.6b, 2.8, 2.9,
 // 2.11 (Permissions and Owner columns), 2.12c (footer while permissions change), 2.13 (Bookmarks
-// button), 2.14 (address bar while a path is typed; the list itself is in `path_suggest.rs`).
+// button), 2.14 (address bar while a path is typed; the list itself is in `path_suggest.rs`),
+// 2.15 (the selection and cursor of the pane without the keyboard in grey).
 
 //! Draws one file pane of the SFTP window (`.pane`, `.pane-head`, `.path`, `.cols`, `.row`,
 //! `.foot`) and turns clicks and drags into [`PaneEvent`]s. The state lives in [`Pane`]; the
@@ -92,6 +93,8 @@ pub struct PaneLook {
     pub progress: Option<String>,
     /// Hidden files are listed (the eye button is on).
     pub show_hidden: bool,
+    /// The pane has the keyboard: its selection and cursor are blue, else grey (screen 2.15).
+    pub active: bool,
     /// Added to the footer: " · as of 12:41".
     pub footer_suffix: String,
     /// The Bookmarks list of this pane is open: the button shows pressed (screen 2.13).
@@ -274,7 +277,7 @@ pub fn show(
         if look.cover.is_some() || look.empty {
             return;
         }
-        draw_list(ui, list, id, pane, view, &mut events);
+        draw_list(ui, list, id, pane, view, look.active, &mut events);
     });
 
     if let Some(cover_text) = look.cover {
@@ -963,6 +966,7 @@ fn transfer_button(
 /// @param id the pane's id.
 /// @param pane the pane state.
 /// @param view what the pane remembers.
+/// @param active true when the pane has the keyboard.
 /// @param events where to put what the user did.
 fn draw_list(
     ui: &mut Ui,
@@ -970,6 +974,7 @@ fn draw_list(
     id: egui::Id,
     pane: &mut Pane,
     view: &mut PaneView,
+    active: bool,
     events: &mut Vec<PaneEvent>,
 ) {
     let theme = theme();
@@ -1051,7 +1056,7 @@ fn draw_list(
                         Vec2::new(ui.available_width(), row_height),
                         Sense::click_and_drag(),
                     );
-                    draw_row(ui, line, row, edges, cursor == Some(index));
+                    draw_row(ui, line, row, edges, cursor == Some(index), active);
                     if let Some((permissions_x, _)) = edges.rights
                         && response
                             .hover_pos()
@@ -1114,18 +1119,28 @@ fn draw_list(
 /// @param row what it shows.
 /// @param edges the left edges of the columns.
 /// @param cursor true for the keyboard cursor row.
-fn draw_row(ui: &Ui, line: Rect, row: &FileRow, edges: ColumnEdges, cursor: bool) {
+/// @param active true when the pane has the keyboard: blue selection and cursor, else grey.
+fn draw_row(ui: &Ui, line: Rect, row: &FileRow, edges: ColumnEdges, cursor: bool, active: bool) {
     let (size_x, modified_x) = (edges.size, edges.modified);
     let theme = theme();
+    let (fill, ink, outline) = if active {
+        (theme.primary_tint, theme.primary_dark, theme.primary)
+    } else {
+        (
+            theme.selection_inactive,
+            theme.selection_inactive_ink,
+            theme.cursor_inactive,
+        )
+    };
     if row.selected {
-        ui.painter().rect_filled(line, 0.0, theme.primary_tint);
+        ui.painter().rect_filled(line, 0.0, fill);
     }
     pen::hline(ui, line.left(), line.right(), line.top(), theme.divider);
     if cursor {
         ui.painter().rect_stroke(
             line.shrink(1.0),
             2.0,
-            egui::Stroke::new(1.0, theme.primary),
+            egui::Stroke::new(1.0, outline),
             StrokeKind::Inside,
         );
     }
@@ -1141,7 +1156,7 @@ fn draw_row(ui: &Ui, line: Rect, row: &FileRow, edges: ColumnEdges, cursor: bool
         icon_color,
     );
     let name_color = if row.selected {
-        theme.primary_dark
+        ink
     } else if row.hidden {
         theme.muted
     } else {
