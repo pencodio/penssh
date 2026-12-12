@@ -273,14 +273,83 @@ fn pipe_error_text(error: &std::io::Error) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{LostPipe, PipeHealth};
-    use crate::agent::AgentStatus;
+    use super::{LostPipe, PipeHealth, off_thread, stop_after_failure};
     use crate::agent::list::LockAfter;
+    use crate::agent::server::ServedKey;
     use crate::agent::state::AgentCore;
+    use crate::agent::{AgentSnapshot, AgentStatus};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, RwLock};
+    use std::time::Duration;
 
     fn core() -> AgentCore {
         AgentCore::new(LockAfter::Hour1, None, false)
             .with_terminal_pipe(r"\\.\pipe\penssh-agent-dev-0011223344556677".to_owned())
+    }
+
+    #[test]
+    fn a_step_runs_off_the_engine_thread_while_the_engine_goes_on() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let engine_thread = std::thread::current().id();
+        let ticks = Arc::new(AtomicUsize::new(0));
+        runtime.block_on(async {
+            let counting = ticks.clone();
+            let ticker = tokio::spawn(async move {
+                loop {
+                    counting.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            });
+            // A slow step, as decrypting a key or asking Credential Manager can be.
+            let (_core, step_thread) = off_thread(core(), |_core| {
+                std::thread::sleep(Duration::from_millis(300));
+                std::thread::current().id()
+            })
+            .await
+            .unwrap();
+            ticker.abort();
+            assert_ne!(step_thread, engine_thread);
+            assert!(
+                ticks.load(Ordering::SeqCst) >= 10,
+                "the engine went on during the step: {} ticks",
+                ticks.load(Ordering::SeqCst)
+            );
+
+            // A step that panics loses the state: None.
+            let lost = off_thread(core(), |_core| -> u8 { panic!("a broken step") }).await;
+            assert!(lost.is_none());
+        });
+    }
+
+    #[test]
+    fn a_failed_step_empties_the_ring_and_says_the_agent_stopped() {
+        let key =
+            russh::keys::decode_secret_key(crate::agent::keys::tests::ED25519_PLAIN, None).unwrap();
+        let ring = Arc::new(RwLock::new(vec![
+            ServedKey::new(Arc::new(key), "ed").unwrap(),
+        ]));
+        let mut running = AgentSnapshot::starting("a", "b");
+        running.status = AgentStatus::Running;
+        let shared = Arc::new(Mutex::new(Arc::new(running)));
+        let woken = Arc::new(AtomicUsize::new(0));
+        let counter = woken.clone();
+        let notify: crate::agent::Notify = Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+        stop_after_failure(&ring, &shared, &notify);
+        assert!(ring.read().unwrap().is_empty(), "no key is served any more");
+        let snapshot = shared.lock().unwrap().clone();
+        assert_eq!(
+            snapshot.status,
+            AgentStatus::NotRunning(
+                "The agent stopped after an internal error. Restart PenSSH.".to_owned()
+            )
+        );
+        assert!(snapshot.keys.is_empty());
+        assert_eq!(woken.load(Ordering::SeqCst), 1);
     }
 
     #[test]

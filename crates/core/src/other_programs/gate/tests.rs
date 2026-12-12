@@ -40,6 +40,8 @@ struct FakeTable {
     running: Arc<Mutex<Vec<u32>>>,
     /// How many waits for a process's end were opened.
     exit_waits: std::sync::atomic::AtomicUsize,
+    /// How many waits for a process's end were stopped, and how many of those waits returned.
+    exit_stops: Arc<ExitStops>,
     /// How often the gate asked whether a process runs.
     running_asked: std::sync::atomic::AtomicUsize,
 }
@@ -49,12 +51,25 @@ struct FakeExit {
     pid: u32,
     running: Arc<Mutex<Vec<u32>>>,
     stopped: std::sync::atomic::AtomicBool,
+    stops: Arc<ExitStops>,
+}
+
+/// Counts what happened to stopped waits.
+#[derive(Default)]
+struct ExitStops {
+    /// Calls of `stop`.
+    stopped: std::sync::atomic::AtomicUsize,
+    /// Waits that returned because they were stopped.
+    ended: std::sync::atomic::AtomicUsize,
 }
 
 impl ExitWait for FakeExit {
     fn wait(&self) -> bool {
         loop {
             if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                self.stops
+                    .ended
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 return false;
             }
             if !self.running.lock().unwrap().contains(&self.pid) {
@@ -65,6 +80,9 @@ impl ExitWait for FakeExit {
     }
 
     fn stop(&self) {
+        self.stops
+            .stopped
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.stopped
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
@@ -112,6 +130,7 @@ impl Processes for FakeTable {
             pid,
             running: self.running.clone(),
             stopped: std::sync::atomic::AtomicBool::new(false),
+            stops: self.exit_stops.clone(),
         }))
     }
 }
@@ -177,6 +196,7 @@ fn table() -> FakeTable {
             100, 200, 230, 240, 250, 300, 400, 421, 423, 501, 503, 260,
         ])),
         exit_waits: std::sync::atomic::AtomicUsize::new(0),
+        exit_stops: Arc::new(ExitStops::default()),
         running_asked: std::sync::atomic::AtomicUsize::new(0),
     }
 }
@@ -1628,6 +1648,9 @@ fn watching_an_ssh_waits_on_the_process_instead_of_asking_whether_it_runs() {
             .load(std::sync::atomic::Ordering::SeqCst)
             == 2
     });
+    let stops = &fixture.processes.exit_stops;
+    let stopped_before = stops.stopped.load(std::sync::atomic::Ordering::SeqCst);
+    let ended_before = stops.ended.load(std::sync::atomic::Ordering::SeqCst);
     fixture.gate.state().mark_prompt_opened(Some(230));
     assert_eq!(answer(&watched), SshWatch::Waiting);
     assert_eq!(
@@ -1637,6 +1660,11 @@ fn watching_an_ssh_waits_on_the_process_instead_of_asking_whether_it_runs() {
             .load(std::sync::atomic::Ordering::SeqCst),
         0
     );
+    // The wait on ssh 230, which still runs, was stopped, and its blocking thread returned.
+    assert!(stops.stopped.load(std::sync::atomic::Ordering::SeqCst) > stopped_before);
+    wait_until("the stopped wait returns", || {
+        stops.ended.load(std::sync::atomic::Ordering::SeqCst) > ended_before
+    });
 }
 
 #[test]

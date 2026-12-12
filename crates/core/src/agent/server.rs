@@ -177,10 +177,24 @@ async fn write_frame<S: AsyncWrite + Unpin>(stream: &mut S, reply: &[u8]) -> boo
 /// @param keys the unlocked keys.
 /// @return the answer without its length.
 async fn respond_off_thread(request: Vec<u8>, keys: Vec<ServedKey>) -> Vec<u8> {
+    respond_off_thread_with(request, keys, respond).await
+}
+
+/// [`respond_off_thread`] with another answerer (tests see which thread it runs on).
+///
+/// @param request the message without its length: type byte and body.
+/// @param keys the unlocked keys.
+/// @param answer makes the answer.
+/// @return the answer without its length; a failure when a signature panicked.
+async fn respond_off_thread_with(
+    request: Vec<u8>,
+    keys: Vec<ServedKey>,
+    answer: fn(&[u8], &[ServedKey]) -> Vec<u8>,
+) -> Vec<u8> {
     if request.first() != Some(&SIGN_REQUEST) {
-        return respond(&request, &keys);
+        return answer(&request, &keys);
     }
-    tokio::task::spawn_blocking(move || respond(&request, &keys))
+    tokio::task::spawn_blocking(move || answer(&request, &keys))
         .await
         .unwrap_or_else(|_| vec![FAILURE])
 }
@@ -292,8 +306,8 @@ fn take_string<'a>(reader: &mut &'a [u8]) -> Option<&'a [u8]> {
 #[cfg(test)]
 mod tests {
     use super::{
-        FAILURE, IDENTITIES_ANSWER, MAX_FRAME, SIGN_RESPONSE, ServedKey, put_string, respond,
-        serve_connection, take_string, take_u32,
+        FAILURE, IDENTITIES_ANSWER, MAX_FRAME, REQUEST_IDENTITIES, SIGN_RESPONSE, ServedKey,
+        put_string, respond, respond_off_thread_with, serve_connection, take_string, take_u32,
     };
     use crate::agent::keys::tests::{ED25519_PLAIN, RSA_PEM};
     use russh::keys::signature::Verifier;
@@ -362,6 +376,56 @@ mod tests {
         let signature = signature_of(&answer);
         assert_eq!(signature.algorithm(), Algorithm::Ed25519);
         Verifier::verify(key.key.public_key(), b"data", &signature).unwrap();
+    }
+
+    /// The thread the last test answer ran on.
+    static ANSWERED_ON: std::sync::Mutex<Option<std::thread::ThreadId>> =
+        std::sync::Mutex::new(None);
+
+    /// An answerer that notes its thread and answers as the agent does.
+    fn noting_thread(request: &[u8], keys: &[ServedKey]) -> Vec<u8> {
+        *ANSWERED_ON.lock().unwrap() = Some(std::thread::current().id());
+        respond(request, keys)
+    }
+
+    /// An answerer that panics, as a broken signature would.
+    fn panicking(_request: &[u8], _keys: &[ServedKey]) -> Vec<u8> {
+        panic!("a broken signature");
+    }
+
+    #[test]
+    fn a_signature_is_made_off_the_engine_thread_and_a_list_on_it() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let engine_thread = std::thread::current().id();
+        let key = served(ED25519_PLAIN, "ed");
+        let request = sign_request(&key, b"data", 0);
+        let answer = runtime.block_on(respond_off_thread_with(
+            request,
+            vec![key.clone()],
+            noting_thread,
+        ));
+        assert_eq!(answer[0], SIGN_RESPONSE);
+        let signed_on = ANSWERED_ON.lock().unwrap().take().unwrap();
+        assert_ne!(signed_on, engine_thread, "signed on a blocking thread");
+
+        let answer = runtime.block_on(respond_off_thread_with(
+            vec![REQUEST_IDENTITIES],
+            vec![key.clone()],
+            noting_thread,
+        ));
+        assert_eq!(answer[0], IDENTITIES_ANSWER);
+        assert_eq!(ANSWERED_ON.lock().unwrap().take(), Some(engine_thread));
+
+        // A signature that panics fails the request; the agent goes on.
+        let answer = runtime.block_on(respond_off_thread_with(
+            sign_request(&key, b"data", 0),
+            vec![key],
+            panicking,
+        ));
+        assert_eq!(answer, vec![FAILURE]);
     }
 
     #[test]
