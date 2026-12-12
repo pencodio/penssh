@@ -1,0 +1,301 @@
+//! The public types of the queue: row and job ids, row states, icons and buttons, the shown
+//! rows and summary, and the jobs and outcomes exchanged with the transfer tasks.
+
+use super::*;
+
+/// A queue row's id, unique in its window.
+pub type RowId = u64;
+/// A started piece of work's id, unique in its window.
+pub type JobId = u64;
+
+/// The state of a queue row (the status column).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowState {
+    /// The source is walked and the destination listed.
+    Checking,
+    /// Waiting for a free slot (or for its turn to be checked).
+    Waiting,
+    /// Files are sent.
+    Running,
+    /// A file of the row waits for the file-exists dialog.
+    Asking,
+    /// The connection is lost, or the user paused the row.
+    Paused,
+    Done,
+    Failed,
+    /// A remote file opened for editing (its saves are uploaded).
+    Editing,
+}
+
+/// The icon of a queue row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowIcon {
+    Upload,
+    Download,
+    /// An opened file (the eye).
+    Edit,
+}
+
+/// A button at the end of a queue row (screen 2.1g).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowButton {
+    /// Checking, Waiting, Asking, Running (tooltip "Pause").
+    Pause,
+    /// Paused (tooltip "Resume").
+    Resume,
+    /// Checking, Waiting, Asking, Running, Paused.
+    Cancel,
+    /// Failed.
+    Retry,
+    /// Editing.
+    Stop,
+}
+
+/// The pause or resume button of the Queue tab's header (screen 2.1g).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AllButton {
+    /// Pause all: some row can be paused.
+    PauseAll,
+    /// Resume all: no row can be paused and some row is paused.
+    ResumeAll,
+}
+
+/// One row of the Queue tab, ready to draw.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueueRow {
+    pub id: RowId,
+    pub icon: RowIcon,
+    /// "IMG_1.jpg", "Holiday/ (128 files)", "412 files (tar stream)".
+    pub name: String,
+    /// After the name: the failure reason (red) or "open for editing, saves are uploaded".
+    pub note: String,
+    pub state: RowState,
+    /// "Checking…", "Waiting", "37 s", "Asking…", "Paused", "Done", "Failed", "Saved 12:47".
+    pub status: String,
+    /// The bar, from 0 to 1.
+    pub progress: f32,
+    /// "612.0 MB"; empty while unknown.
+    pub size: String,
+    /// "11.4 MB/s" while Running, else empty.
+    pub speed: String,
+    /// The buttons at the end of the row, in order (Pause or Resume, then Cancel).
+    pub buttons: Vec<RowButton>,
+    /// Bytes of the row that are done (finished, skipped or written so far).
+    pub bytes_done: u64,
+    /// Bytes of the row in all.
+    pub bytes_total: u64,
+    /// Bytes per second over the last 3 s while Running, else 0.
+    pub speed_bytes: u64,
+    /// The files of the row that are done (tar batch files count when their batch unpacks).
+    pub files_done: usize,
+    /// The files of the row in all; 0 while they are not known.
+    pub files_total: usize,
+    /// The number of files is known (Checking has ended, or the row is one file).
+    pub files_known: bool,
+    /// Paused because the connection is lost, not by the user: Resume is off ("Waiting for the
+    /// connection") until it comes back.
+    pub waiting_for_connection: bool,
+}
+
+/// The summary next to the Queue tab: "1 of 5 done · 1 failed", a bar, "38 % · 14.6 MB/s · about
+/// 1 min left".
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueueSummary {
+    /// "1 of 5 done · 340 of 2 100 files · 1 failed · 2 paused · 1 open for editing" (zero
+    /// parts left out); the file total has a "+" while a row's files are not counted yet.
+    pub counts: String,
+    /// The bar, from 0 to 1, over the bytes of all transfers.
+    pub progress: f32,
+    /// "38 % · 14.6 MB/s · about 1 min left", "38 % · paused", or "38 %" before any speed.
+    pub rate: String,
+}
+
+/// What closing the window would stop (screens 2.10 and 1.5).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BusyCounts {
+    /// Rows that are Running.
+    pub running: usize,
+    /// Rows that are Checking, Waiting, Asking or Paused.
+    pub waiting: usize,
+    /// The names of the files open for editing.
+    pub editing: Vec<String>,
+}
+
+impl BusyCounts {
+    /// Tells whether closing the window must ask first.
+    ///
+    /// @return true with any transfer or opened file.
+    pub fn any(&self) -> bool {
+        self.running + self.waiting > 0 || !self.editing.is_empty()
+    }
+
+    /// The number of transfers (running and waiting).
+    ///
+    /// @return the count.
+    pub fn transfers(&self) -> usize {
+        self.running + self.waiting
+    }
+}
+
+/// What a row shows as its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowLabel {
+    /// One picked file or folder.
+    One { name: String, folder: bool },
+    /// Many plain files picked from one folder: "412 files".
+    Files(usize),
+}
+
+/// What the user picked for one row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowRequest {
+    pub direction: Direction,
+    /// Full source paths (local or remote).
+    pub sources: Vec<String>,
+    /// The folder the row's files go to.
+    pub destination: Folder,
+    pub label: RowLabel,
+}
+
+/// One file up or down, as the window's task runs it.
+#[derive(Debug, Clone)]
+pub struct FileJob {
+    pub job: JobId,
+    pub row: RowId,
+    pub direction: Direction,
+    /// The full source path.
+    pub source: String,
+    /// The destination folder's full path.
+    pub folder: String,
+    /// The name the file gets in the destination.
+    pub name: String,
+    pub size: u64,
+    /// The source's modified time, kept on the copy.
+    pub modified: Option<i64>,
+    /// The user agreed to replace the destination file.
+    pub overwrite: bool,
+    /// A restart or retry: look at the destination first (the same-size-and-time rule).
+    pub recheck: bool,
+    /// The size and time of the destination file the overwrite was agreed for: a restart that
+    /// finds another one there asks again.
+    pub agreed: Option<(u64, Option<i64>)>,
+    /// The part file an earlier try left: the job goes on from it when it still matches.
+    pub resume: Option<PartFile>,
+    /// Bytes written so far by this try; the job adds to it.
+    pub progress: Arc<AtomicU64>,
+    /// What this try finds out while it runs (its part file, where it went on from).
+    pub track: Arc<FileTrack>,
+}
+
+/// What the window's task is asked to start.
+#[derive(Debug, Clone)]
+pub enum Work {
+    /// Walk the row's sources and list the destination folders (one row at a time).
+    Check { row: RowId, request: RowRequest },
+    /// Create the row's new folders, parents first.
+    Folders {
+        job: JobId,
+        row: RowId,
+        direction: Direction,
+        /// (relative path, full destination path).
+        folders: Vec<(Vec<String>, String)>,
+    },
+    /// Send one file.
+    File(FileJob),
+    /// Give the row's new folders their source times, deepest first.
+    FolderTimes {
+        job: JobId,
+        row: RowId,
+        direction: Direction,
+        times: Vec<(String, i64)>,
+    },
+    /// Send small files of an upload row as one tar batch (one slot).
+    Tar(TarJob),
+    /// Delete the half copies a batch left when tar was cut by a lost connection, before the
+    /// row's other work goes on.
+    TarCleanup {
+        job: JobId,
+        row: RowId,
+        /// The batch's files.
+        files: Vec<SentFile>,
+    },
+}
+
+/// Small files of an upload row as one tar batch, as the window's task runs it.
+#[derive(Debug, Clone)]
+pub struct TarJob {
+    pub job: JobId,
+    pub row: RowId,
+    /// The remote folder the archive's paths are below.
+    pub destination: String,
+    /// The new folders the batch's files need, parents first, plus (in the row's first batch)
+    /// the new folders no file needs, such as empty ones.
+    pub folders: Vec<StreamFolder>,
+    pub files: Vec<StreamFile>,
+    /// The same files as they end up on the server, for the clean-up after tar failed.
+    pub sent: Vec<SentFile>,
+    /// Folders listed again before the upload (full paths): a file that appeared since
+    /// Checking goes through the dialog instead, and on a restart a file already there with the
+    /// same size and time counts as done.
+    pub existing_folders: Vec<String>,
+    /// An overwrite batch: unpacked with `-p` and without `-k`.
+    pub overwrite: bool,
+    /// A restart after a lost connection: files already there with the same size and time
+    /// count as done.
+    pub recheck: bool,
+    /// File bytes uploaded so far; the job sets it.
+    pub progress: Arc<AtomicU64>,
+    /// Set by the job when tar starts unpacking: from then on a lost connection may have left
+    /// half copies.
+    pub unpacking: Arc<AtomicBool>,
+    /// What tar prints while it unpacks; the clean-up of a failed or cut unpack looks only at
+    /// the files tar named.
+    pub report: SharedReport,
+}
+
+impl TarJob {
+    /// The full remote path of one of the batch's files.
+    ///
+    /// @param file the file.
+    /// @return the path.
+    pub fn remote_path(&self, file: &StreamFile) -> String {
+        let mut path = self.destination.trim_end_matches('/').to_owned();
+        for part in &file.relative {
+            path.push('/');
+            path.push_str(part);
+        }
+        path
+    }
+}
+
+/// How a tar batch ended, as the window's task reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TarOutcome {
+    pub end: StreamEnd,
+    /// Files that the destination had before the batch started (index in the job's files and
+    /// what is there): they go one by one through the dialog.
+    pub clashes: Vec<(usize, DestEntry)>,
+    /// Files of a restarted batch already there with the same size and time (indexes in the
+    /// job's files): done.
+    pub already: Vec<usize>,
+    /// Files that could not be opened (index in the job's files, reason).
+    pub unreadable: Vec<(usize, String)>,
+    /// When the batch failed, the files that are whole on the server (indexes in the job's
+    /// files; empty when the archive was never unpacked); the others were deleted. None when
+    /// the clean-up could not run (it runs again later).
+    pub whole: Option<HashSet<usize>>,
+}
+
+/// How one file ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileOutcome {
+    /// Sent, timed and renamed.
+    Done,
+    /// A restart or retry found the same size and time at the destination.
+    AlreadyThere,
+    /// A restart or retry found a different file at the destination: the dialog asks.
+    Exists(DestEntry),
+    Failed(String),
+    /// Stopped by Cancel, Pause, a disconnect or the window closing.
+    Cancelled,
+}
