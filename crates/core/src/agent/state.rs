@@ -605,9 +605,7 @@ impl AgentCore {
                 name: entry.name(),
                 path: entry.stored.clone(),
                 type_label: entry.type_label(),
-                fingerprint: entry
-                    .fingerprint()
-                    .map(keys::short_fingerprint),
+                fingerprint: entry.fingerprint().map(keys::short_fingerprint),
                 sha256: entry.fingerprint().map(str::to_owned),
                 file: entry.full.clone(),
                 state: match self.unlocked_at(entry) {

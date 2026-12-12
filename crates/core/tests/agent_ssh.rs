@@ -40,17 +40,21 @@ fn ssh_logs_in_through_the_agent_pipe() {
     agent.send(AgentCommand::AddAndUnlock(ssh_dir.join("servers_rsa")));
 
     let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
+    // The pipe given to the agent is the one for other programs, which asks access control
+    // (none here); PenSSH's own terminals use the terminals' pipe.
+    let terminal_pipe = loop {
         let snapshot = agent.snapshot();
-        if snapshot.unlocked_count() == 1 && snapshot.terminal_pipe().is_some() {
-            break;
+        if snapshot.unlocked_count() == 1
+            && let Some(terminal_pipe) = snapshot.terminal_pipe()
+        {
+            break terminal_pipe.to_owned();
         }
         assert!(
             Instant::now() < deadline,
             "the key did not unlock: {snapshot:?}"
         );
         std::thread::sleep(Duration::from_millis(100));
-    }
+    };
 
     let output = std::process::Command::new("ssh")
         .args([
@@ -59,7 +63,7 @@ fn ssh_logs_in_through_the_agent_pipe() {
             "-o",
             "BatchMode=yes",
             "-o",
-            &format!("IdentityAgent={}", identity_agent_value(&pipe)),
+            &format!("IdentityAgent={}", identity_agent_value(&terminal_pipe)),
             &format!("{user}@{address}"),
             "true",
         ])
@@ -81,7 +85,7 @@ fn ssh_logs_in_through_the_agent_pipe() {
             "-o",
             "BatchMode=yes",
             "-o",
-            &format!("IdentityAgent={}", identity_agent_value(&pipe)),
+            &format!("IdentityAgent={}", identity_agent_value(&terminal_pipe)),
             &format!("{user}@{address}"),
             "true",
         ])
@@ -140,6 +144,11 @@ fn ssh_logs_in_with_the_public_key_file_of_a_terminal_request() {
         std::thread::sleep(Duration::from_millis(100));
     };
     assert!(public_file.starts_with(&public_dir));
+    let terminal_pipe = agent
+        .snapshot()
+        .terminal_pipe()
+        .map(str::to_owned)
+        .expect("the terminals' pipe runs");
     let line = std::fs::read_to_string(&public_file).unwrap();
     assert!(line.starts_with("ssh-rsa "), "{line}");
     assert!(line.trim_end().ends_with(" servers_rsa"), "{line}");
@@ -151,7 +160,7 @@ fn ssh_logs_in_with_the_public_key_file_of_a_terminal_request() {
             "-o",
             "BatchMode=yes",
             "-o",
-            &format!("IdentityAgent={}", identity_agent_value(&pipe)),
+            &format!("IdentityAgent={}", identity_agent_value(&terminal_pipe)),
             "-i",
             &public_file.display().to_string(),
             "-o",
