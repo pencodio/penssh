@@ -113,10 +113,9 @@ fn click_at<State>(harness: &mut Harness<'_, State>, pos: Pos2, button: PointerB
 fn selected(window: &SftpWindow, local: bool) -> Vec<String> {
     window
         .pane_state(local)
-        .rows
+        .selected_entries()
         .iter()
-        .filter(|row| row.selected)
-        .map(|row| row.name.clone())
+        .map(|entry| entry.name.clone())
         .collect()
 }
 

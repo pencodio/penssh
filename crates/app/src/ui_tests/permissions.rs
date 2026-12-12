@@ -32,8 +32,7 @@ pub(super) const fn row_y(row: u16) -> f32 {
 pub(super) fn remote_names(window: &SftpWindow) -> Vec<String> {
     window
         .pane_state(false)
-        .rows
-        .iter()
+        .rows()
         .map(|row| row.name.clone())
         .collect()
 }
@@ -46,8 +45,7 @@ pub(super) fn remote_names(window: &SftpWindow) -> Vec<String> {
 pub(super) fn remote_mode(window: &SftpWindow, name: &str) -> Option<String> {
     window
         .pane_state(false)
-        .rows
-        .iter()
+        .rows()
         .find(|row| row.name == name)
         .map(|row| row.permissions.clone())
 }
@@ -82,7 +80,7 @@ fn only_the_remote_pane_has_permissions_and_owner_texts_and_both_columns_sort() 
     let mut harness = sftp_window();
     harness.run_steps(STEPS);
     let remote = harness.state().pane_state(false);
-    let index = remote.rows.iter().find(|row| row.name == "index.php");
+    let index = remote.rows().find(|row| row.name == "index.php");
     assert_eq!(index.map(|row| row.permissions.as_str()), Some("rw-r--r--"));
     assert_eq!(index.map(|row| row.owner.as_str()), Some("deploy"));
     // Every local row has neither.
@@ -90,8 +88,7 @@ fn only_the_remote_pane_has_permissions_and_owner_texts_and_both_columns_sort() 
         harness
             .state()
             .pane_state(true)
-            .rows
-            .iter()
+            .rows()
             .all(|row| row.permissions.is_empty() && row.owner.is_empty())
     );
 
@@ -112,8 +109,8 @@ fn only_the_remote_pane_has_permissions_and_owner_texts_and_both_columns_sort() 
     assert_eq!(pane.sort, penssh_core::entry::SortColumn::Owner);
     assert!(pane.descending);
     // www-data is the greatest owner of the folders, root of the files.
-    assert_eq!(pane.rows[0].name, "uploads");
-    assert_eq!(pane.rows[4].name, "robots.txt");
+    assert_eq!(pane.row(0).unwrap().name, "uploads");
+    assert_eq!(pane.row(4).unwrap().name, "robots.txt");
 }
 
 #[test]

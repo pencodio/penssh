@@ -150,6 +150,24 @@ pub fn sort_entries(entries: &mut [Entry], column: SortColumn, descending: bool)
     entries.sort_by_cached_key(|entry| SortKey::new(entry, column, descending));
 }
 
+/// The order [`sort_entries`] would put a listing in, as indices into the listing, without
+/// moving or copying the entries. Equal entries keep their listing order, as in
+/// [`sort_entries`].
+///
+/// @param entries the listing.
+/// @param column the column to sort by.
+/// @param descending true for largest, newest or Z first.
+/// @return every index of the listing once, in sorted order.
+pub fn sorted_order(entries: &[Entry], column: SortColumn, descending: bool) -> Vec<usize> {
+    let mut keyed: Vec<(SortKey, usize)> = entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| (SortKey::new(entry, column, descending), index))
+        .collect();
+    keyed.sort_by(|left, right| left.0.cmp(&right.0));
+    keyed.into_iter().map(|(_, index)| index).collect()
+}
+
 /// Tells whether an entry name matches the filter box: the filter text appears anywhere in the
 /// name, without regard to case. An empty filter matches everything.
 ///
@@ -157,8 +175,26 @@ pub fn sort_entries(entries: &mut [Entry], column: SortColumn, descending: bool)
 /// @param filter the text typed in the filter box.
 /// @return true when the entry should be shown.
 pub fn matches_filter(name: &str, filter: &str) -> bool {
-    let filter = filter.trim();
-    filter.is_empty() || name.to_lowercase().contains(&filter.to_lowercase())
+    matches_filter_key(&name.to_lowercase(), &filter_key(filter))
+}
+
+/// The filter box text as [`matches_filter_key`] compares it: trimmed and lower-cased. Made
+/// once per change of the filter, not once per entry.
+///
+/// @param filter the text typed in the filter box.
+/// @return the key; empty when the filter is blank.
+pub fn filter_key(filter: &str) -> String {
+    filter.trim().to_lowercase()
+}
+
+/// [`matches_filter`] for a name and a filter that were already lower-cased: the name
+/// lower-cased once per listing, the filter by [`filter_key`].
+///
+/// @param lowered_name the entry name, lower-cased.
+/// @param key the filter key.
+/// @return true when the entry should be shown.
+pub fn matches_filter_key(lowered_name: &str, key: &str) -> bool {
+    key.is_empty() || lowered_name.contains(key)
 }
 
 /// A piece of a name in natural order: one character, or a whole run of digits.
@@ -334,7 +370,10 @@ fn group_rank(kind: EntryKind) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, EntryKind, SortColumn, matches_filter, sort_by_name, sort_entries};
+    use super::{
+        Entry, EntryKind, SortColumn, filter_key, matches_filter, matches_filter_key, sort_by_name,
+        sort_entries, sorted_order,
+    };
 
     fn entry(name: &str, kind: EntryKind) -> Entry {
         Entry::new(name, kind, 0, None)
@@ -440,6 +479,40 @@ mod tests {
         assert!(matches_filter("IMG_2026.jpg", "img"));
         assert!(matches_filter("anything", "  "));
         assert!(!matches_filter("composer.json", "php"));
+    }
+
+    #[test]
+    fn the_filter_key_matches_like_the_filter() {
+        let key = filter_key("  ImG ");
+        assert_eq!(key, "img");
+        assert!(matches_filter_key(&"IMG_2026.jpg".to_lowercase(), &key));
+        assert!(!matches_filter_key("composer.json", &key));
+        assert!(matches_filter_key("anything", &filter_key("   ")));
+    }
+
+    #[test]
+    fn the_sorted_order_is_the_order_of_sort_entries() {
+        let mut entries = vec![
+            sized("b.txt", 5),
+            entry("Zeta", EntryKind::Folder),
+            sized("a10.txt", 5),
+            sized("A2.txt", 9),
+            entry("link", EntryKind::Symlink),
+            sized("a2.txt", 5),
+        ];
+        entries[1].modified = Some(4);
+        for column in [SortColumn::Name, SortColumn::Size, SortColumn::Modified] {
+            for descending in [false, true] {
+                let order = sorted_order(&entries, column, descending);
+                let by_index: Vec<&str> = order
+                    .iter()
+                    .map(|index| entries[*index].name.as_str())
+                    .collect();
+                let mut sorted = entries.clone();
+                sort_entries(&mut sorted, column, descending);
+                assert_eq!(by_index, names_of(&sorted), "{column:?} {descending}");
+            }
+        }
     }
 
     #[test]

@@ -11,7 +11,7 @@ use super::*;
 fn delete_from_the_local_pane_removes_the_selection_after_confirming() {
     let mut harness = sftp_window();
     harness.run_steps(STEPS);
-    let before = harness.state().pane_state(true).rows.len();
+    let before = harness.state().pane_state(true).row_count();
     click_local_delete(&mut harness);
     harness.run_steps(STEPS);
     assert_eq!(harness.state().dialog(), Some(SftpDialog::Delete));
@@ -24,20 +24,20 @@ fn delete_from_the_local_pane_removes_the_selection_after_confirming() {
     }
     harness.run_steps(STEPS);
     assert_eq!(harness.state().dialog(), None);
-    assert_eq!(harness.state().pane_state(true).rows.len(), before - 3);
+    assert_eq!(harness.state().pane_state(true).row_count(), before - 3);
 }
 
 #[test]
 fn escape_closes_the_delete_dialog_without_deleting() {
     let mut harness = sftp_window();
     harness.run_steps(STEPS);
-    let before = harness.state().pane_state(true).rows.len();
+    let before = harness.state().pane_state(true).row_count();
     click_local_delete(&mut harness);
     harness.run_steps(STEPS);
     harness.key_press(Key::Escape);
     harness.run_steps(STEPS);
     assert_eq!(harness.state().dialog(), None);
-    assert_eq!(harness.state().pane_state(true).rows.len(), before);
+    assert_eq!(harness.state().pane_state(true).row_count(), before);
 }
 
 #[test]
@@ -75,8 +75,7 @@ fn f2_renames_the_row_under_the_cursor() {
     let names: Vec<&str> = harness
         .state()
         .pane_state(true)
-        .rows
-        .iter()
+        .rows()
         .map(|row| row.name.as_str())
         .collect();
     assert!(names.contains(&"Trips"));

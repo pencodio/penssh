@@ -114,17 +114,8 @@ impl SftpWindow {
         if ctx.memory(|memory| memory.focused().is_some()) {
             return;
         }
-        let events = ctx.input(|input| input.events.clone());
-        for event in events {
-            let Event::Key {
-                key,
-                pressed: true,
-                modifiers,
-                ..
-            } = event
-            else {
-                continue;
-            };
+        let presses = ctx.input(key_presses);
+        for (key, modifiers) in presses {
             let action = match key {
                 Key::ArrowUp => "up",
                 Key::ArrowDown => "down",
@@ -372,4 +363,24 @@ impl SftpWindow {
             self.download_to(from, names, what, &path);
         }
     }
+}
+
+/// The key presses of this frame, read inside the input without copying its other events.
+///
+/// @param input the input of the frame.
+/// @return each pressed key with its modifiers, in order; empty (no allocation) when none.
+fn key_presses(input: &egui::InputState) -> Vec<(Key, Modifiers)> {
+    let mut presses = Vec::new();
+    for event in &input.events {
+        if let Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } = event
+        {
+            presses.push((*key, *modifiers));
+        }
+    }
+    presses
 }

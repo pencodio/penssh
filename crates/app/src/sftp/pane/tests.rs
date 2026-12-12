@@ -72,7 +72,7 @@ fn the_bar_shows_the_folder_asked_for_until_it_lists_or_fails() {
 #[test]
 fn a_filter_that_hid_the_cursor_row_gives_it_back_when_cleared() {
     let mut pane = photos();
-    let other = pane.rows[2].name.clone();
+    let other = pane.row(2).unwrap().name.clone();
     pane.press(1, false, false);
     pane.release(1, false);
     assert_eq!(pane.cursor, Some(1));
@@ -96,9 +96,9 @@ fn the_remote_list_has_no_parent_row() {
         kind: ListKind::Open,
         select: None,
     });
-    assert_eq!(remote.rows.len(), 12);
-    assert_eq!(remote.rows[0].name, "html");
-    assert!(remote.rows.iter().all(|row| row.name != ".."));
+    assert_eq!(remote.row_count(), 12);
+    assert_eq!(remote.row(0).unwrap().name, "html");
+    assert!(remote.rows().all(|row| row.name != ".."));
     // Row 0 opens html, not the parent folder.
     assert_eq!(
         remote.open_row(0),
@@ -107,7 +107,7 @@ fn the_remote_list_has_no_parent_row() {
     // Ctrl+A selects every row, the first one included.
     remote.key("select-all", false);
     assert_eq!(remote.selected_entries().len(), 12);
-    assert!(remote.rows[0].selected);
+    assert!(remote.is_selected(0));
     // A right-click on the first row is a menu of that row.
     assert!(remote.select_for_menu(0));
     assert_eq!(remote.selected_entries()[0].name, "html");
@@ -220,4 +220,132 @@ fn filter_and_name_checks() {
     assert!(pane.check_name("Holiday", Some("Holiday")).is_ok());
     assert!(pane.check_name("bad:name", None).is_err());
     assert!(pane.check_name("New folder", None).is_ok());
+}
+
+/// The names of the selected entries, in list order.
+fn selected_names(pane: &Pane) -> Vec<String> {
+    pane.selected_entries()
+        .iter()
+        .map(|entry| entry.name.clone())
+        .collect()
+}
+
+/// The name of the row under the cursor.
+fn cursor_name(pane: &Pane) -> Option<String> {
+    pane.cursor
+        .and_then(|row| pane.entry_at_row(row))
+        .map(|entry| entry.name.clone())
+}
+
+#[test]
+fn a_filter_keeps_the_selection_it_shows_and_clearing_it_brings_the_cursor_back() {
+    let mut pane = photos();
+    // Two photos selected, the cursor on the second.
+    pane.press(3, false, false);
+    pane.press(5, true, false);
+    let first = pane.row(3).unwrap().name.clone();
+    let second = pane.row(5).unwrap().name.clone();
+    assert_eq!(selected_names(&pane), [first, second.clone()]);
+    // A filter that shows only the second (typed in another case) keeps it selected and under
+    // the cursor.
+    pane.set_filter(&second.to_uppercase());
+    assert_eq!(pane.row_count(), 1);
+    assert_eq!(selected_names(&pane), std::slice::from_ref(&second));
+    assert_eq!(cursor_name(&pane), Some(second.clone()));
+    // Cleared: the row hidden meanwhile lost its selection, the cursor row is found again.
+    pane.set_filter("");
+    assert_eq!(pane.row_count(), 10_512);
+    assert_eq!(selected_names(&pane), [second]);
+    assert_eq!(pane.cursor, Some(5));
+    let size = format_size(pane.entry_at_row(5).unwrap().size);
+    assert_eq!(pane.footer(), format!("10 512 items · 1 selected ({size})"));
+}
+
+#[test]
+fn a_sort_change_keeps_the_selection_and_the_cursor_on_their_entries() {
+    let mut pane = photos();
+    pane.press(3, false, false);
+    pane.press(4, false, true);
+    let mut before = selected_names(&pane);
+    let cursor = cursor_name(&pane);
+    pane.sort_by(1);
+    pane.sort_by(1);
+    assert!(pane.descending);
+    let mut after = selected_names(&pane);
+    before.sort();
+    after.sort();
+    assert_eq!(after, before);
+    assert_eq!(cursor_name(&pane), cursor);
+    // The rows follow the new order: folders first, then the largest files.
+    let sizes: Vec<u64> = (2..6)
+        .map(|row| pane.entry_at_row(row).unwrap().size)
+        .collect();
+    assert!(sizes.windows(2).all(|pair| pair[0] >= pair[1]), "{sizes:?}");
+    // Each row's texts belong to the entry it shows.
+    for row in 0..pane.row_count() {
+        assert_eq!(
+            pane.row(row).unwrap().name,
+            pane.entry_at_row(row).unwrap().name
+        );
+    }
+}
+
+#[test]
+fn a_refresh_under_a_filter_keeps_the_selection_and_cursor_by_name() {
+    let mut pane = photos();
+    pane.set_filter("holi");
+    pane.press(0, false, false);
+    assert_eq!(selected_names(&pane), ["Holiday"]);
+    // The new listing has one more match, sorted before Holiday: the names find their rows.
+    let mut entries = fixtures::local_folder("D:", &["Photos", "2026"]).unwrap();
+    let mut added = entries[0].clone();
+    added.name = "A holiday plan".to_owned();
+    entries.insert(0, added);
+    assert!(pane.apply(&Listing {
+        serial: 2,
+        folder: Folder::local("D:", vec!["Photos".to_owned(), "2026".to_owned()]),
+        entries: Arc::new(entries),
+        kind: ListKind::Refresh,
+        select: None,
+    }));
+    assert_eq!(pane.filter, "holi");
+    assert_eq!(pane.row_count(), 2);
+    assert_eq!(selected_names(&pane), ["Holiday"]);
+    assert_eq!(cursor_name(&pane), Some("Holiday".to_owned()));
+    assert_eq!(pane.cursor, Some(1));
+    assert_eq!(pane.footer(), "2 of 10 513 items · 1 selected");
+}
+
+#[test]
+fn the_pane_shares_the_listing_instead_of_copying_it() {
+    let entries = Arc::new(fixtures::local_folder("D:", &["Photos", "2026"]).unwrap());
+    let mut pane = Pane::new(true);
+    pane.apply(&Listing {
+        serial: 1,
+        folder: Folder::local("D:", vec!["Photos".to_owned(), "2026".to_owned()]),
+        entries: Arc::clone(&entries),
+        kind: ListKind::Open,
+        select: None,
+    });
+    assert_eq!(Arc::strong_count(&entries), 2);
+    pane.set_filter("img");
+    pane.sort_by(2);
+    assert_eq!(Arc::strong_count(&entries), 2);
+}
+
+#[test]
+fn the_footer_follows_selection_changes() {
+    let mut pane = photos();
+    assert_eq!(pane.footer(), "10 512 items");
+    pane.press(0, false, false);
+    assert_eq!(pane.footer(), "10 512 items · 1 selected");
+    pane.key("select-all", false);
+    assert!(
+        pane.footer()
+            .starts_with("10 512 items · 10 512 selected (")
+    );
+    pane.press(-1, false, false);
+    assert_eq!(pane.footer(), "10 512 items");
+    pane.notice = Some("Copied.".to_owned());
+    assert_eq!(pane.footer(), "Copied.");
 }

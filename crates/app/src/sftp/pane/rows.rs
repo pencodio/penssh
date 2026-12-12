@@ -30,14 +30,13 @@ pub struct FileRow {
     pub owner: String,
     /// Hidden files (Hidden attribute or a name starting with a dot): drawn grey.
     pub hidden: bool,
-    pub selected: bool,
 }
 
 /// Formats one listing entry as a list row.
 ///
 /// @param entry the entry.
 /// @param local_times true for times in the local time zone, false for UTC.
-/// @return the row, not selected.
+/// @return the row.
 pub(super) fn file_row(entry: &Entry, local_times: bool) -> FileRow {
     let kind = match entry.kind {
         EntryKind::Folder => RowKind::Folder,
@@ -64,7 +63,6 @@ pub(super) fn file_row(entry: &Entry, local_times: bool) -> FileRow {
         permissions: entry.permissions_text(),
         owner: entry.owner_text(),
         hidden: entry.is_hidden(),
-        selected: false,
     }
 }
 

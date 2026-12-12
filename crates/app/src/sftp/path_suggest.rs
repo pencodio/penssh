@@ -12,7 +12,9 @@ use eframe::egui::{
 };
 use penssh_core::sftp::completion::{self, TypedPath};
 use penssh_core::sftp::{Folder, FolderNames};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::sftp::pane::Pane;
 use crate::ui::icons::Icon;
@@ -20,7 +22,7 @@ use crate::ui::pen;
 use crate::ui::theme::theme;
 
 /// Where a typed path is read from: the pane's side, folder and home folder.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Place {
     /// True for the local pane: names ignore case.
     pub local: bool,
@@ -81,11 +83,21 @@ struct Cycle {
     text: String,
 }
 
+/// The lines offered for one text and place, kept until the text, the place or the
+/// suggestion state changes.
+#[derive(Debug, Clone)]
+struct OfferMemo {
+    text: String,
+    place: Place,
+    offer: Option<Arc<Offer>>,
+}
+
 /// The suggestion state of one address bar.
 #[derive(Debug, Clone, Default)]
 pub struct Suggestions {
-    /// The folder names read while the bar is edited (None: the folder could not be read).
-    cache: HashMap<Folder, Option<Vec<String>>>,
+    /// The answers taken while the bar is edited, by folder; their names (None: the folder
+    /// could not be read) are shared with core's snapshot, not copied.
+    cache: HashMap<Folder, FolderNames>,
     /// Folders asked for while the bar is edited.
     asked: HashSet<Folder>,
     /// The newest answer taken from core.
@@ -104,6 +116,11 @@ pub struct Suggestions {
     scroll_to_selected: bool,
     /// Where the list was drawn last frame.
     list_rect: Option<Rect>,
+    /// How far the list was scrolled last frame.
+    list_offset: f32,
+    /// The lines of the last text asked for: the list, the keys and Enter ask for them several
+    /// times a frame. Forgotten whenever the names or the chosen lines change.
+    memo: RefCell<Option<OfferMemo>>,
 }
 
 impl Suggestions {
@@ -130,11 +147,15 @@ impl Suggestions {
     ///
     /// @param answers the pane snapshot's answers, oldest first.
     pub fn take_answers(&mut self, answers: &[FolderNames]) {
+        let mut taken = false;
         for answer in answers.iter().filter(|answer| answer.serial > self.seen) {
             if self.editing {
-                self.cache
-                    .insert(cache_key(&answer.folder), answer.names.as_deref().cloned());
+                self.cache.insert(cache_key(&answer.folder), answer.clone());
+                taken = true;
             }
+        }
+        if taken {
+            self.forget_offer();
         }
         if let Some(newest) = answers.last() {
             self.seen = self.seen.max(newest.serial);
@@ -162,7 +183,28 @@ impl Suggestions {
     /// @param text the text of the bar.
     /// @param place where it is read from.
     /// @return the lines, or None while the folder's names have not arrived.
-    pub fn offer(&self, text: &str, place: &Place) -> Option<Offer> {
+    pub fn offer(&self, text: &str, place: &Place) -> Option<Arc<Offer>> {
+        if let Some(memo) = self.memo.borrow().as_ref()
+            && memo.text == text
+            && memo.place == *place
+        {
+            return memo.offer.clone();
+        }
+        let offer = self.offer_now(text, place).map(Arc::new);
+        *self.memo.borrow_mut() = Some(OfferMemo {
+            text: text.to_owned(),
+            place: place.clone(),
+            offer: offer.clone(),
+        });
+        offer
+    }
+
+    /// Works out the lines for a text (see [`Self::offer`]).
+    ///
+    /// @param text the text of the bar.
+    /// @param place where it is read from.
+    /// @return the lines, or None while the folder's names have not arrived.
+    fn offer_now(&self, text: &str, place: &Place) -> Option<Offer> {
         if let Some(cycle) = self.cycle.as_ref().filter(|cycle| cycle.text == text) {
             return Some(Offer {
                 head: cycle.head.clone(),
@@ -170,8 +212,8 @@ impl Suggestions {
             });
         }
         let split = place.split(text)?;
-        let names = self.cache.get(&cache_key(&split.folder))?;
-        let names = names.as_deref().map_or_else(Vec::new, |names| {
+        let answer = self.cache.get(&cache_key(&split.folder))?;
+        let names = answer.names.as_deref().map_or_else(Vec::new, |names| {
             completion::matching(names, &split.prefix, place.local)
         });
         Some(Offer {
@@ -200,8 +242,14 @@ impl Suggestions {
         self.selected
     }
 
+    /// Forgets the lines worked out last, after the names or the Tab matches changed.
+    fn forget_offer(&mut self) {
+        *self.memo.get_mut() = None;
+    }
+
     /// The user changed the text: the list opens again for it, nothing is chosen.
     pub fn typed(&mut self) {
+        self.forget_offer();
         self.open = true;
         self.selected = None;
         self.cycle = None;
@@ -216,6 +264,7 @@ impl Suggestions {
     /// @param backwards true for Shift+Tab, which only walks back through the matches.
     /// @return true when the text changed.
     pub fn tab(&mut self, text: &mut String, place: &Place, backwards: bool) -> bool {
+        self.forget_offer();
         if let Some(cycle) = self.cycle.as_mut().filter(|cycle| cycle.text == *text)
             && !cycle.names.is_empty()
         {
@@ -240,11 +289,11 @@ impl Suggestions {
         let Some(split) = place.split(text) else {
             return false;
         };
-        let Some(names) = self.cache.get(&cache_key(&split.folder)) else {
+        let Some(answer) = self.cache.get(&cache_key(&split.folder)) else {
             self.tab_waiting = Some(text.clone());
             return false;
         };
-        let Some(names) = names.as_deref() else {
+        let Some(names) = answer.names.as_deref() else {
             return false;
         };
         let matches = completion::matching(names, &split.prefix, place.local);
@@ -322,10 +371,11 @@ impl Suggestions {
         let chosen = offer.path(next).unwrap_or_default();
         text.clone_from(&chosen);
         self.cycle = Some(Cycle {
-            head: offer.head,
-            names: offer.names,
+            head: offer.head.clone(),
+            names: offer.names.clone(),
             text: chosen,
         });
+        self.forget_offer();
         self.open = true;
         self.selected = Some(next);
         self.scroll_to_selected = true;
@@ -344,6 +394,7 @@ impl Suggestions {
         self.open = false;
         self.selected = None;
         self.cycle = None;
+        self.forget_offer();
         true
     }
 
@@ -415,9 +466,15 @@ impl Suggestions {
             Vec2::new(bar.width(), lines_height + 12.0),
         );
         self.list_rect = Some(rect);
-        let scroll = std::mem::take(&mut self.scroll_to_selected);
+        let scroll_offset = if std::mem::take(&mut self.scroll_to_selected) {
+            self.selected
+                .map(|index| offset_showing(index, row_height, lines_height, self.list_offset))
+        } else {
+            None
+        };
         let selected = self.selected;
         let mut picked = None;
+        let mut offset = self.list_offset;
         Area::new(id)
             .order(Order::Foreground)
             .fixed_pos(rect.min)
@@ -431,22 +488,51 @@ impl Suggestions {
                     .show(ui, |ui| {
                         let width = rect.width() - 12.0;
                         ui.set_width(width);
-                        ScrollArea::vertical()
+                        let mut scroll = ScrollArea::vertical()
                             .id_salt("suggestion-lines")
                             .max_height(lines_height)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
+                            .auto_shrink([false, true]);
+                        if let Some(wanted) = scroll_offset {
+                            scroll = scroll.vertical_scroll_offset(wanted);
+                        }
+                        // show_rows counts the item spacing into every row: zero it here too.
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        let output =
+                            scroll.show_rows(ui, row_height, offer.names.len(), |ui, range| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
-                                for (index, name) in offer.names.iter().enumerate() {
+                                for index in range {
+                                    let Some(name) = offer.names.get(index) else {
+                                        continue;
+                                    };
                                     let chosen = selected == Some(index);
-                                    if draw_line(ui, width, name, chosen, chosen && scroll) {
+                                    if draw_line(ui, width, name, chosen) {
                                         picked = Some(index);
                                     }
                                 }
                             });
+                        offset = output.state.clamped_offset().y;
                     });
             });
+        self.list_offset = offset;
         picked.and_then(|index| offer.path(index))
+    }
+}
+
+/// The scroll offset that shows a line of the list, moving as little as possible.
+///
+/// @param index the line.
+/// @param row_height the height of a line.
+/// @param visible the height of the list's inside.
+/// @param offset the scroll offset now.
+/// @return the new offset.
+fn offset_showing(index: usize, row_height: f32, visible: f32, offset: f32) -> f32 {
+    let top = pen::count_f32(index) * row_height;
+    if top < offset {
+        top
+    } else if top + row_height > offset + visible {
+        top + row_height - visible
+    } else {
+        offset
     }
 }
 
@@ -475,15 +561,11 @@ fn cache_key(folder: &Folder) -> Folder {
 /// @param width the line width.
 /// @param name the folder name.
 /// @param chosen true for the chosen line.
-/// @param scroll true to scroll it into view.
 /// @return true when the pointer was pressed on it.
-fn draw_line(ui: &mut Ui, width: f32, name: &str, chosen: bool, scroll: bool) -> bool {
+fn draw_line(ui: &mut Ui, width: f32, name: &str, chosen: bool) -> bool {
     let theme = theme();
     let (line, response) =
         ui.allocate_exact_size(Vec2::new(width, theme.menu_item_height), Sense::click());
-    if scroll {
-        ui.scroll_to_rect(line, None);
-    }
     if chosen || response.hovered() {
         ui.painter()
             .rect_filled(line, CornerRadius::same(theme.radius_menu_item), theme.chip);
@@ -773,5 +855,59 @@ mod tests {
         assert!(!suggestions.visible(&text, &place));
         assert!(!suggestions.tab(&mut text, &place, false));
         assert_eq!(text, "/root/");
+    }
+
+    #[test]
+    fn the_lines_of_a_text_are_worked_out_once_until_something_changes() {
+        let mut suggestions = editing();
+        suggestions.typed();
+        let place = remote();
+        let first = suggestions.offer("/var/www/sh", &place).unwrap();
+        let again = suggestions.offer("/var/www/sh", &place).unwrap();
+        assert!(
+            Arc::ptr_eq(&first, &again),
+            "the same text reuses its lines"
+        );
+        assert!(suggestions.visible("/var/www/sh", &place));
+        assert!(Arc::ptr_eq(
+            &first,
+            &suggestions.offer("/var/www/sh", &place).unwrap()
+        ));
+        // Another text, another place or new names work the lines out again.
+        let other = suggestions.offer("/var/www/st", &place).unwrap();
+        assert_eq!(other.names, ["static"]);
+        let elsewhere = Place {
+            current: Folder::from_remote_path("/var"),
+            ..remote()
+        };
+        assert_eq!(
+            suggestions.offer("www/sh", &elsewhere).unwrap().names,
+            ["shop", "shop-old", "shopping"]
+        );
+        let before = suggestions.offer("/var/www/sh", &place).unwrap();
+        suggestions.take_answers(&[answer(2, "/var/www", &["shell"])]);
+        assert_eq!(
+            suggestions.offer("/var/www/sh", &place).unwrap().names,
+            ["shell"]
+        );
+        assert_eq!(before.names, ["shop", "shop-old", "shopping"]);
+        // Down puts a line in the text: the walk's lines are offered for it.
+        let mut text = "/var/www/sh".to_owned();
+        assert!(suggestions.step(&mut text, &place, true));
+        assert_eq!(text, "/var/www/shell");
+        assert_eq!(suggestions.offer(&text, &place).unwrap().names, ["shell"]);
+    }
+
+    #[test]
+    fn the_answers_share_the_names_core_read() {
+        let mut suggestions = Suggestions::default();
+        suggestions.begin();
+        let names = Arc::new(vec!["shop".to_owned()]);
+        suggestions.take_answers(&[FolderNames {
+            serial: 1,
+            folder: Folder::from_remote_path("/var/www"),
+            names: Some(Arc::clone(&names)),
+        }]);
+        assert_eq!(Arc::strong_count(&names), 2);
     }
 }

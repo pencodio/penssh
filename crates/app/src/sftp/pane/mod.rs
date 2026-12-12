@@ -6,15 +6,16 @@
 //! Listings come from core (`penssh_core::sftp`) in one piece; moving to another folder asks
 //! core for it and the pane changes when the listing arrives.
 
-use std::collections::HashSet;
+use std::cell::OnceCell;
 
 mod rows;
+mod shown;
 
-use penssh_core::entry::{Entry, SortColumn, matches_filter, sort_entries};
+use penssh_core::entry::{Entry, SortColumn};
 use penssh_core::sftp::{Folder, ListKind, Listing, completion};
 
-use rows::file_row;
 pub use rows::{FileRow, RowKind, format_size, group_thousands};
+use shown::ShownList;
 
 /// What a key press in the list asks the window to do, after the pane handled what it can.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,19 +64,17 @@ pub struct Pane {
     /// The sort column and direction.
     pub sort: SortColumn,
     pub descending: bool,
-    /// The rows the list shows.
-    pub rows: Vec<FileRow>,
     /// The keyboard cursor row.
     pub cursor: Option<usize>,
     /// A message for the footer until the next change.
     pub notice: Option<String>,
     /// The serial of the listing shown.
     serial: u64,
-    /// The whole listing of the folder.
-    all: Vec<Entry>,
-    /// The listed entries after the hidden-file and name filters, sorted; same order as the
-    /// rows.
-    shown: Vec<Entry>,
+    /// The listing, its row texts, the rows shown and the selection.
+    list: ShownList,
+    /// The footer text without a notice, made again only after the rows or the selection
+    /// changed.
+    footer_text: OnceCell<String>,
     /// The row a Shift+click or Shift+arrow extends from.
     anchor: Option<usize>,
     /// A plain press on a row that was already selected: the selection becomes that row on
@@ -112,12 +111,11 @@ impl Pane {
             filter: String::new(),
             sort: SortColumn::Name,
             descending: false,
-            rows: Vec::new(),
             cursor: None,
             notice: None,
             serial: 0,
-            all: Vec::new(),
-            shown: Vec::new(),
+            list: ShownList::empty(),
+            footer_text: OnceCell::new(),
             anchor: None,
             pending: None,
             history: Vec::new(),
@@ -207,9 +205,13 @@ impl Pane {
         let same =
             self.loaded && listing.folder.drive == self.drive && listing.folder.parts == self.path;
         let old = self.folder();
-        self.all = listing.entries.as_ref().clone();
         if same {
-            self.rebuild();
+            // A refresh: the selection and the cursor stay on their names.
+            let selected = self.list.selected_names();
+            let cursor = self.cursor_name();
+            self.set_listing(listing);
+            self.list.select_names(&selected);
+            self.place_cursor(cursor);
         } else {
             if self.loaded && listing.kind == ListKind::Open {
                 self.history.push(old.clone());
@@ -221,7 +223,8 @@ impl Pane {
             self.remembered = None;
             self.anchor = None;
             self.pending = None;
-            self.rebuild_keeping(&HashSet::new(), None);
+            self.set_listing(listing);
+            self.place_cursor(None);
             // Going up: the folder left gets the selection.
             let went_up = self.loaded
                 && old.drive == self.drive
@@ -328,6 +331,7 @@ impl Pane {
             self.sort = column;
             self.descending = false;
         }
+        self.list.sort(self.sort, self.descending);
         self.rebuild();
     }
 
@@ -339,62 +343,57 @@ impl Pane {
         self.rebuild();
     }
 
-    /// Rebuilds the rows from the listing, keeping the selection and cursor by name.
+    /// Shows the rows again after the filter, the sort or the hidden-file setting changed,
+    /// keeping the selection of the rows still shown and the cursor by name.
     pub fn rebuild(&mut self) {
-        let selected: HashSet<String> = self
-            .selected_entries()
-            .into_iter()
-            .map(|entry| entry.name.clone())
-            .collect();
-        let current = self
-            .cursor
-            .and_then(|row| self.entry_at_row(row))
-            .map(|entry| entry.name.clone());
-        if current.is_some() {
-            self.remembered.clone_from(&current);
-        }
-        let cursor = current.or_else(|| self.remembered.clone());
-        self.rebuild_keeping(&selected, cursor.as_deref());
+        let cursor = self.cursor_name();
+        self.list.filter(self.show_hidden, &self.filter);
+        self.place_cursor(cursor);
     }
 
     /// Gives the list the keyboard cursor: the row it was on, else the first row.
     pub fn cursor_or_first(&mut self) {
-        if self.cursor.is_none() && !self.rows.is_empty() {
+        if self.cursor.is_none() && self.list.len() > 0 {
             self.cursor = Some(0);
             self.anchor = Some(0);
         }
     }
 
-    /// Rebuilds the rows and selects the given names.
+    /// Takes a new listing: its rows are made once, sorted and filtered; nothing is selected.
     ///
-    /// @param selected the names to select.
-    /// @param cursor the name to put the cursor on.
-    fn rebuild_keeping(&mut self, selected: &HashSet<String>, cursor: Option<&str>) {
-        let mut shown: Vec<Entry> = self
-            .all
-            .iter()
-            .filter(|entry| {
-                (self.show_hidden || !entry.is_hidden())
-                    && matches_filter(&entry.name, &self.filter)
-            })
-            .cloned()
-            .collect();
-        sort_entries(&mut shown, self.sort, self.descending);
-        self.shown = shown;
+    /// @param listing the listing; its entries stay shared with core.
+    fn set_listing(&mut self, listing: &Listing) {
+        self.list = ShownList::new(listing.clone(), self.local_times);
+        self.list.sort(self.sort, self.descending);
+        self.list.filter(self.show_hidden, &self.filter);
+    }
 
-        let mut rows = Vec::with_capacity(self.shown.len());
-        for entry in &self.shown {
-            let mut row = file_row(entry, self.local_times);
-            row.selected = selected.contains(&entry.name);
-            rows.push(row);
+    /// The name the cursor should go back to after the rows change: the row under the cursor
+    /// (which becomes the remembered one), else the one remembered.
+    ///
+    /// @return the name, or None.
+    fn cursor_name(&mut self) -> Option<String> {
+        let current = self
+            .cursor
+            .and_then(|row| self.list.entry(row))
+            .map(|entry| entry.name.clone());
+        if current.is_some() {
+            self.remembered.clone_from(&current);
         }
-        self.rows = rows;
-        self.cursor = cursor.and_then(|name| self.row_of(name));
+        current.or_else(|| self.remembered.clone())
+    }
+
+    /// Puts the cursor on a name after the rows changed, if it is shown.
+    ///
+    /// @param cursor the name to put the cursor on.
+    fn place_cursor(&mut self, cursor: Option<String>) {
+        self.cursor = cursor.as_deref().and_then(|name| self.list.row_of(name));
         if self.cursor.is_some() {
-            self.remembered = cursor.map(str::to_owned);
+            self.remembered = cursor;
         }
         self.anchor = self.cursor;
         self.pending = None;
+        self.footer_text.take();
     }
 
     // ------------------------------------------------------------------ selection
@@ -408,7 +407,7 @@ impl Pane {
     /// @param shift true when Shift was held.
     pub fn press(&mut self, row: i32, control: bool, shift: bool) {
         self.notice = None;
-        let count = self.rows.len();
+        let count = self.list.len();
         let Some(row) = usize::try_from(row).ok().filter(|row| *row < count) else {
             if !control && !shift {
                 self.select_only(None);
@@ -457,7 +456,7 @@ impl Pane {
     pub fn select_for_menu(&mut self, row: i32) -> bool {
         let Some(row) = usize::try_from(row)
             .ok()
-            .filter(|row| *row < self.rows.len())
+            .filter(|row| *row < self.list.len())
         else {
             self.select_only(None);
             return false;
@@ -476,7 +475,7 @@ impl Pane {
     /// @param shift true when Shift was held (extends the selection with the cursor keys).
     /// @return what the window still has to do.
     pub fn key(&mut self, action: &str, shift: bool) -> KeyOutcome {
-        let count = self.rows.len();
+        let count = self.list.len();
         let last = count.saturating_sub(1);
         let target = match action {
             "up" => Some(self.cursor.map_or(0, |row| row.saturating_sub(1))),
@@ -510,7 +509,7 @@ impl Pane {
     /// Selects every row.
     pub fn select_all(&mut self) {
         self.notice = None;
-        for row in 0..self.rows.len() {
+        for row in 0..self.list.len() {
             self.set_selected(row, true);
         }
     }
@@ -519,7 +518,7 @@ impl Pane {
     ///
     /// @param row the row to select, or None.
     pub fn select_only(&mut self, row: Option<usize>) {
-        for index in 0..self.rows.len() {
+        for index in 0..self.list.len() {
             self.set_selected(index, Some(index) == row);
         }
     }
@@ -538,12 +537,7 @@ impl Pane {
     ///
     /// @return the entries in list order.
     pub fn selected_entries(&self) -> Vec<&Entry> {
-        self.rows
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| item.selected)
-            .filter_map(|(row, _)| self.shown.get(row))
-            .collect()
+        self.list.selected_entries()
     }
 
     /// Selects the rows between two rows, both included, and nothing else.
@@ -552,7 +546,7 @@ impl Pane {
     /// @param to the other end.
     fn select_range(&mut self, from: usize, to: usize) {
         let (first, last) = if from <= to { (from, to) } else { (to, from) };
-        for row in 0..self.rows.len() {
+        for row in 0..self.list.len() {
             self.set_selected(row, row >= first && row <= last);
         }
     }
@@ -561,17 +555,17 @@ impl Pane {
     ///
     /// @param row the row.
     /// @return true when selected.
-    fn is_selected(&self, row: usize) -> bool {
-        self.rows.get(row).is_some_and(|item| item.selected)
+    pub fn is_selected(&self, row: usize) -> bool {
+        self.list.is_selected(row)
     }
 
-    /// Selects or unselects one row, touching the model only when the value changes.
+    /// Selects or unselects one row; the footer is made again when the value changed.
     ///
     /// @param row the row.
     /// @param selected the new value.
     fn set_selected(&mut self, row: usize, selected: bool) {
-        if let Some(item) = self.rows.get_mut(row) {
-            item.selected = selected;
+        if self.list.set_selected(row, selected) {
+            self.footer_text.take();
         }
     }
 
@@ -598,7 +592,7 @@ impl Pane {
             let list: Vec<String> = forbidden.iter().map(char::to_string).collect();
             return Err(format!("A name cannot contain {}", list.join(" ")));
         }
-        let taken = self.all.iter().any(|entry| {
+        let taken = self.list.entries().iter().any(|entry| {
             Some(entry.name.as_str()) != except
                 && if self.local {
                     entry.name.eq_ignore_ascii_case(name)
@@ -641,20 +635,30 @@ impl Pane {
         }
     }
 
-    /// The pane footer: "10 512 items · 3 selected (15.3 MB)", or the notice.
+    /// The pane footer: "10 512 items · 3 selected (15.3 MB)", or the notice. The text is made
+    /// once after the rows or the selection changed, not every frame.
     ///
     /// @return the footer text.
-    pub fn footer(&self) -> String {
+    pub fn footer(&self) -> &str {
         if let Some(notice) = &self.notice {
-            return notice.clone();
+            return notice;
         }
-        let items = if self.filter.trim().is_empty() || self.shown.len() == self.all.len() {
-            format!("{} items", group_thousands(self.shown.len()))
+        self.footer_text.get_or_init(|| self.footer_now())
+    }
+
+    /// Makes the footer text without a notice.
+    ///
+    /// @return the text.
+    fn footer_now(&self) -> String {
+        let shown = self.list.len();
+        let total = self.list.entries().len();
+        let items = if self.filter.trim().is_empty() || shown == total {
+            format!("{} items", group_thousands(shown))
         } else {
             format!(
                 "{} of {} items",
-                group_thousands(self.shown.len()),
-                group_thousands(self.all.len())
+                group_thousands(shown),
+                group_thousands(total)
             )
         };
         let selected = self.selected_entries();
@@ -677,7 +681,7 @@ impl Pane {
     ///
     /// @return the message.
     pub fn empty_message(&self) -> String {
-        if self.all.is_empty() {
+        if self.list.entries().is_empty() {
             "This folder is empty.".to_owned()
         } else if !self.filter.trim().is_empty() {
             format!("No names contain \"{}\".", self.filter.trim())
@@ -693,7 +697,30 @@ impl Pane {
     /// @param row the row.
     /// @return the entry, or None for rows past the end.
     pub fn entry_at_row(&self, row: usize) -> Option<&Entry> {
-        self.shown.get(row)
+        self.list.entry(row)
+    }
+
+    /// Gives the texts of a row.
+    ///
+    /// @param row the row.
+    /// @return the row, or None for rows past the end.
+    pub fn row(&self, row: usize) -> Option<&FileRow> {
+        self.list.row(row)
+    }
+
+    /// How many rows the list shows.
+    ///
+    /// @return the count.
+    pub fn row_count(&self) -> usize {
+        self.list.len()
+    }
+
+    /// The texts of the rows shown, in list order (tests).
+    ///
+    /// @return the rows.
+    #[cfg(test)]
+    pub fn rows(&self) -> impl Iterator<Item = &FileRow> {
+        (0..self.list.len()).filter_map(|row| self.list.row(row))
     }
 
     /// Finds the row of an entry.
@@ -701,7 +728,7 @@ impl Pane {
     /// @param name the entry name.
     /// @return the row, or None when the entry is not shown.
     fn row_of(&self, name: &str) -> Option<usize> {
-        self.shown.iter().position(|entry| entry.name == name)
+        self.list.row_of(name)
     }
 }
 

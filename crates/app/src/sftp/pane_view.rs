@@ -219,7 +219,7 @@ impl PaneView {
         let names = self
             .suggestions
             .offer(text, &place)
-            .map(|offer| offer.names)
+            .map(|offer| offer.names.clone())
             .unwrap_or_default();
         (names, self.suggestions.selected())
     }
@@ -347,7 +347,11 @@ pub fn show(
             theme.muted,
         );
     } else if look.cover.is_none() && !look.empty && pane.loaded {
-        let text = format!("{}{}", pane.footer(), look.footer_suffix);
+        let text: std::borrow::Cow<str> = if look.footer_suffix.is_empty() {
+            std::borrow::Cow::Borrowed(pane.footer())
+        } else {
+            std::borrow::Cow::Owned(format!("{}{}", pane.footer(), look.footer_suffix))
+        };
         let galley = pen::elided(ui, &text, theme.body(12.0), footer.width() - 48.0);
         let size = galley.size();
         let text_left = footer.left() + 12.0;

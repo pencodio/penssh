@@ -487,7 +487,7 @@ fn tab_switches_panes_and_each_keeps_its_cursor_and_selection() {
 pub(super) fn cursor_name(window: &SftpWindow, local: bool) -> Option<String> {
     let pane = window.pane_state(local);
     pane.cursor
-        .and_then(|row| pane.rows.get(row))
+        .and_then(|row| pane.row(row))
         .map(|row| row.name.clone())
 }
 
@@ -502,7 +502,13 @@ fn ctrl_f_filters_and_tab_or_escape_give_the_keyboard_back_to_the_list() {
     );
     press(&mut harness, Modifiers::NONE, Key::ArrowDown);
     let old = cursor_name(harness.state(), true).expect("a cursor row");
-    let first = harness.state().pane_state(true).rows[0].name.clone();
+    let first = harness
+        .state()
+        .pane_state(true)
+        .row(0)
+        .unwrap()
+        .name
+        .clone();
     assert_ne!(old, first);
 
     // A filter that keeps the cursor row: Tab leaves the box, the cursor stays on it.

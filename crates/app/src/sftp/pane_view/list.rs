@@ -221,7 +221,7 @@ pub(super) fn draw_list(
         });
     }
 
-    if pane.rows.is_empty() {
+    if pane.row_count() == 0 {
         let empty = rect.shrink(10.0);
         pen::empty_state(
             ui,
@@ -254,7 +254,6 @@ pub(super) fn draw_list(
         scroll = scroll.vertical_scroll_offset(offset);
     }
     let edges = column_edges(rect, !pane.local);
-    let rows = &pane.rows;
     let cursor = if view.show_cursor { pane.cursor } else { None };
     let output = pen::place(
         ui,
@@ -265,15 +264,24 @@ pub(super) fn draw_list(
             // show_rows counts the item spacing of this ui into every row, so it must be zero
             // here too; otherwise it draws too few rows and leaves a gap at the bottom.
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            scroll.show_rows(ui, row_height, rows.len(), |ui, range| {
+            scroll.show_rows(ui, row_height, pane.row_count(), |ui, range| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 for index in range {
-                    let Some(row) = rows.get(index) else { continue };
+                    let Some(row) = pane.row(index) else { continue };
+                    let selected = pane.is_selected(index);
                     let (line, response) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), row_height),
                         Sense::click_and_drag(),
                     );
-                    draw_row(ui, line, row, edges, cursor == Some(index), active);
+                    draw_row(
+                        ui,
+                        line,
+                        row,
+                        edges,
+                        selected,
+                        cursor == Some(index),
+                        active,
+                    );
                     if let Some((permissions_x, _)) = edges.rights
                         && response
                             .hover_pos()
@@ -303,7 +311,7 @@ pub(super) fn draw_list(
                             pos: pointer.unwrap_or(line.center()),
                         });
                     }
-                    if response.drag_started_by(egui::PointerButton::Primary) && row.selected {
+                    if response.drag_started_by(egui::PointerButton::Primary) && selected {
                         events.push(PaneEvent::DragStarted);
                     }
                 }
@@ -335,6 +343,7 @@ pub(super) fn draw_list(
 /// @param line the row.
 /// @param row what it shows.
 /// @param edges the left edges of the columns.
+/// @param selected true for a selected row.
 /// @param cursor true for the keyboard cursor row.
 /// @param active true when the pane has the keyboard: blue selection and cursor, else grey.
 pub(super) fn draw_row(
@@ -342,6 +351,7 @@ pub(super) fn draw_row(
     line: Rect,
     row: &FileRow,
     edges: ColumnEdges,
+    selected: bool,
     cursor: bool,
     active: bool,
 ) {
@@ -356,7 +366,7 @@ pub(super) fn draw_row(
             theme.cursor_inactive,
         )
     };
-    if row.selected {
+    if selected {
         ui.painter().rect_filled(line, 0.0, fill);
     }
     pen::hline(ui, line.left(), line.right(), line.top(), theme.divider);
@@ -379,7 +389,7 @@ pub(super) fn draw_row(
         Rect::from_center_size(Pos2::new(left + 8.0, line.center().y), Vec2::splat(16.0)),
         icon_color,
     );
-    let name_color = if row.selected {
+    let name_color = if selected {
         ink
     } else if row.hidden {
         theme.muted
