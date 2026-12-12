@@ -6,7 +6,7 @@ use super::super::Direction;
 use super::super::conflict::{self, ClashAnswer, FileExistsQuestion, Resolution};
 use super::super::tar_stream;
 use super::{
-    ItemState, Queue, Route, RowLabel, batches_text, files_text, format_size, saturating_sum,
+    ItemState, Queue, Route, Row, RowLabel, batches_text, files_text, format_size, saturating_sum,
 };
 use crate::ssh::LogLevel;
 
@@ -76,14 +76,7 @@ impl Queue {
             .unwrap_or_default();
         let resolution = conflict::resolve(answer, modified, existing_modified);
         let free = if resolution == Resolution::KeepBoth {
-            let taken = row.taken.get(&parent).cloned().unwrap_or_default();
-            let direction_key = |candidate: &str| match direction {
-                Direction::Upload => candidate.to_owned(),
-                Direction::Download => candidate.to_lowercase(),
-            };
-            let free = conflict::free_name(&name, &|candidate| {
-                taken.contains(&direction_key(candidate))
-            });
+            let free = free_name_in(row, &parent, &name);
             let key = row.key(&free);
             row.taken.entry(parent).or_default().insert(key);
             Some(free)
@@ -152,19 +145,12 @@ impl Queue {
         let row = self.rows.iter().find(|row| row.id == row_id)?;
         let item = row.items.get(item_index)?;
         let existing = item.existing.as_ref()?;
-        let parent: Vec<String> = item
+        let parent = item
             .relative
             .split_last()
-            .map(|(_, parent)| parent.to_vec())
-            .unwrap_or_default();
-        let taken = row.taken.get(&parent).cloned().unwrap_or_default();
+            .map_or(&[][..], |(_, parent)| parent);
         let direction = row.request.direction;
-        let free_name = conflict::free_name(&item.name, &|candidate| {
-            taken.contains(&match direction {
-                Direction::Upload => candidate.to_owned(),
-                Direction::Download => candidate.to_lowercase(),
-            })
-        });
+        let free_name = free_name_in(row, parent, &item.name);
         let others = row
             .items
             .iter()
@@ -303,4 +289,18 @@ impl Queue {
         );
         self.logs.push((LogLevel::Info, line));
     }
+}
+
+/// A name for "Keep both" that no file in the destination folder has and no earlier "Keep both"
+/// of the row took. The folder's names are borrowed, not copied.
+///
+/// @param row the row.
+/// @param parent the folder, relative to the row's destination.
+/// @param name the file's name.
+/// @return the free name: `name (1).ext` and up.
+fn free_name_in(row: &Row, parent: &[String], name: &str) -> String {
+    let Some(taken) = row.taken.get(parent) else {
+        return conflict::free_name(name, &|_| false);
+    };
+    conflict::free_name(name, &|candidate| taken.contains(&row.key(candidate)))
 }
