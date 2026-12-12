@@ -284,6 +284,9 @@ mod tests {
         let folder = TempFolder::new("watch-profiles");
         let (watcher, notified) = watched(&folder);
         let path = folder.0.join("profiles.toml");
+        // The window's store read the file before it changed.
+        let mut store = ProfileStore::open(path.clone(), KeySources::default());
+        assert!(store.load_error().is_none());
         write(&path, "this is not toml [", 3);
         assert!(wait_for(|| notified.load(Ordering::SeqCst) > 0));
         std::thread::sleep(Duration::from_millis(100));
@@ -293,11 +296,7 @@ mod tests {
         let Some(FileChange::Profiles(read)) = changes.pop() else {
             panic!("a profile change");
         };
-        // A store that read the file before takes the read once: its error shows, the same
-        // read again changes nothing.
-        write(&path, "", 1);
-        let mut store = ProfileStore::open(path, KeySources::default());
-        assert!(store.load_error().is_none());
+        // The store takes the read once: its error shows, the same read again changes nothing.
         assert!(store.take_read(read.clone()));
         assert!(store.load_error().is_some());
         assert!(!store.take_read(read));

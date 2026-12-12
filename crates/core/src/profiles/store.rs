@@ -412,13 +412,18 @@ impl ProfileStore {
     }
 
     /// Takes a read of the file made on another thread, unless the store already holds that
-    /// version of the file (it wrote it itself, or read it since).
+    /// version of the file (it wrote it itself, or read it since), or the file changed again
+    /// since the read (a save in between must not be undone by an older read; the watcher
+    /// brings the newer version).
     ///
     /// @param read the read.
     /// @return true when the list was replaced (or the read failed), as for
     ///   [`Self::reload_if_changed`].
     pub fn take_read(&mut self, read: ProfileRead) -> bool {
         if self.path.as_deref() != Some(read.path.as_path()) || read.seen == self.seen {
+            return false;
+        }
+        if modified_time(&read.path) != read.seen {
             return false;
         }
         self.apply_read(read);

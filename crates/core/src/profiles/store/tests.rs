@@ -397,3 +397,41 @@ fn a_broken_file_is_never_overwritten() {
     assert!(store.load_error().is_none());
     store.save_profile(profile("a", "web-01")).unwrap();
 }
+
+#[test]
+fn a_read_older_than_a_save_does_not_undo_the_save() {
+    let folder = TempFolder::new("store-race");
+    let path = folder.0.join("profiles.toml");
+    let mut store = ProfileStore::open(path.clone(), KeySources::default());
+    // Another program writes version A; the watcher reads it.
+    let mut other = ProfileStore::open(path.clone(), KeySources::default());
+    other.save_profile(profile("a", "web-01")).unwrap();
+    let file = std::fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(
+        std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000),
+    )
+    .unwrap();
+    drop(file);
+    let older = super::ProfileRead::read(&path, &KeySources::default());
+    // Before the window takes it, the user saves.
+    store.save_profile(profile("b", "db-01")).unwrap();
+    assert!(!store.take_read(older), "the older read is skipped");
+    let names: Vec<&str> = store.profiles().iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["db-01"]);
+    // A read of the file as it is now is the store's own save: nothing to take either.
+    let now = super::ProfileRead::read(&path, &KeySources::default());
+    assert!(!store.take_read(now));
+    // A later change by another program is taken.
+    let mut third = ProfileStore::open(path.clone(), KeySources::default());
+    third.save_profile(profile("c", "cache-01")).unwrap();
+    let file = std::fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(
+        std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_100),
+    )
+    .unwrap();
+    drop(file);
+    let newer = super::ProfileRead::read(&path, &KeySources::default());
+    assert!(store.take_read(newer));
+    let names: Vec<&str> = store.profiles().iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["db-01", "cache-01"]);
+}
