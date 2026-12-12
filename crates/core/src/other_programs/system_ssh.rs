@@ -12,8 +12,11 @@ pub const KNOWN_HOSTS_COMMAND_SINCE: SshVersion = SshVersion { major: 8, minor: 
 /// console and never runs `penssh-askpass`.
 pub const ASKPASS_REQUIRE_SINCE: SshVersion = SshVersion { major: 8, minor: 4 };
 
-/// An OpenSSH version: 9.5 for `OpenSSH_for_Windows_9.5p1`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// An OpenSSH version: 9.5 for `OpenSSH_for_Windows_9.5p1`. On the control pipe it is
+/// `{"major":9,"minor":5}`.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct SshVersion {
     pub major: u32,
     pub minor: u32,

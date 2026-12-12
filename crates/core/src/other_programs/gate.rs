@@ -31,20 +31,22 @@ use crate::secrets::{Secret, SecretStore};
 use crate::ssh::host_keys::{self, HostKeyStatus};
 
 mod answers;
+mod changes;
 mod host_key_checks;
+mod key_files;
 mod processes;
 mod requests;
 mod watch;
+
+use changes::{Changes, StateGuard, ViewCache};
+use key_files::KeyFileCache;
 
 pub use processes::*;
 
 pub use host_key_checks::*;
 
-/// How often the timer looks at grants, cards and keys unlocked elsewhere.
+/// How often the timer looks at open prompts (their wait, and keys unlocked elsewhere).
 const TICK: Duration = Duration::from_millis(250);
-
-/// How often a waiting control request looks again.
-const POLL: Duration = Duration::from_millis(50);
 
 /// The askpass helper of `penssh ssh`, the only program that gets passwords.
 const ASKPASS_EXE: &str = "penssh-askpass.exe";
@@ -197,6 +199,19 @@ struct Inner {
     state: Mutex<AccessState>,
     signers: SignerCache,
     runtime: tokio::runtime::Handle,
+    /// What a change to the state wakes; shared with the timer, which holds no gate.
+    changes: Arc<Changes>,
+    /// The view and log the UI read last.
+    views: ViewCache,
+    /// The profiles' key files, read again only when they change.
+    key_files: KeyFileCache,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        // The timer may sleep with nothing to wait for: it wakes, finds the gate gone and ends.
+        self.changes.timer.notify_one();
+    }
 }
 
 /// A profile as a card shows it.
@@ -226,21 +241,21 @@ impl Gate {
                 state: Mutex::new(AccessState::new(times)),
                 signers: SignerCache::default(),
                 runtime: runtime.clone(),
+                changes: Arc::new(Changes::default()),
+                views: ViewCache::default(),
+                key_files: KeyFileCache::default(),
             }),
         };
         let weak = Arc::downgrade(&gate.inner);
-        runtime.spawn(tick_loop(weak));
+        runtime.spawn(tick_loop(weak, gate.inner.changes.clone()));
         gate
     }
 
-    /// The state, locked.
+    /// The state, locked. A use that can change it wakes the waiting requests and the timer.
     ///
     /// @return the guard.
-    fn state(&self) -> MutexGuard<'_, AccessState> {
-        match self.inner.state.lock() {
-            Ok(state) => state,
-            Err(poisoned) => poisoned.into_inner(),
-        }
+    fn state(&self) -> StateGuard<'_> {
+        changes::lock_state(&self.inner.state, &self.inner.changes)
     }
 
     /// Tells the toast and the UI about a change.
@@ -250,20 +265,6 @@ impl Gate {
             self.inner.setup.toasts.act(action);
         }
         (self.inner.setup.notify)();
-    }
-
-    /// What the UI shows.
-    ///
-    /// @return the view.
-    pub fn view(&self) -> AccessView {
-        self.state().view()
-    }
-
-    /// The Program access log, newest first.
-    ///
-    /// @return the lines.
-    pub fn log_lines(&self) -> Vec<LogLine> {
-        self.state().log_lines()
     }
 
     /// Logs once per run why Windows shows no toast.
@@ -284,33 +285,43 @@ impl Gate {
         }
     }
 
-    /// Reads the keys of every key profile. Reads key files: run it off the async tasks.
+    /// The id and key file of every key profile.
+    ///
+    /// @return the pairs, in the profiles' order.
+    fn key_profiles(&self) -> Vec<(String, String)> {
+        let profiles = match self.inner.setup.profiles.lock() {
+            Ok(profiles) => profiles,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        profiles
+            .iter()
+            .filter(|profile| profile.login == Login::Key && !profile.key_file.trim().is_empty())
+            .map(|profile| (profile.id.clone(), profile.key_file.trim().to_owned()))
+            .collect()
+    }
+
+    /// The keys of every key profile. Key files are read only when they changed since the last
+    /// time (see [`KeyFileCache`]); still, run it off the async tasks.
     ///
     /// @return the catalog.
     fn catalog(&self) -> Catalog {
         let setup = &self.inner.setup;
-        let snapshot = setup.agent.snapshot();
-        let unlocked = setup.keys.unlocked();
         let mut catalog = Catalog::default();
-        for profile in self.profiles() {
-            if profile.login != Login::Key || profile.key_file.trim().is_empty() {
-                continue;
-            }
-            let file = crate::paths::expand_tilde(profile.key_file.trim(), setup.home.as_deref());
-            let read = crate::agent::keys::read_key_text(&file)
-                .and_then(|text| crate::agent::keys::inspect(&file, &text));
-            let (public, type_label) = match read {
-                Ok(info) => (info.public.clone(), info.type_label()),
-                Err(_) => (None, None),
-            };
+        for (profile_id, key_file) in self.key_profiles() {
+            let file = crate::paths::expand_tilde(&key_file, setup.home.as_deref());
+            let facts = self.inner.key_files.facts(&file);
+            let type_label = facts.type_label;
             // An encrypted PEM key without a `.pub` shows its public part once unlocked.
-            let public = public.or_else(|| {
+            let public = facts.public.or_else(|| {
+                let snapshot = setup.agent.shared();
                 let fingerprint = snapshot
                     .keys
                     .iter()
                     .find(|key| key.file == file)
                     .and_then(|key| key.sha256.clone())?;
-                unlocked
+                setup
+                    .keys
+                    .unlocked()
                     .iter()
                     .map(|served| served.key.public_key().clone())
                     .find(|public| public.fingerprint(HashAlg::Sha256).to_string() == fingerprint)
@@ -322,7 +333,7 @@ impl Gate {
                 continue;
             };
             let fingerprint = public.fingerprint(HashAlg::Sha256).to_string();
-            catalog.uses.push((profile.id, fingerprint.clone()));
+            catalog.uses.push((profile_id, fingerprint.clone()));
             if catalog.by_fingerprint(&fingerprint).is_none() {
                 let name = file.file_name().map_or_else(
                     || file.display().to_string(),
@@ -437,22 +448,20 @@ impl Gate {
                 .await
                 .ok()
                 .flatten();
-            let deadline = Instant::now() + self.inner.setup.times.profile_wait;
-            loop {
-                let note = self.state().ssh_note_of(ssh_pid, started);
-                if let Some(note) = note {
-                    let named = profiles
-                        .iter()
-                        .find(|profile| profile.id == note.profile_id && uses_key(profile));
-                    if let Some(profile) = named {
-                        return (vec![profile_ref(profile)], note.command);
-                    }
-                    break;
+            // Only an ssh that `penssh ssh` started gets its note waited for.
+            let deadline = if requester.started_by_penssh {
+                Instant::now() + self.inner.setup.times.profile_wait
+            } else {
+                Instant::now()
+            };
+            let note = self.wait_for_note(ssh_pid, started, deadline).await;
+            if let Some((profile_id, command)) = note {
+                let named = profiles
+                    .iter()
+                    .find(|profile| profile.id == profile_id && uses_key(profile));
+                if let Some(profile) = named {
+                    return (vec![profile_ref(profile)], command);
                 }
-                if !requester.started_by_penssh || Instant::now() >= deadline {
-                    break;
-                }
-                tokio::time::sleep(POLL).await;
             }
         }
         // 2. The host of the ssh command line.
@@ -666,30 +675,65 @@ impl Gate {
         });
     }
 
-    /// One step of the timer.
+    /// One step of the timer. It locks the state without marking a change, and marks one (without
+    /// waking itself) only when something changed.
     fn tick(&self) {
         let now = Instant::now();
-        let mut changed = self.state().tick(now);
+        let mut changed = self.state_unmarked().tick(now);
         // A key unlocked elsewhere (the main window, another card) clears the passphrase fields.
-        let locked = self.state().locked_fingerprints();
+        let locked = self.state_unmarked().locked_fingerprints();
         for fingerprint in locked {
             if self.inner.setup.keys.has_fingerprint(&fingerprint) {
-                self.state().key_unlocked(&fingerprint);
+                self.state_unmarked().key_unlocked(&fingerprint);
                 changed = true;
             }
         }
         if changed {
-            self.changed();
+            let toast = self.state_unmarked().toast_change();
+            self.inner.changes.mark(false);
+            if let Some(action) = toast {
+                self.inner.setup.toasts.act(action);
+            }
+            (self.inner.setup.notify)();
+        }
+    }
+
+    /// The state, locked without counting a change: only for the timer, which marks its changes
+    /// itself.
+    ///
+    /// @return the guard.
+    fn state_unmarked(&self) -> MutexGuard<'_, AccessState> {
+        match self.inner.state.lock() {
+            Ok(state) => state,
+            Err(poisoned) => poisoned.into_inner(),
         }
     }
 }
 
-/// The timer: runs while the gate lives.
+/// The timer: runs while the gate lives, but only while something can expire. It sleeps until
+/// the state's next deadline (every [`TICK`] while a prompt is open) and is woken by every change
+/// of the state, which may bring a nearer deadline.
 ///
 /// @param inner the gate, weakly.
-async fn tick_loop(inner: Weak<Inner>) {
+/// @param changes what wakes the timer.
+async fn tick_loop(inner: Weak<Inner>, changes: Arc<Changes>) {
     loop {
-        tokio::time::sleep(TICK).await;
+        let next = {
+            let Some(strong) = inner.upgrade() else {
+                return;
+            };
+            let gate = Gate { inner: strong };
+            gate.state_unmarked().next_tick(Instant::now(), TICK)
+        };
+        match next {
+            None => changes.timer.notified().await,
+            Some(at) => {
+                tokio::select! {
+                    () = changes.timer.notified() => {}
+                    () = tokio::time::sleep_until(tokio::time::Instant::from_std(at)) => {}
+                }
+            }
+        }
         let Some(inner) = inner.upgrade() else {
             return;
         };

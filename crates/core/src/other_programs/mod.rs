@@ -13,6 +13,7 @@ pub mod gate;
 pub mod generated_config;
 pub mod include;
 pub mod process;
+pub mod process_exit;
 pub mod settings_rows;
 pub mod signer;
 pub mod system_ssh;
@@ -26,7 +27,7 @@ use crate::agent::{AgentLink, Notify};
 use crate::engine::Engine;
 use crate::profiles::Profile;
 use access::{AccessCommand, AccessTimes, AccessView, LogLine};
-use control::{ControlPipe, ControlState, FrontRequests};
+use control::{ControlPipe, ControlState, FrontRequests, SshVersionSource};
 use gate::{Gate, GateSetup};
 use generated_config::{ConfigSettings, ConfigTarget, ConfigWriteError, ConfigWriter};
 use settings_rows::{RowsCommand, RowsView, SettingsRows};
@@ -149,8 +150,8 @@ pub fn penssh_command() -> Option<PathBuf> {
 enum AccessLink {
     Live(Gate),
     Fixed {
-        view: AccessView,
-        log: Vec<LogLine>,
+        view: Arc<AccessView>,
+        log: Arc<[LogLine]>,
         sent: Vec<AccessCommand>,
     },
 }
@@ -248,18 +249,43 @@ impl OtherPrograms {
             Ok(mut slot) => *slot = Some(gate.clone()),
             Err(poisoned) => *poisoned.into_inner() = Some(gate.clone()),
         }
+        let writer = match (setup.config_file.clone(), known_hosts.clone()) {
+            (Some(file), Some(known_hosts)) => ConfigWriter::start(
+                ConfigTarget {
+                    file,
+                    public_dir: setup.public_dir.clone(),
+                    settings: ConfigSettings {
+                        agent_pipe: setup.agent_pipe.clone(),
+                        known_hosts,
+                        home: setup.home.clone(),
+                        // Left out by the writer for an ssh older than 8.5.
+                        known_hosts_command: setup.known_hosts_command.clone(),
+                    },
+                    system_ssh: setup.system_ssh.clone(),
+                },
+                notify.clone(),
+            ),
+            _ => None,
+        };
+        // The control pipe tells `penssh ssh` the version the writer found, so it need not run
+        // `ssh -V` itself.
+        let ssh_version: SshVersionSource = match writer.as_ref() {
+            Some(writer) => writer.version_source(),
+            None => Arc::new(|| None),
+        };
         let state = ControlState {
             profiles: profiles.clone(),
             agent: agent.view,
             ssh_config: setup.config_file.clone(),
-            known_hosts: known_hosts.clone(),
+            known_hosts,
             home: setup.home.clone(),
             version: env!("CARGO_PKG_VERSION").to_owned(),
             pid: std::process::id(),
             front: front.clone(),
             gate: Some(gate.clone()),
+            ssh_version,
         };
-        let control_pipe = setup.control_pipe.clone();
+        let control_pipe = setup.control_pipe;
         let control_problem = Arc::new(Mutex::new(None));
         let problem = control_problem.clone();
         let wake = notify.clone();
@@ -280,24 +306,6 @@ impl OtherPrograms {
                 wake();
             }
         });
-        let writer = match (setup.config_file, known_hosts) {
-            (Some(file), Some(known_hosts)) => ConfigWriter::start(
-                ConfigTarget {
-                    file,
-                    public_dir: setup.public_dir,
-                    settings: ConfigSettings {
-                        agent_pipe: setup.agent_pipe,
-                        known_hosts,
-                        home: setup.home,
-                        // Left out by the writer for an ssh older than 8.5.
-                        known_hosts_command: setup.known_hosts_command,
-                    },
-                    system_ssh: setup.system_ssh,
-                },
-                notify,
-            ),
-            _ => None,
-        };
         OtherPrograms {
             profiles,
             writer,
@@ -320,8 +328,8 @@ impl OtherPrograms {
             control_problem: Arc::new(Mutex::new(None)),
             front: FrontRequests::new(Arc::new(|| {})),
             access: AccessLink::Fixed {
-                view: AccessView::default(),
-                log: Vec::new(),
+                view: Arc::new(AccessView::default()),
+                log: Arc::from(Vec::new()),
                 sent: Vec::new(),
             },
             rows: SettingsRows::fixed(RowsView::unavailable()),
@@ -337,18 +345,18 @@ impl OtherPrograms {
     pub fn fixed_access(view: AccessView, log: Vec<LogLine>) -> OtherPrograms {
         let mut programs = OtherPrograms::inactive();
         programs.access = AccessLink::Fixed {
-            view,
-            log,
+            view: Arc::new(view),
+            log: Arc::from(log),
             sent: Vec::new(),
         };
         programs
     }
 
     /// What access control shows now: cards, host key dialogs, whether the dialog is hidden,
-    /// the grants.
+    /// the grants. Cheap while nothing changed, so the UI reads it every frame.
     ///
-    /// @return the view.
-    pub fn access_view(&self) -> AccessView {
+    /// @return the view, shared.
+    pub fn access_view(&self) -> Arc<AccessView> {
         match &self.access {
             AccessLink::Live(gate) => gate.view(),
             AccessLink::Fixed { view, .. } => view.clone(),
@@ -357,8 +365,8 @@ impl OtherPrograms {
 
     /// The Program access log, newest first.
     ///
-    /// @return the lines.
-    pub fn access_log(&self) -> Vec<LogLine> {
+    /// @return the lines, shared.
+    pub fn access_log(&self) -> Arc<[LogLine]> {
         match &self.access {
             AccessLink::Live(gate) => gate.log_lines(),
             AccessLink::Fixed { log, .. } => log.clone(),

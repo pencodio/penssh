@@ -250,13 +250,10 @@ fn each_failure_has_its_exit_code_and_penssh_line() {
         );
     }
     // Only the profile checks ran: PenSSH was never asked or started.
-    assert!(
-        setup
-            .system
-            .calls()
-            .iter()
-            .all(|call| !matches!(call, Call::Ask(ControlRequest::Status))),
-    );
+    assert!(setup.system.calls().iter().all(|call| !matches!(
+        call,
+        Call::Ask(ControlRequest::Ping | ControlRequest::Status)
+    )),);
 }
 
 #[test]
@@ -560,4 +557,50 @@ fn an_old_ssh_has_penssh_check_the_host_key_before_it_starts() {
     let result = setup.run(&["ssh", "web-01", "true"]);
     assert_eq!(result.code, 0);
     assert!(!setup.system.calls()[before..].contains(&check));
+}
+
+#[test]
+fn the_ssh_version_comes_from_a_running_penssh_and_ssh_v_runs_only_without_one() {
+    let setup = TestSetup::new("ssh-version-from-penssh");
+    let key = setup.write_key("servers_ed25519");
+    setup.write_profiles(&[
+        profile("web-01", Login::Key, &key),
+        profile("vault", Login::Password, ""),
+    ]);
+    setup.system.set_running(true);
+    // `ssh -V` would say 9.5; the running PenSSH knows the ssh is 8.1, too old for passwords.
+    setup
+        .system
+        .set_ssh_version(Some(SshVersion { major: 9, minor: 5 }));
+    setup
+        .system
+        .set_app_ssh_version(Some(SshVersion { major: 8, minor: 1 }));
+    let result = setup.run(&["ssh", "vault"]);
+    assert_eq!(result.code, 6, "{}", result.err);
+    assert_eq!(result.err, format!("penssh: {OLD_SSH_FOR_PASSWORDS}\n"));
+    assert_eq!(
+        setup.system.ssh_version_runs(),
+        0,
+        "PenSSH told the version"
+    );
+
+    // PenSSH runs and knows 9.5: no `ssh -V`, and it was asked only once.
+    setup
+        .system
+        .set_app_ssh_version(Some(SshVersion { major: 9, minor: 5 }));
+    let before = setup.system.calls().len();
+    let result = setup.run(&["ssh", "web-01", "true"]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(setup.system.ssh_version_runs(), 0);
+    let pings = setup.system.calls()[before..]
+        .iter()
+        .filter(|call| matches!(call, Call::Ask(ControlRequest::Ping)))
+        .count();
+    assert_eq!(pings, 1);
+
+    // A PenSSH that has not checked yet: `ssh -V` runs once.
+    setup.system.set_app_ssh_version(None);
+    let result = setup.run(&["ssh", "web-01", "true"]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(setup.system.ssh_version_runs(), 1);
 }

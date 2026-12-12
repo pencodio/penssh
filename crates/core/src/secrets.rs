@@ -173,12 +173,54 @@ pub fn read(target: &str) -> Result<Option<Secret>, SecretError> {
     Ok(Some(Secret(Zeroizing::new(text))))
 }
 
-/// Tells whether a secret is stored, without keeping it (it is wiped at once).
+/// Tells whether a secret is stored without copying it: the buffer Credential Manager hands back
+/// is wiped and freed at once.
 ///
 /// @param target the target name.
 /// @return true when one is stored; false also when Credential Manager refused.
 pub fn exists(target: &str) -> bool {
-    matches!(read(target), Ok(Some(_)))
+    let target_wide = wide(target);
+    let mut credential: *mut CREDENTIALW = std::ptr::null_mut();
+    // SAFETY: the target is a NUL-terminated wide string; `credential` receives a buffer that
+    // Credential Manager allocates and `CredFree` releases below.
+    let found = unsafe {
+        CredReadW(
+            target_wide.as_ptr(),
+            CRED_TYPE_GENERIC,
+            0,
+            &raw mut credential,
+        )
+    };
+    if found == 0 || credential.is_null() {
+        return false;
+    }
+    // SAFETY: CredReadW succeeded, so `credential` points to a valid CREDENTIALW.
+    let record = unsafe { &*credential };
+    let size = usize::try_from(record.CredentialBlobSize).unwrap_or(0);
+    if !record.CredentialBlob.is_null() && size > 0 {
+        // SAFETY: the blob holds `CredentialBlobSize` bytes owned by the credential buffer.
+        let blob = unsafe { std::slice::from_raw_parts_mut(record.CredentialBlob, size) };
+        blob.zeroize();
+    }
+    // SAFETY: `credential` came from CredReadW and is freed once.
+    unsafe { CredFree(credential.cast()) };
+    true
+}
+
+/// Asks [`exists`] on a thread of its own, for the UI, which must not wait for Credential
+/// Manager.
+///
+/// @param target the target name.
+/// @return where the answer comes; it disconnects without one when the thread cannot start.
+pub fn exists_in_background(target: String) -> std::sync::mpsc::Receiver<bool> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name(format!("{}-secret-check", crate::APP_NAME))
+        .spawn(move || {
+            // Nobody may wait for the answer any more (the dialog closed).
+            let _ = sender.send(exists(&target));
+        });
+    receiver
 }
 
 /// Deletes a stored secret. A secret that is not there is not an error.
@@ -234,6 +276,10 @@ impl SecretStore for CredentialManager {
     fn write(&self, target: &str, secret: &Secret) -> Result<(), SecretError> {
         write(target, secret)
     }
+
+    fn exists(&self, target: &str) -> bool {
+        exists(target)
+    }
 }
 
 /// Secrets in memory, for tests and fixtures: nothing reaches Credential Manager.
@@ -263,6 +309,10 @@ impl SecretStore for MemorySecrets {
         self.map().insert(target.to_owned(), secret.clone());
         Ok(())
     }
+
+    fn exists(&self, target: &str) -> bool {
+        self.map().contains_key(target)
+    }
 }
 
 /// The error of the last failed Win32 call.
@@ -288,7 +338,9 @@ pub(crate) fn wide(text: &str) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MemorySecrets, Secret, SecretStore, delete, read, write};
+    use super::{
+        CredentialManager, MemorySecrets, Secret, SecretStore, delete, exists, read, write,
+    };
 
     #[test]
     fn the_memory_store_keeps_what_it_is_given() {
@@ -323,12 +375,27 @@ mod tests {
     fn credential_manager_round_trip() {
         let target = format!("penssh/test/{}", crate::profiles::new_id(&[]));
         assert!(read(&target).unwrap().is_none());
+        assert!(!exists(&target));
+        assert!(!CredentialManager.exists(&target));
         write(&target, &Secret::from("first passphrase")).unwrap();
         write(&target, &Secret::from("second passphrase")).unwrap();
         let stored = read(&target).unwrap().unwrap();
         assert_eq!(stored.expose(), "second passphrase");
+        // Asking whether it is there wipes only the copy Credential Manager handed back.
+        assert!(exists(&target));
+        assert!(CredentialManager.exists(&target));
+        let answer = super::exists_in_background(target.clone());
+        assert_eq!(
+            answer.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(true)
+        );
+        assert_eq!(
+            read(&target).unwrap().unwrap().expose(),
+            "second passphrase"
+        );
         delete(&target).unwrap();
         assert!(read(&target).unwrap().is_none());
+        assert!(!exists(&target));
         // Deleting again is fine.
         delete(&target).unwrap();
     }

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use penssh_core::other_programs::control::{
-    ControlAnswer, ControlError, ControlRequest, StatusAnswer,
+    ControlAnswer, ControlError, ControlRequest, PongAnswer, StatusAnswer,
 };
 use penssh_core::profiles::store::KeySources;
 use penssh_core::profiles::{Login, Profile};
@@ -48,6 +48,10 @@ struct FakeState {
     ssh_exit: i32,
     /// The version `ssh -V` tells.
     ssh_version: Option<SshVersion>,
+    /// How often `ssh -V` ran.
+    ssh_version_runs: usize,
+    /// The ssh version the running PenSSH tells in its `ping` answer.
+    app_ssh_version: Option<SshVersion>,
     /// Answers given, in order, to requests other than `status` and `open`.
     answers: std::collections::VecDeque<ControlAnswer>,
     /// The SshWatch of the last ssh run.
@@ -103,7 +107,17 @@ impl FakeSystem {
         self.state.borrow_mut().ssh_version = version;
     }
 
-    /// Queues an answer for the next request that is not `status` or `open`.
+    /// Sets the ssh version the running PenSSH knows (its `ping` answer).
+    pub fn set_app_ssh_version(&self, version: Option<SshVersion>) {
+        self.state.borrow_mut().app_ssh_version = version;
+    }
+
+    /// How often `ssh -V` ran.
+    pub fn ssh_version_runs(&self) -> usize {
+        self.state.borrow().ssh_version_runs
+    }
+
+    /// Queues an answer for the next request that is not `status`, `ping` or `open`.
     pub fn push_answer(&self, answer: ControlAnswer) {
         self.state.borrow_mut().answers.push_back(answer);
     }
@@ -153,10 +167,16 @@ impl System for FakeSystem {
             ssh_config: None,
             allowed: Vec::new(),
             included: None,
+            ssh_version: None,
         }));
+        let pong = ControlAnswer::Pong(PongAnswer {
+            pid: 4812,
+            ssh_version: state.app_ssh_version,
+        });
         Ok(match request {
             ControlRequest::Open => state.open_answer.clone().unwrap_or(ControlAnswer::Opened),
             ControlRequest::Status => status,
+            ControlRequest::Ping => pong,
             _ => state.answers.pop_front().unwrap_or(status),
         })
     }
@@ -198,7 +218,9 @@ impl System for FakeSystem {
     }
 
     fn ssh_version(&self, _ssh: &Path) -> Option<SshVersion> {
-        self.state.borrow().ssh_version
+        let mut state = self.state.borrow_mut();
+        state.ssh_version_runs += 1;
+        state.ssh_version
     }
 
     fn lock_start(&self, _name: &str, _wait: Duration) -> io::Result<Option<StartLock>> {

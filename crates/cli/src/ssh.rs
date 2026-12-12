@@ -150,9 +150,17 @@ fn run_ssh(context: &mut Context, args: &[String]) -> Outcome {
     let Some(ssh) = context.places.system_ssh.clone() else {
         return Err(Failure::new(Exit::NoSsh, NO_SSH));
     };
-    let version = context.system.ssh_version(&ssh);
+    // A running PenSSH knows the version of the ssh of Windows; `ssh -V` runs only when it does
+    // not (it is not running, or it has just started and not checked yet).
+    let running = crate::running::ping(context)?;
+    let version = match running.as_ref().and_then(|pong| pong.ssh_version) {
+        Some(version) => Some(version),
+        None => context.system.ssh_version(&ssh),
+    };
     let askpass = askpass_env(context, &profile, version)?;
-    ensure_running(context, StartAs::Minimized)?;
+    if running.is_none() {
+        ensure_running(context, StartAs::Minimized)?;
+    }
     let home = context.places.home.clone();
     let identity_file = penssh_core::other_programs::generated_config::identity_file_for(
         &profile,

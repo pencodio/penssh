@@ -53,7 +53,7 @@ pub async fn login(
 
     // 1. Keys unlocked in the agent, and keys this window unlocked before.
     let wanted = match &hop.login {
-        LoginPlan::KeyFile(file) => Some(file_fingerprint(file, attempt)),
+        LoginPlan::KeyFile(file) => Some(file_fingerprint(file, attempt).await),
         _ => None,
     };
     let uses_unlocked = matches!(hop.login, LoginPlan::KeyFile(_) | LoginPlan::Config { .. });
@@ -166,10 +166,51 @@ fn unlocked_keys(attempt: &Attempt<'_>) -> Vec<(String, Arc<PrivateKey>)> {
 /// @param file the path as written.
 /// @param attempt the attempt (for `~`).
 /// @return the fingerprint, or None when the file or its public part cannot be read.
-fn file_fingerprint(file: &str, attempt: &Attempt<'_>) -> Option<String> {
+async fn file_fingerprint(file: &str, attempt: &Attempt<'_>) -> Option<String> {
     let path = crate::paths::expand_tilde(file, attempt.settings.home.as_deref());
-    let text = keys::read_key_text(&path).ok()?;
-    keys::inspect(&path, &text).ok()?.fingerprint()
+    blocking(move || {
+        let text = keys::read_key_text(&path).ok()?;
+        keys::inspect(&path, &text).ok()?.fingerprint()
+    })
+    .await
+    .flatten()
+}
+
+/// Runs file or Credential Manager work on a blocking thread: the engine thread also runs the
+/// agent and every other window's transfers.
+///
+/// @param work the work.
+/// @return its result, or None when it panicked.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    tokio::task::spawn_blocking(work).await.ok()
+}
+
+/// Why a key file could not be used before its passphrase.
+enum FileProblem {
+    /// It could not be read.
+    Unreadable(String),
+    /// It is not a key PenSSH can read.
+    NotAKey(String),
+}
+
+/// Reads a key file and its public part, off the engine thread.
+///
+/// @param path the key file.
+/// @return the file's text and what it tells, or why not.
+async fn read_key_file(
+    path: PathBuf,
+) -> Result<(Arc<Zeroizing<String>>, keys::KeyFileInfo), FileProblem> {
+    blocking(move || {
+        let text = keys::read_key_text(&path).map_err(FileProblem::Unreadable)?;
+        let info = keys::inspect(&path, &text).map_err(FileProblem::NotAKey)?;
+        Ok((Arc::new(text), info))
+    })
+    .await
+    .unwrap_or_else(|| {
+        Err(FileProblem::Unreadable(
+            "The key could not be read".to_owned(),
+        ))
+    })
 }
 
 /// Tries one key, with the best RSA hash the server takes.
@@ -226,18 +267,15 @@ async fn unlock_file(
         || file.to_owned(),
         |name| name.to_string_lossy().into_owned(),
     );
-    let text = match keys::read_key_text(&path) {
-        Ok(text) => Arc::new(text),
-        Err(message) => {
+    let (text, info) = match read_key_file(path.clone()).await {
+        Ok(read) => read,
+        Err(FileProblem::Unreadable(message)) => {
             attempt
                 .talk
                 .log(LogLevel::Warning, format!("Key file {file}: {message}."));
             return None;
         }
-    };
-    let info = match keys::inspect(&path, &text) {
-        Ok(info) => info,
-        Err(message) => {
+        Err(FileProblem::NotAKey(message)) => {
             attempt
                 .talk
                 .log(LogLevel::Warning, format!("Key file {file}: {message}"));
@@ -262,9 +300,13 @@ async fn unlock_file(
             }
         };
     }
-    if attempt.settings.credentials
-        && let Some(fingerprint) = fingerprint.as_ref()
-        && let Ok(Some(saved)) = secrets::read(&secrets::key_target(fingerprint))
+    let saved = match fingerprint.as_ref() {
+        Some(fingerprint) if attempt.settings.credentials => {
+            read_saved(secrets::key_target(fingerprint)).await
+        }
+        _ => None,
+    };
+    if let Some(saved) = saved
         && let Ok(key) = decrypt(text.clone(), true, Some(saved)).await
     {
         return Some((name, path, Arc::new(key)));
@@ -289,8 +331,8 @@ async fn unlock_file(
             Ok(key) => {
                 if remember && attempt.settings.credentials {
                     let fingerprint = key.public_key().fingerprint(HashAlg::Sha256).to_string();
-                    if let Err(error) = secrets::write(&secrets::key_target(&fingerprint), &secret)
-                    {
+                    let written = write_saved(secrets::key_target(&fingerprint), secret).await;
+                    if let Err(error) = written {
                         attempt.talk.log(
                             LogLevel::Warning,
                             format!("The passphrase of {name} could not be remembered: {error}."),
@@ -365,12 +407,12 @@ async fn password_login(
         .iter()
         .find(|(owner, _)| *owner == address)
         .map(|(_, secret)| secret.clone());
-    let mut next = match earlier {
-        Some(secret) => Some((secret, Source::Earlier)),
-        None if credentials => target
-            .and_then(|target| secrets::read(target).ok().flatten())
+    let mut next = match (earlier, target) {
+        (Some(secret), _) => Some((secret, Source::Earlier)),
+        (None, Some(target)) if credentials => read_saved(target.to_owned())
+            .await
             .map(|secret| (secret, Source::Saved)),
-        None => None,
+        (None, _) => None,
     };
     let mut wrong = false;
     let mut asked = 0;
@@ -397,15 +439,18 @@ async fn password_login(
             }
         };
         if send_password(handle, &hop.user, &secret, offers_password, offers_keyboard).await? {
-            let mut answers = lock_answers(attempt.answers);
-            answers.passwords.retain(|(owner, _)| *owner != address);
-            answers.passwords.push((address.clone(), secret.clone()));
-            drop(answers);
-            if remember
-                && credentials
-                && let Some(target) = target
-                && let Err(error) = secrets::write(target, &secret)
             {
+                let mut answers = lock_answers(attempt.answers);
+                answers.passwords.retain(|(owner, _)| *owner != address);
+                answers.passwords.push((address.clone(), secret.clone()));
+            }
+            let written = match target {
+                Some(target) if remember && credentials => {
+                    write_saved(target.to_owned(), secret.clone()).await
+                }
+                _ => Ok(()),
+            };
+            if let Err(error) = written {
                 attempt.talk.log(
                     LogLevel::Warning,
                     format!("The password could not be remembered: {error}."),
@@ -417,7 +462,8 @@ async fn password_login(
             Source::Saved => {
                 if let Some(target) = target {
                     // Deleting can only fail when Credential Manager is broken; it asks anyway.
-                    let _ = secrets::delete(target);
+                    let target = target.to_owned();
+                    let _ = blocking(move || secrets::delete(&target)).await;
                 }
                 attempt.talk.log(
                     LogLevel::Warning,
@@ -489,6 +535,27 @@ async fn send_password(
         }
     }
     Ok(false)
+}
+
+/// Reads a saved passphrase or password from Credential Manager, off the engine thread.
+///
+/// @param target the target name.
+/// @return the secret, or None when there is none or Credential Manager refused.
+async fn read_saved(target: String) -> Option<Secret> {
+    blocking(move || secrets::read(&target).ok().flatten())
+        .await
+        .flatten()
+}
+
+/// Saves a passphrase or password in Credential Manager, off the engine thread.
+///
+/// @param target the target name.
+/// @param secret the secret; wiped when the work is done.
+/// @return an error when Credential Manager refused.
+async fn write_saved(target: String, secret: Secret) -> Result<(), String> {
+    blocking(move || secrets::write(&target, &secret).map_err(|error| error.to_string()))
+        .await
+        .unwrap_or_else(|| Err("Credential Manager could not be reached".to_owned()))
 }
 
 #[cfg(test)]

@@ -6,6 +6,8 @@ use super::{
     ask_over, ask_with_owner, pipe_taken, read_message, serve_connection, write_message,
 };
 use crate::agent::{AgentSnapshot, AgentStatus, AgentView, KeyState, KeyView};
+use crate::other_programs::control::PongAnswer;
+use crate::other_programs::system_ssh::SshVersion;
 use crate::profiles::{Login, Profile};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -88,6 +90,7 @@ fn state(known_hosts: Option<PathBuf>) -> ControlState {
         pid: 4812,
         front: FrontRequests::new(Arc::new(|| {})),
         gate: None,
+        ssh_version: super::no_ssh_version(),
     }
 }
 
@@ -299,6 +302,38 @@ fn a_message_round_trips_and_the_limit_holds_both_ways() {
             Err(FrameError::Io(_))
         ));
     });
+}
+
+#[test]
+fn ping_and_status_tell_the_ssh_version_penssh_knows() {
+    assert_eq!(
+        serde_json::to_string(&ControlRequest::Ping).unwrap(),
+        r#"{"request":"ping"}"#
+    );
+    // Not checked yet (PenSSH just started).
+    let mut control = state(None);
+    assert_eq!(
+        control.answer(ControlRequest::Ping),
+        ControlAnswer::Pong(PongAnswer {
+            pid: 4812,
+            ssh_version: None
+        })
+    );
+    control.ssh_version = Arc::new(|| Some(SshVersion { major: 9, minor: 5 }));
+    let pong = control.answer(ControlRequest::Ping);
+    let text = serde_json::to_string(&pong).unwrap();
+    assert_eq!(
+        text,
+        r#"{"answer":"pong","pid":4812,"ssh_version":{"major":9,"minor":5}}"#
+    );
+    assert_eq!(serde_json::from_str::<ControlAnswer>(&text).unwrap(), pong);
+    let ControlAnswer::Status(status) = control.answer(ControlRequest::Status) else {
+        panic!("expected a status");
+    };
+    assert_eq!(status.ssh_version, Some(SshVersion { major: 9, minor: 5 }));
+    // An answer without the field reads as not known.
+    let older: PongAnswer = serde_json::from_str(r#"{"pid":1}"#).unwrap();
+    assert_eq!(older.ssh_version, None);
 }
 
 #[test]

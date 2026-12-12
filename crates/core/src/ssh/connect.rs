@@ -70,7 +70,17 @@ impl client::Handler for Client {
         let result = if trusted {
             KeyCheck::TrustedHere
         } else {
-            match host_keys::check(&self.known_hosts, &self.host, self.port, &key) {
+            // Reading `known_hosts` must not stall the engine thread.
+            let known_hosts = self.known_hosts.clone();
+            let host = self.host.clone();
+            let port = self.port;
+            let checked_key = key.clone();
+            let checked = tokio::task::spawn_blocking(move || {
+                host_keys::check(&known_hosts, &host, port, &checked_key)
+            })
+            .await
+            .unwrap_or_else(|_| Err("known_hosts could not be read.".to_owned()));
+            match checked {
                 Ok(HostKeyStatus::Known) => KeyCheck::Known,
                 Ok(HostKeyStatus::Unknown) => KeyCheck::Unknown(key),
                 Ok(HostKeyStatus::Changed { saved }) => KeyCheck::Changed {

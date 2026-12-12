@@ -2,7 +2,7 @@
 //! when the key is unlocked, and the outcomes handed back.
 
 use super::{
-    AgentCore, Entry, Instant, Path, PrivateKey, TERMINAL_MARGIN, TerminalOutcome, TerminalRequest,
+    AgentCore, Instant, Path, PrivateKey, TERMINAL_MARGIN, TerminalOutcome, TerminalRequest,
     UnlockJob, public_keys,
 };
 
@@ -81,10 +81,10 @@ impl AgentCore {
             .entries
             .iter()
             .find(|entry| entry.stored == key)
-            .and_then(Entry::fingerprint);
+            .and_then(|entry| entry.fingerprint().map(str::to_owned));
         for entry in &mut self.entries {
             let same_key = entry.stored == key
-                || (fingerprint.is_some() && entry.fingerprint() == fingerprint);
+                || (fingerprint.is_some() && entry.fingerprint() == fingerprint.as_deref());
             if !same_key {
                 continue;
             }

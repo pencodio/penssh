@@ -351,6 +351,14 @@ impl ConfigWriter {
         lock(&self.state).ssh_version
     }
 
+    /// The version of the ssh of Windows, as a source the control pipe can ask from any thread.
+    ///
+    /// @return the source.
+    pub fn version_source(&self) -> super::control::SshVersionSource {
+        let state = self.state.clone();
+        Arc::new(move || lock(&state).ssh_version)
+    }
+
     /// How many profile lists the thread has handled.
     ///
     /// @return the count.

@@ -41,7 +41,7 @@ impl AgentCore {
         let stored = if credentials {
             entry
                 .fingerprint()
-                .and_then(|fingerprint| secrets::read(&secrets::key_target(&fingerprint)).ok())
+                .and_then(|fingerprint| secrets::read(&secrets::key_target(fingerprint)).ok())
                 .flatten()
         } else {
             None
@@ -133,7 +133,7 @@ impl AgentCore {
                 let held_elsewhere = self.entries.iter().any(|entry| {
                     entry.stored != job.key
                         && entry.unlocked.is_some()
-                        && entry.fingerprint().as_deref() == Some(fingerprint.as_str())
+                        && entry.fingerprint() == Some(fingerprint.as_str())
                 });
                 // Another copy of the same file (a second path to that key, also without a
                 // `.pub`) learns it too, so it is not asked for again.
@@ -143,13 +143,13 @@ impl AgentCore {
                         && keys::read_key_text(&entry.full)
                             .is_ok_and(|text| text.as_str() == job.text.as_str())
                     {
-                        entry.learned = Some(fingerprint.clone());
+                        entry.set_learned(fingerprint.clone());
                     }
                 }
                 if let Some(entry) = self.entry_mut(&job.key) {
-                    entry.learned = Some(fingerprint);
+                    entry.set_learned(fingerprint);
                     if !held_elsewhere {
-                        entry.unlocked = Some((Arc::new(key), now));
+                        entry.set_unlocked(Some((Arc::new(key), now)));
                     }
                 }
                 self.rebuild_ring();

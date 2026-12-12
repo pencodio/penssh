@@ -1,6 +1,7 @@
 //! The messages of the control pipe: the requests and answers, the password text that wipes
 //! itself, and reading and writing one framed message.
 
+use super::super::system_ssh::SshVersion;
 use super::{
     AccessResult, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, Deserialize, Login,
     MAX_MESSAGE, Serialize, SshOutcome, Zeroizing, io,
@@ -12,6 +13,9 @@ use super::{
 pub enum ControlRequest {
     /// Whether PenSSH runs, its version and process, the unlocked keys (`penssh status`).
     Status,
+    /// Whether PenSSH runs, cheaply: its process and the ssh version it knows, and nothing that
+    /// reads a file (`penssh ssh` and `penssh open` before they start PenSSH).
+    Ping,
     /// The profile a host name means: its alias, then its name, ignoring case.
     Profile { host: String },
     /// Allow the asking program to use a profile (`penssh request <host>`): answered at once,
@@ -71,6 +75,8 @@ pub(super) fn bad_host() -> ControlAnswer {
 pub enum ControlAnswer {
     /// The answer to [`ControlRequest::Status`].
     Status(StatusAnswer),
+    /// The answer to [`ControlRequest::Ping`].
+    Pong(PongAnswer),
     /// The profile a host name means.
     Profile(ProfileAnswer),
     /// No profile has that alias or name.
@@ -124,6 +130,20 @@ pub struct StatusAnswer {
     /// Whether `~/.ssh/config` includes the generated config; None when it cannot be read.
     #[serde(default)]
     pub included: Option<bool>,
+    /// The version of the ssh of Windows (`ssh -V`); None until PenSSH has checked it.
+    #[serde(default)]
+    pub ssh_version: Option<SshVersion>,
+}
+
+/// The answer to [`ControlRequest::Ping`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PongAnswer {
+    /// The app's process id.
+    pub pid: u32,
+    /// The version of the ssh of Windows; None until PenSSH has checked it (just after it
+    /// started) or without the OpenSSH Client.
+    #[serde(default)]
+    pub ssh_version: Option<SshVersion>,
 }
 
 /// What a program needs before it can use a profile (`penssh status <host>`).

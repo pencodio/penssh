@@ -1,6 +1,7 @@
 //! Asking Windows about processes for the gate: who a request comes from, its parent, whether it
 //! still runs and where its program is, and the programs the user trusts.
 
+use super::super::process_exit::ExitWait;
 use super::{
     ASKPASS_EXE, AccessTimes, AgentKeys, AgentView, Arc, FrontRequests, Mutex, Notify, Path,
     PathBuf, Profile, Requester, SecretStore, Signer, SystemProcesses, ToastSink,
@@ -38,6 +39,12 @@ pub trait Processes: Send + Sync {
     /// @param pid the process id.
     /// @return the start time, or None when it cannot be read.
     fn started(&self, pid: u32) -> Option<u64>;
+
+    /// Opens a running process to wait for its end (see [`ExitWait`]).
+    ///
+    /// @param pid the process id.
+    /// @return the wait, or None when the process does not run.
+    fn exit_wait(&self, pid: u32) -> Option<Arc<dyn ExitWait>>;
 }
 
 /// The processes of Windows.
@@ -72,6 +79,11 @@ impl Processes for WindowsProcesses {
 
     fn started(&self, pid: u32) -> Option<u64> {
         super::super::process::started_of(pid)
+    }
+
+    fn exit_wait(&self, pid: u32) -> Option<Arc<dyn ExitWait>> {
+        let exit = super::super::process_exit::ProcessExit::open(pid)?;
+        Some(Arc::new(exit))
     }
 }
 

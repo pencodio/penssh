@@ -68,7 +68,7 @@ struct Typed {
 #[derive(Default)]
 pub(super) struct AccessState {
     /// What core showed at the start of this frame.
-    pub view: AccessView,
+    pub view: std::sync::Arc<AccessView>,
     /// The passphrases and passwords typed in cards, by card id.
     typed: HashMap<u64, Typed>,
     /// The "Save it in ~/.ssh/known_hosts" box of each host key dialog, by dialog id; ticked

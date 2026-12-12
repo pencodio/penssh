@@ -16,6 +16,7 @@ use crate::other_programs::access::{
 use crate::other_programs::control::{FrontRequests, HostNeed, PasswordRefusal};
 use crate::other_programs::process::tests::FakeProcesses;
 use crate::other_programs::process::{Requester, walk};
+use crate::other_programs::process_exit::ExitWait;
 use crate::other_programs::signer::Signer;
 use crate::other_programs::toast::tests::RecordedToasts;
 use crate::profiles::{Login, Profile};
@@ -36,7 +37,37 @@ const HOST_KEY: &str =
 /// PenSSH (4242) runs ssh.exe 400.
 struct FakeTable {
     table: Mutex<FakeProcesses>,
-    running: Mutex<Vec<u32>>,
+    running: Arc<Mutex<Vec<u32>>>,
+    /// How many waits for a process's end were opened.
+    exit_waits: std::sync::atomic::AtomicUsize,
+    /// How often the gate asked whether a process runs.
+    running_asked: std::sync::atomic::AtomicUsize,
+}
+
+/// A wait on a fake process: it ends when the test takes the process off the running list.
+struct FakeExit {
+    pid: u32,
+    running: Arc<Mutex<Vec<u32>>>,
+    stopped: std::sync::atomic::AtomicBool,
+}
+
+impl ExitWait for FakeExit {
+    fn wait(&self) -> bool {
+        loop {
+            if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                return false;
+            }
+            if !self.running.lock().unwrap().contains(&self.pid) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn stop(&self) {
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 impl Processes for FakeTable {
@@ -54,6 +85,8 @@ impl Processes for FakeTable {
     }
 
     fn is_running(&self, pid: u32) -> bool {
+        self.running_asked
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.running.lock().unwrap().contains(&pid)
     }
 
@@ -67,6 +100,19 @@ impl Processes for FakeTable {
         use crate::other_programs::process::ProcessSource;
 
         self.table.lock().unwrap().started(pid)
+    }
+
+    fn exit_wait(&self, pid: u32) -> Option<Arc<dyn ExitWait>> {
+        if !self.running.lock().unwrap().contains(&pid) {
+            return None;
+        }
+        self.exit_waits
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some(Arc::new(FakeExit {
+            pid,
+            running: self.running.clone(),
+            stopped: std::sync::atomic::AtomicBool::new(false),
+        }))
     }
 }
 
@@ -127,9 +173,11 @@ fn table() -> FakeTable {
     table.add(261, 260, "penssh-askpass.exe", 67);
     FakeTable {
         table: Mutex::new(table),
-        running: Mutex::new(vec![
+        running: Arc::new(Mutex::new(vec![
             100, 200, 230, 240, 250, 300, 400, 421, 423, 501, 503, 260,
-        ]),
+        ])),
+        exit_waits: std::sync::atomic::AtomicUsize::new(0),
+        running_asked: std::sync::atomic::AtomicUsize::new(0),
     }
 }
 
@@ -814,7 +862,7 @@ fn a_password_saved_in_one_card_takes_the_password_field_off_the_others() {
     let claude = ask_password(&fixture, 231);
     let codex = ask_password(&fixture, 261);
     wait_until("two cards", || fixture.gate.view().cards.len() == 2);
-    let cards = fixture.gate.view().cards;
+    let cards = fixture.gate.view().cards.clone();
     assert!(cards.iter().all(|card| card.needs_password));
     let first = cards
         .iter()
@@ -1438,4 +1486,175 @@ fn the_pipe_for_programs_lists_every_key_and_signs_only_when_allowed() {
     let (listed, refused) = answer(&rounds);
     assert_eq!(listed, [12, 0, 0, 0, 0]);
     assert_eq!(refused, [5]);
+}
+
+/// A gate with the fake process table and the profile web-01, on the runtime it is made in.
+fn bare_gate(processes: Arc<FakeTable>) -> Gate {
+    let folder = std::env::temp_dir();
+    Gate::start(
+        GateSetup {
+            profiles: Arc::new(Mutex::new(vec![password_profile("web-01")])),
+            agent: AgentView::fixed(AgentSnapshot::starting("a", "b")),
+            keys: AgentKeys::fixed(Vec::new()),
+            home: Some(folder.clone()),
+            known_hosts: Some(folder.join("penssh-test-no-known-hosts")),
+            own_pid: OWN,
+            times: AccessTimes::default(),
+            processes,
+            signer: Arc::new(|_: &std::path::Path| Signer::Signed("Test signer".to_owned())),
+            toasts: Arc::new(RecordedToasts::default()),
+            front: FrontRequests::new(Arc::new(|| {})),
+            notify: Arc::new(|| {}),
+            secrets: Arc::new(MemorySecrets::default()),
+            trusted: TrustedPrograms::new(
+                Some(PathBuf::from(r"C:\Programs\penssh-cli.exe")),
+                Some(PathBuf::from(r"C:\Programs\ssh.exe")),
+            ),
+        },
+        tokio::runtime::Handle::current(),
+    )
+}
+
+/// A runtime on this thread, so a test decides when the other tasks run.
+fn one_thread_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+/// Lets the other tasks of a one-thread runtime run what is ready, without letting time pass:
+/// a task woken by a change finishes here, a task that sleeps until its next look does not.
+async fn run_ready_tasks() {
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[test]
+fn a_waiting_ticket_wakes_as_soon_as_it_is_answered() {
+    one_thread_runtime().block_on(async {
+        let gate = bare_gate(Arc::new(table()));
+        let ticket = gate.state().new_ticket(Instant::now());
+        let waiting = gate.clone();
+        let waiter =
+            tokio::spawn(async move { waiting.wait_ticket(ticket, Duration::from_secs(60)).await });
+        // The waiter has looked once and waits now.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!waiter.is_finished());
+        gate.state().finish_ticket(ticket, AccessResult::Allowed);
+        run_ready_tasks().await;
+        assert!(
+            waiter.is_finished(),
+            "woken by the answer, not by a later look"
+        );
+        assert_eq!(waiter.await.unwrap(), AccessResult::Allowed);
+    });
+}
+
+#[test]
+fn a_request_waiting_for_its_ssh_note_wakes_as_soon_as_it_comes() {
+    one_thread_runtime().block_on(async {
+        let gate = bare_gate(Arc::new(table()));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let waiting = gate.clone();
+        let waiter =
+            tokio::spawn(async move { waiting.wait_for_note(200, Some(40), deadline).await });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!waiter.is_finished());
+        gate.state().note_ssh(
+            200,
+            Some(40),
+            "id-web-01",
+            Some("uptime".to_owned()),
+            Instant::now(),
+        );
+        run_ready_tasks().await;
+        assert!(
+            waiter.is_finished(),
+            "woken by the note, not by a later look"
+        );
+        assert_eq!(
+            waiter.await.unwrap(),
+            Some(("id-web-01".to_owned(), Some("uptime".to_owned())))
+        );
+        // A note for another process of the same id (another start time) is not it.
+        let waiting = gate.clone();
+        let other = Instant::now() + Duration::from_millis(300);
+        assert_eq!(waiting.wait_for_note(200, Some(41), other).await, None);
+    });
+}
+
+#[test]
+fn watching_an_ssh_waits_on_the_process_instead_of_asking_whether_it_runs() {
+    let fixture = fixture(Duration::from_secs(60));
+    // It ends: the one wait on its process says so.
+    let gate = fixture.gate.clone();
+    let watched = spawn(&fixture, async move {
+        gate.watch_ssh(190, 200, "web-01", None).await
+    });
+    wait_until("the wait on ssh 200", || {
+        fixture
+            .processes
+            .exit_waits
+            .load(std::sync::atomic::Ordering::SeqCst)
+            == 1
+    });
+    fixture
+        .processes
+        .running
+        .lock()
+        .unwrap()
+        .retain(|pid| *pid != 200);
+    assert_eq!(answer(&watched), SshWatch::Ended);
+    assert_eq!(
+        fixture
+            .processes
+            .running_asked
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the process was never polled"
+    );
+
+    // A prompt opens while it runs: the watch says so at once and stops its wait.
+    let gate = fixture.gate.clone();
+    let watched = spawn(&fixture, async move {
+        gate.watch_ssh(190, 230, "web-01", None).await
+    });
+    wait_until("the wait on ssh 230", || {
+        fixture
+            .processes
+            .exit_waits
+            .load(std::sync::atomic::Ordering::SeqCst)
+            == 2
+    });
+    fixture.gate.state().mark_prompt_opened(Some(230));
+    assert_eq!(answer(&watched), SshWatch::Waiting);
+    assert_eq!(
+        fixture
+            .processes
+            .running_asked
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+}
+
+#[test]
+fn the_view_and_log_are_built_again_only_after_a_change() {
+    let fixture = fixture(Duration::from_secs(60));
+    let view = fixture.gate.view();
+    let log = fixture.gate.log_lines();
+    assert!(Arc::ptr_eq(&view, &fixture.gate.view()));
+    assert!(Arc::ptr_eq(&log, &fixture.gate.log_lines()));
+    // Only looking changes nothing.
+    let _ = fixture.gate.state().ssh_note(200);
+    assert!(Arc::ptr_eq(&view, &fixture.gate.view()));
+    fixture
+        .gate
+        .state()
+        .log("claude.exe", "web-01", "key plain", "test");
+    let changed = fixture.gate.log_lines();
+    assert!(!Arc::ptr_eq(&log, &changed));
+    assert_eq!(changed[0].result, "test");
+    assert!(!Arc::ptr_eq(&view, &fixture.gate.view()));
 }

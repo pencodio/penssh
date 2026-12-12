@@ -191,6 +191,32 @@ fn forget_deletes_the_saved_password() {
 }
 
 #[test]
+fn the_saved_password_shows_once_credential_manager_answers() {
+    let mut harness = main_window();
+    harness.state_mut().show_screen("1.2d");
+    harness.run_steps(STEPS);
+    let id = harness.state().profile.editing.clone().unwrap();
+    harness.state_mut().profile.password_saved = false;
+    let (sender, answer) = std::sync::mpsc::channel();
+    harness.state_mut().set_password_check(&id, answer);
+    harness.run_steps(STEPS);
+    assert!(!harness.state().profile.password_saved, "no answer yet");
+    sender.send(true).unwrap();
+    harness.run_steps(STEPS);
+    assert!(harness.state().profile.password_saved);
+
+    // An answer for a profile the dialog no longer shows changes nothing.
+    harness.state_mut().profile.password_saved = false;
+    let (sender, answer) = std::sync::mpsc::channel();
+    harness
+        .state_mut()
+        .set_password_check("another-profile", answer);
+    sender.send(true).unwrap();
+    harness.run_steps(STEPS);
+    assert!(!harness.state().profile.password_saved);
+}
+
+#[test]
 fn delete_profile_asks_first() {
     let mut harness = main_window();
     harness.state_mut().show_screen("1.2c");
@@ -313,7 +339,16 @@ fn the_terminal_passphrase_dialog_unlocks_and_opens_the_terminal() {
     let mut harness = main_window();
     harness.state_mut().show_screen("1.6b");
     harness.run_steps(STEPS);
-    assert!(harness.state().agent.snapshot().prompt.unwrap().wrong);
+    assert!(
+        harness
+            .state()
+            .agent
+            .snapshot()
+            .prompt
+            .as_ref()
+            .unwrap()
+            .wrong
+    );
     harness.key_press(Key::Escape);
     harness.run_steps(STEPS);
     assert!(matches!(

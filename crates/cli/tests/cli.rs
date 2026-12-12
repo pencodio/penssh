@@ -96,6 +96,7 @@ impl TestUser {
             pid: std::process::id(),
             front: FrontRequests::new(Arc::new(|| {})),
             gate: None,
+            ssh_version: penssh_core::other_programs::control::no_ssh_version(),
         };
         let (ready_sender, ready) = std::sync::mpsc::channel::<io::Result<()>>();
         std::thread::spawn(move || {

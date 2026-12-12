@@ -41,8 +41,10 @@ struct Entry {
     /// The fingerprint learned when the key was unlocked: an encrypted PEM key without a `.pub`
     /// shows it only then.
     learned: Option<String>,
-    /// The decrypted key and when it was unlocked.
+    /// The decrypted key and when it was unlocked; change it with [`Entry::set_unlocked`].
     unlocked: Option<(Arc<PrivateKey>, Instant)>,
+    /// The fingerprint, worked out again whenever `info`, `learned` or `unlocked` change.
+    fingerprint: Option<String>,
 }
 
 impl Entry {
@@ -60,6 +62,7 @@ impl Entry {
             warnings: Vec::new(),
             learned: None,
             unlocked: None,
+            fingerprint: None,
         };
         entry.refresh();
         entry
@@ -75,10 +78,12 @@ impl Entry {
             Err(message) => {
                 self.warnings.push(message.clone());
                 self.info = Err(message);
+                self.update_fingerprint();
                 return None;
             }
         };
         self.info = keys::inspect(&self.full, &text);
+        self.update_fingerprint();
         match self.info.as_ref() {
             Ok(info) => {
                 if !info.encrypted {
@@ -99,15 +104,38 @@ impl Entry {
     /// The fingerprint, when the public part is known.
     ///
     /// @return `SHA256:…`.
-    fn fingerprint(&self) -> Option<String> {
-        if let Some((key, _)) = self.unlocked.as_ref() {
-            return Some(key.public_key().fingerprint(HashAlg::Sha256).to_string());
-        }
-        self.info
-            .as_ref()
-            .ok()
-            .and_then(KeyFileInfo::fingerprint)
-            .or_else(|| self.learned.clone())
+    fn fingerprint(&self) -> Option<&str> {
+        self.fingerprint.as_deref()
+    }
+
+    /// Works the fingerprint out again: the unlocked key's, else the file's, else the learned
+    /// one.
+    fn update_fingerprint(&mut self) {
+        self.fingerprint = match self.unlocked.as_ref() {
+            Some((key, _)) => Some(key.public_key().fingerprint(HashAlg::Sha256).to_string()),
+            None => self
+                .info
+                .as_ref()
+                .ok()
+                .and_then(KeyFileInfo::fingerprint)
+                .or_else(|| self.learned.clone()),
+        };
+    }
+
+    /// Sets or clears the decrypted key.
+    ///
+    /// @param unlocked the key and when it was unlocked, or None to lock it.
+    fn set_unlocked(&mut self, unlocked: Option<(Arc<PrivateKey>, Instant)>) {
+        self.unlocked = unlocked;
+        self.update_fingerprint();
+    }
+
+    /// Sets the fingerprint learned when the key was unlocked.
+    ///
+    /// @param fingerprint `SHA256:…`.
+    fn set_learned(&mut self, fingerprint: String) {
+        self.learned = Some(fingerprint);
+        self.update_fingerprint();
     }
 
     /// The file name: `servers_ed25519`.
@@ -274,11 +302,12 @@ impl AgentCore {
                     .entries
                     .iter()
                     .find(|entry| entry.stored == key)
-                    .and_then(Entry::fingerprint);
+                    .and_then(|entry| entry.fingerprint().map(str::to_owned));
                 for entry in &mut self.entries {
-                    let same_key = fingerprint.is_some() && entry.fingerprint() == fingerprint;
+                    let same_key =
+                        fingerprint.is_some() && entry.fingerprint() == fingerprint.as_deref();
                     if entry.stored == key || same_key {
-                        entry.unlocked = None;
+                        entry.set_unlocked(None);
                     }
                 }
                 self.rebuild_ring();
@@ -286,7 +315,7 @@ impl AgentCore {
             }
             AgentCommand::LockAll => {
                 for entry in &mut self.entries {
-                    entry.unlocked = None;
+                    entry.set_unlocked(None);
                 }
                 self.rebuild_ring();
                 None
@@ -315,7 +344,7 @@ impl AgentCore {
                     .find(|entry| entry.stored == id)
                     .is_some_and(|entry| self.unlocked_at(entry).is_some());
                 if !held && let Some(entry) = self.entry_mut(&id) {
-                    entry.unlocked = Some((key.0, now));
+                    entry.set_unlocked(Some((key.0, now)));
                     self.rebuild_ring();
                 }
                 // A terminal waiting for this key can start now.
@@ -384,7 +413,7 @@ impl AgentCore {
                     entry
                         .fingerprint()
                         .and_then(|fingerprint| {
-                            secrets::read(&secrets::key_target(&fingerprint)).ok()
+                            secrets::read(&secrets::key_target(fingerprint)).ok()
                         })
                         .flatten()
                 } else {
@@ -422,7 +451,7 @@ impl AgentCore {
         let fingerprint = entry.fingerprint()?;
         self.entries.iter().find_map(|other| {
             let (private, _) = other.unlocked.as_ref()?;
-            (other.fingerprint().as_deref() == Some(fingerprint.as_str()))
+            (other.fingerprint() == Some(fingerprint))
                 .then(|| (private.clone(), entry.name(), entry.full.clone()))
         })
     }
@@ -444,7 +473,7 @@ impl AgentCore {
         let stored = crate::paths::contract_tilde(path, self.home.as_deref());
         let entry = Entry::read(&stored, self.home.as_deref());
         if let Some(fingerprint) = entry.fingerprint()
-            && let Some(id) = self.find_fingerprint(&fingerprint)
+            && let Some(id) = self.find_fingerprint(fingerprint)
         {
             return id;
         }
@@ -463,7 +492,7 @@ impl AgentCore {
         let fingerprint = entry.fingerprint()?;
         self.entries.iter().find_map(|other| {
             let (_, at) = other.unlocked.as_ref()?;
-            (other.fingerprint().as_deref() == Some(fingerprint.as_str())).then_some(*at)
+            (other.fingerprint() == Some(fingerprint)).then_some(*at)
         })
     }
 
@@ -474,7 +503,7 @@ impl AgentCore {
     fn find_fingerprint(&self, fingerprint: &str) -> Option<String> {
         self.entries
             .iter()
-            .find(|entry| entry.fingerprint().as_deref() == Some(fingerprint))
+            .find(|entry| entry.fingerprint() == Some(fingerprint))
             .map(|entry| entry.stored.clone())
     }
 
@@ -485,7 +514,10 @@ impl AgentCore {
         let Some(index) = self.entries.iter().position(|entry| entry.stored == key) else {
             return;
         };
-        let fingerprint = self.entries.get(index).and_then(Entry::fingerprint);
+        let fingerprint = self
+            .entries
+            .get(index)
+            .and_then(|entry| entry.fingerprint().map(str::to_owned));
         self.entries.remove(index);
         if self.prompt.as_ref().is_some_and(|prompt| prompt.key == key) {
             self.prompt = None;
@@ -514,7 +546,7 @@ impl AgentCore {
             if let Some((_, at)) = entry.unlocked.as_ref()
                 && now.saturating_duration_since(*at) >= limit
             {
-                entry.unlocked = None;
+                entry.set_unlocked(None);
                 locked = true;
             }
         }
@@ -522,6 +554,17 @@ impl AgentCore {
             self.rebuild_ring();
         }
         locked
+    }
+
+    /// When the next unlocked key locks itself, for the lock timer.
+    ///
+    /// @return the time, or None when no key is unlocked or keys never lock.
+    pub(crate) fn next_lock(&self) -> Option<Instant> {
+        let limit = self.lock_after.duration()?;
+        self.entries
+            .iter()
+            .filter_map(|entry| entry.unlocked.as_ref().map(|(_, at)| *at + limit))
+            .min()
     }
 
     /// Finds a key.
@@ -564,8 +607,8 @@ impl AgentCore {
                 type_label: entry.type_label(),
                 fingerprint: entry
                     .fingerprint()
-                    .map(|full| keys::short_fingerprint(&full)),
-                sha256: entry.fingerprint(),
+                    .map(keys::short_fingerprint),
+                sha256: entry.fingerprint().map(str::to_owned),
                 file: entry.full.clone(),
                 state: match self.unlocked_at(entry) {
                     Some(at) => KeyState::Unlocked {

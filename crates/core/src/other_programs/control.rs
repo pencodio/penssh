@@ -21,6 +21,7 @@ use zeroize::Zeroizing;
 use super::access::{AccessResult, HostKeyDecision, SshOutcome};
 use super::alias;
 use super::gate::{AccessStart, Gate, PasswordReply, ProfileHostKey, SshWatch};
+use super::system_ssh::SshVersion;
 use crate::agent::security::PipeSecurity;
 use crate::agent::{AgentView, KeyState, Notify};
 use crate::profiles::{Login, Profile};
@@ -65,6 +66,19 @@ pub struct ControlState {
     /// Access control; None answers access as `not_supported` and host keys from
     /// `known_hosts` only (tests of the plain messages).
     pub gate: Option<Gate>,
+    /// The version of the ssh of Windows, once PenSSH has checked it.
+    pub ssh_version: SshVersionSource,
+}
+
+/// Where the control pipe finds the version of the ssh of Windows: the config writer checks it
+/// once at start (`ssh -V`).
+pub type SshVersionSource = Arc<dyn Fn() -> Option<SshVersion> + Send + Sync>;
+
+/// A source that never knows the version (tests, and PenSSH without a config writer).
+///
+/// @return the source.
+pub fn no_ssh_version() -> SshVersionSource {
+    Arc::new(|| None)
 }
 
 /// The requests of `penssh open` to bring the main window to the front, until the app takes
@@ -110,6 +124,7 @@ impl ControlState {
     pub fn answer(&self, request: ControlRequest) -> ControlAnswer {
         match request {
             ControlRequest::Status => ControlAnswer::Status(self.status()),
+            ControlRequest::Ping => self.pong(),
             ControlRequest::Profile { host } => self.profile(&host),
             ControlRequest::Access { host } => match self.profile(&host) {
                 ControlAnswer::Profile(_) => ControlAnswer::NotSupported {
@@ -139,11 +154,21 @@ impl ControlState {
         }
     }
 
+    /// The answer to `ping`: nothing in it reads a file.
+    ///
+    /// @return the process id and the ssh version.
+    fn pong(&self) -> ControlAnswer {
+        ControlAnswer::Pong(PongAnswer {
+            pid: self.pid,
+            ssh_version: (self.ssh_version)(),
+        })
+    }
+
     /// The status answer.
     ///
     /// @return the version, process, unlocked keys and the generated config's path.
     fn status(&self) -> StatusAnswer {
-        let snapshot = self.agent.snapshot();
+        let snapshot = self.agent.shared();
         let now = std::time::Instant::now();
         let mut keys: Vec<UnlockedKeyAnswer> = Vec::new();
         for key in &snapshot.keys {
@@ -177,11 +202,11 @@ impl ControlState {
                 .map(|gate| {
                     gate.view()
                         .grants
-                        .into_iter()
+                        .iter()
                         .map(|grant| AllowedAnswer {
-                            program: grant.program,
-                            profile: grant.profile,
-                            until: grant.until,
+                            program: grant.program.clone(),
+                            profile: grant.profile.clone(),
+                            until: grant.until.clone(),
                             once: grant.once,
                         })
                         .collect()
@@ -191,6 +216,7 @@ impl ControlState {
                 (Some(generated), Some(home)) => super::include::included(generated, home),
                 _ => None,
             },
+            ssh_version: (self.ssh_version)(),
         }
     }
 
@@ -389,6 +415,8 @@ impl ControlState {
                     None => ControlAnswer::NoProfile { host: profile.host },
                 }
             }
+            // Answered here: it reads nothing.
+            ControlRequest::Ping => self.pong(),
             other => self.answer_blocking(other).await,
         }
     }

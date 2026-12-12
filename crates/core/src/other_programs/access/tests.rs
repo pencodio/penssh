@@ -687,3 +687,42 @@ fn the_log_keeps_five_hundred_lines_and_clears() {
     state.log_toast_problem("Windows notifications are off for PenSSH");
     assert_eq!(state.log_lines().len(), 1);
 }
+
+#[test]
+fn the_timer_runs_only_while_something_can_run_out() {
+    let mut state = AccessState::new(AccessTimes::default());
+    let now = Instant::now();
+    let tick = Duration::from_millis(250);
+    // Nothing open, nothing to run out: the timer sleeps until a change.
+    assert_eq!(state.next_tick(now, tick), None);
+
+    // An open card: every tick.
+    let asking = requester(CLAUDE, None);
+    let web = vec![profile("web-01", "deploy")];
+    let opened = state.open_card(
+        card_request(&asking, web.clone(), CardKind::Access, false),
+        now,
+    );
+    assert_eq!(state.next_tick(now, tick), Some(now + tick));
+
+    // Allowed for 1 hour: the card is gone, and the timer wakes when the grant ends.
+    state.allow(opened.card, AllowScope::Hour, now);
+    assert_eq!(
+        state.next_tick(now, tick),
+        Some(now + Duration::from_secs(3600))
+    );
+
+    // A grant until PenSSH closes never runs out.
+    state.end_grants();
+    let opened = state.open_card(card_request(&asking, web, CardKind::Access, false), now);
+    state.allow(opened.card, AllowScope::UntilClose, now);
+    assert_eq!(state.next_tick(now, tick), None);
+
+    // A ticket is dropped after the outcome time: the timer wakes then.
+    let ticket = state.new_ticket(now);
+    assert_eq!(
+        state.next_tick(now, tick),
+        Some(now + AccessTimes::default().outcome_keep)
+    );
+    state.finish_ticket(ticket, AccessResult::Allowed);
+}

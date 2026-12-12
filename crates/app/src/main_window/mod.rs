@@ -172,7 +172,7 @@ pub struct MainWindow {
     pub config: SshConfig,
     /// The built-in agent, and what it showed at the start of this frame.
     pub agent: KeyAgent,
-    agent_view: AgentSnapshot,
+    agent_view: std::sync::Arc<AgentSnapshot>,
     /// The Unlock key dialog's passphrase field; wiped when the dialog closes.
     passphrase: String,
     /// The text box of the passphrase, to drop its state with the passphrase.
@@ -198,6 +198,9 @@ pub struct MainWindow {
     agent_message_seen: Option<String>,
     /// The answer of the thread saving the profile dialog, while it runs.
     profile_save: Option<std::sync::mpsc::Receiver<hosts::SaveAnswer>>,
+    /// Credential Manager's answer to whether the edited profile's password is saved, with the
+    /// profile's id, while it is asked.
+    password_check: Option<(String, std::sync::mpsc::Receiver<bool>)>,
     /// `ssh.exe` missing: its banner, the install button and the note after the install.
     ssh: SshSetup,
     /// The open list or menu, and where.
@@ -374,6 +377,7 @@ impl MainWindow {
             banner: None,
             agent_message_seen: None,
             profile_save: None,
+            password_check: None,
             ssh: SshSetup::new(ssh_tools),
             menu: None,
             focus_search: false,
@@ -438,6 +442,7 @@ impl MainWindow {
         self.follow_key_box(ui.ctx());
         self.follow_config_open(ui.ctx());
         self.follow_profile_save(ui.ctx());
+        self.follow_password_check(ui.ctx());
         self.follow_agent_message();
         self.take_terminal_outcomes();
 

@@ -676,6 +676,39 @@ impl AccessState {
         }
         changed
     }
+
+    /// When the timer must run next: every `tick` while a card or host key dialog is open
+    /// (their waits, and keys unlocked elsewhere), else when the first grant, denial, note,
+    /// ticket or kept password runs out.
+    ///
+    /// @param now the current time.
+    /// @param tick how often the timer looks at open prompts.
+    /// @return the time, or None when nothing can run out (the timer sleeps until a change).
+    pub fn next_tick(&self, now: Instant, tick: Duration) -> Option<Instant> {
+        if !self.cards.is_empty() || !self.host_keys.is_empty() {
+            return Some(now + tick);
+        }
+        let keep = self.times.outcome_keep;
+        let grants = self.grants.iter().filter_map(|grant| match grant.until {
+            GrantUntil::Once(until) | GrantUntil::At(until, _) => Some(until),
+            GrantUntil::Close => None,
+        });
+        let denials = self
+            .denials
+            .iter()
+            .map(|denial| denial.at + self.times.deny_hold);
+        let notes = self.ssh.values().map(|note| note.noted + keep);
+        let tickets = self.tickets.values().map(|(_, at)| *at + keep);
+        let asks = self.password_asks.values().map(|(_, at)| *at + keep);
+        let kept = self.kept_passwords.iter().map(|kept| kept.until);
+        grants
+            .chain(denials)
+            .chain(notes)
+            .chain(tickets)
+            .chain(asks)
+            .chain(kept)
+            .min()
+    }
 }
 
 #[cfg(test)]

@@ -473,10 +473,33 @@ impl AgentKeys {
     }
 }
 
+/// Where the engine publishes the agent's snapshot: a new one is built only when the agent
+/// changes, so readers share it instead of copying it.
+pub(crate) type SharedSnapshot = Arc<Mutex<Arc<AgentSnapshot>>>;
+
+/// Makes a published snapshot.
+///
+/// @param snapshot the first snapshot.
+/// @return the shared slot.
+fn shared_snapshot(snapshot: AgentSnapshot) -> SharedSnapshot {
+    Arc::new(Mutex::new(Arc::new(snapshot)))
+}
+
+/// The snapshot published now.
+///
+/// @param shared the shared slot.
+/// @return the snapshot, shared (no copy is made).
+fn published(shared: &SharedSnapshot) -> Arc<AgentSnapshot> {
+    match shared.lock() {
+        Ok(snapshot) => snapshot.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    }
+}
+
 /// Reads the agent's snapshot from any thread; it can change nothing.
 #[derive(Clone)]
 pub struct AgentView {
-    shared: Arc<Mutex<AgentSnapshot>>,
+    shared: SharedSnapshot,
 }
 
 impl AgentView {
@@ -486,7 +509,7 @@ impl AgentView {
     /// @return the view.
     pub fn fixed(snapshot: AgentSnapshot) -> AgentView {
         AgentView {
-            shared: Arc::new(Mutex::new(snapshot)),
+            shared: shared_snapshot(snapshot),
         }
     }
 
@@ -494,10 +517,14 @@ impl AgentView {
     ///
     /// @return a copy of the snapshot.
     pub fn snapshot(&self) -> AgentSnapshot {
-        match self.shared.lock() {
-            Ok(snapshot) => snapshot.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        }
+        AgentSnapshot::clone(&published(&self.shared))
+    }
+
+    /// The current state without copying it: cheap enough for every frame.
+    ///
+    /// @return the snapshot, shared.
+    pub fn shared(&self) -> Arc<AgentSnapshot> {
+        published(&self.shared)
     }
 }
 
@@ -529,7 +556,7 @@ pub type TerminalOutcomes = Arc<Mutex<Vec<(u64, TerminalOutcome)>>>;
 
 /// The UI's handle on the agent.
 pub struct KeyAgent {
-    shared: Arc<Mutex<AgentSnapshot>>,
+    shared: SharedSnapshot,
     /// The unlocked keys, shared with the engine.
     ring: KeyRing,
     /// How terminal requests ended, not yet taken by the UI.
@@ -575,13 +602,9 @@ impl KeyAgent {
         notify: Notify,
     ) -> KeyAgent {
         let terminal_pipe = crate::pipe_names::terminal_pipe_for(pipe_name);
-        let shared = Arc::new(Mutex::new(AgentSnapshot::starting(
-            pipe_name,
-            &terminal_pipe,
-        )));
-        if let Ok(mut snapshot) = shared.lock() {
-            snapshot.lock_after = lock_after;
-        }
+        let mut starting = AgentSnapshot::starting(pipe_name, &terminal_pipe);
+        starting.lock_after = lock_after;
+        let shared = shared_snapshot(starting);
         let (sender, receiver) = mpsc::unbounded_channel();
         let core = state::AgentCore::new(lock_after, crate::paths::home_dir(), true)
             .with_public_dir(public_dir)
@@ -631,7 +654,7 @@ impl KeyAgent {
     /// @return the handle.
     pub fn fixed(snapshot: AgentSnapshot) -> KeyAgent {
         KeyAgent {
-            shared: Arc::new(Mutex::new(snapshot)),
+            shared: shared_snapshot(snapshot),
             ring: Arc::new(std::sync::RwLock::new(Vec::new())),
             outcomes: Arc::new(Mutex::new(Vec::new())),
             commands: None,
@@ -683,14 +706,12 @@ impl KeyAgent {
         }
     }
 
-    /// The current state.
+    /// The current state, shared: a new snapshot is built only when the agent changes, so this
+    /// is cheap enough for every frame.
     ///
-    /// @return a copy of the snapshot.
-    pub fn snapshot(&self) -> AgentSnapshot {
-        match self.shared.lock() {
-            Ok(snapshot) => snapshot.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        }
+    /// @return the snapshot.
+    pub fn snapshot(&self) -> Arc<AgentSnapshot> {
+        published(&self.shared)
     }
 
     /// Changes a fixed snapshot (design preview and tests).
@@ -701,7 +722,7 @@ impl KeyAgent {
             return;
         }
         if let Ok(mut snapshot) = self.shared.lock() {
-            change(&mut snapshot);
+            change(Arc::make_mut(&mut snapshot));
         }
     }
 

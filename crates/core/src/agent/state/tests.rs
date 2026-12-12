@@ -236,6 +236,8 @@ fn keys_lock_when_their_time_is_up() {
     let folder = Folder::new();
     let mut core = AgentCore::new(LockAfter::Minutes15, Some(folder.0.clone()), false);
     let start = Instant::now();
+    // Nothing unlocked: the lock timer has nothing to wake for.
+    assert_eq!(core.next_lock(), None);
     run(
         &mut core,
         AgentCommand::AddAndUnlock(folder.0.join("plain")),
@@ -250,6 +252,8 @@ fn keys_lock_when_their_time_is_up() {
         }
     );
     assert_eq!(snapshot.keys[0].minutes_left(start), Some(15));
+    // The lock timer sleeps until that moment.
+    assert_eq!(core.next_lock(), Some(start + Duration::from_secs(900)));
     assert!(!core.tick(start + Duration::from_secs(899)));
     assert!(core.tick(start + Duration::from_secs(900)));
     assert_eq!(
@@ -266,6 +270,11 @@ fn keys_lock_when_their_time_is_up() {
     );
     run(&mut core, AgentCommand::Unlock("~/plain".to_owned()), start);
     assert!(!core.tick(start + Duration::from_secs(100_000)));
+    assert_eq!(
+        core.next_lock(),
+        None,
+        "a key that never locks needs no timer"
+    );
     assert_eq!(
         core.snapshot("pipe", &AgentStatus::Running)
             .unlocked_count(),

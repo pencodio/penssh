@@ -82,7 +82,7 @@ mod tests {
         assert_eq!(
             setup.system.calls(),
             vec![
-                Call::Ask(ControlRequest::Status),
+                Call::Ask(ControlRequest::Ping),
                 Call::AllowForeground(4812),
                 Call::Ask(ControlRequest::Open),
             ]
@@ -99,11 +99,11 @@ mod tests {
         assert_eq!(
             setup.system.calls(),
             vec![
-                Call::Ask(ControlRequest::Status),
+                Call::Ask(ControlRequest::Ping),
                 Call::LockStart,
-                Call::Ask(ControlRequest::Status),
+                Call::Ask(ControlRequest::Ping),
                 Call::StartApp(setup.app_exe(), false),
-                Call::Ask(ControlRequest::Status),
+                Call::Ask(ControlRequest::Ping),
                 Call::AllowForeground(4812),
                 Call::Ask(ControlRequest::Open),
             ]

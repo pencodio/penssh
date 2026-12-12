@@ -71,8 +71,7 @@ where
 {
     while let Some(request) = read_frame(&mut stream).await {
         let keys = unlocked_keys(&ring);
-        let reply = respond(&request, &keys);
-        drop(keys);
+        let reply = respond_off_thread(request, keys).await;
         if !write_frame(&mut stream, &reply).await {
             return;
         }
@@ -115,7 +114,7 @@ where
                 };
                 if allowed {
                     let keys = unlocked_keys(&ring);
-                    respond(&request, &keys)
+                    respond_off_thread(request, keys).await
                 } else {
                     vec![FAILURE]
                 }
@@ -169,6 +168,21 @@ async fn write_frame<S: AsyncWrite + Unpin>(stream: &mut S, reply: &[u8]) -> boo
     frame.extend_from_slice(&reply_length.to_be_bytes());
     frame.extend_from_slice(reply);
     stream.write_all(&frame).await.is_ok() && stream.flush().await.is_ok()
+}
+
+/// Answers one agent message; a signature is made on a blocking thread, as an RSA-4096 key takes
+/// tens of milliseconds and the engine thread also runs the transfers.
+///
+/// @param request the message without its length: type byte and body.
+/// @param keys the unlocked keys.
+/// @return the answer without its length.
+async fn respond_off_thread(request: Vec<u8>, keys: Vec<ServedKey>) -> Vec<u8> {
+    if request.first() != Some(&SIGN_REQUEST) {
+        return respond(&request, &keys);
+    }
+    tokio::task::spawn_blocking(move || respond(&request, &keys))
+        .await
+        .unwrap_or_else(|_| vec![FAILURE])
 }
 
 /// Answers one agent message.

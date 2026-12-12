@@ -2,9 +2,12 @@
 //! watching the ssh run until it ends.
 
 use super::{
-    AccessResult, Duration, Gate, GrantCheck, HostNeed, HostStatus, Instant, KeyRef, Login, POLL,
+    AccessResult, Duration, Gate, GrantCheck, HostNeed, HostStatus, Instant, KeyRef, Login,
     Requester, SshOutcome, SshWatch, alias, is_same_program, profile_ref,
 };
+
+/// How often an ssh whose process cannot be waited for is looked at again.
+const FALLBACK_LOOK: Duration = Duration::from_secs(1);
 
 impl Gate {
     /// The `ssh.exe` that `penssh ssh` started for a profile, when a password request comes from
@@ -50,19 +53,8 @@ impl Gate {
             return None;
         }
         let deadline = Instant::now() + self.inner.setup.times.profile_wait;
-        loop {
-            let note = self.state().ssh_note_of(ssh, ssh_started);
-            if let Some(note) = note {
-                if note.profile_id == profile_id {
-                    return Some((ssh, note.command));
-                }
-                return None;
-            }
-            if Instant::now() >= deadline {
-                return None;
-            }
-            tokio::time::sleep(POLL).await;
-        }
+        let (noted_profile, command) = self.wait_for_note(ssh, ssh_started, deadline).await?;
+        (noted_profile == profile_id).then_some((ssh, command))
     }
 
     /// `penssh status <host>`: what the asking program needs before it can use a profile.
@@ -154,15 +146,11 @@ impl Gate {
     /// @return the result; NoAnswer for a ticket that is not known or still waits.
     pub async fn wait_ticket(&self, ticket: u64, longest: Duration) -> AccessResult {
         let deadline = Instant::now() + longest;
-        loop {
-            let found = self.state().ticket(ticket);
-            match found {
-                Some(Some(result)) => return result,
-                Some(None) => return AccessResult::NoAnswer,
-                None if Instant::now() >= deadline => return AccessResult::NoAnswer,
-                None => tokio::time::sleep(POLL).await,
-            }
-        }
+        // Some(None), a ticket that is not known, ends the wait as well.
+        self.wait_for(Some(deadline), |state| state.ticket(ticket))
+            .await
+            .flatten()
+            .unwrap_or(AccessResult::NoAnswer)
     }
 
     /// `penssh ssh` tells which `ssh.exe` it started and for which profile, then waits until a
@@ -211,12 +199,71 @@ impl Gate {
         };
         self.state()
             .note_ssh(ssh_pid, ssh_started, &profile.id, command, Instant::now());
-        loop {
-            let opened = self
-                .state()
+        self.wait_for_prompt_or_exit(ssh_pid).await
+    }
+
+    /// Waits until a prompt opens for an `ssh.exe` or it ends. The process is waited for by one
+    /// blocking thread (no polling), and the prompt through the state's changes; whichever comes
+    /// first ends the wait and stops the other.
+    ///
+    /// @param ssh_pid the ssh's process id.
+    /// @return Waiting when a prompt opened, Ended when the ssh ended first.
+    async fn wait_for_prompt_or_exit(&self, ssh_pid: u32) -> SshWatch {
+        let prompt_opened = |state: &super::AccessState| {
+            state
                 .ssh_note(ssh_pid)
-                .is_some_and(|note| note.prompt_opened);
-            if opened {
+                .filter(|note| note.prompt_opened)
+                .map(|_| ())
+        };
+        let processes = self.inner.setup.processes.clone();
+        let exit = tokio::task::spawn_blocking(move || processes.exit_wait(ssh_pid))
+            .await
+            .ok()
+            .flatten();
+        let Some(exit) = exit else {
+            // The process cannot be opened: it has ended already, unless a prompt opened first.
+            return match self.wait_for(Some(Instant::now()), prompt_opened).await {
+                Some(()) => SshWatch::Waiting,
+                None => SshWatch::Ended,
+            };
+        };
+        let waiting = exit.clone();
+        // However this wait ends (also when its request is dropped), the thread stops waiting.
+        let _stop = StopOnDrop(exit);
+        let mut ended = tokio::task::spawn_blocking(move || waiting.wait());
+        tokio::select! {
+            () = async { self.wait_for(None, prompt_opened).await; } => SshWatch::Waiting,
+            finished = &mut ended => {
+                // A prompt that opened as the ssh ended still counts.
+                if self.wait_for(Some(Instant::now()), prompt_opened).await.is_some() {
+                    return SshWatch::Waiting;
+                }
+                match finished {
+                    Ok(true) => SshWatch::Ended,
+                    // The wait failed: look at the process now and then instead.
+                    _ => self.poll_prompt_or_exit(ssh_pid).await,
+                }
+            }
+        }
+    }
+
+    /// The fallback of [`Gate::wait_for_prompt_or_exit`] when waiting on the process failed:
+    /// looks whether it still runs every [`FALLBACK_LOOK`], and at the prompt on every change.
+    ///
+    /// @param ssh_pid the ssh's process id.
+    /// @return Waiting when a prompt opened, Ended when the ssh ended first.
+    async fn poll_prompt_or_exit(&self, ssh_pid: u32) -> SshWatch {
+        loop {
+            let deadline = Instant::now() + FALLBACK_LOOK;
+            let opened = self
+                .wait_for(Some(deadline), |state| {
+                    state
+                        .ssh_note(ssh_pid)
+                        .filter(|note| note.prompt_opened)
+                        .map(|_| ())
+                })
+                .await;
+            if opened.is_some() {
                 return SshWatch::Waiting;
             }
             let processes = self.inner.setup.processes.clone();
@@ -226,7 +273,6 @@ impl Gate {
             if !running {
                 return SshWatch::Ended;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
 
@@ -236,5 +282,14 @@ impl Gate {
     /// @return the last request that ended without access, if any.
     pub fn ssh_outcome(&self, ssh_pid: u32) -> Option<SshOutcome> {
         self.state().ssh_note(ssh_pid).and_then(|note| note.outcome)
+    }
+}
+
+/// Stops a process wait when dropped.
+struct StopOnDrop(std::sync::Arc<dyn super::super::process_exit::ExitWait>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.stop();
     }
 }

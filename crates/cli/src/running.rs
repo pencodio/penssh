@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use penssh_core::other_programs::control::{
-    ANSWER_TIME, ControlAnswer, ControlError, ControlRequest,
+    ANSWER_TIME, ControlAnswer, ControlError, ControlRequest, PongAnswer,
 };
 
 use crate::context::Context;
@@ -28,19 +28,20 @@ pub enum StartAs {
     Normal,
 }
 
-/// Asks PenSSH for its status.
+/// Asks PenSSH whether it runs (`ping`: cheaper than `status`, it reads no file).
 ///
 /// @param context the command's context.
-/// @return Ok(Some(process id)) when PenSSH answered, Ok(None) when no PenSSH has the pipe, or
-///   the failure for a pipe that cannot be used (another account's, no answer in time).
-fn status(context: &mut Context) -> Result<Option<u32>, Failure> {
+/// @return Ok(Some(answer)) with its process id and the ssh version it knows when PenSSH
+///   answered, Ok(None) when no PenSSH has the pipe, or the failure for a pipe that cannot be
+///   used (another account's, no answer in time).
+pub fn ping(context: &mut Context) -> Result<Option<PongAnswer>, Failure> {
     let answer = context.system.ask(
         &context.places.control_pipe,
-        &ControlRequest::Status,
+        &ControlRequest::Ping,
         ANSWER_TIME,
     );
     match answer {
-        Ok(ControlAnswer::Status(status)) => Ok(Some(status.pid)),
+        Ok(ControlAnswer::Pong(pong)) => Ok(Some(pong)),
         Ok(other) => Err(Failure::new(
             Exit::NotRunning,
             format!("PenSSH could not be reached: it answered {other:?}."),
@@ -62,8 +63,8 @@ fn status(context: &mut Context) -> Result<Option<u32>, Failure> {
 /// @return PenSSH's process id once it answers (at once, or after it was started), or the exit
 ///   3 failure.
 pub fn ensure_running(context: &mut Context, start_as: StartAs) -> Result<u32, Failure> {
-    if let Some(pid) = status(context)? {
-        return Ok(pid);
+    if let Some(pong) = ping(context)? {
+        return Ok(pong.pid);
     }
     let not_started = || Failure::new(Exit::NotRunning, NOT_STARTED);
     let lock_wait = context.places.start_wait + ANSWER_TIME;
@@ -75,8 +76,8 @@ pub fn ensure_running(context: &mut Context, start_as: StartAs) -> Result<u32, F
         return Err(not_started());
     };
     // Another command may have started PenSSH while this one waited for the lock.
-    if let Some(pid) = status(context)? {
-        return Ok(pid);
+    if let Some(pong) = ping(context)? {
+        return Ok(pong.pid);
     }
     context.say(STARTING);
     let Some(exe) = context.places.app_exe.clone() else {
@@ -91,8 +92,8 @@ pub fn ensure_running(context: &mut Context, start_as: StartAs) -> Result<u32, F
     }
     let deadline = Instant::now() + context.places.start_wait;
     loop {
-        if let Some(pid) = status(context)? {
-            return Ok(pid);
+        if let Some(pong) = ping(context)? {
+            return Ok(pong.pid);
         }
         if Instant::now() >= deadline {
             return Err(not_started());
@@ -118,9 +119,9 @@ mod tests {
         assert_eq!(
             setup.system.calls(),
             vec![
-                Call::Ask(ControlRequest::Status),
+                Call::Ask(ControlRequest::Ping),
                 Call::LockStart,
-                Call::Ask(ControlRequest::Status),
+                Call::Ask(ControlRequest::Ping),
                 Call::AllowForeground(4812),
                 Call::Ask(ControlRequest::Open),
             ]
@@ -137,7 +138,7 @@ mod tests {
         assert_eq!(result.err, format!("penssh: {NOT_STARTED}\n"));
         assert_eq!(
             setup.system.calls(),
-            vec![Call::Ask(ControlRequest::Status), Call::LockStart]
+            vec![Call::Ask(ControlRequest::Ping), Call::LockStart]
         );
     }
 }

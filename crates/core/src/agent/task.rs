@@ -1,17 +1,16 @@
 //! The agent's task on the engine thread: opens its two pipes, runs the UI's commands on the
-//! agent's state, runs the lock timer and publishes the snapshot.
+//! agent's state, runs the lock timer and publishes the snapshot. The commands read key files and
+//! Credential Manager, so they run on a blocking thread: the engine thread also serves the pipes
+//! and every SFTP window's transfers.
 
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Instant;
 
 use tokio::sync::mpsc;
 
 use super::pipe::AgentPipe;
 use super::state::AgentCore;
-use super::{AgentCommand, AgentSnapshot, AgentStatus, Notify};
-
-/// How often the lock timer runs.
-const TICK: Duration = Duration::from_secs(1);
+use super::{AgentCommand, AgentSnapshot, AgentStatus, KeyRing, Notify, SharedSnapshot};
 
 /// Runs the agent on the engine thread until the UI's handle is dropped.
 ///
@@ -24,7 +23,7 @@ const TICK: Duration = Duration::from_secs(1);
 pub(crate) async fn run(
     mut core: AgentCore,
     mut commands: mpsc::UnboundedReceiver<AgentCommand>,
-    shared: Arc<Mutex<AgentSnapshot>>,
+    shared: SharedSnapshot,
     pipe_name: String,
     programs_slot: super::ProgramsSlot,
     notify: Notify,
@@ -57,33 +56,40 @@ pub(crate) async fn run(
     };
     let publish = |core: &AgentCore, health: &PipeHealth| {
         if let Ok(mut snapshot) = shared.lock() {
-            *snapshot = health.snapshot(core, &pipe_name);
+            *snapshot = Arc::new(health.snapshot(core, &pipe_name));
         }
         notify();
     };
     publish(&core, &health);
-    let mut timer = tokio::time::interval(TICK);
-    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let ring = core.ring();
     loop {
+        // The timer sleeps until the next key locks itself; with no key to lock it never wakes.
+        let lock_timer = sleep_until_lock(core.next_lock());
         tokio::select! {
             command = commands.recv() => {
                 let Some(command) = command else {
                     break;
                 };
-                let mut next = core.handle(command, Instant::now());
+                let step = off_thread(core, move |core| core.handle(command, Instant::now())).await;
+                let Some((stepped, mut next)) = step else {
+                    stop_after_failure(&ring, &shared, &notify);
+                    return;
+                };
+                core = stepped;
                 while let Some(job) = next {
                     // Show "checking" while the key is decrypted.
                     publish(&core, &health);
-                    let (job, result) = match tokio::task::spawn_blocking(move || {
+                    let step = off_thread(core, move |core| {
                         let result = job.run();
-                        (job, result)
+                        core.finish(job, result, Instant::now())
                     })
-                    .await
-                    {
-                        Ok(done) => done,
-                        Err(_) => break,
+                    .await;
+                    let Some((stepped, following)) = step else {
+                        stop_after_failure(&ring, &shared, &notify);
+                        return;
                     };
-                    next = core.finish(job, result, Instant::now());
+                    core = stepped;
+                    next = following;
                 }
                 publish(&core, &health);
             }
@@ -91,7 +97,7 @@ pub(crate) async fn run(
                 health.lost(pipe, &error, &mut core);
                 publish(&core, &health);
             }
-            _ = timer.tick() => {
+            () = lock_timer => {
                 if core.tick(Instant::now()) {
                     publish(&core, &health);
                 }
@@ -100,6 +106,56 @@ pub(crate) async fn run(
     }
     // The UI is gone: wipe every key before the task ends.
     core.handle(super::AgentCommand::LockAll, Instant::now());
+}
+
+/// Sleeps until a key's lock time.
+///
+/// @param next_lock when the next key locks itself, or None when no key will.
+async fn sleep_until_lock(next_lock: Option<Instant>) {
+    match next_lock {
+        Some(at) => tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+/// Runs a step of the agent's state on a blocking thread and hands the state back.
+///
+/// @param core the agent's state.
+/// @param step what to do with it.
+/// @return the state and the step's result, or None when the step panicked (the state is lost).
+async fn off_thread<T: Send + 'static>(
+    mut core: AgentCore,
+    step: impl FnOnce(&mut AgentCore) -> T + Send + 'static,
+) -> Option<(AgentCore, T)> {
+    tokio::task::spawn_blocking(move || {
+        let result = step(&mut core);
+        (core, result)
+    })
+    .await
+    .ok()
+}
+
+/// Ends the agent after a step failed and its state was lost: the pipes serve no key any more
+/// and the status bar says why.
+///
+/// @param ring the keys the pipes serve.
+/// @param shared where the snapshot is published.
+/// @param notify wakes the UI.
+fn stop_after_failure(ring: &KeyRing, shared: &SharedSnapshot, notify: &Notify) {
+    match ring.write() {
+        Ok(mut keys) => keys.clear(),
+        Err(poisoned) => poisoned.into_inner().clear(),
+    }
+    if let Ok(mut snapshot) = shared.lock() {
+        let mut stopped = AgentSnapshot::clone(&snapshot);
+        stopped.keys.clear();
+        stopped.prompt = None;
+        stopped.status = AgentStatus::NotRunning(
+            "The agent stopped after an internal error. Restart PenSSH.".to_owned(),
+        );
+        *snapshot = Arc::new(stopped);
+    }
+    notify();
 }
 
 /// One of the agent's two pipes.

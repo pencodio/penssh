@@ -411,6 +411,7 @@ mod tests {
                 },
             ],
             included: Some(true),
+            ssh_version: None,
         }
     }
 

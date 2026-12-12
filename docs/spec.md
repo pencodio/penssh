@@ -2709,7 +2709,13 @@ or whose length is over 64 KiB, is closed without an answer; JSON that cannot be
 `{"answer":"bad_request","message":…}`.
 - `{"request":"status"}` → `{"answer":"status","version","pid","keys":[{"name","fingerprint",
   "locks_in_minutes"}],"ssh_config"}`: the unlocked keys, each once; `ssh_config` is the
-  generated config's full path. Steps 3 and 4 add `allowed` and `included`.
+  generated config's full path. Steps 3 and 4 add `allowed` and `included`; `ssh_version`
+  (`{"major","minor"}`, or null until PenSSH has run `ssh -V`) is the version of the ssh of
+  Windows that the config writer found.
+- `{"request":"ping"}` → `{"answer":"pong","pid","ssh_version"}`: whether PenSSH runs, without
+  reading any file (`status` reads `~/.ssh/config` for `included`). `penssh open` and
+  `penssh ssh` ask it before they start PenSSH, and `penssh ssh` takes the ssh version from it;
+  it runs `ssh -V` itself only when PenSSH is not running or has not checked yet.
 - `{"request":"profile","host"}` → `{"answer":"profile","id","name","host","hostname","port",
   "user","login","proxy_jump","has_key"}` (`host` is the alias, `login` `"key"` or
   `"password"`, `has_key` false for a key profile without a key), or
@@ -2723,7 +2729,7 @@ or whose length is over 64 KiB, is closed without an answer; JSON that cannot be
   and adds the `known_hosts` line to print. A key that cannot be read gets `bad_request`.
 - `{"request":"open"}` (`penssh open`, step 2) → `{"answer":"opened"}`: the main window is
   shown, restored and focused (`OtherPrograms::take_front_request`, handled in the app's
-  `logic`, which also runs while the window is minimized). `penssh open` first asks `status`
+  `logic`, which also runs while the window is minimized). `penssh open` first asks `ping`
   and calls `AllowSetForegroundWindow` with its `pid`, so Windows lets PenSSH come to the
   front. `penssh ssh` starts PenSSH as `penssh.exe --minimized`
   (`other_programs::MINIMIZED_ARGUMENT`): the app opens without taking the focus and

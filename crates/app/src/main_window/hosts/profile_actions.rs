@@ -35,9 +35,18 @@ impl MainWindow {
         let mut fields = ProfileFields::from_profile(profile);
         fields.terminal = Some(profile.terminal.unwrap_or(self.default_terminal));
         self.selected = Some(profile.id.clone());
+        // Credential Manager is asked on a thread of its own; the answer fills the field in.
         let password_saved = match self.source {
-            Source::Fixtures => profile.login == Login::Password,
-            Source::Files { .. } => secrets::exists(&plan::profile_password_target(&profile.id)),
+            Source::Fixtures => {
+                self.password_check = None;
+                profile.login == Login::Password
+            }
+            Source::Files { .. } => {
+                let target = plan::profile_password_target(&profile.id);
+                self.password_check =
+                    Some((profile.id.clone(), secrets::exists_in_background(target)));
+                false
+            }
         };
         let key_file = fields.key_file.clone();
         self.profile = ProfileDialog {
@@ -104,6 +113,16 @@ impl MainWindow {
         self.profile_save = Some(receiver);
     }
 
+    /// Makes the dialog wait for a given answer to whether a profile's password is saved, as if
+    /// Credential Manager were asked (tests).
+    ///
+    /// @param id the profile id the answer is for.
+    /// @param answer where the answer comes.
+    #[cfg(test)]
+    pub fn set_password_check(&mut self, id: &str, answer: std::sync::mpsc::Receiver<bool>) {
+        self.password_check = Some((id.to_owned(), answer));
+    }
+
     /// Gives up the held save (tests).
     #[cfg(test)]
     pub fn release_profile_save(&mut self) {
@@ -144,6 +163,28 @@ impl MainWindow {
                 self.profile_save = None;
                 self.profile.save_error = Some("The profile was not saved.".to_owned());
             }
+        }
+    }
+
+    /// Takes Credential Manager's answer to whether the edited profile's password is saved.
+    ///
+    /// @param ctx the egui context, redrawn until the answer comes.
+    pub(in super::super) fn follow_password_check(&mut self, ctx: &egui::Context) {
+        let Some((id, receiver)) = self.password_check.as_ref() else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(saved) => {
+                // The dialog may show another profile by now.
+                if self.profile.editing.as_deref() == Some(id.as_str()) {
+                    self.profile.password_saved = saved;
+                }
+                self.password_check = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.password_check = None,
         }
     }
 
@@ -211,6 +252,8 @@ impl MainWindow {
     /// @param id the profile id.
     pub(super) fn forget_password(&mut self, id: &str) {
         self.profile.password_saved = false;
+        // An answer still on its way would show the password as saved again.
+        self.password_check = None;
         if !matches!(self.source, Source::Files { .. }) {
             return;
         }
