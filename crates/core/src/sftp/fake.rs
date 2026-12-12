@@ -46,7 +46,7 @@ pub(super) fn empty_snapshot(title: &str, address: &str) -> SftpSnapshot {
         local: PaneSnapshot::default(),
         remote: PaneSnapshot::default(),
         error: None,
-        log: Vec::new(),
+        log: Arc::new(Vec::new()),
         drives: Vec::new(),
         queue: Arc::new(Vec::new()),
         queue_summary: None,
@@ -106,18 +106,20 @@ impl Fake {
                 label: (*label).to_owned(),
             })
             .collect();
-        snapshot.log = fixtures::log_lines()
-            .into_iter()
-            .map(|line| LogEntry {
-                time: line.time.to_owned(),
-                level: match line.level {
-                    0 => LogLevel::Info,
-                    1 => LogLevel::Warning,
-                    _ => LogLevel::Error,
-                },
-                text: line.text.to_owned(),
-            })
-            .collect();
+        snapshot.log = Arc::new(
+            fixtures::log_lines()
+                .into_iter()
+                .map(|line| LogEntry {
+                    time: line.time.to_owned(),
+                    level: match line.level {
+                        0 => LogLevel::Info,
+                        1 => LogLevel::Warning,
+                        _ => LogLevel::Error,
+                    },
+                    text: line.text.to_owned(),
+                })
+                .collect(),
+        );
         let local = Folder::local("D:", owned(&fixtures::LOCAL_PATH));
         let remote = Folder::remote(owned(&fixtures::REMOTE_PATH));
         self.list(&mut snapshot, true, &local, ListKind::Open, None);
@@ -225,7 +227,7 @@ impl Fake {
                 }
             }
             SftpCommand::DismissError => snapshot.error = None,
-            SftpCommand::ClearLog => snapshot.log.clear(),
+            SftpCommand::ClearLog => snapshot.log = Arc::new(Vec::new()),
             SftpCommand::ReportError { title, reason } => snapshot.show_error(&title, &reason),
             SftpCommand::Drives => {
                 if self.source == Source::RealDisk {

@@ -364,12 +364,14 @@ impl Core {
             self.transfers
                 .fill(&mut self.snapshot, connected, Instant::now());
         }
+        // Copied before locking, so the window never waits for the copy.
+        let copy = self.snapshot.clone();
         {
             let mut shared = match self.shared.lock() {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            shared.snapshot = self.snapshot.clone();
+            shared.snapshot = copy;
             shared.version += 1;
         }
         (self.setup.notify)();
@@ -570,7 +572,7 @@ impl Core {
                 self.log(LogLevel::Warning, "Stopped reconnecting.");
             }
             SftpCommand::DismissError => self.snapshot.error = None,
-            SftpCommand::ClearLog => self.snapshot.log.clear(),
+            SftpCommand::ClearLog => self.snapshot.log = Arc::new(Vec::new()),
             SftpCommand::ReportError { title, reason } => self.snapshot.show_error(&title, &reason),
             SftpCommand::Drives => {
                 let done = self.done.clone();

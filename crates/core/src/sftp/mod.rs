@@ -264,7 +264,8 @@ pub struct SftpSnapshot {
     pub local: PaneSnapshot,
     pub remote: PaneSnapshot,
     pub error: Option<ErrorBanner>,
-    pub log: Vec<LogEntry>,
+    /// The Log tab's lines (shared, so a copy of the snapshot does not copy them).
+    pub log: Arc<Vec<LogEntry>>,
     /// The drives of the drive list.
     pub drives: Vec<Drive>,
     /// The Queue tab's rows in order (shared, so a copy of the snapshot does not copy them).
@@ -302,7 +303,7 @@ impl SftpSnapshot {
             local: PaneSnapshot::default(),
             remote: PaneSnapshot::default(),
             error: None,
-            log: Vec::new(),
+            log: Arc::new(Vec::new()),
             drives: Vec::new(),
             queue: Arc::new(Vec::new()),
             queue_summary: None,
@@ -339,14 +340,16 @@ impl SftpSnapshot {
     /// @param level how serious it is.
     /// @param text the line; never a secret.
     pub fn add_log(&mut self, level: LogLevel, text: &str) {
-        self.log.push(LogEntry {
+        // Copies the lines only when a published snapshot still shares them.
+        let log = Arc::make_mut(&mut self.log);
+        log.push(LogEntry {
             time: crate::time::local_time_of_day(),
             level,
             text: text.to_owned(),
         });
-        if self.log.len() > MAX_LOG_LINES {
-            let extra = self.log.len() - MAX_LOG_LINES;
-            self.log.drain(..extra);
+        if log.len() > MAX_LOG_LINES {
+            let extra = log.len() - MAX_LOG_LINES;
+            log.drain(..extra);
         }
     }
 
@@ -897,5 +900,30 @@ impl SftpHandle {
         let mut shared = self.lock();
         change(&mut shared.snapshot);
         shared.version += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::fake::empty_snapshot;
+    use crate::ssh::LogLevel;
+
+    #[test]
+    fn a_copy_of_the_snapshot_shares_the_log_until_a_line_is_added() {
+        let mut snapshot = empty_snapshot("web-01", "web-01");
+        snapshot.add_log(LogLevel::Info, "Connected");
+        let published = snapshot.clone();
+        assert!(Arc::ptr_eq(&published.log, &snapshot.log));
+        snapshot.add_log(LogLevel::Info, "Listed /srv");
+        assert_eq!(published.log.len(), 1);
+        assert_eq!(snapshot.log.len(), 2);
+        // Lines past the limit drop the oldest.
+        for index in 0..super::MAX_LOG_LINES {
+            snapshot.add_log(LogLevel::Info, &format!("line {index}"));
+        }
+        assert_eq!(snapshot.log.len(), super::MAX_LOG_LINES);
+        assert_eq!(snapshot.log[0].text, "line 0");
     }
 }
