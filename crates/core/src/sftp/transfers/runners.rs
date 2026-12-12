@@ -7,6 +7,8 @@ use super::{
     acquire, checking, conflict, discard, discards, lock, pipelined, release, stopped, tar_stream,
     transfer, watch,
 };
+use crate::sftp::in_flight::{REMOTE_REQUESTS, all_in_order};
+use crate::sftp::remote::RemoteFs;
 
 /// Runs one file: takes a session, sends the file, gives the session back. A stop lets a
 /// protected step finish (see [`pipelined::Protect`]); then Cancel deletes the part file, while
@@ -96,29 +98,39 @@ pub(super) async fn run_file(
 /// @param job the file.
 /// @return the part file's full path.
 pub(super) async fn upload_part(pool: &SharedPool, sftp: &SftpSession, job: &FileJob) -> String {
+    let folder = job.folder.as_str();
+    choose_upload_part(pool, job, |temp: String| async move {
+        pipelined::rename_works(sftp, &temp, folder).await
+    })
+    .await
+}
+
+/// Chooses the part file of an upload (see [`upload_part`]). Jobs that need the same folder
+/// while its try runs wait for that try instead of trying again.
+///
+/// @param pool the sessions (the temp folder and the remembered tries).
+/// @param job the file.
+/// @param try_rename tries a rename from the temp folder into the job's folder.
+/// @return the part file's full path.
+pub(super) async fn choose_upload_part<Try, Trying>(
+    pool: &SharedPool,
+    job: &FileJob,
+    try_rename: Try,
+) -> String
+where
+    Try: FnOnce(String) -> Trying,
+    Trying: std::future::Future<Output = bool>,
+{
     let fallback = pipelined::upload_part_path(job);
-    let (temp, known, generation) = {
-        let pool = lock(pool);
-        (
-            pool.temp.clone(),
-            pool.renames.get(&job.folder).copied(),
-            pool.generation,
-        )
+    let (temp, tried) = {
+        let mut pool = lock(pool);
+        let Some(temp) = pool.temp.clone() else {
+            return fallback;
+        };
+        let tried = Arc::clone(pool.renames.entry(job.folder.clone()).or_default());
+        (temp, tried)
     };
-    let Some(temp) = temp else {
-        return fallback;
-    };
-    let works = match known {
-        Some(works) => works,
-        None => {
-            let works = pipelined::rename_works(sftp, &temp, &job.folder).await;
-            let mut pool = lock(pool);
-            if pool.generation == generation {
-                pool.renames.insert(job.folder.clone(), works);
-            }
-            works
-        }
-    };
+    let works = *tried.get_or_init(|| try_rename(temp.clone())).await;
     if works {
         pipelined::temp_part_path(&temp)
     } else {
@@ -307,17 +319,25 @@ pub(super) async fn run_batch(
     )
 }
 
-/// Lists the folders a batch must look at before it starts.
+/// Lists the folders a batch must look at before it starts, up to [`REMOTE_REQUESTS`] at a
+/// time.
 ///
 /// @param sftp the window's first session.
 /// @param job the batch.
 /// @return what each of the batch's files finds at its path: (index in the job's files, what
 ///   is there).
-pub(super) async fn present_files(sftp: &SftpSession, job: &TarJob) -> Vec<(usize, DestEntry)> {
+pub(super) async fn present_files<S: RemoteFs>(sftp: &S, job: &TarJob) -> Vec<(usize, DestEntry)> {
     let mut present: std::collections::HashMap<String, DestEntry> =
         std::collections::HashMap::new();
-    for folder in &job.existing_folders {
-        let Ok(entries) = crate::sftp::remote::list(sftp, folder).await else {
+    let listings = all_in_order(
+        job.existing_folders
+            .iter()
+            .map(|folder| crate::sftp::remote::list_kinds(sftp, folder)),
+        REMOTE_REQUESTS,
+    )
+    .await;
+    for (folder, listing) in job.existing_folders.iter().zip(listings) {
+        let Ok(entries) = listing else {
             continue;
         };
         for entry in entries {

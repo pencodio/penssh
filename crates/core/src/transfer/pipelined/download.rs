@@ -6,6 +6,9 @@ use super::{
     LocalReader, Ordering, PartFile, Path, PathBuf, Protect, RemoteReader, SeekFrom, SftpSession,
     UNIX_EPOCH, download_part_name, errors, local, recheck_outcome, resume, went_on,
 };
+use std::sync::atomic::AtomicU64;
+
+use tokio::io::{AsyncRead, AsyncWrite};
 
 /// The local paths of a download: the real file and its part file.
 ///
@@ -239,22 +242,7 @@ pub(super) async fn receive(
             .await
             .map_err(|error| errors::io_text(&error))?;
     }
-    let mut buffer = vec![0_u8; BUFFER];
-    loop {
-        let read = remote
-            .read(&mut buffer)
-            .await
-            .map_err(|error| errors::io_text(&error))?;
-        let Some(chunk) = buffer.get(..read).filter(|chunk| !chunk.is_empty()) else {
-            break;
-        };
-        local
-            .write_all(chunk)
-            .await
-            .map_err(|error| errors::io_text(&error))?;
-        job.progress
-            .fetch_add(u64::try_from(read).unwrap_or(0), Ordering::Relaxed);
-    }
+    copy_gathered(&mut remote, &mut local, &job.progress).await?;
     drop(remote);
     local
         .flush()
@@ -273,6 +261,66 @@ pub(super) async fn receive(
     .unwrap_or_else(|_| Err(STOPPED.to_owned()))
 }
 
+/// Copies a download into its part file. Each read gives at most one request's bytes; they are
+/// gathered and written a [`BUFFER`] at a time, so the disk is not asked for each request.
+///
+/// @param remote the remote file.
+/// @param local the part file.
+/// @param progress the bytes done so far, counted as they arrive.
+/// @return the reason as a sentence when a read or a write failed.
+pub(super) async fn copy_gathered<Remote, Local>(
+    remote: &mut Remote,
+    local: &mut Local,
+    progress: &AtomicU64,
+) -> Result<(), String>
+where
+    Remote: AsyncRead + Unpin,
+    Local: AsyncWrite + Unpin,
+{
+    let mut buffer = vec![0_u8; BUFFER];
+    let mut filled = 0;
+    loop {
+        let free = buffer.get_mut(filled..).unwrap_or_default();
+        let read = match remote.read(free).await {
+            Ok(read) => read,
+            Err(error) => {
+                // What was read before the failure goes to the part file, for the next try.
+                write_gathered(local, &buffer, filled).await?;
+                return Err(errors::io_text(&error));
+            }
+        };
+        filled += read;
+        progress.fetch_add(u64::try_from(read).unwrap_or(0), Ordering::Relaxed);
+        if read == 0 || filled >= BUFFER {
+            write_gathered(local, &buffer, filled).await?;
+            filled = 0;
+        }
+        if read == 0 {
+            return Ok(());
+        }
+    }
+}
+
+/// Writes the gathered bytes of a download to its part file.
+///
+/// @param local the part file.
+/// @param buffer the buffer.
+/// @param filled the bytes at its start to write.
+/// @return the reason as a sentence when the write failed.
+async fn write_gathered<Local: AsyncWrite + Unpin>(
+    local: &mut Local,
+    buffer: &[u8],
+    filled: usize,
+) -> Result<(), String> {
+    let Some(gathered) = buffer.get(..filled).filter(|gathered| !gathered.is_empty()) else {
+        return Ok(());
+    };
+    local
+        .write_all(gathered)
+        .await
+        .map_err(|error| errors::io_text(&error))
+}
+
 /// Deletes a local file off the async loop (best effort).
 ///
 /// @param path the file.
@@ -286,4 +334,131 @@ pub(super) async fn remove_local(path: PathBuf) {
 pub async fn remove_download_part(job: &FileJob) {
     let (_, part) = download_paths(job);
     remove_local(part).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::task::{Context, Poll};
+
+    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+    use super::copy_gathered;
+
+    /// A remote file that answers each read with at most one request of bytes, and fails after
+    /// a number of bytes when asked.
+    struct Requests {
+        data: Vec<u8>,
+        at: usize,
+        request: usize,
+        fail_at: Option<usize>,
+    }
+
+    impl AsyncRead for Requests {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+            buffer: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            if self.fail_at.is_some_and(|fail_at| self.at >= fail_at) {
+                return Poll::Ready(Err(std::io::Error::other("connection lost")));
+            }
+            let end = (self.at + self.request)
+                .min(self.data.len())
+                .min(self.at + buffer.remaining());
+            let at = self.at;
+            buffer.put_slice(&self.data[at..end]);
+            self.at = end;
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// A part file that keeps what it gets and counts the writes.
+    #[derive(Default)]
+    struct Disk {
+        data: Vec<u8>,
+        writes: usize,
+    }
+
+    impl AsyncWrite for Disk {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            self.data.extend_from_slice(bytes);
+            self.writes += 1;
+            Poll::Ready(Ok(bytes.len()))
+        }
+
+        fn poll_flush(
+            self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+    }
+
+    fn data(size: usize) -> Vec<u8> {
+        (0..size)
+            .map(|index| u8::try_from(index % 251).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_download_is_written_a_buffer_at_a_time() {
+        let size = 3 * 1024 * 1024 + 512 * 1024;
+        let mut remote = Requests {
+            data: data(size),
+            at: 0,
+            request: 128 * 1024,
+            fail_at: None,
+        };
+        let mut disk = Disk::default();
+        let progress = AtomicU64::new(0);
+        runtime()
+            .block_on(copy_gathered(&mut remote, &mut disk, &progress))
+            .unwrap();
+        assert_eq!(disk.data, data(size));
+        assert_eq!(
+            disk.writes, 4,
+            "28 reads of 128 KiB, written as 1 + 1 + 1 + 0.5 MiB"
+        );
+        assert_eq!(progress.load(Ordering::Relaxed), size as u64);
+    }
+
+    #[test]
+    fn what_came_before_a_failed_read_is_kept() {
+        let mut remote = Requests {
+            data: data(1024 * 1024),
+            at: 0,
+            request: 100 * 1024,
+            fail_at: Some(300 * 1024),
+        };
+        let mut disk = Disk::default();
+        let progress = AtomicU64::new(0);
+        let result = runtime().block_on(copy_gathered(&mut remote, &mut disk, &progress));
+        assert_eq!(
+            result,
+            Err(crate::errors::io_text(&std::io::Error::other(
+                "connection lost"
+            )))
+        );
+        assert_eq!(disk.data, data(300 * 1024));
+        assert_eq!(progress.load(Ordering::Relaxed), 300 * 1024);
+    }
 }

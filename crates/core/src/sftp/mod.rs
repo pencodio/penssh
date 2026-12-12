@@ -8,6 +8,9 @@
 
 pub mod completion;
 mod fake;
+#[cfg(test)]
+pub mod fake_fs;
+pub mod in_flight;
 pub mod link;
 pub mod permissions;
 pub mod remote;

@@ -318,25 +318,26 @@ impl Row {
     /// @param job the batch's job.
     /// @return the folders, in the row's order, parents first.
     pub(super) fn plain_batch_folders(&mut self, items: &[usize], job: JobId) -> Vec<StreamFolder> {
-        let mut folders = self.new_folders_of(items);
-        if self.extra_folders == Step::Todo {
-            let extra = self.extra_new_folders();
-            folders = self
-                .folders
-                .iter()
-                .filter(|(relative, _, _)| {
-                    folders
-                        .iter()
-                        .chain(&extra)
-                        .any(|folder| folder.relative == *relative)
-                })
-                .map(|(relative, modified, _)| StreamFolder {
-                    relative: relative.clone(),
-                    modified: *modified,
-                })
-                .collect();
-            self.extra_folders = Step::Running(job);
+        let needed = self.new_folders_of(items);
+        if self.extra_folders != Step::Todo {
+            return needed;
         }
+        let extra = self.extra_new_folders();
+        let chosen: HashSet<&[String]> = needed
+            .iter()
+            .chain(&extra)
+            .map(|folder| folder.relative.as_slice())
+            .collect();
+        let folders = self
+            .folders
+            .iter()
+            .filter(|(relative, _, _)| chosen.contains(relative.as_slice()))
+            .map(|(relative, modified, _)| StreamFolder {
+                relative: relative.clone(),
+                modified: *modified,
+            })
+            .collect();
+        self.extra_folders = Step::Running(job);
         folders
     }
 

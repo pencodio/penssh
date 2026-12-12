@@ -1,7 +1,7 @@
 //! Walking the source of a transfer (docs/spec.md, Milestone 7, "What can be transferred" and
 //! "Checking"): every file and folder under what the user picked, with sizes and modified
 //! times. Local trees are walked off the async loop (`spawn_blocking`), remote trees with one
-//! `read_dir` per folder.
+//! `read_dir` per folder, several folders at a time (`remote.rs`).
 //!
 //! A picked file, folder or link is followed. Inside a folder, links to files are sent as files;
 //! links to folders, junctions and mount points are skipped with a Log line, so a mount point
@@ -10,10 +10,11 @@
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use russh_sftp::client::SftpSession;
-
 use crate::errors;
-use crate::sftp::remote::join;
+
+mod remote;
+
+pub use remote::walk_remote;
 
 /// One file or folder of a walked tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -234,111 +235,6 @@ pub fn remote_name(path: &str) -> String {
         .filter(|name| !name.is_empty())
         .unwrap_or("/")
         .to_owned()
-}
-
-/// Walks a picked remote file, folder or link: one `read_dir` per folder, and a `metadata`
-/// call only for links.
-///
-/// @param sftp the session.
-/// @param path the picked path.
-/// @return the tree.
-pub async fn walk_remote(sftp: &SftpSession, path: &str) -> Walked {
-    let mut walked = Walked::default();
-    let top = vec![remote_name(path)];
-    let metadata = match sftp.metadata(path).await {
-        Ok(metadata) => metadata,
-        Err(error) => {
-            walked.entries.push(WalkEntry {
-                relative: top,
-                kind: WalkKind::Failed {
-                    source: path.to_owned(),
-                    reason: errors::sftp_text(&error),
-                },
-            });
-            return walked;
-        }
-    };
-    if !metadata.is_dir() {
-        walked.entries.push(WalkEntry {
-            relative: top,
-            kind: WalkKind::File {
-                source: path.to_owned(),
-                size: metadata.size.unwrap_or(0),
-                modified: metadata.mtime.map(i64::from),
-            },
-        });
-        return walked;
-    }
-    walked.entries.push(WalkEntry {
-        relative: top.clone(),
-        kind: WalkKind::Folder {
-            modified: metadata.mtime.map(i64::from),
-        },
-    });
-    let mut folders = std::collections::VecDeque::from([(path.to_owned(), top)]);
-    while let Some((folder, relative)) = folders.pop_front() {
-        let read = match sftp.read_dir(folder.as_str()).await {
-            Ok(read) => read,
-            Err(error) => {
-                walked.entries.push(WalkEntry {
-                    relative,
-                    kind: WalkKind::Failed {
-                        source: folder.clone(),
-                        reason: errors::sftp_text(&error),
-                    },
-                });
-                continue;
-            }
-        };
-        let mut children: Vec<_> = read
-            .filter(|item| item.file_name() != "." && item.file_name() != "..")
-            .collect();
-        children.sort_by_cached_key(russh_sftp::client::fs::DirEntry::file_name);
-        for child in children {
-            let name = child.file_name();
-            let child_path = join(&folder, &name);
-            let mut child_relative = relative.clone();
-            child_relative.push(name);
-            let mut attributes = child.metadata();
-            if attributes.is_symlink() {
-                match sftp.metadata(child_path.as_str()).await {
-                    Ok(target) if target.is_dir() => {
-                        walked.skipped.push(skipped_line(&child_path));
-                        continue;
-                    }
-                    Ok(target) => attributes = target,
-                    Err(error) => {
-                        walked.entries.push(WalkEntry {
-                            relative: child_relative,
-                            kind: WalkKind::Failed {
-                                source: child_path,
-                                reason: errors::sftp_text(&error),
-                            },
-                        });
-                        continue;
-                    }
-                }
-            }
-            let modified = attributes.mtime.map(i64::from);
-            if attributes.is_dir() {
-                walked.entries.push(WalkEntry {
-                    relative: child_relative.clone(),
-                    kind: WalkKind::Folder { modified },
-                });
-                folders.push_back((child_path, child_relative));
-            } else {
-                walked.entries.push(WalkEntry {
-                    relative: child_relative,
-                    kind: WalkKind::File {
-                        source: child_path,
-                        size: attributes.size.unwrap_or(0),
-                        modified,
-                    },
-                });
-            }
-        }
-    }
-    walked
 }
 
 #[cfg(test)]

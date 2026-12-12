@@ -15,6 +15,7 @@
 //! A file that stops or fails keeps its part file (only Cancel deletes it); the next try goes on
 //! from it when the check of `transfer::resume` says it still matches (Milestone 9).
 
+use std::collections::{BTreeMap, HashSet};
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -32,7 +33,8 @@ use super::queue::{FileJob, FileOutcome};
 use super::resume::{self, LocalReader, PartFile, RemoteReader, Resume};
 use crate::errors;
 use crate::local;
-use crate::sftp::remote::join;
+use crate::sftp::in_flight::{REMOTE_REQUESTS, all_in_order};
+use crate::sftp::remote::{RemoteFs, join};
 use crate::ssh::connect::Client;
 
 mod download;
@@ -580,35 +582,74 @@ pub async fn remove_remote_part(sftp: &SftpSession, part: &str) -> bool {
     }
 }
 
-/// Creates a row's new remote folders, parents first. A folder under one that failed is not
+/// Creates a row's new remote folders, parents first: one depth at a time, up to
+/// [`REMOTE_REQUESTS`] folders of a depth at once. A folder under one that failed is not
 /// tried.
 ///
 /// @param sftp the session.
-/// @param folders (relative path, full path) in order.
-/// @return (relative path, reason) of the folders that could not be made.
-pub async fn make_remote_folders(
-    sftp: &SftpSession,
+/// @param folders (relative path, full path) in order, parents first.
+/// @return (relative path, reason) of the folders that could not be made, in the order given.
+pub async fn make_remote_folders<S: RemoteFs>(
+    sftp: &S,
     folders: &[(Vec<String>, String)],
 ) -> Vec<(Vec<String>, String)> {
-    let mut failed: Vec<(Vec<String>, String)> = Vec::new();
-    for (relative, path) in folders {
-        if failed
+    let mut depths: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (index, (relative, _)) in folders.iter().enumerate() {
+        depths.entry(relative.len()).or_default().push(index);
+    }
+    // (index in the folders, relative path, reason)
+    let mut failed: Vec<(usize, &Vec<String>, String)> = Vec::new();
+    for indexes in depths.values() {
+        let mut level_paths: HashSet<&[String]> = HashSet::new();
+        let level: Vec<(usize, &Vec<String>, &str)> = indexes
             .iter()
-            .any(|(parent, _)| relative.starts_with(parent))
-        {
-            continue;
-        }
-        if let Err(error) = sftp.create_dir(path.as_str()).await {
-            let there = sftp
-                .metadata(path.as_str())
-                .await
-                .is_ok_and(|attributes| attributes.is_dir());
-            if !there {
-                failed.push((relative.clone(), errors::sftp_text(&error)));
+            .filter_map(|index| {
+                folders
+                    .get(*index)
+                    .map(|(relative, path)| (*index, relative, path.as_str()))
+            })
+            .filter(|(_, relative, _)| {
+                // The same folder twice is made once: the second try would change nothing.
+                level_paths.insert(relative.as_slice())
+                    && !failed
+                        .iter()
+                        .any(|(_, parent, _)| relative.starts_with(parent))
+            })
+            .collect();
+        let made = all_in_order(
+            level
+                .iter()
+                .map(|(_, _, path)| make_remote_folder(sftp, path)),
+            REMOTE_REQUESTS,
+        )
+        .await;
+        for ((index, relative, _), result) in level.into_iter().zip(made) {
+            if let Err(reason) = result {
+                failed.push((index, relative, reason));
             }
         }
     }
+    failed.sort_by_key(|(index, _, _)| *index);
     failed
+        .into_iter()
+        .map(|(_, relative, reason)| (relative.clone(), reason))
+        .collect()
+}
+
+/// Makes one remote folder; one that is there already counts as made.
+///
+/// @param sftp the session.
+/// @param path the folder.
+/// @return the reason when it could not be made.
+async fn make_remote_folder<S: RemoteFs>(sftp: &S, path: &str) -> Result<(), String> {
+    let Err(reason) = sftp.make_folder(path).await else {
+        return Ok(());
+    };
+    let there = sftp
+        .stat(path)
+        .await
+        .is_ok_and(|attributes| attributes.is_dir());
+    if there { Ok(()) } else { Err(reason) }
 }
 
 /// Creates a row's new local folders, parents first. Blocks: run it in `spawn_blocking`.
@@ -633,22 +674,24 @@ pub fn make_local_folders(folders: &[(Vec<String>, String)]) -> Vec<(Vec<String>
     failed
 }
 
-/// Gives new remote folders their source times (deepest first). A time that cannot be set is
-/// left.
+/// Gives new remote folders their source times, sent in the order given (deepest first), up to
+/// [`REMOTE_REQUESTS`] at a time. A time that cannot be set is left.
 ///
 /// @param sftp the session.
 /// @param times (full path, seconds since 1970).
-pub async fn set_remote_folder_times(sftp: &SftpSession, times: &[(String, i64)]) {
-    for (path, time) in times {
-        if let Some(time) = sftp_time(Some(*time)) {
+pub async fn set_remote_folder_times<S: RemoteFs>(sftp: &S, times: &[(String, i64)]) {
+    let settings = times.iter().filter_map(|(path, time)| {
+        sftp_time(Some(*time)).map(|time| {
             let attributes = FileAttributes {
                 atime: Some(time),
                 mtime: Some(time),
                 ..FileAttributes::empty()
             };
-            let _ = sftp.set_metadata(path.as_str(), attributes).await;
-        }
-    }
+            sftp.set_attributes(path, attributes)
+        })
+    });
+    // A time that could not be set is left.
+    let _ = all_in_order(settings, REMOTE_REQUESTS).await;
 }
 
 /// Gives new local folders their source times (deepest first). Blocks: run it in
@@ -671,9 +714,12 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        Protect, adopt_earlier_part, download_part_name, recheck_outcome, temp_part_path,
-        unprotected, upload_part_allowed, upload_part_name,
+        Protect, adopt_earlier_part, download_part_name, make_remote_folders, recheck_outcome,
+        set_remote_folder_times, temp_part_path, unprotected, upload_part_allowed,
+        upload_part_name,
     };
+    use crate::sftp::fake_fs::{FakeFs, REFUSED};
+    use crate::sftp::in_flight::REMOTE_REQUESTS;
     use crate::transfer::Direction;
     use crate::transfer::conflict::DestEntry;
     use crate::transfer::queue::{FileJob, FileOutcome};
@@ -714,6 +760,111 @@ mod tests {
             modified: Some(modified),
             permissions: None,
         }
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+    }
+
+    /// (relative path, full path under /r) of a folder.
+    fn made(path: &str) -> (Vec<String>, String) {
+        (
+            path.split('/').map(str::to_owned).collect(),
+            format!("/r/{path}"),
+        )
+    }
+
+    #[test]
+    fn remote_folders_are_made_a_depth_at_a_time_and_skip_those_under_a_failure() {
+        let tree = FakeFs::default()
+            .folder("/r", 1)
+            .folder("/r/e", 1)
+            .failing("/r/a/m")
+            .failing("/r/z");
+        let folders = [
+            made("a"),
+            made("a/b"),
+            made("a/b/c"),
+            made("a/m"),
+            made("a/m/n"),
+            made("z"),
+            made("z/q"),
+            made("e"),
+            made("a/b"),
+        ];
+        let failed = runtime().block_on(make_remote_folders(&tree, &folders));
+        assert_eq!(
+            failed,
+            [
+                (made("a/m").0, REFUSED.to_owned()),
+                (made("z").0, REFUSED.to_owned()),
+            ],
+            "the failures in the order given"
+        );
+        for path in ["/r/a", "/r/a/b", "/r/a/b/c", "/r/e"] {
+            assert!(tree.has_folder(path), "{path}");
+        }
+        let requests = tree.requests();
+        for skipped in ["mkdir /r/a/m/n", "mkdir /r/z/q"] {
+            assert!(
+                !requests.iter().any(|request| request == skipped),
+                "{requests:?}"
+            );
+        }
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| *request == "mkdir /r/a/b")
+                .count(),
+            1,
+            "the same folder twice is made once"
+        );
+        let level = |path: &str| requests.iter().position(|request| request == path);
+        assert!(level("mkdir /r/z") < level("mkdir /r/a/b"), "{requests:?}");
+        assert!(
+            level("mkdir /r/a/m") < level("mkdir /r/a/b/c"),
+            "{requests:?}"
+        );
+    }
+
+    #[test]
+    fn many_remote_folders_are_made_and_timed_together() {
+        let mut tree = FakeFs::default().folder("/r", 1);
+        let mut folders = vec![made("top")];
+        for index in 0..40 {
+            folders.push(made(&format!("top/f{index:02}")));
+        }
+        tree = tree.folder("/r/old", 5);
+        let failed = runtime().block_on(make_remote_folders(&tree, &folders));
+        assert!(failed.is_empty(), "{failed:?}");
+        let most = tree.most_in_flight();
+        assert!(most > 1 && most <= REMOTE_REQUESTS, "{most}");
+
+        let mut times: Vec<(String, i64)> = folders
+            .iter()
+            .rev()
+            .map(|(_, path)| (path.clone(), 1_600_000_000))
+            .collect();
+        // Before 1970: not set.
+        times.push(("/r/old".to_owned(), -5));
+        runtime().block_on(set_remote_folder_times(&tree, &times));
+        for (_, path) in &folders {
+            assert_eq!(tree.mtime(path), Some(1_600_000_000), "{path}");
+        }
+        assert_eq!(tree.mtime("/r/old"), Some(5));
+        let setstats: Vec<String> = tree
+            .requests()
+            .into_iter()
+            .filter(|request| request.starts_with("setstat"))
+            .collect();
+        let expected: Vec<String> = folders
+            .iter()
+            .rev()
+            .map(|(_, path)| format!("setstat {path}"))
+            .collect();
+        assert_eq!(setstats, expected, "sent deepest first, in the order given");
     }
 
     #[test]

@@ -309,3 +309,97 @@ fn transfers_start_once_the_server_is_prepared() {
         )]
     );
 }
+
+/// An upload of `a.jpg` into a folder.
+///
+/// @param folder the destination folder.
+/// @return the job.
+fn upload_into(folder: &str) -> crate::transfer::queue::FileJob {
+    crate::transfer::queue::FileJob {
+        job: 1,
+        row: 1,
+        direction: Direction::Upload,
+        source: r"D:\a.jpg".to_owned(),
+        folder: folder.to_owned(),
+        name: "a.jpg".to_owned(),
+        size: 5,
+        modified: None,
+        overwrite: false,
+        recheck: false,
+        agreed: None,
+        resume: None,
+        progress: Arc::new(AtomicU64::new(0)),
+        track: Arc::default(),
+    }
+}
+
+/// Chooses an upload's part file with a rename try that takes a few turns and works everywhere
+/// but in /other.
+///
+/// @param pool the sessions.
+/// @param job the upload.
+/// @param tries records each try as "<temp> -> <folder>".
+/// @return the part file's path.
+async fn choose_part(
+    pool: &super::SharedPool,
+    job: &crate::transfer::queue::FileJob,
+    tries: &std::cell::RefCell<Vec<String>>,
+) -> String {
+    let folder = job.folder.clone();
+    super::runners::choose_upload_part(pool, job, move |temp: String| async move {
+        tries.borrow_mut().push(format!("{temp} -> {folder}"));
+        for _ in 0..5 {
+            tokio::task::yield_now().await;
+        }
+        folder != "/other"
+    })
+    .await
+}
+
+#[test]
+fn uploads_into_one_folder_share_one_rename_try() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let pool: super::SharedPool = Arc::new(std::sync::Mutex::new(super::Pool::default()));
+        let tries = std::cell::RefCell::new(Vec::new());
+        let srv = upload_into("/srv");
+        let other = upload_into("/other");
+
+        // No temp folder: the part file goes in the destination folder, nothing is tried.
+        assert_eq!(
+            choose_part(&pool, &srv, &tries).await,
+            "/srv/.a.jpg.penssh-part"
+        );
+        assert!(tries.borrow().is_empty());
+
+        lock(&pool).temp = Some("/home/a/.penssh-tmp".to_owned());
+        let (first, second, third, elsewhere) = tokio::join!(
+            choose_part(&pool, &srv, &tries),
+            choose_part(&pool, &srv, &tries),
+            choose_part(&pool, &srv, &tries),
+            choose_part(&pool, &other, &tries)
+        );
+        assert_eq!(
+            *tries.borrow(),
+            [
+                "/home/a/.penssh-tmp -> /srv",
+                "/home/a/.penssh-tmp -> /other"
+            ],
+            "one try per folder while the jobs wait for it"
+        );
+        for part in [&first, &second, &third] {
+            assert!(part.starts_with("/home/a/.penssh-tmp/"), "{part}");
+        }
+        assert_ne!(first, second, "each upload has its own part file");
+        assert_eq!(elsewhere, "/other/.a.jpg.penssh-part");
+
+        // Later uploads use what the try found; a new connection tries again.
+        choose_part(&pool, &srv, &tries).await;
+        assert_eq!(tries.borrow().len(), 2);
+        lock(&pool).renames.clear();
+        choose_part(&pool, &srv, &tries).await;
+        assert_eq!(tries.borrow().len(), 3);
+    });
+}

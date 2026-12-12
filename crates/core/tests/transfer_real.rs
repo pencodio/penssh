@@ -25,6 +25,7 @@ use penssh_core::engine::{Engine, QUIT_WAIT};
 use penssh_core::entry::Entry;
 use penssh_core::places::{Places, PlacesData};
 use penssh_core::sftp::permissions::boxes_of_mode;
+use penssh_core::sftp::remote;
 use penssh_core::sftp::{
     Folder, ListKind, ModeChange, Scope, SftpCommand, SftpHandle, SftpSnapshot,
 };
@@ -35,6 +36,7 @@ use penssh_core::transfer::conflict::ClashAnswer;
 use penssh_core::transfer::pipelined;
 use penssh_core::transfer::queue::RowState;
 use penssh_core::transfer::tar_stream::{self, SentFile, StreamFile, TarReport};
+use penssh_core::transfer::walk::{self, WalkKind};
 
 /// The server the tests work on.
 const HOST: &str = "cayhost-buondua";
@@ -2385,4 +2387,108 @@ fn a_window_opens_at_the_last_folders_and_saves_them_when_it_closes() {
     assert_eq!(folder.text(), parent_of(&parent_of(&remote.text())));
     assert!(snapshot.error.is_none(), "{:?}", snapshot.error);
     drop(third);
+}
+
+/// Gives the seconds since a start.
+///
+/// @param started the start.
+/// @return the seconds.
+fn seconds_since(started: Instant) -> f64 {
+    started.elapsed().as_secs_f64()
+}
+
+#[test]
+#[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
+fn prints_the_time_of_walking_listing_and_making_a_tree_of_200_folders() {
+    let window = open_window(None, true);
+    let root = window.remote.text();
+    // tree/: 10 folders of 20 folders, a small file in each of those; links/: 40 links to one
+    // file.
+    remote_shell(&format!(
+        "cd '{root}' && mkdir -p tree links && for a in $(seq 1 10); do for b in $(seq 1 20); do \
+         mkdir -p tree/a$a/b$b && echo x > tree/a$a/b$b/f.txt; done; done && echo x > \
+         links/target.txt && for c in $(seq 1 40); do ln -s target.txt links/l$c; done"
+    ));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let live = connect_live(&window, &runtime);
+    let handle = live.handles.last().unwrap().clone();
+    runtime.block_on(async {
+        let sftp = pipelined::open_session(&handle).await.unwrap();
+
+        let started = Instant::now();
+        let walked = walk::walk_remote(&sftp, &format!("{root}/tree")).await;
+        let walk_seconds = seconds_since(started);
+        let folders: Vec<Vec<String>> = walked
+            .entries
+            .iter()
+            .filter(|entry| matches!(entry.kind, WalkKind::Folder { .. }))
+            .map(|entry| entry.relative.clone())
+            .collect();
+        assert_eq!(folders.len(), 211, "tree, 10 and 200 folders");
+        assert_eq!(walked.totals(), (200, 400));
+        for (index, entry) in walked.entries.iter().enumerate() {
+            if let Some((_, parent)) = entry.relative.split_last()
+                && !parent.is_empty()
+            {
+                assert!(
+                    walked.entries[..index]
+                        .iter()
+                        .any(|before| before.relative.as_slice() == parent),
+                    "{:?} comes after its folder",
+                    entry.relative
+                );
+            }
+        }
+
+        let started = Instant::now();
+        let listed = remote::list(&sftp, &format!("{root}/links")).await.unwrap();
+        let list_seconds = seconds_since(started);
+        assert_eq!(listed.len(), 41);
+        for entry in listed.iter().filter(|entry| entry.name != "target.txt") {
+            assert_eq!(entry.link_target.as_deref(), Some("target.txt"));
+            assert!(!entry.link_to_folder);
+        }
+
+        // The same folders again under made/.
+        let made: Vec<(Vec<String>, String)> = folders
+            .iter()
+            .map(|relative| {
+                let mut path = format!("{root}/made");
+                for part in &relative[1..] {
+                    path.push('/');
+                    path.push_str(part);
+                }
+                (relative.clone(), path)
+            })
+            .collect();
+        let started = Instant::now();
+        let failed = pipelined::make_remote_folders(&sftp, &made).await;
+        let make_seconds = seconds_since(started);
+        assert!(failed.is_empty(), "{failed:?}");
+        let times: Vec<(String, i64)> = made
+            .iter()
+            .rev()
+            .map(|(_, path)| (path.clone(), OLD_SIGNED))
+            .collect();
+        let started = Instant::now();
+        pipelined::set_remote_folder_times(&sftp, &times).await;
+        let times_seconds = seconds_since(started);
+        for (_, path) in [&made[0], &made[made.len() - 1]] {
+            let attributes = sftp.metadata(path.as_str()).await.unwrap();
+            assert_eq!(attributes.mtime.map(u64::from), Some(OLD_TIME), "{path}");
+        }
+        println!(
+            "211 folders: walk {walk_seconds:.2} s, make {make_seconds:.2} s, times \
+             {times_seconds:.2} s; a folder of 40 links listed in {list_seconds:.2} s"
+        );
+    });
+    drop(handle);
+    drop(live);
+    drop(runtime);
+    remote_shell(&format!(
+        "rm -rf '{root}/tree' '{root}/made' '{root}/links'"
+    ));
 }

@@ -6,6 +6,7 @@
 //! (Milestone 9, "Permissions and Owner columns"). When the server refused that channel the
 //! first session lists, and the Owner column shows uid numbers.
 
+use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use russh::client::Handle;
@@ -14,10 +15,117 @@ use russh_sftp::client::error::Error;
 use russh_sftp::client::{RawSftpSession, SftpSession};
 use russh_sftp::protocol::{FileAttributes, StatusCode};
 
+use super::in_flight::{REMOTE_REQUESTS, all_in_order};
 use super::permissions::{MODE_BITS, parse_long_name};
 use crate::entry::{Entry, EntryKind};
 use crate::errors;
 use crate::ssh::connect::Client;
+
+/// The most links a listing looks up at a time (two requests each).
+const LINKS_IN_FLIGHT: usize = REMOTE_REQUESTS / 2;
+
+/// What listings, walks and the folder steps of a transfer need from the server: the SFTP
+/// session in the app, a fake tree in tests. Failures come as sentences
+/// ([`errors::sftp_text`]).
+pub trait RemoteFs: Sync {
+    /// The attributes of a path, following a link (`stat`).
+    ///
+    /// @param path the path.
+    /// @return the attributes, or the reason.
+    fn stat(&self, path: &str) -> impl Future<Output = Result<FileAttributes, String>> + Send;
+
+    /// Reads a folder (one `read_dir`: open, read until the end, close).
+    ///
+    /// @param path the folder.
+    /// @return each entry's name and own attributes in the server's order (`.` and `..`
+    ///   included when the server sends them), or the reason.
+    fn read_folder(
+        &self,
+        path: &str,
+    ) -> impl Future<Output = Result<Vec<(String, FileAttributes)>, String>> + Send;
+
+    /// Reads where a link points (`readlink`).
+    ///
+    /// @param path the link.
+    /// @return the target as stored in the link, or the reason.
+    fn read_link(&self, path: &str) -> impl Future<Output = Result<String, String>> + Send;
+
+    /// Makes a folder (`mkdir`).
+    ///
+    /// @param path the new folder.
+    /// @return the reason when it failed.
+    fn make_folder(&self, path: &str) -> impl Future<Output = Result<(), String>> + Send;
+
+    /// Sets attributes of a path (`setstat`).
+    ///
+    /// @param path the path.
+    /// @param attributes the attributes to set.
+    /// @return the reason when it failed.
+    fn set_attributes(
+        &self,
+        path: &str,
+        attributes: FileAttributes,
+    ) -> impl Future<Output = Result<(), String>> + Send;
+}
+
+impl RemoteFs for SftpSession {
+    async fn stat(&self, path: &str) -> Result<FileAttributes, String> {
+        self.metadata(path).await.map_err(|error| text(&error))
+    }
+
+    async fn read_folder(&self, path: &str) -> Result<Vec<(String, FileAttributes)>, String> {
+        let read = self.read_dir(path).await.map_err(|error| text(&error))?;
+        Ok(read
+            .map(|item| (item.file_name(), item.metadata()))
+            .collect())
+    }
+
+    async fn read_link(&self, path: &str) -> Result<String, String> {
+        SftpSession::read_link(self, path)
+            .await
+            .map_err(|error| text(&error))
+    }
+
+    async fn make_folder(&self, path: &str) -> Result<(), String> {
+        self.create_dir(path).await.map_err(|error| text(&error))
+    }
+
+    async fn set_attributes(&self, path: &str, attributes: FileAttributes) -> Result<(), String> {
+        self.set_metadata(path, attributes)
+            .await
+            .map_err(|error| text(&error))
+    }
+}
+
+/// A shared session works as the session itself.
+impl<Inner: RemoteFs + Send> RemoteFs for Arc<Inner> {
+    fn stat(&self, path: &str) -> impl Future<Output = Result<FileAttributes, String>> + Send {
+        self.as_ref().stat(path)
+    }
+
+    fn read_folder(
+        &self,
+        path: &str,
+    ) -> impl Future<Output = Result<Vec<(String, FileAttributes)>, String>> + Send {
+        self.as_ref().read_folder(path)
+    }
+
+    fn read_link(&self, path: &str) -> impl Future<Output = Result<String, String>> + Send {
+        self.as_ref().read_link(path)
+    }
+
+    fn make_folder(&self, path: &str) -> impl Future<Output = Result<(), String>> + Send {
+        self.as_ref().make_folder(path)
+    }
+
+    fn set_attributes(
+        &self,
+        path: &str,
+        attributes: FileAttributes,
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        self.as_ref().set_attributes(path, attributes)
+    }
+}
 
 /// The session a window lists its remote folders with: the listing session while it works,
 /// else the first session. A listing session whose channel broke (an answer that is not the
@@ -89,7 +197,7 @@ impl Lister {
     /// @return the entries without `.` and `..`, or the reason as a sentence.
     pub async fn list(&self, folder: &str) -> Result<Vec<Entry>, String> {
         let Some(raw) = self.listing_session() else {
-            return list(&self.first, folder).await;
+            return list(self.first.as_ref(), folder).await;
         };
         match list_raw(&raw, folder).await {
             Ok(entries) => return Ok(entries),
@@ -127,7 +235,7 @@ impl Lister {
             Some(other) if !Arc::ptr_eq(&other, &raw) => list_raw(&other, folder)
                 .await
                 .map_err(|failure| failure.reason),
-            _ => list(&self.first, folder).await,
+            _ => list(self.first.as_ref(), folder).await,
         }
     }
 }
@@ -202,50 +310,131 @@ async fn list_raw(raw: &RawSftpSession, folder: &str) -> Result<Vec<Entry>, RawF
         let names = parse_long_name(&file.longname);
         entry.owner = names.owner;
         entry.group = names.group;
-        if entry.kind == EntryKind::Symlink {
-            let path = join(folder, &file.filename);
-            entry.link_target = raw
-                .readlink(path.as_str())
-                .await
-                .ok()
-                .and_then(|name| name.files.into_iter().next())
-                .map(|target| target.filename);
-            entry.link_to_folder = raw
-                .stat(path.as_str())
-                .await
-                .is_ok_and(|target| target.attrs.is_dir());
-        }
         entries.push(entry);
     }
+    let links = link_paths(&entries, folder);
+    let looked = all_in_order(
+        links.iter().map(|(_, path)| look_up_raw_link(raw, path)),
+        LINKS_IN_FLIGHT,
+    )
+    .await;
+    fill_links(&mut entries, &links, looked);
     Ok(entries)
 }
 
-/// Lists a folder: one `read_dir`, plus `read_link` and `metadata` for each symlink only. The
-/// entries get uid and gid numbers but no names (`SftpSession` drops the long names).
+/// Where a link leads, through the listing session: `readlink` and `stat` sent together.
+///
+/// @param raw the listing session.
+/// @param path the link.
+/// @return (its target, when it could be read; whether it leads to a folder).
+async fn look_up_raw_link(raw: &RawSftpSession, path: &str) -> (Option<String>, bool) {
+    let (target, attributes) = tokio::join!(raw.readlink(path), raw.stat(path));
+    (
+        target
+            .ok()
+            .and_then(|name| name.files.into_iter().next())
+            .map(|target| target.filename),
+        attributes.is_ok_and(|target| target.attrs.is_dir()),
+    )
+}
+
+/// The links of a listing.
+///
+/// @param entries the listing.
+/// @param folder the listed folder.
+/// @return (index in the listing, full path) of each link.
+fn link_paths(entries: &[Entry], folder: &str) -> Vec<(usize, String)> {
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.kind == EntryKind::Symlink)
+        .map(|(index, entry)| (index, join(folder, &entry.name)))
+        .collect()
+}
+
+/// Gives the links of a listing what their lookups found.
+///
+/// @param entries the listing.
+/// @param links (index in the listing, path) of each link.
+/// @param looked (target, leads to a folder) of each link, in the same order.
+fn fill_links(
+    entries: &mut [Entry],
+    links: &[(usize, String)],
+    looked: Vec<(Option<String>, bool)>,
+) {
+    for ((index, _), (target, to_folder)) in links.iter().zip(looked) {
+        if let Some(entry) = entries.get_mut(*index) {
+            entry.link_target = target;
+            entry.link_to_folder = to_folder;
+        }
+    }
+}
+
+/// Lists a folder: one `read_dir`, plus `read_link` and `metadata` for each symlink only, the
+/// links looked up together. The entries get uid and gid numbers but no names (`SftpSession`
+/// drops the long names).
 ///
 /// @param sftp the session.
 /// @param folder the folder path.
 /// @return the entries without `.` and `..`, or the reason as a sentence.
-pub async fn list(sftp: &SftpSession, folder: &str) -> Result<Vec<Entry>, String> {
-    let read = sftp.read_dir(folder).await.map_err(|error| text(&error))?;
-    let mut entries = Vec::new();
-    for item in read {
-        let name = item.file_name();
-        if name == "." || name == ".." {
-            continue;
-        }
-        let mut entry = entry_of(&name, &item.metadata());
-        if entry.kind == EntryKind::Symlink {
-            let path = join(folder, &name);
-            entry.link_target = sftp.read_link(path.as_str()).await.ok();
-            entry.link_to_folder = sftp
-                .metadata(path.as_str())
-                .await
-                .is_ok_and(|target| target.is_dir());
-        }
-        entries.push(entry);
-    }
+pub async fn list<S: RemoteFs>(sftp: &S, folder: &str) -> Result<Vec<Entry>, String> {
+    list_with(sftp, folder, true).await
+}
+
+/// Lists a folder for a transfer, which needs only to know whether a link leads to a folder:
+/// as [`list`], but without `read_link` (the entries have no link target).
+///
+/// @param sftp the session.
+/// @param folder the folder path.
+/// @return the entries without `.` and `..`, or the reason as a sentence.
+pub async fn list_kinds<S: RemoteFs>(sftp: &S, folder: &str) -> Result<Vec<Entry>, String> {
+    list_with(sftp, folder, false).await
+}
+
+/// Lists a folder, looking up up to [`LINKS_IN_FLIGHT`] links at a time.
+///
+/// @param sftp the session.
+/// @param folder the folder path.
+/// @param targets read each link's target too.
+/// @return the entries without `.` and `..`, or the reason as a sentence.
+async fn list_with<S: RemoteFs>(
+    sftp: &S,
+    folder: &str,
+    targets: bool,
+) -> Result<Vec<Entry>, String> {
+    let mut entries: Vec<Entry> = sftp
+        .read_folder(folder)
+        .await?
+        .into_iter()
+        .filter(|(name, _)| name != "." && name != "..")
+        .map(|(name, attributes)| entry_of(&name, &attributes))
+        .collect();
+    let links = link_paths(&entries, folder);
+    let looked = all_in_order(
+        links
+            .iter()
+            .map(|(_, path)| look_up_link(sftp, path, targets)),
+        LINKS_IN_FLIGHT,
+    )
+    .await;
+    fill_links(&mut entries, &links, looked);
     Ok(entries)
+}
+
+/// Where a link leads: `read_link` (when asked) and `metadata` sent together.
+///
+/// @param sftp the session.
+/// @param path the link.
+/// @param target read the link's target too.
+/// @return (its target, when read; whether it leads to a folder).
+async fn look_up_link<S: RemoteFs>(sftp: &S, path: &str, target: bool) -> (Option<String>, bool) {
+    let leads_to_folder = async { sftp.stat(path).await.is_ok_and(|found| found.is_dir()) };
+    if target {
+        let (target, to_folder) = tokio::join!(sftp.read_link(path), leads_to_folder);
+        (target.ok(), to_folder)
+    } else {
+        (None, leads_to_folder.await)
+    }
 }
 
 /// Makes a folder.
@@ -344,7 +533,93 @@ fn raw_failure(error: Error) -> RawFailure {
 mod tests {
     use russh_sftp::client::error::Error;
 
-    use super::raw_failure;
+    use super::{list, list_kinds, raw_failure};
+    use crate::entry::EntryKind;
+    use crate::sftp::fake_fs::{FakeFs, MISSING};
+    use crate::sftp::in_flight::REMOTE_REQUESTS;
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+    }
+
+    /// A folder with a file, a folder, and links to a folder, to a file and to nothing.
+    fn tree() -> FakeFs {
+        FakeFs::default()
+            .folder("/srv", 1)
+            .file("/srv/a.txt", 3)
+            .folder("/srv/b", 2)
+            .link("/srv/to-b", "/srv/b")
+            .link("/srv/to-a", "/srv/a.txt")
+            .link("/srv/broken", "/srv/gone")
+    }
+
+    #[test]
+    fn a_listing_looks_up_its_links_and_keeps_the_server_order() {
+        let tree = tree();
+        let entries = runtime().block_on(list(&tree, "/srv")).unwrap();
+        let shown: Vec<(&str, EntryKind, Option<&str>, bool)> = entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.name.as_str(),
+                    entry.kind,
+                    entry.link_target.as_deref(),
+                    entry.link_to_folder,
+                )
+            })
+            .collect();
+        // The fake sends names in reverse order; the listing keeps it.
+        assert_eq!(
+            shown,
+            [
+                ("to-b", EntryKind::Symlink, Some("/srv/b"), true),
+                ("to-a", EntryKind::Symlink, Some("/srv/a.txt"), false),
+                ("broken", EntryKind::Symlink, Some("/srv/gone"), false),
+                ("b", EntryKind::Folder, None, false),
+                ("a.txt", EntryKind::File, None, false),
+            ]
+        );
+        assert_eq!(
+            runtime().block_on(list(&tree, "/gone")),
+            Err(MISSING.to_owned())
+        );
+    }
+
+    #[test]
+    fn a_listing_for_a_transfer_does_not_read_link_targets() {
+        let tree = tree();
+        let entries = runtime().block_on(list_kinds(&tree, "/srv")).unwrap();
+        let to_b = entries.iter().find(|entry| entry.name == "to-b").unwrap();
+        assert!(to_b.link_to_folder);
+        assert_eq!(to_b.link_target, None);
+        assert!(
+            tree.requests()
+                .iter()
+                .all(|request| !request.starts_with("readlink")),
+            "{:?}",
+            tree.requests()
+        );
+    }
+
+    #[test]
+    fn many_links_are_looked_up_together() {
+        let mut tree = FakeFs::default().folder("/l", 1).file("/l/t.txt", 1);
+        for index in 0..30 {
+            tree = tree.link(&format!("/l/link{index:02}"), "/l/t.txt");
+        }
+        let entries = runtime().block_on(list(&tree, "/l")).unwrap();
+        assert_eq!(entries.len(), 31);
+        assert!(
+            entries
+                .iter()
+                .filter(|entry| entry.kind == EntryKind::Symlink)
+                .all(|entry| entry.link_target.as_deref() == Some("/l/t.txt"))
+        );
+        let most = tree.most_in_flight();
+        assert!(most > 1 && most <= REMOTE_REQUESTS, "{most}");
+    }
 
     #[test]
     fn only_a_broken_channel_counts_as_one() {

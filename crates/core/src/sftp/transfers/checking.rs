@@ -3,23 +3,23 @@
 
 use std::collections::{HashMap, HashSet};
 
-use russh_sftp::client::SftpSession;
-
 use super::Checked;
 use crate::entry::{Entry, EntryKind};
 use crate::sftp::Folder;
+use crate::sftp::in_flight::{InFlight, REMOTE_REQUESTS};
+use crate::sftp::remote::RemoteFs;
 use crate::transfer::Direction;
 use crate::transfer::conflict::{self, DestEntry};
 use crate::transfer::queue::RowRequest;
 use crate::transfer::walk::{self, WalkEntry, WalkKind, Walked};
 
 /// Checking: walks the row's sources and lists each destination folder that already exists
-/// (one listing per folder).
+/// (one listing per folder, several at a time).
 ///
 /// @param sftp the window's first session.
 /// @param request the row.
 /// @return the planned files and folders, or why the destination could not be listed.
-pub(super) async fn check(sftp: &SftpSession, request: RowRequest) -> Result<Checked, String> {
+pub(super) async fn check<S: RemoteFs>(sftp: &S, request: RowRequest) -> Result<Checked, String> {
     let direction = request.direction;
     let walked = match direction {
         Direction::Upload => {
@@ -58,46 +58,82 @@ pub(super) async fn check(sftp: &SftpSession, request: RowRequest) -> Result<Che
     })
 }
 
-/// Lists the destination folder and every folder under it that the source tree merges into.
+/// Lists the destination folder and every folder under it that the source tree merges into,
+/// up to [`REMOTE_REQUESTS`] folders at a time: a folder is listed once its parent's listing
+/// shows it.
 ///
 /// @param sftp the window's first session.
 /// @param request the row.
 /// @param entries the source tree.
 /// @return the listings by relative path, or why the destination itself could not be listed.
-async fn list_destination(
-    sftp: &SftpSession,
+async fn list_destination<S: RemoteFs>(
+    sftp: &S,
     request: &RowRequest,
     entries: &[WalkEntry],
 ) -> Result<HashMap<Vec<String>, Vec<DestEntry>>, String> {
-    let mut listings = HashMap::new();
-    // The folder names of each listing, compared in any case for a download, so a source
-    // folder finds its match without comparing it with every entry.
-    let mut folders: HashMap<Vec<String>, HashSet<String>> = HashMap::new();
     let direction = request.direction;
     let root = list_one(sftp, direction, request.destination.clone()).await?;
-    folders.insert(Vec::new(), folder_names(&root, direction));
-    listings.insert(Vec::new(), root);
+    // The source folders by the folder they are in, each once.
+    let mut inside: HashMap<&[String], Vec<&[String]>> = HashMap::new();
+    let mut seen: HashSet<&[String]> = HashSet::new();
     for entry in entries {
         if !matches!(entry.kind, WalkKind::Folder { .. }) {
             continue;
         }
-        let Some((name, parent)) = entry.relative.split_last() else {
-            continue;
-        };
-        let merges = folders
-            .get(parent)
-            .is_some_and(|names| names.contains(&name_key(name, direction)));
-        if !merges {
-            continue;
+        if let Some((_, parent)) = entry.relative.split_last()
+            && seen.insert(entry.relative.as_slice())
+        {
+            inside
+                .entry(parent)
+                .or_default()
+                .push(entry.relative.as_slice());
         }
-        let mut folder = request.destination.clone();
-        folder.parts.extend(entry.relative.iter().cloned());
-        if let Ok(list) = list_one(sftp, direction, folder).await {
-            folders.insert(entry.relative.clone(), folder_names(&list, direction));
-            listings.insert(entry.relative.clone(), list);
+    }
+    let mut listings = HashMap::new();
+    let mut in_flight = InFlight::new(REMOTE_REQUESTS);
+    let mut listed = vec![(Vec::new(), root)];
+    loop {
+        for (relative, list) in listed.drain(..) {
+            // The folder names of this listing, compared in any case for a download, so a
+            // source folder finds its match without comparing it with every entry.
+            let names = folder_names(&list, direction);
+            let children = inside.get(relative.as_slice()).into_iter().flatten();
+            for child in children {
+                let merges = child
+                    .last()
+                    .is_some_and(|name| names.contains(&name_key(name, direction)));
+                if merges {
+                    let mut folder = request.destination.clone();
+                    folder.parts.extend(child.iter().cloned());
+                    in_flight.push(list_merged(sftp, direction, child.to_vec(), folder));
+                }
+            }
+            listings.insert(relative, list);
+        }
+        match in_flight.next().await {
+            Some((relative, Ok(list))) => listed.push((relative, list)),
+            // A folder that cannot be listed is left out, and so is what is under it.
+            Some((_, Err(_))) => {}
+            None => break,
         }
     }
     Ok(listings)
+}
+
+/// Lists one destination folder the source tree merges into.
+///
+/// @param sftp the window's first session.
+/// @param direction an upload lists the server, a download this PC.
+/// @param relative its path below the destination.
+/// @param folder the folder.
+/// @return (its relative path, its entries or the reason).
+async fn list_merged<S: RemoteFs>(
+    sftp: &S,
+    direction: Direction,
+    relative: Vec<String>,
+    folder: Folder,
+) -> (Vec<String>, Result<Vec<DestEntry>, String>) {
+    (relative, list_one(sftp, direction, folder).await)
 }
 
 /// The names of the folders in a destination listing, in their compared form.
@@ -130,13 +166,13 @@ fn name_key(name: &str, direction: Direction) -> String {
 /// @param direction an upload lists the server, a download this PC.
 /// @param folder the folder.
 /// @return its entries, or the reason.
-async fn list_one(
-    sftp: &SftpSession,
+async fn list_one<S: RemoteFs>(
+    sftp: &S,
     direction: Direction,
     folder: Folder,
 ) -> Result<Vec<DestEntry>, String> {
     let entries: Vec<Entry> = match direction {
-        Direction::Upload => crate::sftp::remote::list(sftp, &folder.text()).await?,
+        Direction::Upload => crate::sftp::remote::list_kinds(sftp, &folder.text()).await?,
         Direction::Download => {
             tokio::task::spawn_blocking(move || crate::local::list(&folder.local_path()))
                 .await
@@ -166,9 +202,88 @@ pub(super) fn dest_entry(entry: Entry) -> DestEntry {
 
 #[cfg(test)]
 mod tests {
-    use super::folder_names;
+    use super::{folder_names, list_destination};
+    use crate::sftp::Folder;
+    use crate::sftp::fake_fs::FakeFs;
     use crate::transfer::Direction;
     use crate::transfer::conflict::DestEntry;
+    use crate::transfer::queue::{RowLabel, RowRequest};
+    use crate::transfer::walk::{WalkEntry, WalkKind};
+
+    /// A walked folder.
+    fn walked_folder(path: &str) -> WalkEntry {
+        WalkEntry {
+            relative: path.split('/').map(str::to_owned).collect(),
+            kind: WalkKind::Folder { modified: None },
+        }
+    }
+
+    #[test]
+    fn the_destination_folders_the_tree_merges_into_are_listed_once_each() {
+        let tree = FakeFs::default()
+            .folder("/dst", 1)
+            .file("/dst/notes.txt", 1)
+            .folder("/dst/Photos", 1)
+            .folder("/dst/Photos/2024", 1)
+            .folder("/dst/Photos/2024/x", 1)
+            .folder("/dst/Photos/2025", 1)
+            .folder("/dst/Locked", 1)
+            .failing("/dst/Locked")
+            .folder("/dst/Locked/in", 1);
+        let request = RowRequest {
+            direction: Direction::Upload,
+            sources: vec![r"D:\Photos".to_owned()],
+            destination: Folder::remote(vec!["dst".to_owned()]),
+            label: RowLabel::One {
+                name: "Photos".to_owned(),
+                folder: true,
+            },
+        };
+        let entries = [
+            walked_folder("Photos"),
+            walked_folder("Photos/2024"),
+            walked_folder("Photos/2024/x"),
+            walked_folder("Photos/new"),
+            walked_folder("Photos/new/deeper"),
+            walked_folder("Locked"),
+            walked_folder("Locked/in"),
+            walked_folder("notes.txt"),
+        ];
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let listings = runtime
+            .block_on(list_destination(&tree, &request, &entries))
+            .unwrap();
+        let mut listed: Vec<String> = listings.keys().map(|relative| relative.join("/")).collect();
+        listed.sort();
+        assert_eq!(listed, ["", "Photos", "Photos/2024", "Photos/2024/x"]);
+        let photos = &listings[&vec!["Photos".to_owned()]];
+        let mut names: Vec<&str> = photos.iter().map(|entry| entry.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["2024", "2025"]);
+        let mut reads: Vec<String> = tree
+            .requests()
+            .into_iter()
+            .filter(|request| request.starts_with("read "))
+            .collect();
+        reads.sort();
+        assert_eq!(
+            reads,
+            [
+                "read /dst",
+                "read /dst/Locked",
+                "read /dst/Photos",
+                "read /dst/Photos/2024",
+                "read /dst/Photos/2024/x",
+            ],
+            "a folder that cannot be listed is left out with what is under it"
+        );
+        // The destination itself cannot be listed: Checking fails with the reason.
+        let tree = FakeFs::default().folder("/dst", 1).failing("/dst");
+        let failed = runtime.block_on(list_destination(&tree, &request, &entries));
+        assert_eq!(failed, Err(crate::sftp::fake_fs::REFUSED.to_owned()));
+    }
 
     fn entry(name: &str, folder: bool) -> DestEntry {
         DestEntry {

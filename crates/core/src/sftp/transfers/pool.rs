@@ -23,8 +23,9 @@ pub(super) struct Pool {
     pub(super) leftovers: Vec<String>,
     /// The server temp folder of this connection; None when it cannot be used (or not ready).
     pub(super) temp: Option<String>,
-    /// Whether a rename from the temp folder into a destination folder works, by folder.
-    pub(super) renames: std::collections::HashMap<String, bool>,
+    /// Whether a rename from the temp folder into a destination folder works, by folder: one
+    /// try per folder, which the jobs that need the folder while it runs wait for.
+    pub(super) renames: std::collections::HashMap<String, Arc<tokio::sync::OnceCell<bool>>>,
 }
 
 /// The pool, shared with the running jobs.
