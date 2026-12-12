@@ -10,6 +10,7 @@ mod app;
 mod dev;
 mod main_window;
 mod sftp;
+mod sftp_viewport;
 mod ui;
 #[cfg(test)]
 mod ui_tests;

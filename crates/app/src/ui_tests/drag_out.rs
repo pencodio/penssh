@@ -4,6 +4,7 @@
 
 use super::sftp_panes::{LOCAL_SELECTED_ROW, REMOTE_FILE_ROW, drag_rows, queue_names};
 use super::*;
+use std::sync::Mutex;
 
 // ---------------------------------------------------------------- dragging out to Explorer
 
@@ -46,11 +47,11 @@ pub(super) struct FakeExplorer {
 }
 
 /// The stand-in for Explorer the window drags to.
-pub(super) struct FakeShell(Rc<RefCell<FakeExplorer>>);
+pub(super) struct FakeShell(Arc<Mutex<FakeExplorer>>);
 
 impl Shell for FakeShell {
     fn drag(&mut self, file: &Path) -> DragOutcome {
-        let mut explorer = self.0.borrow_mut();
+        let mut explorer = self.0.lock().unwrap();
         explorer.drags += 1;
         explorer.dragged = Some((file.to_path_buf(), file.is_file()));
         if let Some(next) = explorer.next.pop_front() {
@@ -67,13 +68,13 @@ impl Shell for FakeShell {
 /// @param temp the window's temp folder.
 /// @return the harness.
 pub(super) fn drag_out_window(
-    explorer: &Rc<RefCell<FakeExplorer>>,
+    explorer: &Arc<Mutex<FakeExplorer>>,
     temp: &Path,
 ) -> Harness<'static, SftpWindow> {
     let mut harness = sftp_window();
     harness
         .state_mut()
-        .set_shell(Box::new(FakeShell(Rc::clone(explorer))));
+        .set_shell(Box::new(FakeShell(Arc::clone(explorer))));
     harness.state_mut().allow_drag_out(temp.to_path_buf());
     harness.run_steps(STEPS);
     click_at(&mut harness, REMOTE_FILE_ROW, PointerButton::Primary);
@@ -84,8 +85,8 @@ pub(super) fn drag_out_window(
 ///
 /// @param outcome how the drags end.
 /// @return the stand-in's state.
-pub(super) fn explorer_that(outcome: DragOutcome) -> Rc<RefCell<FakeExplorer>> {
-    Rc::new(RefCell::new(FakeExplorer {
+pub(super) fn explorer_that(outcome: DragOutcome) -> Arc<Mutex<FakeExplorer>> {
+    Arc::new(Mutex::new(FakeExplorer {
         outcome: Some(outcome),
         ..FakeExplorer::default()
     }))
@@ -173,8 +174,8 @@ fn rows_dropped_on_an_explorer_folder_are_downloaded_there() {
     drag_rows(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW, false);
     wait_for_drop_folder(&mut harness);
 
-    assert_eq!(explorer.borrow().drags, 1);
-    let (dragged, existed) = explorer.borrow().dragged.clone().unwrap();
+    assert_eq!(explorer.lock().unwrap().drags, 1);
+    let (dragged, existed) = explorer.lock().unwrap().dragged.clone().unwrap();
     assert!(dragged.starts_with(&temp.0), "{dragged:?}");
     assert!(existed, "the marker is there while it is dragged");
     assert_eq!(queue_names(harness.state()), ["composer.json"]);
@@ -268,7 +269,7 @@ fn escape_a_drop_back_on_penssh_or_a_failed_drag_does_nothing() {
         let mut harness = drag_out_window(&explorer, &temp.0);
         drag_rows(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW, false);
 
-        assert_eq!(explorer.borrow().drags, 1, "{outcome:?}");
+        assert_eq!(explorer.lock().unwrap().drags, 1, "{outcome:?}");
         assert_eq!(harness.state().pickers_opened(), 0);
         assert!(harness.state().snapshot().queue.is_empty());
         assert!(names_in(&temp.0).is_empty());
@@ -284,15 +285,15 @@ fn a_new_drag_out_works_right_after_the_last_one() {
     let explorer = explorer_that(DragOutcome::Picker);
     let mut harness = drag_out_window(&explorer, &temp.0);
     drag_rows(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW, false);
-    explorer.borrow_mut().outcome = Some(dropped_in(&first.0));
+    explorer.lock().unwrap().outcome = Some(dropped_in(&first.0));
     click_at(&mut harness, REMOTE_FILE_ROW, PointerButton::Primary);
     drag_rows(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW, false);
     wait_for_drop_folder(&mut harness);
-    explorer.borrow_mut().outcome = Some(dropped_in(&second.0));
+    explorer.lock().unwrap().outcome = Some(dropped_in(&second.0));
     click_at(&mut harness, REMOTE_FILE_ROW, PointerButton::Primary);
     drag_rows(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW, false);
     wait_for_drop_folder(&mut harness);
-    assert_eq!(explorer.borrow().drags, 3);
+    assert_eq!(explorer.lock().unwrap().drags, 3);
     assert_eq!(queue_names(harness.state()).len(), 2);
     assert_eq!(
         last_log(harness.state()),
@@ -309,17 +310,17 @@ fn coming_back_hands_the_drag_back_and_a_release_over_the_local_pane_downloads()
     let explorer = explorer_that(DragOutcome::Back);
     let mut harness = drag_out_window(&explorer, &temp.0);
     drag_rows_held(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW);
-    assert_eq!(explorer.borrow().drags, 1);
+    assert_eq!(explorer.lock().unwrap().drags, 1);
     // Still outside right after: no new drag out until the pointer was back in the window.
     assert!(harness.state().drag_active());
-    assert_eq!(explorer.borrow().drags, 1);
+    assert_eq!(explorer.lock().unwrap().drags, 1);
 
     // Back over the local pane its drop target is live again: the release there downloads.
     move_held(&mut harness, OUTSIDE_WINDOW, LOCAL_PANE);
     assert!(harness.state().drag_active());
     harness.drop_at(LOCAL_PANE);
     harness.run_steps(STEPS);
-    assert_eq!(explorer.borrow().drags, 1);
+    assert_eq!(explorer.lock().unwrap().drags, 1);
     assert_eq!(queue_names(harness.state()), ["composer.json"]);
     assert!(!harness.state().drag_active());
     assert!(names_in(&temp.0).is_empty());
@@ -330,13 +331,13 @@ fn out_back_in_and_out_again_then_a_drop_on_explorer_downloads_there() {
     let temp = EmptyFolder::new();
     let target = EmptyFolder::new();
     let explorer = explorer_that(dropped_in(&target.0));
-    explorer.borrow_mut().next.push_back(DragOutcome::Back);
+    explorer.lock().unwrap().next.push_back(DragOutcome::Back);
     let mut harness = drag_out_window(&explorer, &temp.0);
     drag_rows_held(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW);
     move_held(&mut harness, OUTSIDE_WINDOW, LOCAL_PANE);
-    assert_eq!(explorer.borrow().drags, 1);
+    assert_eq!(explorer.lock().unwrap().drags, 1);
     move_held(&mut harness, LOCAL_PANE, OUTSIDE_WINDOW);
-    assert_eq!(explorer.borrow().drags, 2);
+    assert_eq!(explorer.lock().unwrap().drags, 2);
     wait_for_drop_folder(&mut harness);
     assert_eq!(
         last_log(harness.state()),
@@ -360,14 +361,14 @@ fn after_every_ending_a_new_drag_of_the_same_row_starts() {
         // Windows takes the button-up: egui never sees the first drag end.
         drag_rows_held(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW);
         wait_for_drop_folder(&mut harness);
-        assert_eq!(explorer.borrow().drags, 1, "{outcome:?}");
+        assert_eq!(explorer.lock().unwrap().drags, 1, "{outcome:?}");
         assert!(!harness.state().drag_active(), "{outcome:?}");
 
         // The same row, dragged again: first inside the window, then out.
         drag_rows_held(&mut harness, REMOTE_FILE_ROW, LOCAL_PANE);
         assert!(harness.state().drag_active(), "{outcome:?}");
         move_held(&mut harness, LOCAL_PANE, OUTSIDE_WINDOW);
-        assert_eq!(explorer.borrow().drags, 2, "{outcome:?}");
+        assert_eq!(explorer.lock().unwrap().drags, 2, "{outcome:?}");
     }
     assert!(names_in(&temp.0).is_empty());
 }
@@ -385,7 +386,7 @@ fn no_drag_out_while_not_connected() {
     });
     harness.run_steps(STEPS);
     drag_rows(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW, false);
-    assert_eq!(explorer.borrow().drags, 0);
+    assert_eq!(explorer.lock().unwrap().drags, 0);
     assert!(names_in(&temp.0).is_empty());
     assert!(harness.state().snapshot().queue.is_empty());
 }
@@ -402,7 +403,7 @@ fn local_rows_dragged_out_of_the_window_start_no_drag_to_explorer() {
         Pos2::new(-150.0, 323.0),
         false,
     );
-    assert_eq!(explorer.borrow().drags, 0);
+    assert_eq!(explorer.lock().unwrap().drags, 0);
     assert!(harness.state().snapshot().queue.is_empty());
 }
 

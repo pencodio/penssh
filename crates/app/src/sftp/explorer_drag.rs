@@ -116,8 +116,9 @@ pub fn decide(hit: &ShellHit) -> DragOutcome {
     }
 }
 
-/// The Win32 side of a drag out of the window, so tests can stand in for Explorer.
-pub trait Shell {
+/// The Win32 side of a drag out of the window, so tests can stand in for Explorer. Send, as the
+/// window lives in a shared cell its native window draws (`sftp_viewport`).
+pub trait Shell: Send {
     /// Runs the OLE drag of a file until the user drops or cancels it, and notes what is under
     /// the pointer. Blocks the UI thread, like a modal dialog; the window's pointer is released
     /// afterwards. The drop itself is always cancelled: nothing is copied anywhere.

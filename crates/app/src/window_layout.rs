@@ -256,9 +256,8 @@ impl PlacedWindow {
         tracker.observe(&sample);
         let due = tracker.take_due(now);
         if let Some(wait) = tracker.time_until_due(now) {
-            // The SFTP windows are drawn inside the main window's frame, so a repaint of the main
-            // window draws them too.
-            ctx.request_repaint_after_for(wait, egui::ViewportId::ROOT);
+            // Each window has a viewport of its own: the repaint is for the window being followed.
+            ctx.request_repaint_after(wait);
         }
         due
     }
