@@ -208,13 +208,14 @@ var SFTP_CSS = [
   ".log .t{color:#A3A39D}",
   ".log .w{color:#E3AE34}",
   ".log .e{color:#F0A194}",
-  ".spin{width:16px;height:16px;border:2px solid #E8EEFB;border-top-color:#2E54B8;border-radius:50%;box-sizing:border-box}"
+  ".spin{width:16px;height:16px;border:2px solid #E8EEFB;border-top-color:#2E54B8;border-radius:50%;box-sizing:border-box}",
+  // The remote pane has the Permissions and Owner columns on every SFTP screen (milestone 9).
+  ".pane.rights .cols,.pane.rights .row{grid-template-columns:minmax(0,1fr) 72px 116px 72px 64px}",
+  ".row .owner{overflow:hidden;text-overflow:ellipsis}"
 ].join('\n');
 
 // Milestone 9: the Permissions and Owner columns and the Permissions dialog.
 var RIGHTS_CSS = [
-  ".pane.rights .cols,.pane.rights .row{grid-template-columns:minmax(0,1fr) 72px 116px 72px 64px}",
-  ".row .owner{overflow:hidden;text-overflow:ellipsis}",
   ".pgrid{display:grid;grid-template-columns:minmax(0,1fr) 64px 64px 64px;gap:8px 0;align-items:center}",
   ".pgrid .h{font-size:12px;color:#6B6B66;text-align:center}",
   ".pgrid .c{display:flex;justify-content:center}",
