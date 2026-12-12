@@ -46,8 +46,9 @@ pub(super) async fn run_file(
             tokio::select! {
                 part = upload_part(pool, &lease.session, job) => part,
                 () = stopped(stop) => {
-                    // A try of this job may still have requests in flight on the session.
-                    discard(pool, lease);
+                    // A try of this job runs on to its end in a task of its own (it removes its
+                    // empty file), so the session is given back, not closed under it.
+                    release(pool, lease);
                     return FileOutcome::Cancelled;
                 }
             }
@@ -107,12 +108,30 @@ pub(super) async fn run_file(
 /// @param sftp the slot's session.
 /// @param job the file.
 /// @return the part file's full path.
-pub(super) async fn upload_part(pool: &SharedPool, sftp: &SftpSession, job: &FileJob) -> String {
-    let folder = job.folder.as_str();
-    choose_upload_part(pool, job, |temp: String| async move {
-        pipelined::rename_works(sftp, &temp, folder).await
+pub(super) async fn upload_part(
+    pool: &SharedPool,
+    sftp: &Arc<SftpSession>,
+    job: &FileJob,
+) -> String {
+    let folder = job.folder.clone();
+    let sftp = Arc::clone(sftp);
+    choose_upload_part(pool, job, |temp: String| {
+        try_to_end(async move { pipelined::rename_works(&sftp, &temp, &folder).await })
     })
     .await
+}
+
+/// Runs a rename try in a task of its own: a job that is stopped stops waiting for it, but the
+/// try still runs to its end, so the empty file it renamed into the destination folder is
+/// removed again.
+///
+/// @param try_rename the try.
+/// @return what the try gave; false when its task ended without an answer.
+pub(super) async fn try_to_end<Trying>(try_rename: Trying) -> bool
+where
+    Trying: std::future::Future<Output = bool> + Send + 'static,
+{
+    tokio::spawn(try_rename).await.unwrap_or(false)
 }
 
 /// Chooses the part file of an upload (see [`upload_part`]). Jobs that need the same folder

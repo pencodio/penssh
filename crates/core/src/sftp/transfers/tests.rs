@@ -403,3 +403,32 @@ fn uploads_into_one_folder_share_one_rename_try() {
         assert_eq!(tries.borrow().len(), 3);
     });
 }
+
+#[test]
+fn a_rename_try_runs_to_its_end_when_its_job_stops_waiting() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let cleaned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&cleaned);
+        let waiting = super::runners::try_to_end(async move {
+            // The rename, then the removal of the empty file, take a few turns.
+            for _ in 0..5 {
+                tokio::task::yield_now().await;
+            }
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            true
+        });
+        // The job is stopped while the try runs: it stops waiting at once.
+        tokio::select! {
+            biased;
+            _ = waiting => panic!("the try cannot have ended yet"),
+            () = std::future::ready(()) => {}
+        }
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        assert!(cleaned.load(std::sync::atomic::Ordering::SeqCst));
+    });
+}
