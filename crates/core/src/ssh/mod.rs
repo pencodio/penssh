@@ -15,7 +15,7 @@ pub mod server_key;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use russh::keys::ssh_key::{PrivateKey, PublicKey};
+use russh::keys::ssh_key::PublicKey;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::secrets::Secret;
@@ -147,13 +147,13 @@ impl Talk {
 }
 
 /// What the user answered in one SFTP window, kept in memory for its reconnects and wiped when
-/// the window closes.
+/// the window closes. Decrypted keys are not kept here: a key the window unlocks goes to the
+/// agent, so Lock all and the lock timer lock it for the window's reconnects too, which then ask
+/// for its passphrase again.
 #[derive(Default)]
 pub struct Answers {
     /// Keys trusted for this window only: host, port, key.
     pub trusted_keys: Vec<(String, u16, PublicKey)>,
-    /// Keys unlocked from files by this window, with their file names.
-    pub keys: Vec<(String, Arc<PrivateKey>)>,
     /// Passwords typed in this window, by hop address.
     pub passwords: Vec<(String, Secret)>,
 }

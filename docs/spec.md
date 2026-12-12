@@ -343,9 +343,12 @@ shows its empty state.
   countdown, Reconnect now and Stop; then banner 2.5 with Reconnect. The remote pane keeps its
   last listing, dimmed, with remote actions off. After reconnecting it opens the folder it showed
   before (or the start folder if that is gone) and the Log says "Reconnected".
-- Reconnects reuse this window's answers (trusted key, unlocked key, a password typed this time,
-  kept in memory for this window only and wiped on close), so they do not ask again. A prompt
-  that is still needed stops the automatic retries and shows the prompt.
+- Reconnects reuse this window's answers (a host key trusted this time and a password typed this
+  time, kept in memory for this window only and wiped on close), so they do not ask again for
+  those. The window keeps no decrypted key: a key it unlocked is held by the agent only, so a
+  reconnect uses it while the agent has it unlocked, and a key that Lock all or the lock timer
+  has locked since is asked for again (the passphrase prompt of 2.4). A prompt that is still
+  needed stops the automatic retries and shows the prompt.
 
 ### Remote pane
 

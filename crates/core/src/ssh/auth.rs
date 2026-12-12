@@ -88,10 +88,8 @@ pub async fn login(
                 continue;
             };
             tried_keys.insert(key.public_key().fingerprint(HashAlg::Sha256).to_string());
+            // Only the agent keeps it, so it locks with the agent's other keys.
             attempt.agent.add_unlocked(path, key.clone());
-            lock_answers(attempt.answers)
-                .keys
-                .push((name.clone(), key.clone()));
             if try_key(handle, &user, key).await? {
                 return Ok(format!("the key {name}"));
             }
@@ -133,19 +131,18 @@ pub fn rejected_text(tried: &[String]) -> String {
     }
 }
 
-/// The keys unlocked in the agent and in this window, with their names.
+/// The keys unlocked in the agent, with their names. A window keeps no decrypted key of its own
+/// (docs/spec.md, "Connection states").
 ///
 /// @param attempt the attempt.
-/// @return name and key, agent keys first.
+/// @return name and key.
 fn unlocked_keys(attempt: &Attempt<'_>) -> Vec<(String, Arc<PrivateKey>)> {
-    let mut keys: Vec<(String, Arc<PrivateKey>)> = attempt
+    attempt
         .agent
         .unlocked()
         .into_iter()
         .map(|served| (served.comment, served.key))
-        .collect();
-    keys.extend(lock_answers(attempt.answers).keys.iter().cloned());
-    keys
+        .collect()
 }
 
 /// The fingerprint of a key file, read without its passphrase.
