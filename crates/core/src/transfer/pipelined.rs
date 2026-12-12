@@ -454,17 +454,20 @@ async fn send(
             .map_err(|error| errors::io_text(&error))?;
         remote
     } else {
-        // An old part file of the same name goes first (one that did not match, or one of an
-        // earlier PenSSH); EXCLUDE then never truncates.
-        let _ = sftp.remove_file(part).await;
+        // EXCLUDE never truncates. A part name is usually new; when a part file of the same
+        // name is there (one that did not match, or one of an earlier PenSSH), it goes and the
+        // open is tried once more.
         let _protected = protect.guard();
-        let created = sftp
-            .open_with_flags(
-                part,
-                OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
-            )
-            .await
-            .map_err(|error| errors::sftp_text(&error))?;
+        let flags = OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE;
+        let created = match sftp.open_with_flags(part, flags).await {
+            Ok(created) => created,
+            Err(_) => {
+                let _ = sftp.remove_file(part).await;
+                sftp.open_with_flags(part, flags)
+                    .await
+                    .map_err(|error| errors::sftp_text(&error))?
+            }
+        };
         job.track.set_part(PartFile {
             path: part.to_owned(),
             size: job.size,
@@ -497,14 +500,13 @@ async fn send(
         job.progress
             .fetch_add(u64::try_from(read).unwrap_or(0), Ordering::Relaxed);
     }
-    remote
-        .shutdown()
-        .await
-        .map_err(|error| errors::io_text(&error))?;
-    // The copied permission bits come last: a read-only mode set at the start would keep
-    // the part file from being opened for writing again when the upload goes on.
+    // The time and the copied permission bits are set through the open file after the last
+    // write (the server handles one file's requests in order), so they need no path lookup.
+    // The bits come last: a read-only mode set at the start would keep the part file from
+    // being opened for writing again when the upload goes on.
     let permissions = permissions.or(earlier_bits);
     let time = sftp_time(job.modified);
+    let mut attributes_set = Ok(());
     if time.is_some() || permissions.is_some() {
         let attributes = FileAttributes {
             permissions,
@@ -512,11 +514,17 @@ async fn send(
             mtime: time,
             ..FileAttributes::empty()
         };
-        sftp.set_metadata(part, attributes)
+        attributes_set = remote
+            .set_metadata(attributes)
             .await
-            .map_err(|error| errors::sftp_text(&error))?;
+            .map_err(|error| errors::sftp_text(&error));
     }
-    Ok(())
+    // A failed write shows when the file closes, and comes before a failed time.
+    remote
+        .shutdown()
+        .await
+        .map_err(|error| errors::io_text(&error))?;
+    attributes_set
 }
 
 /// Gives a finished upload part file its real name.
