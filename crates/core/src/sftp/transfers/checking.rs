@@ -1,6 +1,8 @@
 //! Checking a queue row before it starts (docs/spec.md, Milestone 7, "Checking"): walking the
 //! sources and listing the destination folders the tree merges into.
 
+use std::collections::{HashMap, HashSet};
+
 use russh_sftp::client::SftpSession;
 
 use super::Checked;
@@ -66,11 +68,15 @@ async fn list_destination(
     sftp: &SftpSession,
     request: &RowRequest,
     entries: &[WalkEntry],
-) -> Result<std::collections::HashMap<Vec<String>, Vec<DestEntry>>, String> {
-    let mut listings = std::collections::HashMap::new();
-    let root = list_one(sftp, request.direction, request.destination.clone()).await?;
+) -> Result<HashMap<Vec<String>, Vec<DestEntry>>, String> {
+    let mut listings = HashMap::new();
+    // The folder names of each listing, compared in any case for a download, so a source
+    // folder finds its match without comparing it with every entry.
+    let mut folders: HashMap<Vec<String>, HashSet<String>> = HashMap::new();
+    let direction = request.direction;
+    let root = list_one(sftp, direction, request.destination.clone()).await?;
+    folders.insert(Vec::new(), folder_names(&root, direction));
     listings.insert(Vec::new(), root);
-    let any_case = request.direction == Direction::Download;
     for entry in entries {
         if !matches!(entry.kind, WalkKind::Folder { .. }) {
             continue;
@@ -78,26 +84,44 @@ async fn list_destination(
         let Some((name, parent)) = entry.relative.split_last() else {
             continue;
         };
-        let merges = listings.get(parent).is_some_and(|list: &Vec<DestEntry>| {
-            list.iter().any(|existing| {
-                existing.folder
-                    && if any_case {
-                        existing.name.to_lowercase() == name.to_lowercase()
-                    } else {
-                        existing.name == *name
-                    }
-            })
-        });
+        let merges = folders
+            .get(parent)
+            .is_some_and(|names| names.contains(&name_key(name, direction)));
         if !merges {
             continue;
         }
         let mut folder = request.destination.clone();
         folder.parts.extend(entry.relative.iter().cloned());
-        if let Ok(list) = list_one(sftp, request.direction, folder).await {
+        if let Ok(list) = list_one(sftp, direction, folder).await {
+            folders.insert(entry.relative.clone(), folder_names(&list, direction));
             listings.insert(entry.relative.clone(), list);
         }
     }
     Ok(listings)
+}
+
+/// The names of the folders in a destination listing, in their compared form.
+///
+/// @param list the listing.
+/// @param direction a download compares names in any case (Windows).
+/// @return the names.
+fn folder_names(list: &[DestEntry], direction: Direction) -> HashSet<String> {
+    list.iter()
+        .filter(|entry| entry.folder)
+        .map(|entry| name_key(&entry.name, direction))
+        .collect()
+}
+
+/// The compared form of a destination name: as is for an upload, lower case for a download.
+///
+/// @param name the name.
+/// @param direction the row's direction.
+/// @return the key.
+fn name_key(name: &str, direction: Direction) -> String {
+    match direction {
+        Direction::Upload => name.to_owned(),
+        Direction::Download => name.to_lowercase(),
+    }
 }
 
 /// Lists one destination folder.
@@ -137,5 +161,33 @@ pub(super) fn dest_entry(entry: Entry) -> DestEntry {
         },
         modified: entry.modified,
         name: entry.name,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::folder_names;
+    use crate::transfer::Direction;
+    use crate::transfer::conflict::DestEntry;
+
+    fn entry(name: &str, folder: bool) -> DestEntry {
+        DestEntry {
+            name: name.to_owned(),
+            folder,
+            size: 0,
+            modified: None,
+            permissions: None,
+        }
+    }
+
+    #[test]
+    fn folder_names_hold_only_folders_and_ignore_case_for_downloads() {
+        let list = [entry("Photos", true), entry("notes.txt", false)];
+        let download = folder_names(&list, Direction::Download);
+        assert!(download.contains("photos"));
+        assert!(!download.contains("notes.txt"));
+        let upload = folder_names(&list, Direction::Upload);
+        assert!(upload.contains("Photos"));
+        assert!(!upload.contains("photos"));
     }
 }

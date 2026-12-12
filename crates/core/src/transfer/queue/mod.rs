@@ -3275,7 +3275,7 @@ mod tests {
 
     fn folder_plan(name: &str, files: usize, size: u64) -> Planned {
         let mut taken = HashMap::new();
-        taken.insert(Vec::new(), Vec::new());
+        taken.insert(Vec::new(), HashSet::new());
         Planned {
             files: (0..files)
                 .map(|index| planned_file(&[name, &format!("f{index}")], size, None))
@@ -3611,12 +3611,12 @@ mod tests {
         ];
         plan.taken.insert(
             vec!["Holiday".to_owned()],
-            vec![
+            HashSet::from([
                 "a.jpg".to_owned(),
                 "a (1).jpg".to_owned(),
                 "c.jpg".to_owned(),
                 "d.jpg".to_owned(),
-            ],
+            ]),
         );
         check_row(&mut queue, plan, now);
         // The file without a clash goes while the dialog waits.
@@ -3803,7 +3803,8 @@ mod tests {
         queue.set_online(true);
         queue.add(request("IMG_1.jpg", false));
         let mut plan = Planned::default();
-        plan.taken.insert(Vec::new(), vec!["IMG_1.jpg".to_owned()]);
+        plan.taken
+            .insert(Vec::new(), HashSet::from(["IMG_1.jpg".to_owned()]));
         plan.files = vec![planned_file(
             &["IMG_1.jpg"],
             10,
@@ -3843,7 +3844,7 @@ mod tests {
             panic!("a check");
         };
         let mut plan = Planned::default();
-        plan.taken.insert(Vec::new(), Vec::new());
+        plan.taken.insert(Vec::new(), HashSet::new());
         plan.files = vec![planned_file(&["IMG_1.jpg"], 10, None)];
         queue.checked(row, plan, Vec::new(), Some(false), now);
         let work = queue.next_work(now);
@@ -4066,7 +4067,7 @@ mod tests {
     #[test]
     fn batches_keep_the_files_of_a_folder_together_and_run_in_parallel() {
         let mut taken = HashMap::new();
-        taken.insert(Vec::new(), Vec::new());
+        taken.insert(Vec::new(), HashSet::new());
         let mut files_planned = Vec::new();
         // Three folders of 834, 833 and 833 files, listed mixed up.
         for index in 0..2500 {

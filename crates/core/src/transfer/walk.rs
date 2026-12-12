@@ -293,7 +293,7 @@ pub async fn walk_remote(sftp: &SftpSession, path: &str) -> Walked {
         let mut children: Vec<_> = read
             .filter(|item| item.file_name() != "." && item.file_name() != "..")
             .collect();
-        children.sort_by_key(russh_sftp::client::fs::DirEntry::file_name);
+        children.sort_by_cached_key(russh_sftp::client::fs::DirEntry::file_name);
         for child in children {
             let name = child.file_name();
             let child_path = join(&folder, &name);

@@ -220,7 +220,7 @@ pub struct Planned {
     pub files: Vec<PlannedFile>,
     pub folders: Vec<PlannedFolder>,
     /// The names in each listed destination folder (by relative path), for Keep both.
-    pub taken: HashMap<Vec<String>, Vec<String>>,
+    pub taken: HashMap<Vec<String>, HashSet<String>>,
 }
 
 /// Compares a walked source tree with the destination listings.
@@ -385,9 +385,17 @@ pub fn plan(
         .chain(planned.folders.iter().map(|folder| &folder.relative));
     for relative in created {
         if let Some((name, parent)) = relative.split_last() {
-            let names = planned.taken.entry(parent.to_vec()).or_default();
-            if !names.contains(name) {
-                names.push(name.clone());
+            match planned.taken.get_mut(parent) {
+                Some(names) => {
+                    if !names.contains(name) {
+                        names.insert(name.clone());
+                    }
+                }
+                None => {
+                    planned
+                        .taken
+                        .insert(parent.to_vec(), HashSet::from([name.clone()]));
+                }
             }
         }
     }
@@ -400,7 +408,9 @@ pub fn plan(
 /// @param parent the file's folder.
 fn mark_parents(set: &mut HashSet<Vec<String>>, parent: &[String]) {
     for length in 0..=parent.len() {
-        if let Some(part) = parent.get(..length) {
+        if let Some(part) = parent.get(..length)
+            && !set.contains(part)
+        {
             set.insert(part.to_vec());
         }
     }

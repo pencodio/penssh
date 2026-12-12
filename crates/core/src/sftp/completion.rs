@@ -183,12 +183,8 @@ pub fn folder_names(entries: &[Entry]) -> Vec<String> {
 ///
 /// @param names the names; sorted in place.
 fn sort_names(names: &mut [String]) {
-    names.sort_by(|first, second| {
-        first
-            .to_lowercase()
-            .cmp(&second.to_lowercase())
-            .then_with(|| first.cmp(second))
-    });
+    // Each name is lowered once, not at every comparison.
+    names.sort_by_cached_key(|name| (name.to_lowercase(), name.clone()));
 }
 
 /// The names that start with a typed part. Names starting with `.` match only a part that starts
