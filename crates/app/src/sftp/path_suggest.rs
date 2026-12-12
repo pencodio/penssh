@@ -297,14 +297,19 @@ impl Suggestions {
         self.tab(text, place, false)
     }
 
-    /// Up or Down: chooses the line before or after; Down on a closed list opens it.
+    /// Up or Down: chooses the line before or after and puts its folder in the bar (no
+    /// separator); Down on a closed list opens it. The list keeps its lines while the arrows
+    /// move, and Tab goes on from the same chosen line.
     ///
-    /// @param text the text of the bar.
+    /// @param text the text of the bar; changed to the chosen folder.
     /// @param place where it is read from.
     /// @param down true for Down.
     /// @return true when the key was used.
-    pub fn step(&mut self, text: &str, place: &Place, down: bool) -> bool {
-        let count = self.offer(text, place).map_or(0, |offer| offer.names.len());
+    pub fn step(&mut self, text: &mut String, place: &Place, down: bool) -> bool {
+        let Some(offer) = self.offer(text, place) else {
+            return false;
+        };
+        let count = offer.names.len();
         if count == 0 {
             return false;
         }
@@ -314,6 +319,13 @@ impl Suggestions {
             (_, _, true) => 0,
             (_, _, false) => count - 1,
         };
+        let chosen = offer.path(next).unwrap_or_default();
+        text.clone_from(&chosen);
+        self.cycle = Some(Cycle {
+            head: offer.head,
+            names: offer.names,
+            text: chosen,
+        });
         self.open = true;
         self.selected = Some(next);
         self.scroll_to_selected = true;
@@ -675,26 +687,61 @@ mod tests {
     }
 
     #[test]
-    fn arrows_choose_and_enter_takes_the_chosen_line() {
+    fn arrows_fill_the_bar_and_keep_the_lines() {
         let mut suggestions = editing();
         let place = remote();
-        let text = "/var/www/sh";
-        assert_eq!(suggestions.chosen_path(text, &place), None);
-        assert!(suggestions.step(text, &place, true));
+        let mut text = "/var/www/sh".to_owned();
+        suggestions.typed();
+        assert_eq!(suggestions.chosen_path(&text, &place), None);
+        assert!(suggestions.step(&mut text, &place, true));
+        assert_eq!(text, "/var/www/shop");
         assert_eq!(suggestions.selected(), Some(0));
-        assert!(suggestions.step(text, &place, true));
+        // The lines stay those of "sh", not of the filled "shop".
+        let lines = ["shop", "shop-old", "shopping"];
+        assert_eq!(suggestions.offer(&text, &place).unwrap().names, lines);
+        assert!(suggestions.step(&mut text, &place, true));
+        assert_eq!(text, "/var/www/shop-old");
+        assert_eq!(suggestions.offer(&text, &place).unwrap().names, lines);
+        assert!(suggestions.step(&mut text, &place, false));
+        assert!(suggestions.step(&mut text, &place, false));
+        assert_eq!(text, "/var/www/shopping");
         assert_eq!(
-            suggestions.chosen_path(text, &place).as_deref(),
-            Some("/var/www/shop-old")
-        );
-        assert!(suggestions.step(text, &place, false));
-        assert!(suggestions.step(text, &place, false));
-        assert_eq!(
-            suggestions.chosen_path(text, &place).as_deref(),
+            suggestions.chosen_path(&text, &place).as_deref(),
             Some("/var/www/shopping")
         );
-        // No matches: the keys are not used.
-        assert!(!suggestions.step("/var/www/x", &place, true));
+        // Tab goes on from the line the arrows chose.
+        assert!(suggestions.tab(&mut text, &place, false));
+        assert_eq!(text, "/var/www/shop");
+        assert_eq!(suggestions.selected(), Some(0));
+        // No matches: the keys are not used and the text stays.
+        let mut other = "/var/www/x".to_owned();
+        suggestions.typed();
+        assert!(!suggestions.step(&mut other, &place, true));
+        assert_eq!(other, "/var/www/x");
+    }
+
+    #[test]
+    fn typing_after_an_arrow_works_on_the_filled_text() {
+        let mut suggestions = editing();
+        let place = remote();
+        let mut text = "/var/www/st".to_owned();
+        suggestions.typed();
+        assert!(suggestions.step(&mut text, &place, true));
+        assert_eq!(text, "/var/www/static");
+        // A separator makes the filled folder the one whose folders are offered.
+        text.push('/');
+        suggestions.typed();
+        assert_eq!(
+            suggestions.folder_to_ask(&text, &place),
+            Some(Folder::from_remote_path("/var/www/static"))
+        );
+        // Escape after an arrow keeps the filled text.
+        let mut text = "/var/www/sh".to_owned();
+        suggestions.typed();
+        assert!(suggestions.step(&mut text, &place, true));
+        assert!(suggestions.escape(&text, &place));
+        assert_eq!(text, "/var/www/shop");
+        assert!(!suggestions.visible(&text, &place));
     }
 
     #[test]

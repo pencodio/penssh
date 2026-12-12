@@ -1824,9 +1824,14 @@ folder names while a path is typed, like `ls <prefix><Tab>` in bash.
 - **The list** (2.14): under the address bar, as wide as it, menu look, a folder icon and the
   name in the mono font; at most `suggestion_rows` (8, `design/tokens.json`) lines, then it
   scrolls. It opens by itself whenever the text changes and there are matches, and closes when
-  there are none. Up and Down choose a line (Down opens a closed list); Enter opens the chosen
-  folder, or the typed path when none is chosen; a click on a line opens it. Escape closes the
-  list; a second Escape ends editing as before. A click elsewhere ends editing as before.
+  there are none. Up and Down choose a line (Down opens a closed list) and put its folder in the
+  box in place of the part being typed, no separator added, cursor at the end (changed by the
+  owner on 2026-12-12); the list keeps the same lines while the arrows move. Arrows and Tab share
+  one chosen line: Tab after an arrow goes on to the next line. Typing after that works on the
+  text in the box: a separator lists the chosen folder's folders, letters filter again. Enter
+  opens what is in the box; a click on a line opens it. Escape closes the list and keeps the
+  text; a second Escape ends editing as before. A click elsewhere ends editing as before, a click
+  inside the list (scroll track, margin) keeps editing.
 - **Reading folders** (core): the bar sends `SftpCommand::ListFolders { local, folder }` the
   first time the text needs a folder; the answer is added to `PaneSnapshot::folder_names`
   (`FolderNames { serial, folder, names }`, the newest 16 kept; `names` None when the folder

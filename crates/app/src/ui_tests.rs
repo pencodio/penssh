@@ -4401,10 +4401,42 @@ fn arrows_choose_a_suggestion_and_enter_opens_it() {
     press(&mut harness, Modifiers::NONE, Key::ArrowUp);
     assert_eq!(harness.state().suggestion_lines(false).1, Some(0));
     press(&mut harness, Modifiers::NONE, Key::ArrowDown);
-    // The text stays as typed; Enter opens the chosen line.
-    assert_eq!(harness.state().path_edit(false).as_deref(), Some("/"));
+    // The chosen folder fills the bar; the list keeps its four lines.
+    assert_eq!(harness.state().path_edit(false).as_deref(), Some("/home"));
+    assert_eq!(harness.state().suggestion_lines(false).0.len(), 4);
     press(&mut harness, Modifiers::NONE, Key::Enter);
     assert_eq!(remote_folder(harness.state()), "/home");
+}
+
+#[test]
+fn a_separator_after_an_arrow_lists_the_folders_of_the_chosen_folder() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    type_in_bar(&mut harness, false, "/v");
+    press(&mut harness, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(harness.state().path_edit(false).as_deref(), Some("/var"));
+    harness.event(Event::Text("/".to_owned()));
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().path_edit(false).as_deref(), Some("/var/"));
+    assert_eq!(
+        harness.state().suggestion_lines(false),
+        (vec!["log".to_owned(), "www".to_owned()], None)
+    );
+    // Escape closes the list and keeps the text; the second one ends editing.
+    press(&mut harness, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(
+        harness.state().path_edit(false).as_deref(),
+        Some("/var/log")
+    );
+    press(&mut harness, Modifiers::NONE, Key::Escape);
+    assert!(harness.state().suggestion_lines(false).0.is_empty());
+    assert_eq!(
+        harness.state().path_edit(false).as_deref(),
+        Some("/var/log")
+    );
+    press(&mut harness, Modifiers::NONE, Key::Escape);
+    assert_eq!(harness.state().path_edit(false), None);
+    assert_eq!(remote_folder(harness.state()), "/var/www/shop");
 }
 
 #[test]

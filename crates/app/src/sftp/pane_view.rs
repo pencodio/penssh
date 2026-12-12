@@ -164,7 +164,7 @@ impl PaneView {
     /// @param place where the typed text is read from.
     #[cfg(any(test, feature = "design-preview"))]
     pub fn step_suggestion(&mut self, place: &Place) {
-        if let Some(text) = self.editing_path.as_deref() {
+        if let Some(text) = self.editing_path.as_mut() {
             self.suggestions.step(text, place, true);
         }
     }
@@ -619,8 +619,8 @@ fn draw_path_edit(
         if (tab || back_tab) && view.suggestions.tab(&mut text, &place, back_tab) {
             view.cursor_to_end = true;
         }
-        if up || down {
-            view.suggestions.step(&text, &place, down);
+        if (up || down) && view.suggestions.step(&mut text, &place, down) {
+            view.cursor_to_end = true;
         }
     }
     if let Some(folder) = view.suggestions.folder_to_ask(&text, &place) {

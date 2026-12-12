@@ -1569,11 +1569,13 @@ screens.push({
   body: sftpWindow({ status: 'connected', bottom: 'empty', rights: true, bookmarks: 'remote', overlay: bookmarksMenu })
 });
 
-// The address bar while a path is typed: focus frame, the text and the caret.
-var typedPath = '<div class="path path-edit">/var/www/shop/<span class="caret"></span></div>';
+// The address bar while a path is typed: focus frame, the text and the caret. "/var/www/shop/"
+// was typed, then Down twice chose "html" and put it in the bar.
+var typedPath = '<div class="path path-edit">/var/www/shop/html<span class="caret"></span></div>';
 
 // The suggestion list under the remote address bar: the folders of /var/www/shop (a link to a
-// folder counts), "html" chosen with the arrow keys. At most 8 lines show; more scroll.
+// folder counts), "html" chosen with the arrow keys; the lines stay those of /var/www/shop/.
+// At most 8 lines show; more scroll.
 var suggestions = '<div class="menu suggest" role="listbox" aria-label="Folders">' +
   [['current', ''], ['html', ' hov'], ['logs', ''], ['uploads', '']].map(function (line) {
     return '<div class="mi' + line[1] + '" role="option">' + icon('folder', 14, '#6B6B66') + line[0] + '</div>';
@@ -1587,7 +1589,7 @@ var SUGGEST_CSS = [
 
 screens.push({
   number: '2.14', file: '2.14-path-suggestions.html', title: 'SFTP · Path suggestions', size: [1100, 640],
-  description: 'A path is typed in the remote address bar: the list under it offers the folders of the folder typed so far that start with the last part (here all of /var/www/shop). Tab completes, Up and Down choose, Enter or a click opens, Escape closes the list. The local pane has the same list for local folders.',
+  description: 'A path is typed in the remote address bar: the list under it offers the folders of the folder typed so far that start with the last part (here all of /var/www/shop/). Tab completes; Up and Down choose a line and put it in the bar (here html), and typing / goes on into its folders; Enter or a click opens, Escape closes the list. The local pane has the same list for local folders.',
   css: SFTP_CSS + "\n" + RIGHTS_CSS + "\n" + SUGGEST_CSS,
   body: sftpWindow({ status: 'connected', bottom: 'empty', rights: true, remotePath: typedPath, remoteOverlay: suggestions })
 });
