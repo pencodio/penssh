@@ -28,32 +28,9 @@ pub(crate) async fn run(
     programs_slot: super::ProgramsSlot,
     notify: Notify,
 ) {
-    // The pipe for other programs first: its name is fixed, so it tells whether another PenSSH
-    // runs. Both serve the same unlocked keys; the pipe for other programs asks its gate first
-    // (docs/spec.md, Milestone 11, "Keys on the pipe for other programs").
-    let pipes = AgentPipe::create(&pipe_name)
-        .and_then(|programs| Ok((programs, AgentPipe::create(core.terminal_pipe())?)));
     // A pipe that stops for good (no new instance can be made) sends its error here.
     let (lost_sender, mut lost) = mpsc::unbounded_channel::<(LostPipe, std::io::Error)>();
-    let mut health = match pipes {
-        Ok((programs, terminals)) => {
-            let programs_lost = lost_sender.clone();
-            let ring = core.ring();
-            tokio::spawn(async move {
-                if let Err(error) = programs.run_for_programs(ring, programs_slot).await {
-                    let _ = programs_lost.send((LostPipe::Programs, error));
-                }
-            });
-            let ring = core.ring();
-            tokio::spawn(async move {
-                if let Err(error) = terminals.run(ring).await {
-                    let _ = lost_sender.send((LostPipe::Terminals, error));
-                }
-            });
-            PipeHealth::running()
-        }
-        Err(error) => PipeHealth::not_running(pipe_error_text(&error)),
-    };
+    let mut health = start_pipes(&core, &pipe_name, programs_slot, lost_sender);
     let publish = |core: &AgentCore, health: &PipeHealth| {
         if let Ok(mut snapshot) = shared.lock() {
             *snapshot = Arc::new(health.snapshot(core, &pipe_name));
@@ -106,6 +83,45 @@ pub(crate) async fn run(
     }
     // The UI is gone: wipe every key before the task ends.
     core.handle(super::AgentCommand::LockAll, Instant::now());
+}
+
+/// Creates the agent's two pipes and serves them on tasks of their own.
+///
+/// @param core the agent's state: its keys and the terminals' pipe name.
+/// @param pipe_name the agent pipe for other programs.
+/// @param programs_slot the gate of the pipe for other programs.
+/// @param lost_sender where a pipe that stops for good sends its error.
+/// @return whether the pipes run.
+fn start_pipes(
+    core: &AgentCore,
+    pipe_name: &str,
+    programs_slot: super::ProgramsSlot,
+    lost_sender: mpsc::UnboundedSender<(LostPipe, std::io::Error)>,
+) -> PipeHealth {
+    // The pipe for other programs first: its name is fixed, so it tells whether another PenSSH
+    // runs. Both serve the same unlocked keys; the pipe for other programs asks its gate first
+    // (docs/spec.md, Milestone 11, "Keys on the pipe for other programs").
+    let pipes = AgentPipe::create(pipe_name)
+        .and_then(|programs| Ok((programs, AgentPipe::create(core.terminal_pipe())?)));
+    match pipes {
+        Ok((programs, terminals)) => {
+            let programs_lost = lost_sender.clone();
+            let ring = core.ring();
+            tokio::spawn(async move {
+                if let Err(error) = programs.run_for_programs(ring, programs_slot).await {
+                    let _ = programs_lost.send((LostPipe::Programs, error));
+                }
+            });
+            let ring = core.ring();
+            tokio::spawn(async move {
+                if let Err(error) = terminals.run(ring).await {
+                    let _ = lost_sender.send((LostPipe::Terminals, error));
+                }
+            });
+            PipeHealth::running()
+        }
+        Err(error) => PipeHealth::not_running(pipe_error_text(&error)),
+    }
 }
 
 /// Sleeps until a key's lock time.

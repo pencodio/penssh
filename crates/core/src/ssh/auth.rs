@@ -311,6 +311,25 @@ async fn unlock_file(
     {
         return Some((name, path, Arc::new(key)));
     }
+    ask_passphrase(file, name, path, text, attempt).await
+}
+
+/// Asks for a key file's passphrase until it unlocks the key or the dialog is cancelled; a
+/// passphrase marked to remember is saved in Credential Manager.
+///
+/// @param file the path as written.
+/// @param name the file name.
+/// @param path the full path.
+/// @param text the file's text.
+/// @param attempt the attempt.
+/// @return the file name, path and key, or None to skip it.
+async fn ask_passphrase(
+    file: &str,
+    name: String,
+    path: PathBuf,
+    text: Arc<Zeroizing<String>>,
+    attempt: &Attempt<'_>,
+) -> Option<(String, PathBuf, Arc<PrivateKey>)> {
     let mut wrong = false;
     loop {
         let answer = attempt
@@ -439,48 +458,69 @@ async fn password_login(
             }
         };
         if send_password(handle, &hop.user, &secret, offers_password, offers_keyboard).await? {
-            {
-                let mut answers = lock_answers(attempt.answers);
-                answers.passwords.retain(|(owner, _)| *owner != address);
-                answers.passwords.push((address.clone(), secret.clone()));
-            }
-            let written = match target {
-                Some(target) if remember && credentials => {
-                    write_saved(target.to_owned(), secret.clone()).await
-                }
-                _ => Ok(()),
-            };
-            if let Err(error) = written {
-                attempt.talk.log(
-                    LogLevel::Warning,
-                    format!("The password could not be remembered: {error}."),
-                );
-            }
+            let remember = remember && credentials;
+            keep_password(hop, attempt, secret, remember).await;
             return Ok(true);
         }
-        match source {
-            Source::Saved => {
-                if let Some(target) = target {
-                    // Deleting can only fail when Credential Manager is broken; it asks anyway.
-                    let target = target.to_owned();
-                    let _ = blocking(move || secrets::delete(&target)).await;
-                }
-                attempt.talk.log(
-                    LogLevel::Warning,
-                    format!(
-                        "The saved password for {} was not accepted and was deleted.",
-                        hop.user_at_host()
-                    ),
-                );
-            }
-            Source::Earlier => {
-                lock_answers(attempt.answers)
-                    .passwords
-                    .retain(|(owner, _)| *owner != address);
-            }
-            Source::Typed => {}
-        }
+        forget_refused(hop, attempt, source).await;
         wrong = true;
+    }
+}
+
+/// Keeps a password that worked for the next connection of this window, and saves it in
+/// Credential Manager when it was marked to remember.
+///
+/// @param hop the hop.
+/// @param attempt the attempt.
+/// @param secret the password.
+/// @param remember true to save it in Credential Manager.
+async fn keep_password(hop: &Hop, attempt: &Attempt<'_>, secret: Secret, remember: bool) {
+    let address = hop.address();
+    {
+        let mut answers = lock_answers(attempt.answers);
+        answers.passwords.retain(|(owner, _)| *owner != address);
+        answers.passwords.push((address.clone(), secret.clone()));
+    }
+    let written = match hop.password_target.as_deref() {
+        Some(target) if remember => write_saved(target.to_owned(), secret).await,
+        _ => Ok(()),
+    };
+    if let Err(error) = written {
+        attempt.talk.log(
+            LogLevel::Warning,
+            format!("The password could not be remembered: {error}."),
+        );
+    }
+}
+
+/// Forgets a password the server refused: a saved one is deleted from Credential Manager, one
+/// typed earlier in this window is no longer offered.
+///
+/// @param hop the hop.
+/// @param attempt the attempt.
+/// @param source where the password came from.
+async fn forget_refused(hop: &Hop, attempt: &Attempt<'_>, source: Source) {
+    match source {
+        Source::Saved => {
+            if let Some(target) = hop.password_target.clone() {
+                // Deleting can only fail when Credential Manager is broken; it asks anyway.
+                let _ = blocking(move || secrets::delete(&target)).await;
+            }
+            attempt.talk.log(
+                LogLevel::Warning,
+                format!(
+                    "The saved password for {} was not accepted and was deleted.",
+                    hop.user_at_host()
+                ),
+            );
+        }
+        Source::Earlier => {
+            let address = hop.address();
+            lock_answers(attempt.answers)
+                .passwords
+                .retain(|(owner, _)| *owner != address);
+        }
+        Source::Typed => {}
     }
 }
 
