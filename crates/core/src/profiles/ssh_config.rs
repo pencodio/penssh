@@ -59,6 +59,22 @@ pub struct SshConfig {
     files: Vec<(PathBuf, Option<SystemTime>)>,
 }
 
+/// The files a config was read from, with their modified times then, to notice a change on
+/// another thread (`watch.rs`).
+#[derive(Debug, Clone, Default)]
+pub struct ConfigFiles(Vec<(PathBuf, Option<SystemTime>)>);
+
+impl ConfigFiles {
+    /// Tells whether a file changed, appeared or went away since the config was read.
+    ///
+    /// @return true when the config should be read again.
+    pub fn changed(&self) -> bool {
+        self.0
+            .iter()
+            .any(|(path, seen)| modified_time(path) != *seen)
+    }
+}
+
 impl SshConfig {
     /// Reads a config file and the files it includes.
     ///
@@ -105,6 +121,13 @@ impl SshConfig {
         self.files
             .iter()
             .any(|(path, seen)| modified_time(path) != *seen)
+    }
+
+    /// The files this config was read from, with their modified times then.
+    ///
+    /// @return the files.
+    pub fn files(&self) -> ConfigFiles {
+        ConfigFiles(self.files.clone())
     }
 }
 

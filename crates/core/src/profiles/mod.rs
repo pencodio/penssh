@@ -3,6 +3,7 @@
 
 pub mod ssh_config;
 pub mod store;
+pub mod watch;
 
 use std::path::Path;
 

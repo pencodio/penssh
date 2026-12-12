@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Profile;
 use super::ssh_config::{ConfigHost, SshConfig};
+use super::watch::ProfilesToWatch;
 use crate::file_write::write_replacing;
 
 /// The default key files ssh tries, in the order of the migration's step 4.
@@ -215,6 +216,67 @@ pub enum StoreError {
     Broken { path: String },
 }
 
+/// One read of the profile file, made without touching the store, so a watcher thread can
+/// read and parse it off the UI thread ([`ProfileStore::take_read`]).
+#[derive(Debug, Clone)]
+pub struct ProfileRead {
+    /// The file read.
+    path: PathBuf,
+    /// The file's modified time just before it was read.
+    seen: Option<SystemTime>,
+    /// What was read.
+    outcome: ReadOutcome,
+}
+
+/// What reading the profile file gave.
+#[derive(Debug, Clone)]
+enum ReadOutcome {
+    /// The file does not exist: no profiles.
+    Missing,
+    /// The file could not be read or parsed.
+    Failed(String),
+    /// The profiles, with the file's text when `login = "agent"` profiles were migrated in
+    /// memory (the backup is made from it before the next write).
+    Read {
+        profiles: Vec<Profile>,
+        migrated_from: Option<String>,
+    },
+}
+
+impl ProfileRead {
+    /// Reads and parses the profile file. Writes nothing.
+    ///
+    /// @param path the file.
+    /// @param sources where profiles with `login = "agent"` find their key file.
+    /// @return the read.
+    pub fn read(path: &Path, sources: &KeySources) -> ProfileRead {
+        let seen = modified_time(path);
+        let outcome = match std::fs::read_to_string(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => ReadOutcome::Missing,
+            Err(error) => ReadOutcome::Failed(error.to_string()),
+            Ok(text) => match parse_profiles(&text, sources) {
+                Ok((profiles, migrated)) => ReadOutcome::Read {
+                    profiles,
+                    migrated_from: migrated.then_some(text),
+                },
+                Err(message) => ReadOutcome::Failed(message),
+            },
+        };
+        ProfileRead {
+            path: path.to_path_buf(),
+            seen,
+            outcome,
+        }
+    }
+
+    /// The file's modified time just before it was read.
+    ///
+    /// @return the time, or None for a missing file.
+    pub fn seen(&self) -> Option<SystemTime> {
+        self.seen
+    }
+}
+
 /// The profiles and where they live.
 #[derive(Debug, Clone)]
 pub struct ProfileStore {
@@ -337,30 +399,58 @@ impl ProfileStore {
         true
     }
 
+    /// What the file watcher needs to notice changes to the file and read it on its thread.
+    ///
+    /// @return the file, its modified time at the last read or write, and the key sources; None
+    ///   for a store in memory.
+    pub fn watch_target(&self) -> Option<ProfilesToWatch> {
+        Some(ProfilesToWatch {
+            path: self.path.clone()?,
+            seen: self.seen,
+            sources: self.sources.clone(),
+        })
+    }
+
+    /// Takes a read of the file made on another thread, unless the store already holds that
+    /// version of the file (it wrote it itself, or read it since).
+    ///
+    /// @param read the read.
+    /// @return true when the list was replaced (or the read failed), as for
+    ///   [`Self::reload_if_changed`].
+    pub fn take_read(&mut self, read: ProfileRead) -> bool {
+        if self.path.as_deref() != Some(read.path.as_path()) || read.seen == self.seen {
+            return false;
+        }
+        self.apply_read(read);
+        true
+    }
+
     /// Reads the file into the list, migrating `login = "agent"` profiles and saving them at once.
     fn read(&mut self) {
         let Some(path) = self.path.clone() else {
             return;
         };
+        let read = ProfileRead::read(&path, &self.sources);
+        self.apply_read(read);
+    }
+
+    /// Puts a read of the file into the list; migrated profiles are saved at once.
+    ///
+    /// @param read the read.
+    fn apply_read(&mut self, read: ProfileRead) {
         self.unsaved_original = None;
-        self.seen = modified_time(&path);
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        self.seen = read.seen;
+        match read.outcome {
+            ReadOutcome::Missing => {
                 self.profiles.clear();
                 self.load_error = None;
-                return;
             }
-            Err(error) => {
-                self.fail_read(&path, &error.to_string());
-                return;
-            }
-        };
-        match parse_profiles(&text, &self.sources) {
-            Ok((profiles, migrated)) => {
-                if migrated {
-                    self.unsaved_original = Some(text.clone());
-                }
+            ReadOutcome::Failed(message) => self.fail_read(&read.path, &message),
+            ReadOutcome::Read {
+                profiles,
+                migrated_from,
+            } => {
+                self.unsaved_original = migrated_from;
                 self.profiles = profiles;
                 self.load_error = None;
                 if self.unsaved_original.is_some() {
@@ -368,7 +458,6 @@ impl ProfileStore {
                     let _ = self.write(self.profiles.clone());
                 }
             }
-            Err(message) => self.fail_read(&path, &message),
         }
     }
 

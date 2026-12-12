@@ -41,6 +41,7 @@ use penssh_core::other_programs::OtherPrograms;
 use penssh_core::places::{Places, PlacesData};
 use penssh_core::profiles::ssh_config::SshConfig;
 use penssh_core::profiles::store::{KeySources, ProfileStore};
+use penssh_core::profiles::watch::{CHECK_INTERVAL, ConfigToWatch, FileChange, FileWatcher};
 use penssh_core::profiles::{FieldErrors, ProfileFields};
 use penssh_core::ssh::plan::HostRef;
 use penssh_core::terminal::{TerminalCommand, TerminalKind};
@@ -121,8 +122,6 @@ enum Source {
     Files {
         /// `~/.ssh/config`, or None when the user folder is unknown.
         config_file: Option<PathBuf>,
-        /// `~/.ssh`, where relative `Include` paths start.
-        ssh_dir: PathBuf,
     },
 }
 
@@ -164,9 +163,6 @@ pub struct ProfileDialog {
     /// The profile's password is saved in Credential Manager (screen 1.2d).
     pub password_saved: bool,
 }
-
-/// How often the profile store and `~/.ssh/config` are checked for changes, in seconds.
-const FILE_CHECK_SECONDS: f64 = 1.0;
 
 /// Everything the main window shows.
 pub struct MainWindow {
@@ -212,8 +208,9 @@ pub struct MainWindow {
     focus_dialog: bool,
     /// The SFTP windows with work left that the Quit dialog lists.
     busy_windows: Vec<BusyWindow>,
-    /// When the files were last checked for changes (egui time, seconds).
-    last_file_check: f64,
+    /// Watches the profile store and `~/.ssh/config` on a core thread; watches nothing for the
+    /// fixtures.
+    file_watcher: FileWatcher,
     /// Terminals asked for while showing fixtures, which start nothing (for tests).
     pub launched: Vec<TerminalCommand>,
     /// The About dialog's links: the note under them and, for fixtures, what they opened.
@@ -279,7 +276,8 @@ impl MainWindow {
     ///
     /// @param agent the built-in agent, started on the engine thread.
     /// @param saved_terminal the default terminal saved in `settings.toml`, if any.
-    /// @param notify redraws the window, after a settings save.
+    /// @param notify redraws the window, after a settings save or a change of the profile store
+    ///   or `~/.ssh/config` on disk.
     /// @param places the app's store of last folders and bookmarks.
     /// @return the window state; problems reading the files show in the banner.
     pub fn load(
@@ -299,10 +297,19 @@ impl MainWindow {
             Some(path) => SshConfig::load(path, &ssh_dir, home.as_deref()),
             None => SshConfig::default(),
         };
-        let source = Source::Files {
-            config_file,
+        let config_to_watch = config_file.clone().map(|path| ConfigToWatch {
+            path,
             ssh_dir,
-        };
+            home,
+            files: config.files(),
+        });
+        let file_watcher = FileWatcher::start(
+            store.watch_target(),
+            config_to_watch,
+            CHECK_INTERVAL,
+            std::sync::Arc::clone(&notify),
+        );
+        let source = Source::Files { config_file };
         let terminal = saved_terminal.unwrap_or_else(penssh_core::terminal::default_terminal);
         let mut window = MainWindow::new(
             source,
@@ -314,6 +321,7 @@ impl MainWindow {
             OpenSshTools::real(),
         );
         window.ssh.start_check();
+        window.file_watcher = file_watcher;
         window.terminal_saved = saved_terminal.is_some();
         window.places = places;
         if let Some(path) = penssh_core::paths::settings_file() {
@@ -371,7 +379,7 @@ impl MainWindow {
             focus_search: false,
             focus_dialog: false,
             busy_windows: Vec::new(),
-            last_file_check: 0.0,
+            file_watcher: FileWatcher::none(),
             launched: Vec::new(),
             about: about::AboutLinks::new(record_links),
             settings: SettingsSaver::none(),
@@ -413,7 +421,7 @@ impl MainWindow {
         let whole = ui.max_rect();
         ui.painter().rect_filled(whole, 0.0, theme.paper);
         let mut action = None;
-        self.check_files(ui.ctx());
+        self.take_file_changes();
         self.follow_other_programs();
         self.follow_access(ui.ctx());
         // A prompt of another program takes the window over; the dialog under it comes back when
@@ -573,26 +581,21 @@ impl MainWindow {
         }
     }
 
-    /// Reads the profile store and `~/.ssh/config` again when they changed on disk. Runs every
-    /// second, also while nothing else happens.
-    ///
-    /// @param ctx the egui context.
-    fn check_files(&mut self, ctx: &egui::Context) {
-        if matches!(self.source, Source::Fixtures) {
-            return;
+    /// Takes the profile store and `~/.ssh/config` read again by the core watcher after they
+    /// changed on disk. The watcher redraws the window when it has something; nothing is checked
+    /// here.
+    fn take_file_changes(&mut self) {
+        let mut changed = false;
+        for change in self.file_watcher.take() {
+            match change {
+                FileChange::Profiles(read) => changed |= self.store.take_read(read),
+                FileChange::Config(config) => {
+                    self.take_config(config);
+                    changed = true;
+                }
+            }
         }
-        let now = ctx.input(|input| input.time);
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(FILE_CHECK_SECONDS));
-        if now - self.last_file_check < FILE_CHECK_SECONDS {
-            return;
-        }
-        self.last_file_check = now;
-        let profiles_changed = self.store.reload_if_changed();
-        let config_changed = self.config.changed();
-        if config_changed {
-            self.read_config();
-        }
-        if profiles_changed || config_changed {
+        if changed {
             self.show_file_errors();
         }
     }
@@ -656,17 +659,10 @@ impl MainWindow {
         ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 
-    /// Reads `~/.ssh/config` again after a change on disk.
-    fn read_config(&mut self) {
-        let Source::Files {
-            config_file: Some(path),
-            ssh_dir,
-        } = &self.source
-        else {
-            return;
-        };
-        let home = penssh_core::paths::home_dir();
-        let mut config = SshConfig::load(path, ssh_dir, home.as_deref());
+    /// Takes `~/.ssh/config` read again after a change on disk.
+    ///
+    /// @param config the config the watcher read.
+    fn take_config(&mut self, mut config: SshConfig) {
         // A file that cannot be read keeps the hosts read before.
         if config.error.is_some() && config.hosts.is_empty() {
             config.hosts = std::mem::take(&mut self.config.hosts);
