@@ -1316,6 +1316,7 @@ var remoteRowMenu = menu([
   ['Download to…', '', '', 'download'],
   'sep',
   ['Rename', 'F2', '', ''],
+  ['Permissions…', '', '', 'lock'],
   ['Copy path', '', '', 'copy'],
   'sep',
   ['Delete', 'Del', 'danger', 'trash']
@@ -1325,12 +1326,17 @@ var remoteSelectedRows = REMOTE_ROWS.map(function (row, index) {
   return index === 5 ? row.slice(0, 4).concat(['sel']) : row;
 });
 
+// The right-click gave the remote pane the keyboard: the local selection is grey (screen 2.15).
+var greyLocalRows = LOCAL_ROWS.map(function (row) {
+  return row[4] === 'sel' ? row.slice(0, 4).concat(['sel off']) : row;
+});
+
 screens.push({
   number: '2.6d', file: '2.6d-remote-row-menu.html', title: 'SFTP · Right-click on server files', size: [1100, 640],
   description: 'Right-click menu on a selected file of the remote pane: Download to the local folder, or Download to… with the Windows folder picker.',
   css: SFTP_CSS,
   body: sftpWindow({
-    status: 'connected', bottom: 'empty', overlay: remoteRowMenu,
+    status: 'connected', bottom: 'empty', overlay: remoteRowMenu, localRows: greyLocalRows,
     remoteRows: remoteSelectedRows, remoteFoot: '12 items · 1 selected (2.1 KB)'
   })
 });
