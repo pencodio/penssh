@@ -128,26 +128,40 @@ where
     accept_with(name, first, make, serve).await
 }
 
-/// [`accept_clients`] with the way new instances are made given, so tests can make it fail.
+/// A listening pipe instance as the accept loop sees it, so tests can make a connect fail.
+trait Listener {
+    /// Waits until a client connects to this instance.
+    ///
+    /// @return Ok once a client is connected, or why the connect failed.
+    fn wait_for_client(&self) -> impl Future<Output = io::Result<()>> + Send;
+}
+
+impl Listener for NamedPipeServer {
+    /// Waits with `ConnectNamedPipe`.
+    ///
+    /// @return Ok once a client is connected, or the system error.
+    fn wait_for_client(&self) -> impl Future<Output = io::Result<()>> + Send {
+        self.connect()
+    }
+}
+
+/// [`accept_clients`] with the instances and the way new ones are made given, so tests can make
+/// them fail.
 ///
 /// @param name the pipe name, for the messages.
 /// @param first the instance that already listens.
 /// @param make creates one more instance of the pipe.
 /// @param serve called with each connected instance.
 /// @return only when `make` failed [`RECREATE_ATTEMPTS`] times in a row: the last error.
-async fn accept_with<M, F>(
-    name: &str,
-    first: NamedPipeServer,
-    mut make: M,
-    mut serve: F,
-) -> io::Result<()>
+async fn accept_with<L, M, F>(name: &str, first: L, mut make: M, mut serve: F) -> io::Result<()>
 where
-    M: FnMut() -> io::Result<NamedPipeServer>,
-    F: FnMut(NamedPipeServer),
+    L: Listener,
+    M: FnMut() -> io::Result<L>,
+    F: FnMut(L),
 {
     let mut next = first;
     loop {
-        match next.connect().await {
+        match next.wait_for_client().await {
             Ok(()) => {
                 let fresh = recreate_instance(name, &mut make).await?;
                 let connected = std::mem::replace(&mut next, fresh);
@@ -168,9 +182,9 @@ where
 /// @param name the pipe name, for the messages.
 /// @param make creates the instance.
 /// @return the instance, or the last error after [`RECREATE_ATTEMPTS`] tries.
-async fn recreate_instance<M>(name: &str, make: &mut M) -> io::Result<NamedPipeServer>
+async fn recreate_instance<L, M>(name: &str, make: &mut M) -> io::Result<L>
 where
-    M: FnMut() -> io::Result<NamedPipeServer>,
+    M: FnMut() -> io::Result<L>,
 {
     let mut wait = RECREATE_FIRST_WAIT;
     let mut attempt = 1;
@@ -229,7 +243,9 @@ mod tests {
 
     use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
 
-    use super::{AgentPipe, accept_with, create_instance, identity_agent_value, pipe_name_for};
+    use super::{
+        AgentPipe, Listener, accept_with, create_instance, identity_agent_value, pipe_name_for,
+    };
 
     #[test]
     fn pipe_names_are_safe_for_ssh() {
@@ -303,6 +319,45 @@ mod tests {
                     tokio::time::timeout(Duration::from_secs(5), connections.recv()).await;
                 assert!(matches!(connected, Ok(Some(_))), "the pipe stopped");
             }
+            assert!(!server.is_finished());
+        });
+    }
+
+    /// A fake instance: the first fails to connect, the second connects, later ones wait for
+    /// ever.
+    struct FakeInstance(u32);
+
+    impl Listener for FakeInstance {
+        fn wait_for_client(&self) -> impl Future<Output = io::Result<()>> + Send {
+            let number = self.0;
+            async move {
+                match number {
+                    0 => Err(io::Error::other("the client went away")),
+                    1 => Ok(()),
+                    _ => std::future::pending().await,
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_connect_gets_a_new_instance_and_the_pipe_goes_on() {
+        runtime().block_on(async {
+            let mut made = 0;
+            let make = move || {
+                made += 1;
+                Ok(FakeInstance(made))
+            };
+            let (served, mut connections) = tokio::sync::mpsc::unbounded_channel();
+            let serve = move |connected: FakeInstance| {
+                let _ = served.send(connected.0);
+            };
+            let server =
+                tokio::spawn(
+                    async move { accept_with("fake", FakeInstance(0), make, serve).await },
+                );
+            let connected = tokio::time::timeout(Duration::from_secs(5), connections.recv()).await;
+            assert_eq!(connected.ok().flatten(), Some(1), "the pipe stopped");
             assert!(!server.is_finished());
         });
     }
