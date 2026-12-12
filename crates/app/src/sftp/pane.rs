@@ -15,8 +15,6 @@ use penssh_core::time::{format_local_minutes, format_minutes};
 /// What a list row shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowKind {
-    /// The ".." row of remote folders.
-    Parent,
     Folder,
     Symlink,
     File,
@@ -33,7 +31,7 @@ pub struct FileRow {
     pub modified: String,
     /// Where a symlink points, or "".
     pub link_target: String,
-    /// The Permissions column text ("rwxr-xr-x"), or "" (local rows, "..", unknown bits). Made
+    /// The Permissions column text ("rwxr-xr-x"), or "" (local rows, unknown bits). Made
     /// once per listing, not per frame.
     pub permissions: String,
     /// The Owner column text (the owner's name, else the uid number), or "".
@@ -67,7 +65,7 @@ pub enum Opened {
     Folder(Folder),
     /// The row is a file: it opens in its app (local) or for editing (remote).
     File(String),
-    /// Nothing (no such row, or ".." at the root).
+    /// Nothing (no such row).
     Nothing,
 }
 
@@ -101,7 +99,7 @@ pub struct Pane {
     /// The whole listing of the folder.
     all: Vec<Entry>,
     /// The listed entries after the hidden-file and name filters, sorted; same order as the
-    /// rows after the ".." row.
+    /// rows.
     shown: Vec<Entry>,
     /// The row a Shift+click or Shift+arrow extends from.
     anchor: Option<usize>,
@@ -255,14 +253,11 @@ impl Pane {
         completion::resolve_typed(typed, self.local, &self.folder(), self.home.as_ref())
     }
 
-    /// What opening a row asks for: a folder (or link to one) is listed, ".." goes up.
+    /// What opening a row asks for: a folder (or link to one) is listed.
     ///
     /// @param row the row index.
     /// @return what to do.
     pub fn open_row(&self, row: usize) -> Opened {
-        if self.has_parent_row() && row == 0 {
-            return self.parent_target().map_or(Opened::Nothing, Opened::Folder);
-        }
         let Some(entry) = self.entry_at_row(row) else {
             return Opened::Nothing;
         };
@@ -346,10 +341,7 @@ impl Pane {
         sort_entries(&mut shown, self.sort, self.descending);
         self.shown = shown;
 
-        let mut rows = Vec::with_capacity(self.shown.len() + 1);
-        if self.has_parent_row() {
-            rows.push(parent_row());
-        }
+        let mut rows = Vec::with_capacity(self.shown.len());
         for entry in &self.shown {
             let mut row = file_row(entry, self.local_times);
             row.selected = selected.contains(&entry.name);
@@ -426,10 +418,6 @@ impl Pane {
             self.select_only(None);
             return false;
         };
-        if self.has_parent_row() && row == 0 {
-            self.select_only(None);
-            return false;
-        }
         if !self.is_selected(row) {
             self.select_only(Some(row));
             self.anchor = Some(row);
@@ -475,12 +463,11 @@ impl Pane {
         KeyOutcome::Done
     }
 
-    /// Selects every row except "..".
+    /// Selects every row.
     pub fn select_all(&mut self) {
         self.notice = None;
-        let first = usize::from(self.has_parent_row());
         for row in 0..self.rows.len() {
-            self.set_selected(row, row >= first);
+            self.set_selected(row, true);
         }
     }
 
@@ -503,16 +490,15 @@ impl Pane {
         self.anchor = row;
     }
 
-    /// Gives the selected entries, without "..".
+    /// Gives the selected entries.
     ///
     /// @return the entries in list order.
     pub fn selected_entries(&self) -> Vec<&Entry> {
-        let offset = usize::from(self.has_parent_row());
         self.rows
             .iter()
             .enumerate()
-            .filter(|(row, item)| item.selected && *row >= offset)
-            .filter_map(|(row, _)| self.shown.get(row - offset))
+            .filter(|(_, item)| item.selected)
+            .filter_map(|(row, _)| self.shown.get(row))
             .collect()
     }
 
@@ -658,21 +644,12 @@ impl Pane {
 
     // ------------------------------------------------------------------ rows
 
-    /// Tells whether the first row is "..": remote folders below `/`.
-    ///
-    /// @return true when the ".." row is shown.
-    fn has_parent_row(&self) -> bool {
-        !self.local && !self.path.is_empty()
-    }
-
     /// Gives the entry a row shows.
     ///
     /// @param row the row.
-    /// @return the entry, or None for ".." and rows past the end.
+    /// @return the entry, or None for rows past the end.
     pub fn entry_at_row(&self, row: usize) -> Option<&Entry> {
-        let offset = usize::from(self.has_parent_row());
-        row.checked_sub(offset)
-            .and_then(|index| self.shown.get(index))
+        self.shown.get(row)
     }
 
     /// Finds the row of an entry.
@@ -680,28 +657,7 @@ impl Pane {
     /// @param name the entry name.
     /// @return the row, or None when the entry is not shown.
     fn row_of(&self, name: &str) -> Option<usize> {
-        let offset = usize::from(self.has_parent_row());
-        self.shown
-            .iter()
-            .position(|entry| entry.name == name)
-            .map(|index| index + offset)
-    }
-}
-
-/// The ".." row of remote folders.
-///
-/// @return the row.
-fn parent_row() -> FileRow {
-    FileRow {
-        name: "..".to_owned(),
-        kind: RowKind::Parent,
-        size: String::new(),
-        modified: String::new(),
-        link_target: String::new(),
-        permissions: String::new(),
-        owner: String::new(),
-        hidden: false,
-        selected: false,
+        self.shown.iter().position(|entry| entry.name == name)
     }
 }
 
@@ -791,6 +747,36 @@ mod tests {
             kind,
             select: select.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn the_remote_list_has_no_parent_row() {
+        let mut remote = Pane::new(false);
+        remote.apply(&Listing {
+            serial: 1,
+            folder: Folder::from_remote_path("/var/www/shop"),
+            entries: Arc::new(fixtures::remote_listing()),
+            kind: ListKind::Open,
+            select: None,
+        });
+        assert_eq!(remote.rows.len(), 12);
+        assert_eq!(remote.rows[0].name, "html");
+        assert!(remote.rows.iter().all(|row| row.name != ".."));
+        // Row 0 opens html, not the parent folder.
+        assert_eq!(
+            remote.open_row(0),
+            Opened::Folder(Folder::from_remote_path("/var/www/shop/html"))
+        );
+        // Ctrl+A selects every row, the first one included.
+        remote.key("select-all", false);
+        assert_eq!(remote.selected_entries().len(), 12);
+        assert!(remote.rows[0].selected);
+        // A right-click on the first row is a menu of that row.
+        assert!(remote.select_for_menu(0));
+        assert_eq!(remote.selected_entries()[0].name, "html");
+        // The parent folder stays one key away.
+        assert_eq!(remote.key("parent", false), KeyOutcome::Parent);
+        assert_eq!(remote.parent_target().unwrap().text(), "/var/www");
     }
 
     fn photos() -> Pane {

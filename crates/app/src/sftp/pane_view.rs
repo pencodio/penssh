@@ -190,6 +190,12 @@ impl PaneView {
         (names, self.suggestions.selected())
     }
 
+    /// Asks again for the folder names that were asked for and not answered (the window
+    /// connected).
+    pub fn ask_folder_names_again(&mut self) {
+        self.suggestions.ask_again();
+    }
+
     /// The text of the path box while it is edited.
     ///
     /// @return the text, or None when it is not edited.
@@ -621,7 +627,7 @@ fn draw_path_edit(
         events.push(PaneEvent::ListFolders(folder));
     }
 
-    let pressed_on_list = view.suggestions.pressed_on_list(ui);
+    let pointer_on_list = view.suggestions.pointer_on_list(ui);
     let list_id = ui.scope_id().with(("path-suggest", pane.local));
     if let Some(path) = view.suggestions.show_list(ui, rect, &text, &place, list_id) {
         view.suggestions.end();
@@ -685,8 +691,8 @@ fn draw_path_edit(
         return;
     }
     if response.lost_focus() {
-        if pressed_on_list && !enter {
-            // The list's scroll bar was pressed: keep editing.
+        if pointer_on_list && !enter {
+            // A click on the list's scroll track or margin: keep editing.
             response.request_focus();
             view.editing_path = Some(text);
             return;
@@ -1020,10 +1026,7 @@ fn draw_list(
                             pos: pointer.unwrap_or(line.center()),
                         });
                     }
-                    if response.drag_started_by(egui::PointerButton::Primary)
-                        && row.selected
-                        && row.kind != RowKind::Parent
-                    {
+                    if response.drag_started_by(egui::PointerButton::Primary) && row.selected {
                         events.push(PaneEvent::DragStarted);
                     }
                 }
@@ -1072,7 +1075,7 @@ fn draw_row(ui: &Ui, line: Rect, row: &FileRow, edges: ColumnEdges, cursor: bool
         );
     }
     let (icon, icon_color) = match row.kind {
-        RowKind::Parent | RowKind::Folder => (Icon::Folder, theme.primary),
+        RowKind::Folder => (Icon::Folder, theme.primary),
         RowKind::Symlink => (Icon::Link, theme.muted),
         RowKind::File => (Icon::File, theme.muted),
     };

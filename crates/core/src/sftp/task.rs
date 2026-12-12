@@ -716,7 +716,7 @@ impl Core {
     /// Reads the folder names of a folder for the path suggestions (screen 2.14): a local folder
     /// on a blocking thread, a remote folder through the listing session, outside the listing
     /// gate. The pane's folder, history, loading state and banner do not change. While not
-    /// connected the remote answer is "none" without a Log line.
+    /// connected there is no answer (the bar asks again once connected).
     ///
     /// @param local the pane.
     /// @param folder the folder.
@@ -736,8 +736,8 @@ impl Core {
             });
             return;
         }
+        // Not connected: no answer, so the bar asks again once the window is connected.
         let Some(lister) = self.lister().filter(|_| self.link.is_connected()) else {
-            self.snapshot.remote.add_folder_names(folder, None);
             return;
         };
         tokio::spawn(async move {

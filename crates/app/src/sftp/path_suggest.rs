@@ -133,7 +133,7 @@ impl Suggestions {
         for answer in answers.iter().filter(|answer| answer.serial > self.seen) {
             if self.editing {
                 self.cache
-                    .insert(answer.folder.clone(), answer.names.as_deref().cloned());
+                    .insert(cache_key(&answer.folder), answer.names.as_deref().cloned());
             }
         }
         if let Some(newest) = answers.last() {
@@ -148,10 +148,11 @@ impl Suggestions {
     /// @return the folder to ask for, or None.
     pub fn folder_to_ask(&mut self, text: &str, place: &Place) -> Option<Folder> {
         let split = place.split(text)?;
-        if self.cache.contains_key(&split.folder) || self.asked.contains(&split.folder) {
+        let key = cache_key(&split.folder);
+        if self.cache.contains_key(&key) || self.asked.contains(&key) {
             return None;
         }
-        self.asked.insert(split.folder.clone());
+        self.asked.insert(key);
         Some(split.folder)
     }
 
@@ -169,7 +170,7 @@ impl Suggestions {
             });
         }
         let split = place.split(text)?;
-        let names = self.cache.get(&split.folder)?;
+        let names = self.cache.get(&cache_key(&split.folder))?;
         let names = names.as_deref().map_or_else(Vec::new, |names| {
             completion::matching(names, &split.prefix, place.local)
         });
@@ -239,7 +240,7 @@ impl Suggestions {
         let Some(split) = place.split(text) else {
             return false;
         };
-        let Some(names) = self.cache.get(&split.folder) else {
+        let Some(names) = self.cache.get(&cache_key(&split.folder)) else {
             self.tab_waiting = Some(text.clone());
             return false;
         };
@@ -288,7 +289,7 @@ impl Suggestions {
         }
         let loaded = place
             .split(text)
-            .is_some_and(|split| self.cache.contains_key(&split.folder));
+            .is_some_and(|split| self.cache.contains_key(&cache_key(&split.folder)));
         if !loaded {
             self.tab_waiting = Some(waiting);
             return false;
@@ -346,20 +347,27 @@ impl Suggestions {
         self.offer(text, place)?.path(self.selected?)
     }
 
-    /// Tells whether the pointer was pressed on the list (its scroll bar keeps the bar edited).
+    /// Tells whether the pointer is on the list, so a click there (its scroll track or its
+    /// margin) keeps the bar edited.
     ///
     /// @param ui the window.
-    /// @return true while a press that started on the list lasts.
-    pub fn pressed_on_list(&self, ui: &Ui) -> bool {
+    /// @return true when the pointer is inside the list drawn last.
+    pub fn pointer_on_list(&self, ui: &Ui) -> bool {
         let Some(list) = self.list_rect else {
             return false;
         };
         ui.input(|input| {
             input
                 .pointer
-                .press_origin()
-                .is_some_and(|origin| list.contains(origin))
+                .latest_pos()
+                .is_some_and(|pos| list.contains(pos))
         })
+    }
+
+    /// Forgets which folders were asked for and not answered, so they are asked again (the
+    /// window connected: remote folders are not read before that).
+    pub fn ask_again(&mut self) {
+        self.asked.clear();
     }
 
     /// Draws the list under the bar (2.14) when it shows.
@@ -427,6 +435,25 @@ impl Suggestions {
                     });
             });
         picked.and_then(|index| offer.path(index))
+    }
+}
+
+/// The key a folder's names are kept under: local folders ignore letter case (Windows), so
+/// `c:\users` and `C:\Users` are read once.
+///
+/// @param folder the folder.
+/// @return the key.
+fn cache_key(folder: &Folder) -> Folder {
+    if !folder.is_local() {
+        return folder.clone();
+    }
+    Folder {
+        drive: folder.drive.to_uppercase(),
+        parts: folder
+            .parts
+            .iter()
+            .map(|part| part.to_lowercase())
+            .collect(),
     }
 }
 
@@ -609,6 +636,42 @@ mod tests {
         let mut text = "c:/users/pu".to_owned();
         assert!(suggestions.tab(&mut text, &place, false));
         assert_eq!(text, "c:/users/Public/");
+        // The same folder in another letter case is not read again and offers the same names.
+        assert_eq!(suggestions.folder_to_ask("C:\\Users\\", &place), None);
+        suggestions.typed();
+        assert_eq!(
+            suggestions.offer("C:\\USERS\\a", &place).unwrap().names,
+            ["Admin"]
+        );
+    }
+
+    #[test]
+    fn remote_folders_keep_their_letter_case() {
+        let mut suggestions = editing();
+        let place = remote();
+        assert_eq!(
+            suggestions.folder_to_ask("/VAR/WWW/", &place),
+            Some(Folder::from_remote_path("/VAR/WWW"))
+        );
+    }
+
+    #[test]
+    fn a_folder_not_answered_is_asked_again_after_connecting() {
+        let mut suggestions = Suggestions::default();
+        suggestions.begin();
+        let place = remote();
+        assert!(suggestions.folder_to_ask("/var/log/", &place).is_some());
+        // While connecting core gives no answer; the bar does not ask twice by itself.
+        assert_eq!(suggestions.folder_to_ask("/var/log/", &place), None);
+        suggestions.ask_again();
+        assert_eq!(
+            suggestions.folder_to_ask("/var/log/", &place),
+            Some(Folder::from_remote_path("/var/log"))
+        );
+        // A folder already answered is not asked again.
+        suggestions.take_answers(&[answer(1, "/var/log", &["nginx"])]);
+        suggestions.ask_again();
+        assert_eq!(suggestions.folder_to_ask("/var/log/", &place), None);
     }
 
     #[test]

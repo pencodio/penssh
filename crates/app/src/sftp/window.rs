@@ -478,6 +478,10 @@ impl SftpWindow {
                 *waiting = Some(now);
             }
         }
+        if snapshot.connection.is_connected() && !self.snapshot.connection.is_connected() {
+            // Remote folders asked for while connecting had no answer: ask again.
+            self.remote_view.ask_folder_names_again();
+        }
         let new_prompt = snapshot.prompt.clone();
         if new_prompt.as_ref().map(|open| open.serial)
             != self.prompt.as_ref().map(|open| open.serial)
@@ -3200,18 +3204,18 @@ impl SftpWindow {
             "2.13" => self.open_bookmarks_menu(ctx, false, Pos2::new(632.0, 104.0)),
             // A path typed in the remote bar: the folders of /var/www/shop, "html" chosen.
             "2.14" => self.show_typed_path(false, "/var/www/shop/", 2),
-            "2.6d" => self.open_context_menu(ctx, false, 6, Pos2::new(760.0, 386.0)),
+            "2.6d" => self.open_context_menu(ctx, false, 5, Pos2::new(760.0, 364.0)),
             "2.7" => self.show_delete(true),
             "2.11" => {
-                self.select_remote_rows(&[7]);
-                self.open_context_menu(ctx, false, 7, Pos2::new(760.0, 366.0));
+                self.select_remote_rows(&[6]);
+                self.open_context_menu(ctx, false, 6, Pos2::new(760.0, 344.0));
             }
             "2.12" => {
-                self.select_remote_rows(&[7]);
+                self.select_remote_rows(&[6]);
                 self.show_permissions();
             }
             "2.12b" => {
-                self.select_remote_rows(&[1, 3, 7]);
+                self.select_remote_rows(&[0, 2, 6]);
                 self.show_permissions();
                 // The mockup shows the folder part after the box was ticked.
                 if let Some(dialog) = self.permissions.as_mut() {

@@ -291,7 +291,7 @@ fn drag_rows(harness: &mut Harness<'_, SftpWindow>, from: Pos2, to: Pos2, escape
 /// The screen position of the local row of a selected photo (screen 2.1).
 const LOCAL_SELECTED_ROW: Pos2 = Pos2::new(150.0, row_y(4));
 /// The screen position of the remote row of composer.json (screen 2.1).
-const REMOTE_FILE_ROW: Pos2 = Pos2::new(700.0, row_y(6));
+const REMOTE_FILE_ROW: Pos2 = Pos2::new(700.0, row_y(5));
 
 #[test]
 fn upload_is_on_with_a_local_selection_and_download_waits_for_a_server_selection() {
@@ -410,7 +410,7 @@ fn dragging_local_rows_onto_the_remote_pane_starts_an_upload() {
     drag_rows(
         &mut harness,
         LOCAL_SELECTED_ROW,
-        Pos2::new(800.0, row_y(5)),
+        Pos2::new(800.0, row_y(4)),
         false,
     );
     assert_eq!(queue_names(harness.state()).len(), 3);
@@ -451,7 +451,7 @@ fn escape_cancels_a_drag_and_nothing_is_dropped() {
     drag_rows(
         &mut harness,
         LOCAL_SELECTED_ROW,
-        Pos2::new(800.0, row_y(5)),
+        Pos2::new(800.0, row_y(4)),
         true,
     );
     assert!(harness.state().snapshot().queue.is_empty());
@@ -1148,7 +1148,7 @@ fn remote_actions_are_off_while_disconnected() {
     let mut harness = sftp_window();
     let ctx = harness.ctx.clone();
     harness.state_mut().show_screen(&ctx, "2.5");
-    // The second remote entry (after ".."), still listed (dimmed) on screen 2.5.
+    // A remote entry, still listed (dimmed) on screen 2.5.
     click_at(
         &mut harness,
         Pos2::new(700.0, 304.0),
@@ -2364,7 +2364,7 @@ fn a_dialog_that_opens_during_a_drag_ends_the_drag_without_a_drop() {
     harness.run_steps(STEPS);
     assert_eq!(harness.state().dialog(), Some(SftpDialog::FileExists));
     assert!(!harness.state().drag_active());
-    harness.drop_at(Pos2::new(800.0, row_y(5)));
+    harness.drop_at(Pos2::new(800.0, row_y(4)));
     harness.run_steps(STEPS);
     assert_eq!(queue_ids(harness.state()), before);
 }
@@ -3678,8 +3678,8 @@ const OWNER_HEAD: Pos2 = Pos2::new(1030.0, 158.0);
 /// The Octal field of screen 2.12.
 const OCTAL_FIELD: Pos2 = Pos2::new(410.0, 392.0);
 
-/// The centre of a pane row on screen 2.1, in either pane; on the remote side row 0 is ".."
-/// and row 7 is index.php. Rows are 22 points high with a 1-point line on top.
+/// The centre of a pane row on screen 2.1, in either pane; on the remote side row 0 is html
+/// and row 6 is index.php. Rows are 22 points high with a 1-point line on top.
 ///
 /// @param row the row index.
 /// @return the y position.
@@ -3747,8 +3747,7 @@ fn only_the_remote_pane_has_permissions_and_owner_texts_and_both_columns_sort() 
     let index = remote.rows.iter().find(|row| row.name == "index.php");
     assert_eq!(index.map(|row| row.permissions.as_str()), Some("rw-r--r--"));
     assert_eq!(index.map(|row| row.owner.as_str()), Some("deploy"));
-    // The ".." row and every local row have neither.
-    assert!(remote.rows[0].permissions.is_empty() && remote.rows[0].owner.is_empty());
+    // Every local row has neither.
     assert!(
         harness
             .state()
@@ -3765,8 +3764,8 @@ fn only_the_remote_pane_has_permissions_and_owner_texts_and_both_columns_sort() 
         penssh_core::entry::SortColumn::Permissions
     );
     assert_eq!(
-        remote_names(harness.state())[..5],
-        ["..", "logs", "html", "uploads", "current"]
+        remote_names(harness.state())[..4],
+        ["logs", "html", "uploads", "current"]
     );
     // The same head again flips the direction; the Owner head sorts by owner.
     click_at(&mut harness, OWNER_HEAD, PointerButton::Primary);
@@ -3775,8 +3774,8 @@ fn only_the_remote_pane_has_permissions_and_owner_texts_and_both_columns_sort() 
     assert_eq!(pane.sort, penssh_core::entry::SortColumn::Owner);
     assert!(pane.descending);
     // www-data is the greatest owner of the folders, root of the files.
-    assert_eq!(pane.rows[1].name, "uploads");
-    assert_eq!(pane.rows[5].name, "robots.txt");
+    assert_eq!(pane.rows[0].name, "uploads");
+    assert_eq!(pane.rows[4].name, "robots.txt");
 }
 
 #[test]
@@ -3784,16 +3783,16 @@ fn hovering_the_permissions_or_owner_cell_shows_owner_group_and_octal() {
     let mut harness = sftp_window();
     harness.run_steps(STEPS);
     // The Name cell has no such tooltip.
-    harness.hover_at(Pos2::new(650.0, row_y(7)));
+    harness.hover_at(Pos2::new(650.0, row_y(6)));
     harness.run_steps(STEPS * 4);
     assert!(!has_tooltip(&harness, RIGHTS_TOOLTIP));
-    harness.hover_at(Pos2::new(1030.0, row_y(7)));
+    harness.hover_at(Pos2::new(1030.0, row_y(6)));
     harness.run_steps(STEPS * 4);
     assert!(has_tooltip(&harness, RIGHTS_TOOLTIP));
     // The Permissions cell shows the same text.
-    harness.hover_at(Pos2::new(600.0, row_y(7)));
+    harness.hover_at(Pos2::new(600.0, row_y(6)));
     harness.run_steps(STEPS);
-    harness.hover_at(Pos2::new(950.0, row_y(7)));
+    harness.hover_at(Pos2::new(950.0, row_y(6)));
     harness.run_steps(STEPS * 4);
     assert!(has_tooltip(&harness, RIGHTS_TOOLTIP));
 }
@@ -4432,6 +4431,25 @@ fn a_click_on_a_suggestion_opens_its_folder() {
     harness.run_steps(STEPS);
     assert_eq!(harness.state().path_edit(false), None);
     assert_eq!(remote_folder(harness.state()), "/var/www");
+}
+
+#[test]
+fn a_click_on_the_suggestion_list_outside_its_lines_keeps_editing() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    type_in_bar(&mut harness, false, "/var/");
+    assert_eq!(harness.state().suggestion_lines(false).0, ["log", "www"]);
+    // The list's 6 px margin, under the bar's left end (the scroll track behaves the same).
+    let pane = harness.state().pane_rect(false);
+    let bar_bottom = pane.top() + 1.0 + 8.0 + 28.0 + 6.0 + 28.0;
+    let margin = Pos2::new(pane.left() + 1.0 + 8.0 + 3.0, bar_bottom + 4.0 + 3.0);
+    click_at(&mut harness, margin, PointerButton::Primary);
+    assert_eq!(harness.state().path_edit(false).as_deref(), Some("/var/"));
+    assert_eq!(harness.state().suggestion_lines(false).0, ["log", "www"]);
+    // The keyboard is still in the bar.
+    harness.event(Event::Text("w".to_owned()));
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().path_edit(false).as_deref(), Some("/var/w"));
 }
 
 #[test]

@@ -359,6 +359,8 @@ shows its empty state.
   until it arrives. 10 500 entries must list and scroll without stutter.
 - Typing a path or clicking the breadcrumb lists that folder; an error (no such folder,
   permission denied) keeps the current folder and shows the error banner.
+- No ".." row at the top of the list (removed by the owner on 2026-12-12, like the local pane):
+  the parent folder is reached with Up, Backspace or the address bar. Ctrl+A selects every row.
 
 ### Local pane
 
@@ -485,7 +487,7 @@ page and one connection shared by windows of the same host stay for later (brief
 - **Upload**: the local pane's selection, files dropped from Explorer, or local rows dragged
   onto the remote pane. **Download**: the remote pane's selection, or remote rows dragged onto
   the local pane. The destination is the current folder of the other pane (or the folder picked
-  with "Download to…"), never the folder under the pointer. `..` is never transferred.
+  with "Download to…"), never the folder under the pointer.
 - A selected file, folder or link is followed: a link to a file sends that file, a link to a
   folder sends the folder's content under the link's name. Inside a folder, links to files are
   sent as files; links to folders, junctions and mount points are skipped with the Log line
@@ -1631,7 +1633,7 @@ Cancel, Discard or a mismatch.
 - **Permissions** text: nine characters as `ls -l` shows them after the type letter: `rwxr-xr-x`;
   set user ID shows `s` (or `S` without owner execute) in the owner's execute place, set group
   ID the same in the group's, sticky `t` / `T` in the others'. Drawn in the mono font, 12 px,
-  muted colour. Empty when the server sent no permissions and for `..`. A link shows its own
+  muted colour. Empty when the server sent no permissions. A link shows its own
   bits (usually `rwxrwxrwx`), not its target's.
 - **Owner**: the owner's name from the long name; the uid number when the long name could not be
   read; empty when neither is known. Elided with `…` when too wide.
@@ -1831,10 +1833,10 @@ folder names while a path is typed, like `ls <prefix><Tab>` in bash.
   cannot be read). Local folders are read on a blocking thread (network drives); remote
   folders through the listing session, outside the listing gate. It does not change the pane's
   folder, history, loading state or banner. A folder that cannot be read logs "Could not read
-  <path> for suggestions: <reason>" and offers nothing; while not connected the remote answer
-  is None without a Log line. `PaneSnapshot::home` gives the home folder for `~`.
-- **Cache** (app): the names of each folder are kept while the box is open and forgotten when
-  editing ends, so typing on in the same folder does not read it again. Answers for a folder
+  <path> for suggestions: <reason>" and offers nothing; while not connected there is no
+  remote answer and no Log line, and the bar asks again once the window is connected. `PaneSnapshot::home` gives the home folder for `~`.
+- **Cache** (app): the names of each folder are kept while the box is open (local folders
+  ignoring letter case) and forgotten when editing ends, so typing on in the same folder does not read it again. Answers for a folder
   the text no longer names are kept but not shown.
 
 ### One connection for the windows of a host

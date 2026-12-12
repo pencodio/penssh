@@ -218,7 +218,7 @@ pub struct FolderNames {
     /// The folder as it was asked for.
     pub folder: Folder,
     /// Its folders and links to folders, sorted by name ignoring case; None when it could not be
-    /// read (or the window is not connected).
+    /// read (or the window can never connect: a window that could not start).
     pub names: Option<Arc<Vec<String>>>,
 }
 

@@ -267,7 +267,6 @@ var LOCAL_ROWS = [
 ];
 
 var REMOTE_ROWS = [
-  ['folder', '..', '', ''],
   ['folder', 'html', '', '2026-12-05 11:20'],
   ['folder', 'logs', '', '2026-12-09 07:59'],
   ['folder', 'uploads', '', '2026-12-08 23:14'],
@@ -1314,10 +1313,10 @@ var remoteRowMenu = menu([
   ['Copy path', '', '', 'copy'],
   'sep',
   ['Delete', 'Del', 'danger', 'trash']
-], 760, 386, 236);
+], 760, 364, 236);
 
 var remoteSelectedRows = REMOTE_ROWS.map(function (row, index) {
-  return index === 6 ? row.slice(0, 4).concat(['sel']) : row;
+  return index === 5 ? row.slice(0, 4).concat(['sel']) : row;
 });
 
 screens.push({
@@ -1432,10 +1431,10 @@ var rightsMenu = menu([
   ['Copy path', '', '', 'copy'],
   'sep',
   ['Delete', 'Del', 'danger', 'trash']
-], 760, 366, 236);
+], 760, 344, 236);
 
 var rightsSelectedRows = REMOTE_ROWS.map(function (row, index) {
-  return index === 7 ? row.slice(0, 4).concat(['sel']) : row;
+  return index === 6 ? row.slice(0, 4).concat(['sel']) : row;
 });
 
 screens.push({
@@ -1522,7 +1521,7 @@ var recursivePart =
   '<div class="hint" style="padding-left:24px">Links are not changed or followed.</div></div>';
 
 var rightsThreeSelected = REMOTE_ROWS.map(function (row, index) {
-  return index === 1 || index === 3 || index === 7 ? row.slice(0, 4).concat(['sel']) : row;
+  return index === 0 || index === 2 || index === 6 ? row.slice(0, 4).concat(['sel']) : row;
 });
 
 screens.push({
