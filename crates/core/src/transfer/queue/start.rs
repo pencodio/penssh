@@ -4,8 +4,8 @@
 use super::{
     Arc, AtomicBool, AtomicU64, Cleanup, Direction, FileJob, FileTrack, HashSet, Instant, Item,
     ItemState, LogLevel, Phase, Queue, Route, RowId, RowLabel, RunningBatch, SharedReport, Step,
-    StreamFile, StreamFolder, TarJob, TarStep, Work, batches_text, files_text, format_size,
-    saturating_sum, tar_stream,
+    StreamFile, TarJob, TarStep, Work, batches_text, files_text, format_size, saturating_sum,
+    tar_stream,
 };
 
 impl Queue {
@@ -436,26 +436,7 @@ impl Queue {
             tar_job.row = row.id;
             tar_job.destination = row.request.destination.text();
             if !overwrite {
-                let mut folders = row.new_folders_of(items);
-                if row.extra_folders == Step::Todo {
-                    let extra = row.extra_new_folders();
-                    folders = row
-                        .folders
-                        .iter()
-                        .filter(|(relative, _, _)| {
-                            folders
-                                .iter()
-                                .chain(&extra)
-                                .any(|folder| folder.relative == *relative)
-                        })
-                        .map(|(relative, modified, _)| StreamFolder {
-                            relative: relative.clone(),
-                            modified: *modified,
-                        })
-                        .collect();
-                    row.extra_folders = Step::Running(job);
-                }
-                tar_job.folders = folders;
+                tar_job.folders = row.plain_batch_folders(items, job);
             }
             let new_folders: HashSet<Vec<String>> = tar_job
                 .folders

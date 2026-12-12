@@ -311,6 +311,35 @@ impl Row {
             .collect()
     }
 
+    /// The new folders a plain batch makes: those its files need, and for the row's first
+    /// batch also those no file needs (that batch takes over the row's extra folder step).
+    ///
+    /// @param items the item indexes of the batch's files.
+    /// @param job the batch's job.
+    /// @return the folders, in the row's order, parents first.
+    pub(super) fn plain_batch_folders(&mut self, items: &[usize], job: JobId) -> Vec<StreamFolder> {
+        let mut folders = self.new_folders_of(items);
+        if self.extra_folders == Step::Todo {
+            let extra = self.extra_new_folders();
+            folders = self
+                .folders
+                .iter()
+                .filter(|(relative, _, _)| {
+                    folders
+                        .iter()
+                        .chain(&extra)
+                        .any(|folder| folder.relative == *relative)
+                })
+                .map(|(relative, modified, _)| StreamFolder {
+                    relative: relative.clone(),
+                    modified: *modified,
+                })
+                .collect();
+            self.extra_folders = Step::Running(job);
+        }
+        folders
+    }
+
     /// The new folders no file of the row needs (empty ones, and folders with only such
     /// folders inside), parents first.
     ///
