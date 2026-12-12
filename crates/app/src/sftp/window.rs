@@ -56,6 +56,7 @@ use crate::ui::pen::{self, Button, ButtonKind, ButtonSize, InputStyle, Segment};
 use crate::ui::theme::theme;
 use crate::win::drag_out::WindowsShell;
 
+mod connect_dialogs;
 mod dialogs;
 mod drag;
 mod menus;
@@ -63,7 +64,7 @@ mod panels;
 #[cfg(any(test, feature = "design-preview"))]
 mod preview;
 
-pub(crate) use dialogs::{host_key_changed_body, host_key_new_body};
+pub(crate) use connect_dialogs::{host_key_changed_body, host_key_new_body};
 
 /// The height of the bottom panel with its border (`.bottom`).
 const BOTTOM_HEIGHT: f32 = 172.0;
