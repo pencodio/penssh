@@ -1796,6 +1796,47 @@ Cancel, Discard or a mismatch.
   - A window that could not make a plan keeps the local bookmarks (shared by all hosts) but no
     last folders; its remote button is off as for any window that is not connected.
 
+### Path suggestions (screen 2.14)
+
+Approved by the owner on 2026-12-12, after milestone 11 step 5. Both address bars complete
+folder names while a path is typed, like `ls <prefix><Tab>` in bash.
+
+- **What is offered**: the folders (and links the listing already knows point to folders) of the
+  folder typed so far, whose names start with the last part of the text (after the last `\` or
+  `/` locally, the last `/` remotely). No files. Local matching ignores letter case; remote
+  matching does not. Names starting with `.` are offered only when the typed part starts with
+  `.`. The list is sorted by name, ignoring case.
+- **Typed text**: read as a typed path is when Enter is pressed (`completion::resolve_typed`):
+  a drive (`D:\`) or `/` starts at the root, `..` goes up, anything else starts from the
+  pane's folder. `~` alone or followed by a separator is the home folder: the Windows user
+  folder locally, the login folder remotely (unknown until connected: then nothing is
+  offered). Enter on such a text opens that folder too. A local text that is only a drive
+  (`D:`) offers nothing.
+- **Tab**: one match: the text becomes the folder and the separator (`\` locally, or `/` when
+  the user typed `/`; `/` remotely), and the list shows that folder's folders. Several
+  matches: the text grows to their longest common start (the case of the first match), the
+  list opens, and each further Tab puts the next match in the box and chooses it (Shift+Tab the
+  one before), round and round. No match: nothing. Tab never moves the keyboard focus out of
+  the box. A Tab pressed before the folder's names arrived is done when they arrive, if the
+  text did not change.
+- **The list** (2.14): under the address bar, as wide as it, menu look, a folder icon and the
+  name in the mono font; at most `suggestion_rows` (8, `design/tokens.json`) lines, then it
+  scrolls. It opens by itself whenever the text changes and there are matches, and closes when
+  there are none. Up and Down choose a line (Down opens a closed list); Enter opens the chosen
+  folder, or the typed path when none is chosen; a click on a line opens it. Escape closes the
+  list; a second Escape ends editing as before. A click elsewhere ends editing as before.
+- **Reading folders** (core): the bar sends `SftpCommand::ListFolders { local, folder }` the
+  first time the text needs a folder; the answer is added to `PaneSnapshot::folder_names`
+  (`FolderNames { serial, folder, names }`, the newest 16 kept; `names` None when the folder
+  cannot be read). Local folders are read on a blocking thread (network drives); remote
+  folders through the listing session, outside the listing gate. It does not change the pane's
+  folder, history, loading state or banner. A folder that cannot be read logs "Could not read
+  <path> for suggestions: <reason>" and offers nothing; while not connected the remote answer
+  is None without a Log line. `PaneSnapshot::home` gives the home folder for `~`.
+- **Cache** (app): the names of each folder are kept while the box is open and forgotten when
+  editing ends, so typing on in the same folder does not read it again. Answers for a folder
+  the text no longer names are kept but not shown.
+
 ### One connection for the windows of a host
 
 - **Opening**: "New SFTP" for a host whose plan equals that of a live, connecting or

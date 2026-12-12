@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 
 use penssh_core::entry::{Entry, EntryKind, SortColumn, matches_filter, sort_entries};
-use penssh_core::sftp::{Folder, ListKind, Listing};
+use penssh_core::sftp::{Folder, ListKind, Listing, completion};
 use penssh_core::time::{format_local_minutes, format_minutes};
 
 /// What a list row shows.
@@ -110,6 +110,8 @@ pub struct Pane {
     pending: Option<usize>,
     /// Folders to go Back to.
     history: Vec<Folder>,
+    /// The home folder that `~` names in a typed path, from core; None while unknown.
+    pub home: Option<Folder>,
 }
 
 impl Pane {
@@ -137,6 +139,7 @@ impl Pane {
             anchor: None,
             pending: None,
             history: Vec::new(),
+            home: None,
         }
     }
 
@@ -242,39 +245,14 @@ impl Pane {
         }
     }
 
-    /// A path typed in the path box. Local paths may use `\` or `/`, any letter case, and a drive
-    /// or not (then they start from the current folder); remote paths are relative unless they
-    /// start with `/`. `..` goes up.
+    /// A path typed in the path box (`completion::resolve_typed`). Local paths may use `\` or
+    /// `/`, any letter case, and a drive or not (then they start from the current folder); remote
+    /// paths are relative unless they start with `/`. `~` is the home folder. `..` goes up.
     ///
     /// @param typed the text of the path box.
-    /// @return the folder, or None for an empty text.
+    /// @return the folder, or None for an empty text (or `~` while the home folder is unknown).
     pub fn typed_target(&self, typed: &str) -> Option<Folder> {
-        let text = typed.trim().trim_matches('"');
-        if text.is_empty() {
-            return None;
-        }
-        if self.local {
-            let text = text.replace('/', "\\");
-            let mut chars = text.chars();
-            let (drive, rest, mut parts) = match (chars.next(), chars.next()) {
-                (Some(letter), Some(':')) if letter.is_ascii_alphabetic() => (
-                    format!("{}:", letter.to_ascii_uppercase()),
-                    text.get(2..).unwrap_or(""),
-                    Vec::new(),
-                ),
-                _ => (self.drive.clone(), text.as_str(), self.path.clone()),
-            };
-            apply_parts(&mut parts, rest.split('\\'));
-            Some(Folder { drive, parts })
-        } else {
-            let mut parts = if text.starts_with('/') {
-                Vec::new()
-            } else {
-                self.path.clone()
-            };
-            apply_parts(&mut parts, text.split('/'));
-            Some(Folder::remote(parts))
-        }
+        completion::resolve_typed(typed, self.local, &self.folder(), self.home.as_ref())
     }
 
     /// What opening a row asks for: a folder (or link to one) is listed, ".." goes up.
@@ -707,22 +685,6 @@ impl Pane {
             .iter()
             .position(|entry| entry.name == name)
             .map(|index| index + offset)
-    }
-}
-
-/// Applies typed path parts to a path: empty parts and "." are skipped, ".." goes up.
-///
-/// @param path the path to change.
-/// @param parts the typed parts.
-fn apply_parts<'a>(path: &mut Vec<String>, parts: impl Iterator<Item = &'a str>) {
-    for part in parts {
-        match part.trim() {
-            "" | "." => {}
-            ".." => {
-                path.pop();
-            }
-            name => path.push(name.to_owned()),
-        }
     }
 }
 

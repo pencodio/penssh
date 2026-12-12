@@ -4280,6 +4280,169 @@ fn a_path_typed_while_the_start_folder_loads_is_opened() {
     assert_eq!(harness.state().snapshot().remote.opening, None);
 }
 
+/// Clicks a pane's address bar past its parts, so it is edited with its folder selected, and
+/// types a text over it; the suggestions of the text have time to arrive.
+///
+/// @param harness the SFTP window.
+/// @param local true for the local pane.
+/// @param text the text to type.
+fn type_in_bar(harness: &mut Harness<'_, SftpWindow>, local: bool, text: &str) {
+    let pane = harness.state().pane_rect(local);
+    let bar_end = Pos2::new(
+        pane.right() - 30.0,
+        pane.top() + 1.0 + 8.0 + 28.0 + 6.0 + 14.0,
+    );
+    click_at(harness, bar_end, PointerButton::Primary);
+    harness.event(Event::Text(text.to_owned()));
+    harness.run_steps(STEPS);
+}
+
+/// Presses a key with modifiers and lets the window draw.
+///
+/// @param harness the SFTP window.
+/// @param modifiers the modifiers.
+/// @param key the key.
+fn press(harness: &mut Harness<'_, SftpWindow>, modifiers: Modifiers, key: Key) {
+    harness.key_press_modifiers(modifiers, key);
+    harness.run_steps(STEPS);
+}
+
+#[test]
+fn tab_completes_the_only_folder_and_keeps_the_keyboard_in_the_bar() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    type_in_bar(&mut harness, false, "/var/www/sh");
+    assert_eq!(harness.state().suggestion_lines(false).0, ["shop"]);
+    press(&mut harness, Modifiers::NONE, Key::Tab);
+    assert_eq!(
+        harness.state().path_edit(false).as_deref(),
+        Some("/var/www/shop/")
+    );
+    // The list now offers the folders of /var/www/shop: a link to a folder counts, files do not.
+    assert_eq!(
+        harness.state().suggestion_lines(false).0,
+        ["current", "html", "logs", "uploads"]
+    );
+    // Tab did not move the keyboard: typing goes on at the end of the bar.
+    harness.event(Event::Text("u".to_owned()));
+    harness.run_steps(STEPS);
+    assert_eq!(
+        harness.state().path_edit(false).as_deref(),
+        Some("/var/www/shop/u")
+    );
+    press(&mut harness, Modifiers::NONE, Key::Tab);
+    assert_eq!(
+        harness.state().path_edit(false).as_deref(),
+        Some("/var/www/shop/uploads/")
+    );
+    press(&mut harness, Modifiers::NONE, Key::Enter);
+    assert_eq!(harness.state().path_edit(false), None);
+    assert_eq!(remote_folder(harness.state()), "/var/www/shop/uploads");
+}
+
+#[test]
+fn tab_walks_several_local_matches_ignoring_case() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    type_in_bar(&mut harness, true, r"d:\photos\2");
+    assert_eq!(harness.state().suggestion_lines(true).0, ["2025", "2026"]);
+    // The common start first, then each match in turn; Shift+Tab goes back.
+    press(&mut harness, Modifiers::NONE, Key::Tab);
+    assert_eq!(
+        harness.state().path_edit(true).as_deref(),
+        Some(r"d:\photos\202")
+    );
+    assert_eq!(
+        harness.state().suggestion_lines(true),
+        (vec!["2025".to_owned(), "2026".to_owned()], None)
+    );
+    press(&mut harness, Modifiers::NONE, Key::Tab);
+    assert_eq!(
+        harness.state().path_edit(true).as_deref(),
+        Some(r"d:\photos\2025")
+    );
+    assert_eq!(harness.state().suggestion_lines(true).1, Some(0));
+    press(&mut harness, Modifiers::NONE, Key::Tab);
+    assert_eq!(
+        harness.state().path_edit(true).as_deref(),
+        Some(r"d:\photos\2026")
+    );
+    press(&mut harness, Modifiers::SHIFT, Key::Tab);
+    assert_eq!(
+        harness.state().path_edit(true).as_deref(),
+        Some(r"d:\photos\2025")
+    );
+    press(&mut harness, Modifiers::NONE, Key::Enter);
+    assert_eq!(
+        harness.state().pane_state(true).path_text(),
+        r"D:\Photos\2025"
+    );
+}
+
+#[test]
+fn arrows_choose_a_suggestion_and_enter_opens_it() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    type_in_bar(&mut harness, false, "/");
+    assert_eq!(
+        harness.state().suggestion_lines(false),
+        (
+            vec![
+                "etc".to_owned(),
+                "home".to_owned(),
+                "srv".to_owned(),
+                "var".to_owned()
+            ],
+            None
+        )
+    );
+    press(&mut harness, Modifiers::NONE, Key::ArrowDown);
+    press(&mut harness, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(harness.state().suggestion_lines(false).1, Some(1));
+    press(&mut harness, Modifiers::NONE, Key::ArrowUp);
+    assert_eq!(harness.state().suggestion_lines(false).1, Some(0));
+    press(&mut harness, Modifiers::NONE, Key::ArrowDown);
+    // The text stays as typed; Enter opens the chosen line.
+    assert_eq!(harness.state().path_edit(false).as_deref(), Some("/"));
+    press(&mut harness, Modifiers::NONE, Key::Enter);
+    assert_eq!(remote_folder(harness.state()), "/home");
+}
+
+#[test]
+fn escape_closes_the_suggestions_then_ends_editing() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    type_in_bar(&mut harness, false, "/v");
+    assert_eq!(harness.state().suggestion_lines(false).0, ["var"]);
+    press(&mut harness, Modifiers::NONE, Key::Escape);
+    assert!(harness.state().suggestion_lines(false).0.is_empty());
+    assert_eq!(harness.state().path_edit(false).as_deref(), Some("/v"));
+    press(&mut harness, Modifiers::NONE, Key::Escape);
+    assert_eq!(harness.state().path_edit(false), None);
+    assert_eq!(remote_folder(harness.state()), "/var/www/shop");
+}
+
+#[test]
+fn a_click_on_a_suggestion_opens_its_folder() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    type_in_bar(&mut harness, false, "/var/");
+    assert_eq!(harness.state().suggestion_lines(false).0, ["log", "www"]);
+    harness.get_by_label("www").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().path_edit(false), None);
+    assert_eq!(remote_folder(harness.state()), "/var/www");
+}
+
+#[test]
+fn a_typed_tilde_opens_the_home_folder() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    type_in_bar(&mut harness, false, "~");
+    press(&mut harness, Modifiers::NONE, Key::Enter);
+    assert_eq!(remote_folder(harness.state()), "/home/deploy");
+}
+
 #[test]
 fn the_bookmarks_list_lists_the_bookmarks_and_marks_the_current_folder() {
     let mut harness = sftp_window();

@@ -285,7 +285,9 @@ var REMOTE_ROWS = [
  *   (optional jobs and summary for queuePanel), remoteRows and remoteFoot (optional: a remote
  *   pane with other rows or another footer), rights (milestone 9: the remote pane has the
  *   Permissions and Owner columns; on unless false), bookmarks (milestone 9: both panes have the
- *   Bookmarks button, on unless false; 'remote' draws the remote one pressed).
+ *   Bookmarks button, on unless false; 'remote' draws the remote one pressed), remotePath
+ *   (optional HTML replacing the remote address bar), remoteOverlay (optional HTML drawn inside
+ *   the remote pane, over its list).
  * @returns {string} HTML of the window.
  */
 function sftpWindow(o) {
@@ -370,9 +372,10 @@ function sftpWindow(o) {
     '<span class="sep"></span>' +
     '<span class="btn btn-s btn-i' + remoteOff + '" aria-label="Download" title="Download">' + icon('download') + '</span>' +
     paneActions + '<span style="flex:1"></span>' + '<label class="filter">' + icon('search', 14) + 'Filter</label></div>' +
-    '<div class="path"><a>/</a><a>var</a><span class="slash">/</span><a>www</a><span class="slash">/</span><a>shop</a></div></div>' +
+    (o.remotePath || '<div class="path"><a>/</a><a>var</a><span class="slash">/</span><a>www</a><span class="slash">/</span><a>shop</a></div>') + '</div>' +
     '<div class="cols">' + remoteCols + '</div>' +
-    '<div class="list">' + remoteBody + '</div>' + cover + '<div class="foot">' + remoteFoot + '</div></section>';
+    '<div class="list">' + remoteBody + '</div>' + cover + '<div class="foot">' + remoteFoot + '</div>' +
+    (o.remoteOverlay || '') + '</section>';
 
   var bottom;
   if (o.bottom === 'queue') {
@@ -1565,6 +1568,29 @@ screens.push({
   description: 'The Bookmarks list of the remote pane, open. The current folder is bookmarked (check mark), so the last line reads "Remove this bookmark"; otherwise "Bookmark this folder". The local pane has the same list for local folders.',
   css: SFTP_CSS + "\n" + RIGHTS_CSS,
   body: sftpWindow({ status: 'connected', bottom: 'empty', rights: true, bookmarks: 'remote', overlay: bookmarksMenu })
+});
+
+// The address bar while a path is typed: focus frame, the text and the caret.
+var typedPath = '<div class="path path-edit">/var/www/shop/<span class="caret"></span></div>';
+
+// The suggestion list under the remote address bar: the folders of /var/www/shop (a link to a
+// folder counts), "html" chosen with the arrow keys. At most 8 lines show; more scroll.
+var suggestions = '<div class="menu suggest" role="listbox" aria-label="Folders">' +
+  [['current', ''], ['html', ' hov'], ['logs', ''], ['uploads', '']].map(function (line) {
+    return '<div class="mi' + line[1] + '" role="option">' + icon('folder', 14, '#6B6B66') + line[0] + '</div>';
+  }).join('') + '</div>';
+
+var SUGGEST_CSS = [
+  ".path-edit{border:1.5px solid #2E54B8;box-shadow:0 0 0 3px #E8EEFB;padding:0 11px;color:#2B2B28}",
+  ".caret{display:inline-block;width:1px;height:16px;background:#2B2B28;margin-left:1px}",
+  ".menu.suggest{left:8px;top:74px;width:514px;font:12px 'Noto Sans Mono',monospace}"
+].join('\n');
+
+screens.push({
+  number: '2.14', file: '2.14-path-suggestions.html', title: 'SFTP · Path suggestions', size: [1100, 640],
+  description: 'A path is typed in the remote address bar: the list under it offers the folders of the folder typed so far that start with the last part (here all of /var/www/shop). Tab completes, Up and Down choose, Enter or a click opens, Escape closes the list. The local pane has the same list for local folders.',
+  css: SFTP_CSS + "\n" + RIGHTS_CSS + "\n" + SUGGEST_CSS,
+  body: sftpWindow({ status: 'connected', bottom: 'empty', rights: true, remotePath: typedPath, remoteOverlay: suggestions })
 });
 
 /**

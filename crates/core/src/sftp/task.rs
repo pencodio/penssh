@@ -84,6 +84,12 @@ enum Done {
     },
     /// A Log line from work that runs on its own (a last folder that did not open).
     Log(LogLevel, String),
+    /// The folder names of a folder were read for the path suggestions, or not.
+    FolderNames {
+        local: bool,
+        folder: Folder,
+        result: Result<Vec<String>, String>,
+    },
     /// A bookmark change was saved, or not.
     Bookmark {
         path: String,
@@ -166,6 +172,7 @@ pub(crate) async fn run(
     let (done, mut done_receiver) = mpsc::unbounded_channel();
     let (transfer_done, mut transfer_receiver) = mpsc::unbounded_channel();
     let mut snapshot = SftpSnapshot::starting(&setup.plan);
+    snapshot.local.home = crate::paths::home_dir().and_then(|home| Folder::from_local_path(&home));
     let settings = crate::settings::read(setup.settings.settings_file.as_deref());
     if let Some(warning) = settings.warning.as_deref() {
         snapshot.add_log(LogLevel::Warning, warning);
@@ -477,6 +484,7 @@ impl Core {
                     self.list_remote(folder, kind);
                 }
             }
+            SftpCommand::ListFolders { local, folder } => self.list_folder_names(local, folder),
             SftpCommand::ChangePermissions {
                 folder,
                 names,
@@ -701,6 +709,46 @@ impl Core {
                 select: None,
                 ends_busy: false,
                 ends_operation: false,
+            });
+        });
+    }
+
+    /// Reads the folder names of a folder for the path suggestions (screen 2.14): a local folder
+    /// on a blocking thread, a remote folder through the listing session, outside the listing
+    /// gate. The pane's folder, history, loading state and banner do not change. While not
+    /// connected the remote answer is "none" without a Log line.
+    ///
+    /// @param local the pane.
+    /// @param folder the folder.
+    fn list_folder_names(&mut self, local: bool, folder: Folder) {
+        let done = self.done.clone();
+        if local {
+            tokio::spawn(async move {
+                let asked = folder.clone();
+                let result = tokio::task::spawn_blocking(move || super::local_folder_names(&asked))
+                    .await
+                    .unwrap_or_else(|_| Err("The folder could not be read.".to_owned()));
+                let _ = done.send(Done::FolderNames {
+                    local: true,
+                    folder,
+                    result,
+                });
+            });
+            return;
+        }
+        let Some(lister) = self.lister().filter(|_| self.link.is_connected()) else {
+            self.snapshot.remote.add_folder_names(folder, None);
+            return;
+        };
+        tokio::spawn(async move {
+            let result = lister
+                .list(&folder.text())
+                .await
+                .map(|entries| super::completion::folder_names(&entries));
+            let _ = done.send(Done::FolderNames {
+                local: false,
+                folder,
+                result,
             });
         });
     }
@@ -1067,6 +1115,11 @@ impl Core {
                 show_opening(self.snapshot.pane_mut(local), request, latest, folder);
             }
             Done::Log(level, text) => self.log(level, &text),
+            Done::FolderNames {
+                local,
+                folder,
+                result,
+            } => super::report_folder_names(&mut self.snapshot, local, folder, result),
             Done::Bookmark { path, add, result } => {
                 super::report_bookmark(&mut self.snapshot, &path, add, &result);
             }
@@ -1131,6 +1184,7 @@ impl Core {
         let reconnected = self.remote_folder.is_some();
         self.link.connected();
         let home = Folder::from_remote_path(&live.home);
+        self.snapshot.remote.home = Some(home.clone());
         let lister = Lister::new(
             live.listing.clone(),
             live.handles.last().cloned(),

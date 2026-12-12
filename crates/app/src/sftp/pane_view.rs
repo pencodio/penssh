@@ -1,15 +1,19 @@
 // Design screens: 2.1, 2.1d (empty), 2.5 (dimmed), 2.3 (connecting cover), 2.6, 2.6b, 2.8, 2.9,
 // 2.11 (Permissions and Owner columns), 2.12c (footer while permissions change), 2.13 (Bookmarks
-// button).
+// button), 2.14 (address bar while a path is typed; the list itself is in `path_suggest.rs`).
 
 //! Draws one file pane of the SFTP window (`.pane`, `.pane-head`, `.path`, `.cols`, `.row`,
 //! `.foot`) and turns clicks and drags into [`PaneEvent`]s. The state lives in [`Pane`]; the
 //! window decides what each event does.
 
-use eframe::egui::{self, Align2, Key, Pos2, Rect, ScrollArea, Sense, StrokeKind, Ui, Vec2};
+use eframe::egui::{
+    self, Align2, EventFilter, Key, Modifiers, Pos2, Rect, ScrollArea, Sense, StrokeKind, Ui, Vec2,
+};
 use penssh_core::entry::SortColumn;
+use penssh_core::sftp::{Folder, FolderNames};
 
 use crate::sftp::pane::{FileRow, Pane, RowKind};
+use crate::sftp::path_suggest::{Place, Suggestions};
 use crate::ui::icons::Icon;
 use crate::ui::menu::dropdown_box;
 use crate::ui::pen::{self, Button, ButtonKind, ButtonSize, InputStyle};
@@ -38,8 +42,10 @@ pub enum PaneEvent {
     BookmarksMenu(Pos2),
     /// A part of the path was clicked: -1 for the root.
     PathPart(i32),
-    /// A path was typed and Enter pressed.
+    /// A path was typed and Enter pressed (or a suggestion was opened).
     PathTyped(String),
+    /// The path suggestions need the folder names of a folder (screen 2.14).
+    ListFolders(Folder),
     /// The filter text changed.
     Filter(String),
     /// A column head was clicked: 0 name, 1 size, 2 modified, 3 permissions, 4 owner.
@@ -100,6 +106,10 @@ pub struct PaneView {
     editing_path: Option<String>,
     /// The path box was just opened for editing: give it the keyboard.
     focus_path: bool,
+    /// The path suggestions of the path box (screen 2.14).
+    suggestions: Suggestions,
+    /// Put the cursor at the end of the path box's text on the next frame (after a Tab).
+    cursor_to_end: bool,
     /// Scroll so the cursor row is visible on the next frame.
     pub scroll_to_cursor: bool,
     /// Outline the cursor row: the keyboard moved it last.
@@ -117,12 +127,75 @@ impl Default for PaneView {
         PaneView {
             editing_path: None,
             focus_path: false,
+            suggestions: Suggestions::default(),
+            cursor_to_end: false,
             scroll_to_cursor: false,
             show_cursor: false,
             pressed: None,
             offset: 0.0,
             rect: Rect::NOTHING,
         }
+    }
+}
+
+impl PaneView {
+    /// Hands the folder names core read for the path suggestions to the path box.
+    ///
+    /// @param answers the pane snapshot's answers, oldest first.
+    pub fn take_folder_names(&mut self, answers: &[FolderNames]) {
+        self.suggestions.take_answers(answers);
+    }
+
+    /// Opens the path box for editing with a text, the cursor at its end and the suggestion
+    /// list open as after typing (design preview 2.14 and tests).
+    ///
+    /// @param text the text.
+    #[cfg(any(test, feature = "design-preview"))]
+    pub fn type_path(&mut self, text: &str) {
+        self.editing_path = Some(text.to_owned());
+        self.focus_path = true;
+        self.suggestions.begin();
+        self.suggestions.typed();
+        self.cursor_to_end = true;
+    }
+
+    /// Chooses a line of the open suggestion list, as Down does (design preview 2.14).
+    ///
+    /// @param place where the typed text is read from.
+    #[cfg(any(test, feature = "design-preview"))]
+    pub fn step_suggestion(&mut self, place: &Place) {
+        if let Some(text) = self.editing_path.as_deref() {
+            self.suggestions.step(text, place, true);
+        }
+    }
+
+    /// The lines of the suggestion list while it shows, and the chosen one (tests).
+    ///
+    /// @param pane the pane the box belongs to.
+    /// @return the folder names (empty when the list does not show) and the chosen index.
+    #[cfg(test)]
+    pub fn suggestion_lines(&self, pane: &Pane) -> (Vec<String>, Option<usize>) {
+        let place = Place::of(pane);
+        let Some(text) = self.editing_path.as_deref() else {
+            return (Vec::new(), None);
+        };
+        if !self.suggestions.visible(text, &place) {
+            return (Vec::new(), None);
+        }
+        let names = self
+            .suggestions
+            .offer(text, &place)
+            .map(|offer| offer.names)
+            .unwrap_or_default();
+        (names, self.suggestions.selected())
+    }
+
+    /// The text of the path box while it is edited.
+    ///
+    /// @return the text, or None when it is not edited.
+    #[cfg(test)]
+    pub fn editing_path(&self) -> Option<&str> {
+        self.editing_path.as_deref()
     }
 }
 
@@ -417,42 +490,8 @@ fn draw_path(
 ) {
     let theme = theme();
     let edit_id = ui.scope_id().with(("path-edit", pane.local));
-    if let Some(text) = view.editing_path.as_mut() {
-        pen::paint_input_frame(ui, rect, true);
-        let edit_rect = Rect::from_min_max(
-            Pos2::new(rect.left() + 11.0, rect.center().y - 9.0),
-            Pos2::new(rect.right() - 8.0, rect.center().y + 9.0),
-        );
-        let mut child = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(edit_rect)
-                .layout(pen::row()),
-        );
-        let response = child.add(
-            egui::TextEdit::singleline(text)
-                .id(edit_id)
-                .frame(egui::Frame::NONE)
-                .margin(egui::Margin::ZERO)
-                .font(theme.mono(12.0))
-                .text_color(theme.ink)
-                .desired_width(edit_rect.width()),
-        );
-        if std::mem::take(&mut view.focus_path) {
-            response.request_focus();
-            select_all_text(ui.ctx(), edit_id, text);
-        }
-        let (enter, escape) = ui.input(|input| {
-            (
-                input.key_pressed(Key::Enter),
-                input.key_pressed(Key::Escape),
-            )
-        });
-        if response.lost_focus() || escape {
-            let typed = view.editing_path.take().unwrap_or_default();
-            if enter && !escape {
-                events.push(PaneEvent::PathTyped(typed));
-            }
-        }
+    if view.editing_path.is_some() {
+        draw_path_edit(ui, rect, pane, view, edit_id, events);
         return;
     }
 
@@ -530,7 +569,136 @@ fn draw_path(
     if background.on_hover_cursor(egui::CursorIcon::Text).clicked() && !clicked_part {
         view.editing_path = Some(pane.path_text());
         view.focus_path = true;
+        view.suggestions.begin();
     }
+}
+
+/// Draws the path box while a path is typed, with its suggestion list (screen 2.14). Tab
+/// completes, Up and Down choose a line, Enter opens the chosen line or the typed path, a
+/// pressed line opens it, Escape closes the list and then ends editing; Tab never moves the
+/// focus out of the box.
+///
+/// @param ui the window.
+/// @param rect the box.
+/// @param pane the pane state.
+/// @param view what the pane remembers.
+/// @param edit_id the text box.
+/// @param events where to put what the user did.
+fn draw_path_edit(
+    ui: &mut Ui,
+    rect: Rect,
+    pane: &Pane,
+    view: &mut PaneView,
+    edit_id: egui::Id,
+    events: &mut Vec<PaneEvent>,
+) {
+    let theme = theme();
+    let place = Place::of(pane);
+    let Some(mut text) = view.editing_path.take() else {
+        return;
+    };
+    if view.suggestions.after_answers(&mut text, &place) {
+        view.cursor_to_end = true;
+    }
+    if ui.memory(|memory| memory.has_focus(edit_id)) {
+        // Shift+Tab first: a plain Tab pattern also takes Shift+Tab.
+        let (back_tab, tab, up, down) = ui.input_mut(|input| {
+            (
+                input.consume_key(Modifiers::SHIFT, Key::Tab),
+                input.consume_key(Modifiers::NONE, Key::Tab),
+                input.consume_key(Modifiers::NONE, Key::ArrowUp),
+                input.consume_key(Modifiers::NONE, Key::ArrowDown),
+            )
+        });
+        if (tab || back_tab) && view.suggestions.tab(&mut text, &place, back_tab) {
+            view.cursor_to_end = true;
+        }
+        if up || down {
+            view.suggestions.step(&text, &place, down);
+        }
+    }
+    if let Some(folder) = view.suggestions.folder_to_ask(&text, &place) {
+        events.push(PaneEvent::ListFolders(folder));
+    }
+
+    let pressed_on_list = view.suggestions.pressed_on_list(ui);
+    let list_id = ui.scope_id().with(("path-suggest", pane.local));
+    if let Some(path) = view.suggestions.show_list(ui, rect, &text, &place, list_id) {
+        view.suggestions.end();
+        ui.memory_mut(|memory| memory.surrender_focus(edit_id));
+        events.push(PaneEvent::PathTyped(path));
+        return;
+    }
+
+    pen::paint_input_frame(ui, rect, true);
+    let edit_rect = Rect::from_min_max(
+        Pos2::new(rect.left() + 11.0, rect.center().y - 9.0),
+        Pos2::new(rect.right() - 8.0, rect.center().y + 9.0),
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(edit_rect)
+            .layout(pen::row()),
+    );
+    let cursor_to_end = std::mem::take(&mut view.cursor_to_end);
+    if cursor_to_end {
+        let end = text.chars().count();
+        select_text(ui.ctx(), edit_id, end, end);
+    }
+    let response = child.add(
+        egui::TextEdit::singleline(&mut text)
+            .id(edit_id)
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::ZERO)
+            .font(theme.mono(12.0))
+            .text_color(theme.ink)
+            .desired_width(edit_rect.width())
+            .event_filter(EventFilter {
+                tab: true,
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                escape: true,
+            }),
+    );
+    if std::mem::take(&mut view.focus_path) {
+        response.request_focus();
+        if !cursor_to_end {
+            select_all_text(ui.ctx(), edit_id, &text);
+        }
+    }
+    if response.changed() {
+        view.suggestions.typed();
+    }
+    let (enter, escape) = ui.input(|input| {
+        (
+            input.key_pressed(Key::Enter),
+            input.key_pressed(Key::Escape),
+        )
+    });
+    if escape {
+        if view.suggestions.escape(&text, &place) {
+            view.editing_path = Some(text);
+        } else {
+            view.suggestions.end();
+            response.surrender_focus();
+        }
+        return;
+    }
+    if response.lost_focus() {
+        if pressed_on_list && !enter {
+            // The list's scroll bar was pressed: keep editing.
+            response.request_focus();
+            view.editing_path = Some(text);
+            return;
+        }
+        let chosen = view.suggestions.chosen_path(&text, &place);
+        view.suggestions.end();
+        if enter {
+            events.push(PaneEvent::PathTyped(chosen.unwrap_or(text)));
+        }
+        return;
+    }
+    view.editing_path = Some(text);
 }
 
 /// Selects all the text of a text box.

@@ -1,10 +1,11 @@
-//! The SFTP window (design screens 2.1 to 2.12c): two file panes, the toolbar, the Queue and Log
+//! The SFTP window (design screens 2.1 to 2.14): two file panes, the toolbar, the Queue and Log
 //! tabs, and its dialogs.
 
 pub mod explorer_drag;
 pub mod explorer_drop;
 pub mod pane;
 pub mod pane_view;
+pub mod path_suggest;
 pub mod permissions_dialog;
 pub mod queue_view;
 pub mod restored;

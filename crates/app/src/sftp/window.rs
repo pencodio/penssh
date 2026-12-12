@@ -1,5 +1,5 @@
 // Design screens: 2.1, 2.1b, 2.1c, 2.1d, 2.1e, 2.1f, 2.2, 2.2b, 2.3, 2.3b, 2.4, 2.5, 2.5b, 2.6,
-// 2.6b, 2.6c, 2.6d, 2.7, 2.8, 2.9, 2.10, 2.11, 2.12, 2.12b, 2.12c, 2.13.
+// 2.6b, 2.6c, 2.6d, 2.7, 2.8, 2.9, 2.10, 2.11, 2.12, 2.12b, 2.12c, 2.13, 2.14.
 
 //! The SFTP window: the toolbar and connection status, the banners (connect failed, lost
 //! connection, a failed operation), the local and remote panes, the Queue and Log tabs, the
@@ -464,6 +464,9 @@ impl SftpWindow {
             if let Some(folder) = pane_snapshot.opening.as_ref() {
                 self.pane(local).show_opening(folder);
             }
+            self.pane(local).home.clone_from(&pane_snapshot.home);
+            self.view(local)
+                .take_folder_names(&pane_snapshot.folder_names);
             let waiting = if local {
                 &mut self.local_waiting
             } else {
@@ -1290,6 +1293,9 @@ impl SftpWindow {
                     if let Some(folder) = self.pane(local).typed_target(&typed) {
                         self.list(local, folder, ListKind::Open);
                     }
+                }
+                PaneEvent::ListFolders(folder) => {
+                    self.handle.send(SftpCommand::ListFolders { local, folder });
                 }
                 PaneEvent::Filter(filter) => self.pane(local).set_filter(&filter),
                 PaneEvent::Sort(column) => self.pane(local).sort_by(column),
@@ -3042,6 +3048,35 @@ impl SftpWindow {
         self.sync(0.0);
     }
 
+    /// Types a path in a pane's address bar with its suggestions read, and chooses a line as
+    /// Down does (design screen 2.14).
+    ///
+    /// @param local the pane.
+    /// @param text the typed text.
+    /// @param downs how many times Down is pressed.
+    #[cfg(any(test, feature = "design-preview"))]
+    fn show_typed_path(&mut self, local: bool, text: &str, downs: usize) {
+        self.view(local).type_path(text);
+        let place = crate::sftp::path_suggest::Place::of(self.pane(local));
+        if let Some(split) = penssh_core::sftp::completion::split_typed(
+            text,
+            local,
+            &place.current,
+            place.home.as_ref(),
+        ) {
+            self.handle.send(SftpCommand::ListFolders {
+                local,
+                folder: split.folder,
+            });
+        }
+        let snapshot = self.handle.snapshot();
+        self.view(local)
+            .take_folder_names(&snapshot.pane(local).folder_names);
+        for _ in 0..downs {
+            self.view(local).step_suggestion(&place);
+        }
+    }
+
     /// Puts the window in one of the states of the design screens, with fixture data. The menu,
     /// dialog and drag screens go through the same code as a real click.
     ///
@@ -3163,6 +3198,8 @@ impl SftpWindow {
             "2.6c" => self.open_drive_menu(ctx, Pos2::new(122.0, 102.0)),
             // The remote Bookmarks list under its button; /var/www/shop is bookmarked.
             "2.13" => self.open_bookmarks_menu(ctx, false, Pos2::new(632.0, 104.0)),
+            // A path typed in the remote bar: the folders of /var/www/shop, "html" chosen.
+            "2.14" => self.show_typed_path(false, "/var/www/shop/", 2),
             "2.6d" => self.open_context_menu(ctx, false, 6, Pos2::new(760.0, 386.0)),
             "2.7" => self.show_delete(true),
             "2.11" => {
@@ -3327,6 +3364,34 @@ impl SftpWindow {
     #[cfg(test)]
     pub fn pane_state(&self, local: bool) -> &Pane {
         if local { &self.local } else { &self.remote }
+    }
+
+    /// Gives the text of a pane's address bar while it is edited (tests).
+    ///
+    /// @param local true for the local pane.
+    /// @return the text, or None when the bar is not edited.
+    #[cfg(test)]
+    pub fn path_edit(&self, local: bool) -> Option<String> {
+        let view = if local {
+            &self.local_view
+        } else {
+            &self.remote_view
+        };
+        view.editing_path().map(str::to_owned)
+    }
+
+    /// Gives the lines of a pane's suggestion list while it shows, and the chosen one (tests).
+    ///
+    /// @param local true for the local pane.
+    /// @return the folder names (empty when the list does not show) and the chosen index.
+    #[cfg(test)]
+    pub fn suggestion_lines(&self, local: bool) -> (Vec<String>, Option<usize>) {
+        let (view, pane) = if local {
+            (&self.local_view, &self.local)
+        } else {
+            (&self.remote_view, &self.remote)
+        };
+        view.suggestion_lines(pane)
     }
 
     /// Gives where a pane was drawn last (tests).

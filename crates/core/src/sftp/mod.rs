@@ -6,6 +6,7 @@
 //! Previews and UI tests use [`SftpHandle::fixtures`], which answers from
 //! `crate::fixtures` at once and changes only its copy in memory (`fake.rs`).
 
+pub mod completion;
 mod fake;
 pub mod link;
 pub mod permissions;
@@ -179,6 +180,46 @@ pub struct PaneSnapshot {
     pub opening: Option<Folder>,
     /// A delete or a permissions change runs (the footer spinner).
     pub busy: bool,
+    /// The answers to [`SftpCommand::ListFolders`] for the path suggestions (screen 2.14),
+    /// oldest first, at most [`MAX_FOLDER_NAMES`].
+    pub folder_names: Vec<FolderNames>,
+    /// The home folder that `~` names in a typed path: the Windows user folder, or the login
+    /// folder once connected. None while unknown.
+    pub home: Option<Folder>,
+}
+
+impl PaneSnapshot {
+    /// Adds an answer for the path suggestions, dropping the oldest past the limit.
+    ///
+    /// @param folder the folder that was asked for, as asked.
+    /// @param names its folder names, or None when it could not be read.
+    pub fn add_folder_names(&mut self, folder: Folder, names: Option<Vec<String>>) {
+        let serial = self.folder_names.last().map_or(1, |last| last.serial + 1);
+        self.folder_names.push(FolderNames {
+            serial,
+            folder,
+            names: names.map(Arc::new),
+        });
+        if self.folder_names.len() > MAX_FOLDER_NAMES {
+            let extra = self.folder_names.len() - MAX_FOLDER_NAMES;
+            self.folder_names.drain(..extra);
+        }
+    }
+}
+
+/// The most answers for the path suggestions a pane snapshot keeps.
+pub const MAX_FOLDER_NAMES: usize = 16;
+
+/// The folder names of one folder, for the path suggestions (screen 2.14).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderNames {
+    /// Counts the answers of the pane; a higher number is newer.
+    pub serial: u64,
+    /// The folder as it was asked for.
+    pub folder: Folder,
+    /// Its folders and links to folders, sorted by name ignoring case; None when it could not be
+    /// read (or the window is not connected).
+    pub names: Option<Arc<Vec<String>>>,
 }
 
 /// The red error banner (screen 2.1e).
@@ -328,6 +369,10 @@ pub enum SftpCommand {
         folder: Folder,
         kind: ListKind,
     },
+    /// Read the folder names of a folder for the path suggestions (screen 2.14). The answer goes
+    /// to [`PaneSnapshot::folder_names`]; the pane's folder, history, loading state and banner
+    /// do not change.
+    ListFolders { local: bool, folder: Folder },
     /// Make a folder, then list the folder again with it selected.
     NewFolder {
         local: bool,
@@ -490,6 +535,43 @@ pub(crate) fn report_bookmark(
     }
 }
 
+/// Hands the folder names read for the path suggestions to a pane; a folder that could not be
+/// read logs a line and offers nothing (no banner).
+///
+/// @param snapshot the window's snapshot.
+/// @param local the pane.
+/// @param folder the folder that was asked for.
+/// @param result its folder names, or why it could not be read.
+pub(crate) fn report_folder_names(
+    snapshot: &mut SftpSnapshot,
+    local: bool,
+    folder: Folder,
+    result: Result<Vec<String>, String>,
+) {
+    match result {
+        Ok(names) => snapshot
+            .pane_mut(local)
+            .add_folder_names(folder, Some(names)),
+        Err(reason) => {
+            snapshot.add_log(
+                LogLevel::Info,
+                &format!("Could not read {} for suggestions: {reason}", folder.text()),
+            );
+            snapshot.pane_mut(local).add_folder_names(folder, None);
+        }
+    }
+}
+
+/// Reads the folder names of a local folder for the path suggestions. Blocks (a network drive
+/// may be slow): call it off the UI thread and off the async loop.
+///
+/// @param folder the folder.
+/// @return its folder names, or why it could not be read.
+pub(crate) fn local_folder_names(folder: &Folder) -> Result<Vec<String>, String> {
+    let entries = crate::local::list(&folder.local_path())?;
+    Ok(completion::folder_names(&entries))
+}
+
 /// The banner title of a bookmark that was not saved.
 pub const BOOKMARK_FAILED: &str = "Could not save the bookmark.";
 
@@ -572,6 +654,8 @@ impl SftpHandle {
         notify: Option<Notify>,
     ) -> SftpHandle {
         let mut snapshot = fake::empty_snapshot(title, "");
+        snapshot.local.home =
+            crate::paths::home_dir().and_then(|home| Folder::from_local_path(&home));
         snapshot.connection = ConnectionState::Failed {
             reason: reason.to_owned(),
         };
@@ -707,6 +791,38 @@ impl SftpHandle {
             });
     }
 
+    /// Reads folder names for the path suggestions of a window without a task that lists the
+    /// real disk (a failed window), on a thread of its own. Its remote pane has no folders.
+    ///
+    /// @param local the pane.
+    /// @param folder the folder.
+    fn real_disk_folder_names(&mut self, local: bool, folder: Folder) {
+        if !local {
+            let mut shared = self.lock();
+            shared.snapshot.remote.add_folder_names(folder, None);
+            shared.version += 1;
+            return;
+        }
+        let shared = self.shared.clone();
+        let notify = self.notify.clone();
+        let _ = std::thread::Builder::new()
+            .name(format!("{}-folder-names", crate::APP_NAME))
+            .spawn(move || {
+                let result = local_folder_names(&folder);
+                {
+                    let mut shared = match shared.lock() {
+                        Ok(guard) => guard,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    report_folder_names(&mut shared.snapshot, true, folder, result);
+                    shared.version += 1;
+                }
+                if let Some(notify) = notify {
+                    notify();
+                }
+            });
+    }
+
     /// Locks the snapshot, also after a panic elsewhere.
     ///
     /// @return the guard.
@@ -745,6 +861,12 @@ impl SftpHandle {
             && let SftpCommand::Bookmark { local, path, add } = command
         {
             self.fake_bookmark(local, path, add);
+            return;
+        }
+        if self.fake.as_ref().is_some_and(fake::Fake::reads_real_disk)
+            && let SftpCommand::ListFolders { local, folder } = command
+        {
+            self.real_disk_folder_names(local, folder);
             return;
         }
         if let Some(fake) = self.fake.as_mut() {

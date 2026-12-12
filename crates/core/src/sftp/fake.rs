@@ -83,6 +83,13 @@ impl Fake {
         }
     }
 
+    /// Tells whether the fake lists the real local disk (a window that could not start).
+    ///
+    /// @return true for the real disk.
+    pub(super) fn reads_real_disk(&self) -> bool {
+        self.source == Source::RealDisk
+    }
+
     /// The snapshot of screen 2.1: connected, `D:\Photos\2026` and `/var/www/shop`.
     ///
     /// @param title the window title.
@@ -90,6 +97,8 @@ impl Fake {
     pub(super) fn start_snapshot(&mut self, title: &str) -> SftpSnapshot {
         let mut snapshot = empty_snapshot(title, fixtures::REMOTE_ADDRESS);
         snapshot.connection = ConnectionState::Connected;
+        snapshot.local.home = Some(Folder::local("C:", owned(&["Users", "Public"])));
+        snapshot.remote.home = Some(Folder::from_remote_path("/home/deploy"));
         snapshot.drives = fixtures::DRIVES
             .iter()
             .map(|(letter, label)| Drive {
@@ -378,6 +387,14 @@ impl Fake {
             }
             // The handle saves bookmarks itself (`SftpHandle::fake_bookmark`).
             SftpCommand::Bookmark { .. } => {}
+            // A real-disk fake reads on a thread of the handle (`real_disk_folder_names`).
+            SftpCommand::ListFolders { local, folder } => {
+                let result = self
+                    .read(local, &folder)
+                    .map(|(_, entries)| super::completion::folder_names(&entries))
+                    .ok_or_else(|| crate::errors::NOT_FOUND.to_owned());
+                super::report_folder_names(snapshot, local, folder, result);
+            }
         }
     }
 
@@ -910,6 +927,102 @@ mod tests {
                 .starts_with("Bookmarks and last folders could not be read: ")),
             "{log:?}"
         );
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_fixture_window_answers_folder_names_without_changing_the_pane() {
+        let mut handle = SftpHandle::fixtures("web-01");
+        let before = handle.snapshot();
+        handle.send(SftpCommand::ListFolders {
+            local: false,
+            folder: Folder::from_remote_path("/var/www/shop"),
+        });
+        handle.send(SftpCommand::ListFolders {
+            local: false,
+            folder: Folder::from_remote_path("/nowhere"),
+        });
+        let after = handle.snapshot();
+        let answers = &after.remote.folder_names;
+        assert_eq!(answers.len(), 2);
+        assert_eq!(answers[0].folder.text(), "/var/www/shop");
+        let names: Vec<&str> = answers[0]
+            .names
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(names, ["current", "html", "logs", "uploads"]);
+        assert_eq!(answers[1].names, None);
+        assert!(answers[1].serial > answers[0].serial);
+        assert!(
+            after.log.last().is_some_and(|line| line
+                .text
+                .starts_with("Could not read /nowhere for suggestions: ")),
+            "{:?}",
+            after.log
+        );
+        // The pane's folder, history and banner stay as they were.
+        assert_eq!(after.error, None);
+        assert_eq!(
+            after.remote.listing.as_ref().map(|listing| listing.serial),
+            before.remote.listing.as_ref().map(|listing| listing.serial)
+        );
+        assert!(!after.remote.loading);
+        assert_eq!(
+            after.remote.home.as_ref().map(Folder::text).as_deref(),
+            Some("/home/deploy")
+        );
+    }
+
+    #[test]
+    fn a_pane_keeps_the_newest_sixteen_folder_answers() {
+        let mut pane = crate::sftp::PaneSnapshot::default();
+        for index in 0..20 {
+            pane.add_folder_names(Folder::from_remote_path(&format!("/f{index}")), None);
+        }
+        assert_eq!(pane.folder_names.len(), crate::sftp::MAX_FOLDER_NAMES);
+        assert_eq!(pane.folder_names[0].folder.text(), "/f4");
+        assert_eq!(pane.folder_names[15].serial, 20);
+    }
+
+    #[test]
+    fn a_failed_window_reads_local_folder_names_on_a_thread_of_its_own() {
+        let folder = std::env::temp_dir().join(format!(
+            "penssh-fake-names-{}",
+            crate::profiles::new_id(&[])
+        ));
+        std::fs::create_dir_all(folder.join("Beta")).unwrap();
+        std::fs::create_dir_all(folder.join("alpha")).unwrap();
+        std::fs::write(folder.join("file.txt"), "x").unwrap();
+        let (sender, woken) = std::sync::mpsc::channel();
+        let sender = std::sync::Mutex::new(sender);
+        let notify: crate::agent::Notify = Arc::new(move || {
+            let _ = sender.lock().unwrap().send(());
+        });
+        let mut handle = SftpHandle::failed("web-01", "No such host.", None, Some(notify));
+        let asked = Folder::from_local_path(&folder).unwrap();
+        handle.send(SftpCommand::ListFolders {
+            local: true,
+            folder: asked.clone(),
+        });
+        woken
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the window is woken after the read");
+        let answers = handle.snapshot().local.folder_names;
+        assert_eq!(answers.len(), 1);
+        assert_eq!(answers[0].folder, asked);
+        assert_eq!(
+            answers[0].names.as_deref(),
+            Some(&vec!["alpha".to_owned(), "Beta".to_owned()])
+        );
+        // Its remote pane has no folders, at once.
+        handle.send(SftpCommand::ListFolders {
+            local: false,
+            folder: Folder::from_remote_path("/"),
+        });
+        assert_eq!(handle.snapshot().remote.folder_names[0].names, None);
         let _ = std::fs::remove_dir_all(&folder);
     }
 
