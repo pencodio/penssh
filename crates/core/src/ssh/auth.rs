@@ -84,12 +84,9 @@ pub async fn login(
     };
     if offers(MethodKind::PublicKey) {
         for file in files.iter().filter(|file| !file.trim().is_empty()) {
-            let Some((name, path, key)) = unlock_file(file, attempt, &tried_keys).await else {
+            let Some((name, key)) = unlock_for_login(file, attempt, &mut tried_keys).await else {
                 continue;
             };
-            tried_keys.insert(key.public_key().fingerprint(HashAlg::Sha256).to_string());
-            // Only the agent keeps it, so it locks with the agent's other keys.
-            attempt.agent.add_unlocked(path, key.clone());
             if try_key(handle, &user, key).await? {
                 return Ok(format!("the key {name}"));
             }
@@ -129,6 +126,25 @@ pub fn rejected_text(tried: &[String]) -> String {
             rest.join(", ")
         ),
     }
+}
+
+/// Unlocks a key file for a login (asking for its passphrase when needed) and hands the key to
+/// the agent. Only the agent keeps it, so it locks with the agent's other keys and a later
+/// reconnect asks again (docs/spec.md, "Connection states").
+///
+/// @param file the key file as written.
+/// @param attempt the attempt.
+/// @param tried_keys the fingerprints tried so far; the key's is added.
+/// @return the key's file name and the key, or None when it was skipped or unreadable.
+async fn unlock_for_login(
+    file: &str,
+    attempt: &Attempt<'_>,
+    tried_keys: &mut HashSet<String>,
+) -> Option<(String, Arc<PrivateKey>)> {
+    let (name, path, key) = unlock_file(file, attempt, tried_keys).await?;
+    tried_keys.insert(key.public_key().fingerprint(HashAlg::Sha256).to_string());
+    attempt.agent.add_unlocked(path, key.clone());
+    Some((name, key))
 }
 
 /// The keys unlocked in the agent, with their names. A window keeps no decrypted key of its own
@@ -477,7 +493,103 @@ async fn send_password(
 
 #[cfg(test)]
 mod tests {
-    use super::rejected_text;
+    use std::collections::HashSet;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use tokio::sync::mpsc;
+
+    use super::{rejected_text, unlock_for_login, unlocked_keys};
+    use crate::agent::keys::tests::ED25519_ENCRYPTED;
+    use crate::agent::server::ServedKey;
+    use crate::agent::{AgentCommand, AgentKeys};
+    use crate::places::{Places, PlacesData};
+    use crate::secrets::Secret;
+    use crate::ssh::connect::Attempt;
+    use crate::ssh::plan::{HostRef, Plan};
+    use crate::ssh::{Answers, Event, Prompt, PromptAnswer, SharedAnswers, Talk};
+
+    #[test]
+    fn a_window_keeps_no_decrypted_key_so_a_locked_key_is_asked_for_again() {
+        let folder =
+            std::env::temp_dir().join(format!("penssh-auth-test-{}", crate::profiles::new_id(&[])));
+        std::fs::create_dir_all(&folder).unwrap();
+        let key_file = folder.join("id_test");
+        std::fs::write(&key_file, ED25519_ENCRYPTED).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (commands, mut agent_commands) = mpsc::unbounded_channel();
+            let (agent, ring) = AgentKeys::with_commands(Vec::new(), commands);
+            let settings = crate::ssh::Settings {
+                known_hosts: folder.join("known_hosts"),
+                credentials: false,
+                home: Some(folder.clone()),
+                settings_file: None,
+                tar_stream: false,
+                edit_temp: None,
+                journal: None,
+                open_copies: false,
+                places: Places::in_memory(PlacesData::default()),
+            };
+            let plan = Plan {
+                title: "test".to_owned(),
+                target: HostRef::Profile("test".to_owned()),
+                hops: Vec::new(),
+                remote_folder: String::new(),
+            };
+            // One window's answers, shared by its first connection and its reconnect.
+            let answers: SharedAnswers = Arc::new(Mutex::new(Answers::default()));
+            let (events, mut window) = mpsc::unbounded_channel();
+            let talk = Talk::new(events, 1);
+            let attempt = Attempt {
+                plan: &plan,
+                settings: &settings,
+                agent: &agent,
+                answers: &answers,
+                talk: &talk,
+            };
+            // The window answers every passphrase dialog and counts them.
+            let asked = Arc::new(AtomicUsize::new(0));
+            let counter = asked.clone();
+            tokio::spawn(async move {
+                while let Some((_, event)) = window.recv().await {
+                    if let Event::Ask(Prompt::Passphrase { .. }, reply) = event {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        let _ = reply.send(PromptAnswer::Secret {
+                            secret: Secret::new("correct horse".to_owned()),
+                            remember: false,
+                        });
+                    }
+                }
+            });
+            let file = key_file.to_string_lossy().into_owned();
+
+            // First connection: the key is unlocked and handed to the agent.
+            let first = unlock_for_login(&file, &attempt, &mut HashSet::new()).await;
+            assert!(first.is_some());
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+            let Some(AgentCommand::AddUnlocked { key, .. }) = agent_commands.recv().await else {
+                panic!("the key did not go to the agent");
+            };
+            ring.write()
+                .unwrap()
+                .push(ServedKey::new(key.0, "id_test").unwrap());
+            assert_eq!(unlocked_keys(&attempt).len(), 1);
+
+            // Lock all: the agent wipes the key, and the window has no copy of its own.
+            ring.write().unwrap().clear();
+            assert!(unlocked_keys(&attempt).is_empty());
+
+            // The reconnect asks for the passphrase again.
+            let again = unlock_for_login(&file, &attempt, &mut HashSet::new()).await;
+            assert!(again.is_some());
+            assert_eq!(asked.load(Ordering::SeqCst), 2);
+        });
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     #[test]
     fn the_rejected_methods_are_listed() {
