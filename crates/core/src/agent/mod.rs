@@ -15,6 +15,7 @@ pub mod public_keys;
 pub mod security;
 pub mod server;
 pub(crate) mod state;
+mod task;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -582,7 +583,7 @@ impl KeyAgent {
         let ring = core.ring();
         let outcomes = core.outcomes();
         let programs: ProgramsSlot = Arc::new(std::sync::RwLock::new(None));
-        engine.handle().spawn(state::run(
+        engine.handle().spawn(task::run(
             core,
             receiver,
             shared.clone(),
