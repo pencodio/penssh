@@ -1,15 +1,19 @@
 //! Tests of the counts a queue row keeps of its files, the next-file mark, the kept views of
 //! ended rows and the journal's version: random sequences of starts, ends, answers, pauses,
-//! lost connections, retries and cancels keep them equal to a full recount.
+//! lost connections, retries, cancels, Clear finished, restored journals and Discard keep them
+//! equal to a full recount, and the journal's version changes whenever its rows do.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use super::tally::{Tally, waits_one_by_one};
+use super::view::failure_note;
 use super::{FileJob, FileOutcome, Queue, RowLabel, RowRequest, TarJob, TarOutcome, Work};
 use crate::sftp::Folder;
 use crate::transfer::Direction;
 use crate::transfer::conflict::{ClashAnswer, DestEntry, Planned, PlannedFile, PlannedFolder};
+use crate::transfer::journal::JournalRow;
+use crate::transfer::pipelined::{download_part_name, upload_part_name};
 use crate::transfer::resume::PartFile;
 use crate::transfer::tar_stream::StreamEnd;
 
@@ -112,6 +116,92 @@ fn folder_row(name: &str, direction: Direction) -> RowRequest {
     }
 }
 
+/// A journal file as far as the journal version answers for it: its bytes, size and time left
+/// out, and a part file only when it is recorded (a running try's own part file is found by the
+/// journal's 2 s look).
+type StableFile = (
+    Vec<String>,
+    String,
+    Option<String>,
+    Option<(u64, Option<i64>, bool, String)>,
+    bool,
+);
+
+/// A journal row as far as the journal version answers for it.
+type StableRow = (
+    bool,
+    Vec<String>,
+    Vec<String>,
+    String,
+    String,
+    usize,
+    bool,
+    Vec<StableFile>,
+);
+
+/// The queue's journal rows as far as the journal version answers for them.
+///
+/// @param queue the queue.
+/// @return the rows.
+fn stable_journal(queue: &Queue) -> Vec<StableRow> {
+    let rows = queue
+        .rows
+        .iter()
+        .filter(|row| !row.finished() || failure_note(row).is_some());
+    let mut stable = Vec::new();
+    for (kept, row) in queue.journal_rows().into_iter().zip(rows) {
+        let mut files = Vec::new();
+        for file in kept.files {
+            let item = row.items.iter().find(|item| item.relative == file.relative);
+            let part = match item {
+                Some(item) => item.part.as_ref().map(|part| part.path.clone()),
+                None => file.part.clone(),
+            };
+            let answer = file.answer.map(|answer| {
+                (
+                    answer.existing_size,
+                    answer.existing_modified,
+                    answer.overwrite,
+                    answer.name,
+                )
+            });
+            if part.is_some() || answer.is_some() || file.skipped {
+                files.push((file.relative, file.destination, part, answer, file.skipped));
+            }
+        }
+        stable.push((
+            kept.upload,
+            kept.sources,
+            kept.folder,
+            kept.kind,
+            kept.name,
+            kept.count,
+            kept.paused,
+            files,
+        ));
+    }
+    stable
+}
+
+/// Checks that the journal version changed when what the journal keeps changed.
+///
+/// @param queue the queue.
+/// @param last the version and the journal rows after the step before.
+/// @param step the step, for the failure message.
+fn assert_journal_version(queue: &Queue, last: &mut Option<(u64, Vec<StableRow>)>, step: usize) {
+    let version = queue.journal_version();
+    let stable = stable_journal(queue);
+    if let Some((before, rows)) = last.as_ref()
+        && *rows != stable
+    {
+        assert_ne!(
+            *before, version,
+            "step {step}: the journal changed but its version did not"
+        );
+    }
+    *last = Some((version, stable));
+}
+
 /// Checks that every row's counts equal a full recount, that no file waiting to start one by
 /// one lies before the row's next-file mark, that the running files' jobs point at them, and
 /// that a kept view of an ended row is the view the row has now.
@@ -191,37 +281,35 @@ fn run_sequence(seed: u64) {
     let mut queue = Queue::new(3);
     queue.set_online(true);
     queue.set_tar_found(Some(true));
-    let plans: HashMap<u64, (String, usize, usize)> = [
-        (
-            queue.add(folder_row("Up", Direction::Upload)),
-            ("Up".to_owned(), 70, 9),
-        ),
-        (
-            queue.add(folder_row("Down", Direction::Download)),
-            ("Down".to_owned(), 30, 3),
-        ),
-        (
-            queue.add(folder_row("Few", Direction::Upload)),
-            ("Few".to_owned(), 8, 2),
-        ),
-    ]
-    .into_iter()
-    .collect();
+    queue.add(folder_row("Up", Direction::Upload));
+    queue.add(folder_row("Down", Direction::Download));
+    queue.add(folder_row("Few", Direction::Upload));
+    // Rows taken back from a journal get new ids: their plans go by name.
+    let plans: HashMap<&str, (usize, usize)> =
+        [("Up", (70, 9)), ("Down", (30, 3)), ("Few", (8, 2))]
+            .into_iter()
+            .collect();
+    let mut saved: Vec<JournalRow> = Vec::new();
+    let mut last = None;
     let mut now = Instant::now();
     let mut files: Vec<FileJob> = Vec::new();
     let mut batches: Vec<TarJob> = Vec::new();
     let mut cleanups: Vec<u64> = Vec::new();
     for step in 0..1_500 {
         now += Duration::from_millis(50);
-        match steps.below(14) {
+        match steps.below(17) {
             0..=3 => {
                 for work in queue.next_work(now) {
                     match work {
-                        Work::Check { row, .. } => {
-                            let (name, count, clash_every) = &plans[&row];
+                        Work::Check { row, request } => {
+                            let name = match &request.label {
+                                RowLabel::One { name, .. } => name.clone(),
+                                RowLabel::Files(_) => String::new(),
+                            };
+                            let (count, clash_every) = plans[name.as_str()];
                             queue.checked(
                                 row,
-                                plan(name, *count, *clash_every),
+                                plan(&name, count, clash_every),
                                 Vec::new(),
                                 Some(true),
                                 now,
@@ -243,8 +331,16 @@ fn run_sequence(seed: u64) {
                         Work::FolderTimes { job, .. } => queue.times_set(job, now),
                         Work::File(job) => {
                             if steps.one_in(2) {
+                                let path = match job.direction {
+                                    Direction::Upload => {
+                                        format!("{}/{}", job.folder, upload_part_name(&job.name))
+                                    }
+                                    Direction::Download => {
+                                        format!("{}\\{}", job.folder, download_part_name(&job.name))
+                                    }
+                                };
                                 job.track.set_part(PartFile {
-                                    path: format!("/srv/.{}.penssh-part", job.name),
+                                    path,
                                     size: job.size,
                                     modified: job.modified,
                                 });
@@ -305,6 +401,20 @@ fn run_sequence(seed: u64) {
                 queue.set_online(true);
             }
             11 => queue.retry_failed(),
+            14 => queue.clear_finished(),
+            15 => {
+                // The journal as it is now comes back later, as after a restart.
+                // A few rows at most, so the queue does not keep growing.
+                if saved.is_empty() {
+                    saved = queue.journal_rows();
+                    saved.truncate(2);
+                } else if queue.rows.len() < 6 {
+                    queue.restore(std::mem::take(&mut saved));
+                }
+            }
+            16 if steps.one_in(3) => {
+                queue.discard_restored();
+            }
             12 if steps.one_in(20) => {
                 let rows: Vec<u64> = queue.rows.iter().map(|row| row.id).collect();
                 if let Some(row) = rows.get(steps.below(rows.len())) {
@@ -317,6 +427,7 @@ fn run_sequence(seed: u64) {
             }
         }
         assert_in_step(&queue, now, step);
+        assert_journal_version(&queue, &mut last, step);
     }
 }
 

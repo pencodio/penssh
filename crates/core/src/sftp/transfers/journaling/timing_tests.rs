@@ -5,7 +5,8 @@
 //! journal's own tests.
 //!
 //! Run it with
-//! `scripts\build.ps1 test -p penssh-core --release queue_bookkeeping_timing -- --nocapture`;
+//! `scripts\build.ps1 test -p penssh-core --release queue_bookkeeping_timing -- --ignored --nocapture`
+//! (it is ignored in normal test runs);
 //! `PENSSH_TIMING_FILES` sets the number of files (2 000 when not set).
 
 use std::sync::mpsc;
@@ -263,6 +264,7 @@ fn run(files: usize, clash: bool) -> Spent {
 }
 
 #[test]
+#[ignore = "a timing note, not a check: run it by hand (see the file comment)"]
 fn queue_bookkeeping_timing() {
     let files = std::env::var("PENSSH_TIMING_FILES")
         .ok()

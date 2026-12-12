@@ -124,11 +124,20 @@ pub fn host_key(host: &HostRef) -> String {
     }
 }
 
+/// The window title of a test journal that cannot be written as text (TOML takes every journal
+/// PenSSH makes, so tests need this to reach that failure).
+#[cfg(test)]
+pub(crate) const UNWRITABLE_TITLE: &str = "unwritable-test-journal";
+
 /// Writes a journal as text.
 ///
 /// @param journal the journal.
 /// @return the TOML text, or why it cannot be written.
 pub fn to_text(journal: &Journal) -> Result<String, String> {
+    #[cfg(test)]
+    if journal.title == UNWRITABLE_TITLE {
+        return Err("this test journal cannot be written as text".to_owned());
+    }
     toml::to_string(journal).map_err(|error| error.to_string())
 }
 

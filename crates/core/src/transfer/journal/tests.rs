@@ -507,3 +507,28 @@ fn taken_files_no_window_kept_are_free_again() {
     std::fs::remove_dir_all(&folder).unwrap();
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn a_journal_that_cannot_become_text_is_a_failed_write() {
+    let mut unwritable = journal("profile/ab12", 5);
+    unwritable.title = super::UNWRITABLE_TITLE.to_owned();
+    assert!(to_text(&unwritable).is_err());
+    let folder = temp_folder("no-text");
+    let path = folder.join("instance-a-w1.toml");
+    let start = Instant::now();
+    let mut throttle = Throttle::default();
+    let write = throttle.decide(&unwritable, start, true).unwrap();
+    assert!(
+        apply(&path, &write).is_err(),
+        "the writer reports it failed"
+    );
+    assert!(!path.exists());
+    throttle.failed(&write);
+    assert!(!throttle.settled(&unwritable));
+    // Tried again at a later look, like any failed write.
+    assert_eq!(
+        throttle.decide(&unwritable, start + Duration::from_secs(2), false),
+        Some(write)
+    );
+    std::fs::remove_dir_all(&folder).unwrap();
+}

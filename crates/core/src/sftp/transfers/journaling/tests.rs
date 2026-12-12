@@ -328,3 +328,51 @@ fn the_rows_are_built_again_only_after_a_change_or_every_2_s() {
         assert_eq!(built(&transfers), 3);
     });
 }
+
+#[test]
+fn a_journal_that_cannot_become_text_is_logged_after_3_tries() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let folder = std::env::temp_dir().join(format!(
+            "penssh-journaling-no-text-{}",
+            crate::profiles::new_id(&[])
+        ));
+        std::fs::create_dir_all(&folder).unwrap();
+        let own = folder.join("instance-test-w1.toml");
+        let taken_file = folder.join("instance-test-t1.toml");
+        std::fs::write(&taken_file, "version = 1").unwrap();
+        let (done, _reports) = mpsc::unbounded_channel();
+        let mut transfers = Transfers::new(4, false, done);
+        transfers.set_journal(Keeping::start(
+            own.clone(),
+            "profile/ab12".to_owned(),
+            journal::UNWRITABLE_TITLE.to_owned(),
+        ));
+        transfers.restore_journal(Taken {
+            rows: vec![kept_row()],
+            files: vec![taken_file.clone()],
+        });
+        let mut now = std::time::Instant::now();
+        let mut tries = 0;
+        let is_logged = |transfers: &Transfers| {
+            transfers.logs.iter().any(|(_, line)| {
+                line.starts_with("The list of unfinished transfers could not be saved")
+            })
+        };
+        while !is_logged(&transfers) && tries < 200 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            now += journal::THROTTLE;
+            transfers.keep_journal(now, false);
+            tries += 1;
+        }
+        assert!(is_logged(&transfers), "{:?}", transfers.logs);
+        assert!(!own.exists(), "nothing was written");
+        assert!(taken_file.exists(), "kept while its rows are not saved");
+        transfers.finish_journal().unwrap().await.unwrap();
+        assert!(taken_file.exists(), "the last write failed too: it stays");
+        std::fs::remove_dir_all(&folder).unwrap();
+    });
+}
