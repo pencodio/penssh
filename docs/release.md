@@ -13,7 +13,7 @@ Everything below runs on the owner's PC except the GitHub steps. The GitHub repo
   1. `ci`: the CI workflow above.
   2. `build` (`windows-latest`, `contents: read`, no stored credentials, because it runs
      third-party build scripts): checks the tag against the `Cargo.toml` version, takes the release
-     notes from `CHANGELOG.md`, builds `--release`, runs `scripts/package.ps1` and
+     notes from `CHANGELOG.md`, builds with `--profile dist`, runs `scripts/package.ps1` and
      `scripts/check-package.ps1`, and uploads the artifact `release` (the zip, its `.sha256` file
      and `release-notes.md`).
   3. `publish` (`ubuntu-latest`, `contents: write`): downloads the artifact `release` and runs
@@ -28,8 +28,11 @@ Everything below runs on the owner's PC except the GitHub steps. The GitHub repo
   same as `licenses.allow` in `deny.toml`; change both together.
 - `scripts/release-notes.ps1 -Version <v>`: prints the `CHANGELOG.md` section of a version; fails
   when it is missing, still "unreleased" or empty.
+- `Cargo.toml` profiles: `release` (local builds, `scripts/build.ps1` with no arguments) uses thin
+  LTO so a rebuild is quick; `dist` inherits it with fat LTO and one codegen unit for the exes
+  that ship. The exes of `dist` are in `target\dist` (`target\x86_64-pc-windows-msvc\dist` in CI).
 - `scripts/package.ps1`: builds `dist\penssh-<version>-windows-x64.zip` and its SHA-256 file
-  from a finished release build. `dist/` is git-ignored.
+  from a finished `dist` build. `dist/` is git-ignored.
 - `scripts/check-package.ps1 [-Launch]`: smoke test of that zip (file list, checksum, version,
   notices, licence files; `-Launch` starts the unpacked exe and closes it again).
 
@@ -39,7 +42,8 @@ past SmartScreen), first version `0.1.0`.
 ## Dry run (no GitHub needed)
 
 1. Once: `cargo install cargo-about --locked --features cli`.
-2. `powershell -ExecutionPolicy Bypass -File scripts\build.ps1` (the release exe).
+2. `powershell -ExecutionPolicy Bypass -File scripts\build.ps1 build --profile dist -p penssh -p penssh-cli`
+   (the exes that ship).
 3. `powershell -ExecutionPolicy Bypass -File scripts\package.ps1`
 4. `powershell -ExecutionPolicy Bypass -File scripts\check-package.ps1 -Launch`
 5. Open `THIRD-PARTY-NOTICES.html` from the zip and read it. If cargo-about rejects a crate's

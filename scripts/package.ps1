@@ -3,8 +3,9 @@
     Builds the portable zip dist\penssh-<version>-windows-x64.zip and its SHA-256 file.
 
 .DESCRIPTION
-    Run it from anywhere. It expects the release exes to be built already (scripts\build.ps1
-    with no arguments, or cargo build --release in CI): penssh.exe and, in the same folder, the
+    Run it from anywhere. It expects the exes to be built already with the dist profile
+    (scripts\build.ps1 build --profile dist -p penssh -p penssh-cli, or the same cargo build in
+    CI): penssh.exe and, in the same folder, the
     penssh command penssh-cli.exe and its askpass helper penssh-askpass.exe, which the zip holds
     as cli\penssh.exe and cli\penssh-askpass.exe (docs/spec.md,
     Milestone 11). It also expects `cargo-about` to be installed (cargo install cargo-about
@@ -16,8 +17,8 @@
     Version for the file name. Default: the version in the root Cargo.toml.
 
 .PARAMETER Exe
-    Path to penssh.exe. Default: target\x86_64-pc-windows-msvc\release\penssh.exe, then
-    target\release\penssh.exe. penssh-cli.exe and penssh-askpass.exe are taken from the same
+    Path to penssh.exe. Default: the newer of target\x86_64-pc-windows-msvc\dist\penssh.exe and
+    target\dist\penssh.exe. penssh-cli.exe and penssh-askpass.exe are taken from the same
     folder.
 #>
 param(
@@ -37,8 +38,8 @@ try {
     if ($Exe -eq "") {
         # The newest of the two: a stale --target build must not win over a fresh plain build.
         $candidates = @(
-            "target\x86_64-pc-windows-msvc\release\penssh.exe",
-            "target\release\penssh.exe"
+            "target\x86_64-pc-windows-msvc\dist\penssh.exe",
+            "target\dist\penssh.exe"
         )
         $newestTime = [datetime]::MinValue
         foreach ($candidate in $candidates) {
@@ -52,7 +53,7 @@ try {
         }
     }
     if ($Exe -eq "" -or -not (Test-Path $Exe)) {
-        throw "penssh.exe not found. Build it first: scripts\build.ps1"
+        throw "penssh.exe not found. Build it first: scripts\build.ps1 build --profile dist -p penssh -p penssh-cli"
     }
 
     # A stale exe is the likely mistake of a dry run: refuse an exe older than the sources.
@@ -65,22 +66,22 @@ try {
         $newestSource = $newestCrateFile
     }
     if ($exeTime -lt $newestSource.LastWriteTimeUtc) {
-        throw "penssh.exe is older than the sources. Build it again: scripts\build.ps1"
+        throw "penssh.exe is older than the sources. Build it again: scripts\build.ps1 build --profile dist -p penssh -p penssh-cli"
     }
     $cliExe = Join-Path (Split-Path -Parent $Exe) "penssh-cli.exe"
     if (-not (Test-Path $cliExe)) {
-        throw "penssh-cli.exe not found next to penssh.exe. Build it first: scripts\build.ps1"
+        throw "penssh-cli.exe not found next to penssh.exe. Build it first: scripts\build.ps1 build --profile dist -p penssh -p penssh-cli"
     }
     if ((Get-Item $cliExe).LastWriteTimeUtc -lt $newestSource.LastWriteTimeUtc) {
-        throw "penssh-cli.exe is older than the sources. Build it again: scripts\build.ps1"
+        throw "penssh-cli.exe is older than the sources. Build it again: scripts\build.ps1 build --profile dist -p penssh -p penssh-cli"
     }
     # The askpass helper of password profiles, built from the same crate.
     $askpassExe = Join-Path (Split-Path -Parent $Exe) "penssh-askpass.exe"
     if (-not (Test-Path $askpassExe)) {
-        throw "penssh-askpass.exe not found next to penssh.exe. Build it first: scripts\build.ps1"
+        throw "penssh-askpass.exe not found next to penssh.exe. Build it first: scripts\build.ps1 build --profile dist -p penssh -p penssh-cli"
     }
     if ((Get-Item $askpassExe).LastWriteTimeUtc -lt $newestSource.LastWriteTimeUtc) {
-        throw "penssh-askpass.exe is older than the sources. Build it again: scripts\build.ps1"
+        throw "penssh-askpass.exe is older than the sources. Build it again: scripts\build.ps1 build --profile dist -p penssh -p penssh-cli"
     }
 
     $name = "penssh-$Version-windows-x64"

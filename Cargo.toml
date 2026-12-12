@@ -107,12 +107,25 @@ wildcard_imports = "deny"
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 
+# Our own crates keep line numbers for backtraces, without the full debug info that makes the
+# test exes large and slow to link.
+[profile.dev]
+debug = "line-tables-only"
+
 # Optimise dependencies in debug builds so egui stays smooth; our own crates stay fast to compile.
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
 
+# Local release builds (scripts\build.ps1 with no arguments): thin LTO and parallel code
+# generation, so a rebuild after a change takes a fraction of the dist build's time.
 [profile.release]
+lto = "thin"
+strip = true
+
+# The exes that ship (the release workflow and scripts\package.ps1): smallest and fastest code.
+[profile.dist]
+inherits = "release"
 lto = "fat"
 codegen-units = 1
 strip = true

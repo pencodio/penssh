@@ -1,5 +1,5 @@
 #Requires -Version 7.0
-# Keeps three build folders under a size limit. Run it from anywhere:
+# Keeps four build folders under a size limit. Run it from anywhere:
 #   pwsh -File scripts\clean-target.ps1            clean when a folder is over its limit
 #   pwsh -File scripts\clean-target.ps1 -DryRun    only print what would be deleted
 #
@@ -9,24 +9,26 @@
 # The limits:
 #   target\debug    15 GB   build files of the debug and test builds
 #   target\release  10 GB   build files of the release builds
+#   target\dist     10 GB   build files of the dist builds (the exes that ship)
 #   target\tmp       5 GB   folders the tests leave behind
 # Only the parts below count toward a limit: the exes next to them do not.
 #
 # When a folder is over its limit, the parts that were used longest ago are deleted first,
 # until the folder is under the limit again. A part is:
-#   target\debug, target\release   one compiled crate (build\<crate>\<hash>) or one incremental
+#   target\debug, release, dist    one compiled crate (build\<crate>\<hash>) or one incremental
 #                                  cache (incremental\<name>)
 #   target\tmp                     one top-level entry
 # Cargo rebuilds a deleted crate the next time it is needed. Parts used in the last hour are never
 # deleted, so the build that just ran stays whole. Only build\ and incremental\ are touched in
-# target\debug and target\release: the exes next to them (penssh.exe) are never deleted.
+# target\debug, target\release and target\dist: the exes next to them (penssh.exe) are never
+# deleted.
 # target\preview is never touched.
 # Nothing is cleaned while a cargo command of this project is running (its lock files are held),
 # so a running build or test is safe. Builds of other projects do not matter.
 #
 # Adapted from scripts\clean-target.ps1 of PenDevo (same owner).
 #
-# -DebugLimitGB, -ReleaseLimitGB and -TmpLimitGB change the limits for one run,
+# -DebugLimitGB, -ReleaseLimitGB (also target\dist) and -TmpLimitGB change the limits for one run,
 # -KeepRecentHours the "last hour".
 param(
     [switch] $DryRun,
@@ -223,12 +225,12 @@ function Invoke-Cleanup([string] $Name, [string] $Folder, [System.IO.FileSystemI
 <#
 .SYNOPSIS
 Tells whether a cargo command of this project is running: Cargo holds a lock on its lock files
-in target\debug or target\release for as long as it works there.
+in target\debug, target\release or target\dist for as long as it works there.
 .OUTPUTS
 $true when one of the lock files is held.
 #>
 function Test-CargoRunning {
-    foreach ($profileName in @("debug", "release")) {
+    foreach ($profileName in @("debug", "release", "dist")) {
         foreach ($lockName in @(".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock")) {
             $path = Join-Path (Join-Path $target $profileName) $lockName
             if (-not (Test-Path -LiteralPath $path)) {
@@ -253,7 +255,8 @@ function Test-CargoRunning {
 
 <#
 .SYNOPSIS
-Lists the parts of a profile folder (target\debug or target\release) that may be deleted:
+Lists the parts of a profile folder (target\debug, target\release or target\dist) that may be
+deleted:
 each compiled crate (build\<crate>\<hash>) and each incremental cache (incremental\<name>).
 .PARAMETER ProfileFolder
 The full path of the profile folder.
@@ -277,6 +280,9 @@ if (Test-CargoRunning) {
 
     $release = Join-Path $target "release"
     Invoke-Cleanup "target\release" $release (Get-BuildParts $release) $ReleaseLimitBytes
+
+    $dist = Join-Path $target "dist"
+    Invoke-Cleanup "target\dist" $dist (Get-BuildParts $dist) $ReleaseLimitBytes
 
     $tmp = Join-Path $target "tmp"
     $tmpParts = @(Get-ChildItem -LiteralPath $tmp -Force -ErrorAction SilentlyContinue)
