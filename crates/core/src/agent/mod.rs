@@ -158,8 +158,12 @@ pub struct AgentSnapshot {
     pub keys: Vec<KeyView>,
     /// The dialog asking for a passphrase, when open.
     pub prompt: Option<UnlockPrompt>,
-    /// A problem with Credential Manager, shown in the main window banner.
+    /// A problem of the agent (Credential Manager, a public key file, a pipe that stopped),
+    /// shown in the main window banner.
     pub message: Option<String>,
+    /// The terminals' pipe stopped while the pipe for other programs still serves: new
+    /// terminals get no `IdentityAgent`.
+    pub terminal_pipe_stopped: bool,
 }
 
 impl AgentSnapshot {
@@ -177,6 +181,7 @@ impl AgentSnapshot {
             keys: Vec::new(),
             prompt: None,
             message: None,
+            terminal_pipe_stopped: false,
         }
     }
 
@@ -201,10 +206,11 @@ impl AgentSnapshot {
     /// The pipe for the `IdentityAgent` of PenSSH's own terminals, while the agent runs. Other
     /// programs use `pipe_name`.
     ///
-    /// @return the terminal pipe's name, or None when the agent does not run.
+    /// @return the terminal pipe's name, or None when the agent does not run or that pipe
+    ///   stopped.
     pub fn terminal_pipe(&self) -> Option<&str> {
         match self.status {
-            AgentStatus::Running => Some(&self.terminal_pipe_name),
+            AgentStatus::Running if !self.terminal_pipe_stopped => Some(&self.terminal_pipe_name),
             _ => None,
         }
     }

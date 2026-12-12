@@ -213,6 +213,13 @@ impl AgentCore {
         self
     }
 
+    /// Puts a message in the main window's banner (see `AgentSnapshot::message`).
+    ///
+    /// @param message the text; never a secret.
+    pub(crate) fn report(&mut self, message: String) {
+        self.message = Some(message);
+    }
+
     /// The pipe of PenSSH's own terminals.
     ///
     /// @return its name.
@@ -949,6 +956,7 @@ impl AgentCore {
             keys,
             prompt: self.prompt.clone(),
             message: self.message.clone(),
+            terminal_pipe_stopped: false,
         }
     }
 }

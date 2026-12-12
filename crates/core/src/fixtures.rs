@@ -443,6 +443,7 @@ pub fn agent_snapshot() -> AgentSnapshot {
         ],
         prompt: None,
         message: None,
+        terminal_pipe_stopped: false,
     }
 }
 

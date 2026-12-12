@@ -177,6 +177,18 @@ milestone 6, using the same Credential Manager code.
 - If the pipe cannot be created (another PenSSH runs, or an error), the agent card says
   "Agent not running", the Keys page note gives the reason, and terminals get no
   `IdentityAgent` option.
+- A client that fails to connect costs only its pipe instance: a new one listens and the pipe
+  goes on. A new instance that Windows refuses is tried again, 6 times with a wait from 50 ms
+  that doubles. A pipe that still gets no instance has stopped for good (Milestone 11's two
+  pipes, the pipe for other programs and the terminals' pipe, stop on their own):
+  - one pipe stopped, the other still serves: the agent keeps running and the main window's
+    error banner ("The key agent reported a problem.") names it: "The agent pipe for other
+    programs stopped working: <error>. PenSSH's own terminals still use the agent." or "The
+    agent pipe of PenSSH's terminals stopped working: <error>. New terminals ask for
+    passphrases; other programs still use the agent." (new terminals then get no
+    `IdentityAgent` option);
+  - both stopped: "Agent not running" with the reason "Both agent pipes stopped working:
+    <error>".
 
 ### Key list (`%APPDATA%\penssh\keys.toml`)
 
@@ -2093,7 +2105,8 @@ These change earlier milestones:
     small Lock all button (lock icon) that wipes every key at once, as M5's Lock all;
   - agent not running (screen 1.7b): red dot, bold red "Agent not running." and, muted, the
     reason and "terminals ask for passphrases" (the reason is the pipe error, as on the old
-    1.3d);
+    1.3d, or "Both agent pipes stopped working: <error>" when both pipes stopped while
+    PenSSH ran; one stopped pipe shows in the error banner instead, see "The pipe");
   - otherwise the bar is hidden and the cards use its space.
 - The Login column chips: a key profile shows its file name (as today); a key profile with no
   file shows a yellow chip with the warning icon, "No key" (screen 1.1); Password as today.
