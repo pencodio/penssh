@@ -1,7 +1,10 @@
 //! The queue's side of the journal (docs/spec.md, Milestone 9, "The journal"): the rows the
 //! journal keeps, and the rows restored from it.
 
-use super::*;
+use super::{
+    Answered, Carried, DestEntry, Direction, Folder, ItemState, JournalAnswer, JournalFile,
+    JournalRow, LogLevel, PartFile, Queue, Row, RowLabel, RowRequest, failure_note, journal,
+};
 
 /// The queue's side of the journal (docs/spec.md, Milestone 9, "The journal").
 impl Queue {

@@ -1,6 +1,9 @@
 //! What the queue shows: the row buttons, the summary line and the size, speed and time texts.
 
-use super::*;
+use super::{
+    AllButton, BusyCounts, Direction, Duration, Instant, ItemState, Phase, Queue, QueueRow,
+    QueueSummary, Row, RowButton, RowIcon, RowLabel, RowState,
+};
 
 impl Queue {
     /// One row as the Queue tab shows it.

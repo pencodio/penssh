@@ -1,6 +1,10 @@
 //! The methods of a queue row: its label, counts, speed and the files it still has to send.
 
-use super::*;
+use super::{
+    Cleanup, Direction, Duration, Folder, HashSet, Instant, Item, ItemState, JobId, Ordering,
+    Phase, Route, Row, RowLabel, RunningBatch, SentFile, SharedReport, Step, StreamFolder, TarStep,
+    files_text, files_text_grouped, group_thousands, saturating_sum, tar_stream,
+};
 
 impl Row {
     /// The name shown and logged: "IMG_1.jpg", "Holiday/ (128 files)", "412 files". With

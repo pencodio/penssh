@@ -1,7 +1,10 @@
 //! The public types of the queue: row and job ids, row states, icons and buttons, the shown
 //! rows and summary, and the jobs and outcomes exchanged with the transfer tasks.
 
-use super::*;
+use super::{
+    Arc, AtomicBool, AtomicU64, DestEntry, Direction, FileTrack, Folder, HashSet, PartFile,
+    SentFile, SharedReport, StreamEnd, StreamFile, StreamFolder,
+};
 
 /// A queue row's id, unique in its window.
 pub type RowId = u64;

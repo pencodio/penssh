@@ -1,7 +1,12 @@
 //! How the queue ends a step: the answers of the file check, a finished file, folder or tar
 //! batch, and the clean-up that follows.
 
-use super::*;
+use super::{
+    Cleanup, DestEntry, Direction, Duration, FileOutcome, HashMap, HashSet, Instant, Item,
+    ItemState, JobId, LogLevel, Ordering, Phase, Planned, Queue, Route, RowId, RowLabel, Step,
+    StreamEnd, TarOutcome, TarStep, conflict, failure_note, folder_order, format_duration,
+    format_size, format_speed, resume, same_size_and_time, tar_stream,
+};
 
 impl Queue {
     /// Logs the end of a row once all its work is over.
