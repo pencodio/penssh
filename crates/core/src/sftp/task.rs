@@ -364,16 +364,18 @@ impl Core {
             self.transfers
                 .fill(&mut self.snapshot, connected, Instant::now());
         }
-        // Copied before locking, so the window never waits for the copy.
+        // Copied before locking, and the old copy freed after, so the window never waits for
+        // either.
         let copy = self.snapshot.clone();
-        {
+        let old = {
             let mut shared = match self.shared.lock() {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            shared.snapshot = copy;
             shared.version += 1;
-        }
+            std::mem::replace(&mut shared.snapshot, copy)
+        };
+        drop(old);
         (self.setup.notify)();
     }
 
