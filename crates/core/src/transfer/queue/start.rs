@@ -1,6 +1,7 @@
 //! How the queue starts work: choosing the next file, filling a row, the tar decision and
 //! starting a batch or a row.
 
+use super::tally::waits_one_by_one;
 use super::{
     Arc, AtomicBool, AtomicU64, Cleanup, Direction, FileJob, FileTrack, HashSet, Instant, Item,
     ItemState, LogLevel, Phase, Queue, Route, RowId, RowLabel, RunningBatch, SharedReport, Step,
@@ -115,7 +116,8 @@ impl Queue {
             return free;
         }
         let item_count = self.rows.get(index).map_or(0, |row| row.items.len());
-        for item_index in 0..item_count {
+        let first = self.rows.get(index).map_or(0, |row| row.first_waiting);
+        for item_index in first..item_count {
             if free == 0 {
                 return 0;
             }
@@ -124,57 +126,19 @@ impl Queue {
                 .get(index)
                 .and_then(|row| row.items.get(item_index))
                 .is_some_and(|item| item.route == Route::OneByOne);
-            if !one_by_one || !self.prepare_item(index, item_index) {
-                continue;
+            let start = one_by_one && self.prepare_item(index, item_index);
+            if start && let Some(file) = self.start_file(index, item_index, row_id) {
+                work.push(Work::File(file));
+                self.start_row(index, now);
+                free -= 1;
             }
-            let job = self.new_id();
-            let Some(row) = self.rows.get_mut(index) else {
-                return free;
-            };
-            let direction = row.request.direction;
-            let folder = row
-                .folder_of(
-                    &row.items
-                        .get(item_index)
-                        .map(|item| item.relative.clone())
-                        .unwrap_or_default(),
-                )
-                .text();
-            let Some(item) = row.items.get_mut(item_index) else {
-                continue;
-            };
-            let progress = Arc::new(AtomicU64::new(0));
-            let track = Arc::new(FileTrack::default());
-            item.settle_part();
-            item.state = ItemState::Running(job);
-            item.progress = Some(progress.clone());
-            item.track = Some(track.clone());
-            let agreed = if item.overwrite {
-                item.existing
-                    .as_ref()
-                    .map(|existing| (existing.size, existing.modified))
-            } else {
-                None
-            };
-            work.push(Work::File(FileJob {
-                job,
-                row: row_id,
-                direction,
-                source: item.source.clone(),
-                folder,
-                name: item.name.clone(),
-                size: item.size,
-                modified: item.modified,
-                overwrite: item.overwrite,
-                recheck: item.recheck,
-                agreed,
-                resume: item.part.clone(),
-                progress,
-                track,
-            }));
-            self.jobs.insert(job, row_id);
-            self.start_row(index, now);
-            free -= 1;
+            // Nothing before the next item waits to start one by one any more.
+            if let Some(row) = self.rows.get_mut(index)
+                && row.first_waiting == item_index
+                && !row.items.get(item_index).is_some_and(waits_one_by_one)
+            {
+                row.first_waiting = item_index + 1;
+            }
         }
         let Some(row) = self.rows.get(index) else {
             return free;
@@ -184,7 +148,7 @@ impl Queue {
         if free > 0
             && row.times_step == Step::Todo
             && row.batches.is_empty()
-            && row.items.iter().all(Item::finished)
+            && row.all_files_finished()
         {
             let times: Vec<(String, i64)> = row
                 .folders
@@ -215,6 +179,55 @@ impl Queue {
             }
         }
         free
+    }
+
+    /// Starts one file of a row on its own.
+    ///
+    /// @param index the row's index.
+    /// @param item_index the file's index.
+    /// @param row_id the row's id.
+    /// @return the file's job, or None when the file is gone.
+    fn start_file(&mut self, index: usize, item_index: usize, row_id: RowId) -> Option<FileJob> {
+        let job = self.new_id();
+        let row = self.rows.get_mut(index)?;
+        let direction = row.request.direction;
+        let folder = row.folder_of(&row.items.get(item_index)?.relative).text();
+        let progress = Arc::new(AtomicU64::new(0));
+        let track = Arc::new(FileTrack::default());
+        let (item_progress, item_track) = (progress.clone(), track.clone());
+        let start = |item: &mut Item| {
+            item.settle_part();
+            item.state = ItemState::Running(job);
+            item.progress = Some(item_progress);
+            item.track = Some(item_track);
+            let agreed = if item.overwrite {
+                item.existing
+                    .as_ref()
+                    .map(|existing| (existing.size, existing.modified))
+            } else {
+                None
+            };
+            FileJob {
+                job,
+                row: row_id,
+                direction,
+                source: item.source.clone(),
+                folder,
+                name: item.name.clone(),
+                size: item.size,
+                modified: item.modified,
+                overwrite: item.overwrite,
+                recheck: item.recheck,
+                agreed,
+                resume: item.part.clone(),
+                progress,
+                track,
+            }
+        };
+        let file = row.update_item(item_index, start)?;
+        self.jobs.insert(job, row_id);
+        self.file_jobs.insert(job, item_index);
+        Some(file)
     }
 
     /// Starts the clean-ups of a row's cut unpacks while slots are free.
@@ -480,10 +493,10 @@ impl Queue {
             tar_job.existing_folders = existing_folders;
             tar_job.sent = row.stream_files(items);
             for item_index in items {
-                if let Some(item) = row.items.get_mut(*item_index) {
+                row.update_item(*item_index, |item| {
                     item.state = ItemState::Running(job);
                     item.progress = None;
-                }
+                });
             }
             row.tar = true;
             row.batches.push(RunningBatch {
@@ -504,7 +517,10 @@ impl Queue {
     /// @param row the row's id.
     /// @return the index, or None when the row is gone.
     pub(super) fn index_of(&self, row: RowId) -> Option<usize> {
-        self.rows.iter().position(|candidate| candidate.id == row)
+        // Rows keep the order of their ids: a new row always gets the next id at the end.
+        self.rows
+            .binary_search_by_key(&row, |candidate| candidate.id)
+            .ok()
     }
 
     /// Sets a row's folder step.

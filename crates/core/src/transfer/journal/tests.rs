@@ -155,19 +155,29 @@ fn a_journal_is_written_and_read_back_with_its_version() {
 }
 
 #[test]
-fn rows_that_cannot_be_written_as_text_are_never_settled() {
-    // A journal no write has reached yet, whose rows cannot become text.
+fn rows_the_writer_could_not_write_are_never_settled() {
+    // A folder where the journal file should be: the write fails.
     let unwritable = journal("profile/ab12", 5);
-    let throttle = Throttle::default();
-    assert!(
-        !throttle.settled_as(&unwritable, None),
-        "taken journals stay while their rows are not on disk"
-    );
-    // The same rows once written are settled.
+    let folder = temp_folder("unwritable");
+    let path = folder.join("instance-a-w1.toml");
+    std::fs::create_dir_all(path.join("in-the-way")).unwrap();
     let mut throttle = Throttle::default();
     let write = throttle.decide(&unwritable, Instant::now(), true).unwrap();
+    assert!(apply(&path, &write).is_err(), "the writer cannot write it");
+    std::fs::remove_dir_all(&path).unwrap();
+    throttle.failed(&write);
+    assert!(
+        !throttle.settled(&unwritable),
+        "taken journals stay while their rows are not on disk"
+    );
+    // Rows that can be written are settled once written.
+    let writable = journal("profile/ab12", 5);
+    let mut throttle = Throttle::default();
+    let write = throttle.decide(&writable, Instant::now(), true).unwrap();
+    apply(&path, &write).unwrap();
     throttle.confirm(&write);
-    assert!(throttle.settled(&unwritable));
+    assert!(throttle.settled(&writable));
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]
@@ -202,7 +212,7 @@ fn the_throttle_writes_changes_at_once_and_bytes_every_2_s() {
     paused.rows[0].paused = true;
     assert!(!throttle.settled(&paused));
     let write = throttle.decide(&paused, later, false).unwrap();
-    assert!(matches!(&write, Write::Save(text) if text.contains("paused = true")));
+    assert!(matches!(&write, Write::Save(kept) if kept.rows[0].paused));
     // The write failed: tried again, but not before 2 s.
     throttle.failed(&write);
     assert!(!throttle.settled(&paused));
@@ -324,8 +334,15 @@ fn a_deleted_profile_loses_its_journals_and_local_part_files() {
 fn apply_writes_and_deletes_the_file() {
     let folder = temp_folder("apply");
     let path = folder.join("queue").join("instance-a-w1.toml");
-    apply(&path, &Write::Save("version = 1".to_owned())).unwrap();
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "version = 1");
+    let kept = journal("profile/ab12", 5);
+    apply(&path, &Write::Save(std::sync::Arc::new(kept.clone()))).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        text,
+        to_text(&kept).unwrap(),
+        "the writer turns it into text"
+    );
+    assert_eq!(from_text(&text).unwrap(), kept);
     apply(&path, &Write::Delete).unwrap();
     assert!(!path.exists());
     apply(&path, &Write::Delete).unwrap();

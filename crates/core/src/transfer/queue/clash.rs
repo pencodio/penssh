@@ -4,9 +4,12 @@
 
 use super::super::Direction;
 use super::super::conflict::{self, ClashAnswer, FileExistsQuestion, Resolution};
+use super::super::resume::PartFile;
 use super::super::tar_stream;
+use super::tally::unanswered;
 use super::{
-    ItemState, Queue, Route, Row, RowLabel, batches_text, files_text, format_size, saturating_sum,
+    Item, ItemState, Queue, Route, Row, RowLabel, batches_text, files_text, format_size,
+    saturating_sum,
 };
 use crate::ssh::LogLevel;
 
@@ -41,12 +44,8 @@ impl Queue {
                     .is_some_and(|item| item.state == ItemState::Pending)
             }
             None => {
-                if let Some(item) = self
-                    .rows
-                    .get_mut(index)
-                    .and_then(|row| row.items.get_mut(item_index))
-                {
-                    item.state = ItemState::NeedsAnswer;
+                if let Some(row) = self.rows.get_mut(index) {
+                    row.update_item(item_index, |item| item.state = ItemState::NeedsAnswer);
                 }
                 false
             }
@@ -83,38 +82,18 @@ impl Queue {
         } else {
             None
         };
-        let Some(item) = row.items.get_mut(item_index) else {
-            return;
-        };
-        item.resolved = true;
-        item.state = ItemState::Pending;
-        match resolution {
-            Resolution::Overwrite => item.overwrite = true,
-            Resolution::Skip => item.state = ItemState::Skipped,
-            Resolution::SkipNotNewer => {
-                item.state = ItemState::Skipped;
-                self.logs.push((
-                    LogLevel::Info,
-                    format!(
-                        "Skipped {name}: not newer than the copy {}",
-                        direction.destination_place()
-                    ),
-                ));
-            }
-            Resolution::KeepBoth => {
-                if let Some(free) = free {
-                    item.name = free;
-                }
-                item.overwrite = false;
-            }
+        let answered = row.update_item(item_index, |item| settle(item, resolution, free));
+        if resolution == Resolution::SkipNotNewer {
+            self.logs.push((
+                LogLevel::Info,
+                format!(
+                    "Skipped {name}: not newer than the copy {}",
+                    direction.destination_place()
+                ),
+            ));
         }
-        item.ask_again = false;
-        if item.state == ItemState::Skipped {
-            // A skipped file is never sent: the part an earlier try left goes.
-            item.settle_part();
-            if let Some(part) = item.part.take() {
-                self.dropped_parts.push((direction, part));
-            }
+        if let Some(Some(part)) = answered {
+            self.dropped_parts.push((direction, part));
         }
     }
 
@@ -124,7 +103,11 @@ impl Queue {
         if self.question.is_some() {
             return;
         }
-        for row in self.rows.iter().filter(|row| !row.user_paused) {
+        let asking = self
+            .rows
+            .iter()
+            .filter(|row| !row.user_paused && row.tally.needs_answer > 0);
+        for row in asking {
             if let Some(item_index) = row
                 .items
                 .iter()
@@ -151,17 +134,11 @@ impl Queue {
             .map_or(&[][..], |(_, parent)| parent);
         let direction = row.request.direction;
         let free_name = free_name_in(row, parent, &item.name);
+        // The asked file is one of the row's unanswered clashes when it waits for its answer.
         let others = row
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(index, other)| {
-                *index != item_index
-                    && other.existing.is_some()
-                    && !other.resolved
-                    && matches!(other.state, ItemState::Pending | ItemState::NeedsAnswer)
-            })
-            .count();
+            .tally
+            .unanswered
+            .saturating_sub(usize::from(unanswered(item)));
         Some(FileExistsQuestion {
             serial,
             row: row_id,
@@ -289,6 +266,34 @@ impl Queue {
         );
         self.logs.push((LogLevel::Info, line));
     }
+}
+
+/// Puts a resolved answer on a clashing file.
+///
+/// @param item the file.
+/// @param resolution what the answer means for it.
+/// @param free its new name after Keep both.
+/// @return the part file an earlier try left, which goes when the file is skipped.
+fn settle(item: &mut Item, resolution: Resolution, free: Option<String>) -> Option<PartFile> {
+    item.resolved = true;
+    item.state = ItemState::Pending;
+    match resolution {
+        Resolution::Overwrite => item.overwrite = true,
+        Resolution::Skip | Resolution::SkipNotNewer => item.state = ItemState::Skipped,
+        Resolution::KeepBoth => {
+            if let Some(free) = free {
+                item.name = free;
+            }
+            item.overwrite = false;
+        }
+    }
+    item.ask_again = false;
+    if item.state != ItemState::Skipped {
+        return None;
+    }
+    // A skipped file is never sent: the part an earlier try left goes.
+    item.settle_part();
+    item.part.take()
 }
 
 /// A name for "Keep both" that no file in the destination folder has and no earlier "Keep both"

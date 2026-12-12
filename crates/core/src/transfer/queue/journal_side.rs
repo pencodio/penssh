@@ -85,6 +85,7 @@ impl Queue {
             .partition(|row| row.interrupted.is_some());
         self.rows = kept;
         for row in &gone {
+            self.journal_base += row.journal_changes + 1;
             let direction = row.request.direction;
             for carried in row.carried.values() {
                 if let Some(part) = carried.part.clone() {
@@ -115,20 +116,15 @@ pub(super) fn journal_row(row: &Row) -> JournalRow {
     let mut files: Vec<JournalFile> = row
         .items
         .iter()
-        .filter_map(|item| {
-            let carried = item.carried();
-            let kept = carried.part.is_some()
-                || carried.answer.is_some()
-                || carried.finished == Some(ItemState::Skipped);
-            kept.then(|| {
-                let destination = row.folder_of(&item.relative).path_of(&item.name);
-                journal_file(
-                    item.relative.clone(),
-                    &carried,
-                    item.source.clone(),
-                    destination,
-                )
-            })
+        .filter(|item| item.journaled())
+        .map(|item| {
+            let destination = row.folder_of(&item.relative).path_of(&item.name);
+            journal_file(
+                item.relative.clone(),
+                &item.carried(),
+                item.source.clone(),
+                destination,
+            )
         })
         .collect();
     // Files not checked again yet keep what an earlier journal gave them.

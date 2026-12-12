@@ -2,13 +2,15 @@
 //! are written to the window's journal file when they change (at most every 2 s while only
 //! bytes move), and rows of earlier journals of the same host are taken back paused.
 //!
-//! Files are written in order on one blocking thread of the engine, so the window's task never
-//! waits for the disk; a closing window waits for its last write. The writer reports each write
+//! The rows are looked at only when the queue's journal version says they changed, every 2 s
+//! while bytes move, or when a change waits for a write in flight. Files are turned into text
+//! and written in order on one blocking thread of the engine, so the window's task never waits
+//! for the disk; a closing window waits for its last write. The writer reports each write
 //! back: a failed one is tried again, journals taken over are deleted only once the window's own
 //! journal holding their rows was written, and a write that keeps failing is logged.
 
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
 use tokio::task::JoinHandle;
@@ -50,6 +52,11 @@ pub(in crate::sftp) struct Keeping {
     writer: Option<JoinHandle<()>>,
     /// When the rows were last looked at.
     looked: Option<Instant>,
+    /// The queue's journal version at the last look.
+    seen: Option<u64>,
+    /// How often the rows were built (for tests).
+    #[cfg(test)]
+    built: u32,
     /// Journals taken over that go once the window's own journal holds their rows.
     taken: Vec<PathBuf>,
     /// Failed writes since the last one that worked.
@@ -113,6 +120,9 @@ impl Keeping {
             results,
             writer: Some(writer),
             looked: None,
+            seen: None,
+            #[cfg(test)]
+            built: 0,
             taken: Vec::new(),
             failures: 0,
         }
@@ -187,12 +197,13 @@ impl Transfers {
     }
 
     /// Writes the journal when the rows changed, or every 2 s at most while only bytes move; a
-    /// failed write is tried again 2 s later.
+    /// failed write is tried again 2 s later. The rows are built only when the queue's journal
+    /// version changed, the 2 s look is due, a change waits for a write in flight, or on force.
     ///
     /// @param now the time.
     /// @param force write any change now (the connection dropped, the window closes).
     pub(in crate::sftp) fn keep_journal(&mut self, now: Instant, force: bool) {
-        let changed = self.dirty;
+        let version = self.queue.journal_version();
         let Some(keeping) = &mut self.journal else {
             return;
         };
@@ -200,6 +211,7 @@ impl Transfers {
             self.logs.push((LogLevel::Warning, line));
             self.dirty = true;
         }
+        let changed = keeping.seen != Some(version) || keeping.throttle.held_back();
         let Some(keeping) = &mut self.journal else {
             return;
         };
@@ -211,6 +223,11 @@ impl Transfers {
             return;
         }
         keeping.looked = Some(now);
+        keeping.seen = Some(version);
+        #[cfg(test)]
+        {
+            keeping.built += 1;
+        }
         let rows = self.queue.journal_rows();
         let Some(keeping) = &mut self.journal else {
             return;
@@ -251,18 +268,11 @@ impl Transfers {
             };
             let taken = std::mem::take(&mut keeping.taken);
             let write = if current.rows.is_empty() {
-                Some(Write::Delete)
+                Write::Delete
             } else {
-                journal::to_text(&current).ok().map(Write::Save)
+                Write::Save(Arc::new(current))
             };
-            match write {
-                Some(write) => keeping.send(Writing::Last { write, taken }),
-                None => {
-                    for file in &taken {
-                        journal::release(file);
-                    }
-                }
-            }
+            keeping.send(Writing::Last { write, taken });
         }
         keeping.writes = None;
         keeping.writer.take()

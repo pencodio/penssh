@@ -137,6 +137,48 @@ impl Item {
             facts: (self.size, self.modified),
         }
     }
+
+    /// Tells whether the journal lists the item: it has a part file, an answer, or was
+    /// skipped. Cheaper than [`Item::carried`], which copies what it keeps.
+    ///
+    /// @return true when listed.
+    pub(super) fn journaled(&self) -> bool {
+        self.part.is_some()
+            || self
+                .track
+                .as_ref()
+                .is_some_and(|track| track.part().is_some())
+            || (self.existing.is_some() && self.resolved)
+            || self.state == ItemState::Skipped
+    }
+
+    /// What the journal keeps of the item, its bytes left out (a running file's new part file
+    /// is left out too: the journal finds it at its next 2 s look).
+    ///
+    /// @return the facts, to compare before and after a change.
+    pub(super) fn journal_facts(&self) -> JournalFacts {
+        JournalFacts {
+            part: self.part.clone(),
+            answer: self
+                .existing
+                .as_ref()
+                .filter(|_| self.resolved)
+                .map(|existing| (existing.size, existing.modified, self.overwrite)),
+            name: self.name.clone(),
+            skipped: self.state == ItemState::Skipped,
+        }
+    }
+}
+
+/// What the journal keeps of a file, bytes left out (see [`Item::journal_facts`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct JournalFacts {
+    part: Option<PartFile>,
+    /// The answer: the destination's size and time it was given for, and overwrite.
+    answer: Option<(u64, Option<i64>, bool)>,
+    /// The destination name.
+    name: String,
+    skipped: bool,
 }
 
 /// What a file of a row keeps when the row is checked again (Retry, or a row taken back from a

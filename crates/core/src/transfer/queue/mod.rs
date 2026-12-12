@@ -31,8 +31,10 @@ mod item;
 mod journal_side;
 mod row;
 mod start;
+mod tally;
 mod view;
 use item::{Answered, Carried, Item, ItemState, Route};
+use tally::Tally;
 pub use types::*;
 pub use view::*;
 mod types;
@@ -136,6 +138,16 @@ struct Row {
     samples: VecDeque<(Instant, u64)>,
     started: Option<Instant>,
     ended: bool,
+    /// The counts of its files.
+    tally: Tally,
+    /// No file before this item index waits to start one by one (the next file to start is
+    /// looked for from here).
+    first_waiting: usize,
+    /// The view of an ended row, kept until it changes (Retry).
+    kept_view: std::cell::OnceCell<QueueRow>,
+    /// Counts the changes of its files that the journal keeps (see
+    /// [`Queue::journal_version`]).
+    journal_changes: u64,
 }
 
 /// The transfer queue of one window.
@@ -165,6 +177,11 @@ pub struct Queue {
     /// The server is ready for transfers (its temp folder was looked at); until then only
     /// Checking runs.
     ready: bool,
+    /// The item index of each running one-by-one file, by its job.
+    file_jobs: HashMap<JobId, usize>,
+    /// Counts the queue's changes the journal keeps, besides its rows' own (see
+    /// [`Queue::journal_version`]).
+    journal_base: u64,
 }
 
 impl Queue {
@@ -188,6 +205,8 @@ impl Queue {
             cleanups: Vec::new(),
             dropped_parts: Vec::new(),
             ready: true,
+            file_jobs: HashMap::new(),
+            journal_base: 0,
         }
     }
 
@@ -310,7 +329,12 @@ impl Queue {
             samples: VecDeque::new(),
             started: None,
             ended: false,
+            tally: Tally::default(),
+            first_waiting: 0,
+            kept_view: std::cell::OnceCell::new(),
+            journal_changes: 0,
         });
+        self.journal_base += 1;
         id
     }
 
@@ -330,6 +354,7 @@ impl Queue {
         }
         let stopped: Vec<JobId> = self.jobs.keys().copied().collect();
         self.jobs.clear();
+        self.file_jobs.clear();
         let stop_check = self.checking.take().is_some();
         for row in &mut self.rows {
             if row.running() {
@@ -365,15 +390,17 @@ impl Queue {
             found.phase = Phase::NeedsCheck;
             stop_check = self.checking == Some(row);
         }
-        for item in &mut found.items {
-            if item.state == ItemState::NeedsAnswer {
-                item.state = ItemState::Pending;
+        if found.tally.needs_answer > 0 {
+            for item_index in 0..found.items.len() {
+                found.update_item(item_index, ask_later);
             }
         }
         let name = found.short_label();
         for job in &stopped {
             self.jobs.remove(job);
+            self.file_jobs.remove(job);
         }
+        self.journal_base += 1;
         if stop_check {
             self.checking = None;
         }
@@ -397,6 +424,7 @@ impl Queue {
         }
         found.user_paused = false;
         found.interrupted = None;
+        self.journal_base += 1;
         let line = format!("Resumed {}", found.short_label());
         self.logs.push((LogLevel::Info, line));
         true
@@ -476,6 +504,7 @@ impl Queue {
     pub fn cancel(&mut self, row: RowId) -> Option<(Vec<JobId>, bool)> {
         let index = self.index_of(row)?;
         let removed = self.rows.remove(index);
+        self.journal_base += removed.journal_changes + 1;
         // Part files go: a running file deletes its own when it stops, the window deletes the
         // ones stopped files left.
         for item in &removed.items {
@@ -500,6 +529,7 @@ impl Queue {
             .collect();
         for job in &jobs {
             self.jobs.remove(job);
+            self.file_jobs.remove(job);
         }
         let stop_check = self.checking == Some(row);
         if stop_check {
@@ -531,6 +561,8 @@ impl Queue {
         }
         row.phase = Phase::NeedsCheck;
         row.ended = false;
+        row.kept_view.take();
+        self.journal_base += 1;
         row.same_answer = None;
         row.started = None;
         row.moved_finished = 0;
@@ -553,8 +585,15 @@ impl Queue {
 
     /// Clear finished: removes the Done rows.
     pub fn clear_finished(&mut self) {
-        self.rows
-            .retain(|row| !(row.finished() && failure_note(row).is_none()));
+        let mut removed_changes: u64 = 0;
+        self.rows.retain(|row| {
+            let done = row.finished() && failure_note(row).is_none();
+            if done {
+                removed_changes += row.journal_changes + 1;
+            }
+            !done
+        });
+        self.journal_base += removed_changes;
     }
 
     /// Takes a speed sample of every running row; call it a few times a second.
@@ -562,12 +601,11 @@ impl Queue {
     /// @param now the time.
     pub fn sample(&mut self, now: Instant) {
         for row in &mut self.rows {
-            for item in &row.items {
-                let mismatch = matches!(item.state, ItemState::Running(_))
-                    && item
-                        .track
-                        .as_ref()
-                        .is_some_and(|track| track.take_mismatch());
+            for item in row.running_items() {
+                let mismatch = item
+                    .track
+                    .as_ref()
+                    .is_some_and(|track| track.take_mismatch());
                 if mismatch {
                     self.logs
                         .push((LogLevel::Warning, resume::mismatch_line(&item.name)));
@@ -595,7 +633,36 @@ impl Queue {
     /// @param now the time.
     /// @return the rows in order.
     pub fn rows(&self, now: Instant) -> Vec<QueueRow> {
-        self.rows.iter().map(|row| self.view(row, now)).collect()
+        self.rows
+            .iter()
+            .map(|row| {
+                if row.ended {
+                    row.kept_view.get_or_init(|| self.view(row, now)).clone()
+                } else {
+                    self.view(row, now)
+                }
+            })
+            .collect()
+    }
+
+    /// A number that changes whenever what the journal keeps may have changed, other than
+    /// moving bytes and the part file a running try makes (the journal looks at those every
+    /// 2 s). It never comes back to an earlier value.
+    ///
+    /// @return the version.
+    pub fn journal_version(&self) -> u64 {
+        self.rows.iter().fold(self.journal_base, |version, row| {
+            version.wrapping_add(row.journal_changes)
+        })
+    }
+}
+
+/// A file waiting for the file-exists dialog waits to ask again later (its row was paused).
+///
+/// @param item the file.
+fn ask_later(item: &mut Item) {
+    if item.state == ItemState::NeedsAnswer {
+        item.state = ItemState::Pending;
     }
 }
 
@@ -627,5 +694,7 @@ fn folder_order(items: &[Item]) -> Vec<usize> {
     order
 }
 
+#[cfg(test)]
+mod tally_tests;
 #[cfg(test)]
 mod tests;

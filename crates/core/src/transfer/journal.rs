@@ -8,13 +8,13 @@
 //! that takes journals over renames them to `<instance>-t<n>.toml` first, so two windows never
 //! take the same one, and deletes them once its own journal holds their rows.
 //!
-//! The window's task decides when to write ([`Throttle`]); the file work here blocks and runs on
-//! a blocking thread of the engine.
+//! The window's task decides when to write ([`Throttle`]); turning the journal into text and
+//! the file work here block and run on a blocking thread of the engine.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -295,24 +295,25 @@ fn own_instance() -> String {
 /// What the window's task does with its journal file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Write {
-    /// Write this text.
-    Save(String),
+    /// Write this journal; the writer thread turns it into text.
+    Save(Arc<Journal>),
     /// No unfinished row is left: delete the file.
     Delete,
 }
 
 /// Decides when a window's journal is written: at once when a row was added, paused, resumed,
 /// finished or cancelled (anything but written bytes changed), at most every [`THROTTLE`] while
-/// only bytes move, and never when nothing changed.
+/// only bytes move, and never when nothing changed. It keeps the journal it sent, so it never
+/// reads its own text back.
 #[derive(Debug, Default)]
 pub struct Throttle {
-    /// The text on disk; None while there is no file.
-    written: Option<String>,
-    /// The journal on disk without its byte counts.
-    structure: Option<Journal>,
+    /// The journal on disk; None while there is no file.
+    written: Option<Arc<Journal>>,
     /// The write handed to the writer and not confirmed yet.
     in_flight: Option<Write>,
     last_write: Option<Instant>,
+    /// The last look found a change it held back because a write was in flight.
+    held_back: bool,
 }
 
 impl Throttle {
@@ -324,6 +325,7 @@ impl Throttle {
     /// @param force write any change now (the connection dropped, the window closes).
     /// @return what to do with the file, or None.
     pub fn decide(&mut self, journal: &Journal, now: Instant, force: bool) -> Option<Write> {
+        self.held_back = false;
         let waited = self
             .last_write
             .is_none_or(|last| now.saturating_duration_since(last) >= THROTTLE);
@@ -333,25 +335,39 @@ impl Throttle {
             }
             Write::Delete
         } else {
-            let text = to_text(journal).ok()?;
-            if self.written.as_deref() == Some(text.as_str()) {
+            if self.written.as_deref() == Some(journal) {
                 return None;
             }
-            let changed = self.structure.as_ref() != Some(&without_bytes(journal));
+            let changed = !self
+                .written
+                .as_deref()
+                .is_some_and(|written| same_but_bytes(written, journal));
             if !(changed || force || waited) {
                 return None;
             }
-            Write::Save(text)
+            if matches!(&self.in_flight, Some(Write::Save(flying)) if **flying == *journal) {
+                return None;
+            }
+            Write::Save(Arc::new(journal.clone()))
         };
         if self.in_flight.as_ref() == Some(&write) {
             return None;
         }
         if self.in_flight.is_some() && !force && !waited {
+            self.held_back = true;
             return None;
         }
         self.last_write = Some(now);
         self.in_flight = Some(write.clone());
         Some(write)
+    }
+
+    /// Tells whether the last look held a change back because a write was in flight: the
+    /// window looks again at its next tick instead of waiting for the next change.
+    ///
+    /// @return true when a change waits.
+    pub fn held_back(&self) -> bool {
+        self.held_back
     }
 
     /// A write reached the disk.
@@ -361,16 +377,10 @@ impl Throttle {
         if self.in_flight.as_ref() == Some(write) {
             self.in_flight = None;
         }
-        match write {
-            Write::Save(text) => {
-                self.structure = from_text(text).ok().map(|journal| without_bytes(&journal));
-                self.written = Some(text.clone());
-            }
-            Write::Delete => {
-                self.structure = None;
-                self.written = None;
-            }
-        }
+        self.written = match write {
+            Write::Save(journal) => Some(journal.clone()),
+            Write::Delete => None,
+        };
     }
 
     /// A write failed: it is tried again at the next look 2 s later.
@@ -388,42 +398,94 @@ impl Throttle {
     /// @param journal the window's journal now.
     /// @return true when the disk is up to date.
     pub fn settled(&self, journal: &Journal) -> bool {
-        self.settled_as(journal, to_text(journal).ok().as_deref())
-    }
-
-    /// [Throttle::settled] with the journal's text already made.
-    ///
-    /// @param journal the window's journal now.
-    /// @param text the journal as text, or None when it cannot be written as text.
-    /// @return true when the disk is up to date.
-    fn settled_as(&self, journal: &Journal, text: Option<&str>) -> bool {
         if self.in_flight.is_some() {
             return false;
         }
         if journal.rows.is_empty() {
             return self.written.is_none();
         }
-        // Rows that cannot be written as text are never on disk: like a failed write.
-        let Some(text) = text else {
-            return false;
-        };
-        self.written.as_deref() == Some(text)
-            || self.structure.as_ref() == Some(&without_bytes(journal))
+        self.written
+            .as_deref()
+            .is_some_and(|written| same_but_bytes(written, journal))
     }
 }
 
-/// A journal with its byte counts set to 0, to tell a change of rows from moving bytes.
+/// Tells whether two journals hold the same rows, their byte counts left out, to tell a change
+/// of rows from moving bytes.
 ///
-/// @param journal the journal.
-/// @return the copy.
-fn without_bytes(journal: &Journal) -> Journal {
-    let mut copy = journal.clone();
-    for row in &mut copy.rows {
-        for file in &mut row.files {
-            file.written = 0;
-        }
-    }
-    copy
+/// @param first one journal.
+/// @param second the other.
+/// @return true when only bytes differ.
+fn same_but_bytes(first: &Journal, second: &Journal) -> bool {
+    first.version == second.version
+        && first.host == second.host
+        && first.title == second.title
+        && first.rows.len() == second.rows.len()
+        && first
+            .rows
+            .iter()
+            .zip(&second.rows)
+            .all(|(one, other)| same_row_but_bytes(one, other))
+}
+
+/// Tells whether two journal rows are the same, their files' byte counts left out.
+///
+/// @param first one row.
+/// @param second the other.
+/// @return true when only bytes differ.
+fn same_row_but_bytes(first: &JournalRow, second: &JournalRow) -> bool {
+    // Written out field by field, so a new field is compared once it is added here.
+    let JournalRow {
+        upload,
+        sources,
+        drive,
+        folder,
+        kind,
+        name,
+        count,
+        paused,
+        files,
+    } = first;
+    *upload == second.upload
+        && *sources == second.sources
+        && *drive == second.drive
+        && *folder == second.folder
+        && *kind == second.kind
+        && *name == second.name
+        && *count == second.count
+        && *paused == second.paused
+        && files.len() == second.files.len()
+        && files
+            .iter()
+            .zip(&second.files)
+            .all(|(one, other)| same_file_but_bytes(one, other))
+}
+
+/// Tells whether two journal files are the same, their byte counts left out.
+///
+/// @param first one file.
+/// @param second the other.
+/// @return true when only the bytes written differ.
+fn same_file_but_bytes(first: &JournalFile, second: &JournalFile) -> bool {
+    let JournalFile {
+        relative,
+        source,
+        destination,
+        size,
+        modified,
+        part,
+        written: _,
+        answer,
+        skipped,
+    } = first;
+    *relative == second.relative
+        && *source == second.source
+        && *destination == second.destination
+        && *size == second.size
+        && *modified == second.modified
+        && *part == second.part
+        && *answer == second.answer
+        && *skipped == second.skipped
 }
 
 /// The journal file of a new window of this process, marked as in use until
@@ -743,10 +805,13 @@ pub(crate) static OWN_INSTANCE_TESTS: Mutex<()> = Mutex::new(());
 ///
 /// @param path the file.
 /// @param write what to do.
-/// @return why it failed.
+/// @return why it failed (also when the journal cannot be written as text).
 pub fn apply(path: &Path, write: &Write) -> std::io::Result<()> {
     match write {
-        Write::Save(text) => crate::file_write::write_replacing(path, text),
+        Write::Save(journal) => {
+            let text = to_text(journal).map_err(std::io::Error::other)?;
+            crate::file_write::write_replacing(path, &text)
+        }
         Write::Delete => match std::fs::remove_file(path) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),

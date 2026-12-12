@@ -238,3 +238,93 @@ fn a_taken_journal_stays_in_use_while_a_later_write_without_it_is_in_flight() {
         std::fs::remove_dir_all(&folder).unwrap();
     });
 }
+
+/// Hands the window's writes back as written, playing the writer thread.
+///
+/// @param received the writes.
+/// @param report where the writer reports.
+/// @return the journals saved.
+fn confirm_all(
+    received: &std::sync::mpsc::Receiver<Writing>,
+    report: &std::sync::mpsc::Sender<Written>,
+) -> Vec<journal::Journal> {
+    let mut saved = Vec::new();
+    while let Ok(writing) = received.try_recv() {
+        if let Writing::Apply { write, taken } = writing {
+            if let Write::Save(kept) = &write {
+                saved.push((**kept).clone());
+            }
+            report
+                .send(Written {
+                    write,
+                    error: None,
+                    taken,
+                })
+                .unwrap();
+        }
+    }
+    saved
+}
+
+#[test]
+fn the_rows_are_built_again_only_after_a_change_or_every_2_s() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (done, _reports) = mpsc::unbounded_channel();
+        let mut transfers = Transfers::new(4, false, done);
+        let mut keeping = Keeping::start(
+            std::env::temp_dir().join("penssh-journaling-unused.toml"),
+            "profile/ab12".to_owned(),
+            "web-01".to_owned(),
+        );
+        let (writes, received) = std::sync::mpsc::channel::<Writing>();
+        let (report, results) = std::sync::mpsc::channel::<Written>();
+        keeping.writes = Some(writes);
+        keeping.results = results;
+        transfers.set_journal(keeping);
+        transfers.restore_journal(Taken {
+            rows: vec![kept_row()],
+            files: Vec::new(),
+        });
+        let built = |transfers: &Transfers| transfers.journal.as_ref().unwrap().built;
+        assert_eq!(built(&transfers), 1);
+        assert_eq!(confirm_all(&received, &report).len(), 1);
+
+        // Other changes of the window (a publish, a tick) do not build the rows again.
+        let start = std::time::Instant::now();
+        let mut now = start;
+        for _ in 0..10 {
+            now += std::time::Duration::from_millis(100);
+            transfers.dirty = true;
+            transfers.keep_journal(now, false);
+            let mut snapshot = crate::sftp::fake::empty_snapshot("web-01", "");
+            transfers.fill(&mut snapshot, true, now);
+        }
+        assert_eq!(built(&transfers), 1, "nothing the journal keeps changed");
+        assert!(confirm_all(&received, &report).is_empty());
+
+        // The 2 s look builds them, and writes nothing when they are the same.
+        now = start + journal::THROTTLE;
+        transfers.keep_journal(now, false);
+        assert_eq!(built(&transfers), 2);
+        assert!(confirm_all(&received, &report).is_empty());
+
+        // A change the journal keeps is written at once.
+        let row = transfers.queue.rows(now)[0].id;
+        transfers.queue.resume(row);
+        now += std::time::Duration::from_millis(100);
+        transfers.keep_journal(now, false);
+        assert_eq!(built(&transfers), 3);
+        let saved = confirm_all(&received, &report);
+        assert_eq!(saved.len(), 1);
+        assert!(
+            !saved[0].rows[0].paused,
+            "the resumed row is written at once"
+        );
+        transfers.keep_journal(now + std::time::Duration::from_millis(100), false);
+        assert_eq!(built(&transfers), 3);
+    });
+}

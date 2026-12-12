@@ -47,10 +47,7 @@ impl Queue {
                     if row.running() {
                         RowState::Running
                     } else if self.question.is_some_and(|(_, owner, _)| owner == row.id)
-                        || row
-                            .items
-                            .iter()
-                            .any(|item| item.state == ItemState::NeedsAnswer)
+                        || row.tally.needs_answer > 0
                     {
                         RowState::Asking
                     } else {
@@ -159,15 +156,12 @@ pub fn all_button(rows: &[QueueRow]) -> Option<AllButton> {
 /// @param row the row.
 /// @return the note, or None when nothing failed.
 pub(super) fn failure_note(row: &Row) -> Option<String> {
-    let failed: Vec<&str> = row
-        .items
-        .iter()
-        .filter_map(|item| match &item.state {
-            ItemState::Failed(reason) => Some(reason.as_str()),
-            _ => None,
-        })
-        .collect();
-    let first = without_full_stop(failed.first()?);
+    let first_index = row.tally.failed.first()?;
+    let first = match row.items.get(*first_index).map(|item| &item.state) {
+        Some(ItemState::Failed(reason)) => without_full_stop(reason),
+        _ => return None,
+    };
+    let failed = &row.tally.failed;
     let single =
         matches!(row.request.label, RowLabel::One { folder: false, .. }) && row.items.len() == 1;
     if single {

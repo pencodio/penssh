@@ -50,15 +50,11 @@ impl Row {
     }
 
     /// The files of the row that are done (finished or skipped). A file of a tar batch counts
-    /// when its batch has unpacked. The count is taken from the files' states each time, so a
-    /// stop or a retry needs no separate recount.
+    /// when its batch has unpacked.
     ///
     /// @return the number of files done.
     pub(super) fn files_done(&self) -> usize {
-        self.items
-            .iter()
-            .filter(|item| matches!(item.state, ItemState::Done | ItemState::Skipped))
-            .count()
+        self.tally.done
     }
 
     /// The number of files of the row and whether it is known: a folder or a group of files
@@ -91,7 +87,7 @@ impl Row {
     /// @return true when every file is finished and the folder steps are done.
     pub(super) fn finished(&self) -> bool {
         self.phase == Phase::Ready
-            && self.items.iter().all(Item::finished)
+            && self.all_files_finished()
             && self.folders_step == Step::Done
             && self.times_step == Step::Done
             && self.tar_cleanups.is_empty()
@@ -109,10 +105,7 @@ impl Row {
                 .tar_cleanups
                 .iter()
                 .any(|cleanup| matches!(cleanup, Cleanup::Running(..)))
-            || self
-                .items
-                .iter()
-                .any(|item| matches!(item.state, ItemState::Running(_)))
+            || !self.tally.running.is_empty()
     }
 
     /// The file bytes the running tar batches uploaded so far.
@@ -133,10 +126,7 @@ impl Row {
         self.moved_finished
             .saturating_add(self.stream_bytes())
             .saturating_add(saturating_sum(
-                self.items
-                    .iter()
-                    .filter(|item| matches!(item.state, ItemState::Running(_)))
-                    .map(Item::running_bytes),
+                self.running_items().map(Item::running_bytes),
             ))
     }
 
@@ -145,19 +135,17 @@ impl Row {
     ///
     /// @return (done, total).
     pub(super) fn bytes(&self) -> (u64, u64) {
-        let mut done: u64 = self.stream_bytes();
-        let mut total = 0;
-        for item in &self.items {
-            total = item.size.saturating_add(total);
-            done = done.saturating_add(match item.state {
-                ItemState::Done | ItemState::Skipped => item.size,
-                ItemState::Running(_) => item
-                    .resumed_at()
-                    .saturating_add(item.running_bytes())
-                    .min(item.size),
-                _ => 0,
-            });
+        let mut done = u128::from(self.stream_bytes()) + self.tally.done_bytes;
+        for item in self.running_items() {
+            let running = item
+                .resumed_at()
+                .saturating_add(item.running_bytes())
+                .min(item.size);
+            done += u128::from(running);
         }
+        // The sums stop at u64::MAX, as sizes from a server near it may add up past it.
+        let total = u64::try_from(self.tally.total_bytes).unwrap_or(u64::MAX);
+        let done = u64::try_from(done).unwrap_or(u64::MAX);
         (done.min(total), total)
     }
 
@@ -165,7 +153,7 @@ impl Row {
     ///
     /// @return the bytes, 0 when no running file went on from a part file.
     pub(super) fn running_resumed(&self) -> u64 {
-        saturating_sum(self.items.iter().map(Item::resumed_at))
+        saturating_sum(self.running_items().map(Item::resumed_at))
     }
 
     /// Tells whether the user can pause the row now.
@@ -224,21 +212,17 @@ impl Row {
             }
         }
         let unpacking: HashSet<JobId> = self.batches.iter().map(|batch| batch.job).collect();
-        for item in &mut self.items {
-            let ItemState::Running(job) = item.state else {
-                continue;
+        let running: Vec<usize> = self.tally.running.iter().copied().collect();
+        for item_index in running {
+            let job = match self.items.get(item_index).map(|item| &item.state) {
+                Some(ItemState::Running(job)) if !unpacking.contains(job) => *job,
+                _ => continue,
             };
-            if unpacking.contains(&job) {
-                continue;
-            }
             if !stopped.contains(&job) {
                 stopped.push(job);
             }
-            self.moved_finished = self.moved_finished.saturating_add(item.running_bytes());
-            item.written = item.resumed_at().saturating_add(item.running_bytes());
-            item.state = ItemState::Pending;
-            item.recheck = true;
-            item.progress = None;
+            let moved = self.update_item(item_index, stop_item).unwrap_or(0);
+            self.moved_finished = self.moved_finished.saturating_add(moved);
         }
         self.samples.clear();
         stopped
@@ -427,4 +411,17 @@ impl Row {
             Direction::Download => name.to_lowercase(),
         }
     }
+}
+
+/// Stops a running file: it waits again and goes on from its part file next time.
+///
+/// @param item the file.
+/// @return the bytes its try moved (for the speed).
+fn stop_item(item: &mut Item) -> u64 {
+    let moved = item.running_bytes();
+    item.written = item.resumed_at().saturating_add(moved);
+    item.state = ItemState::Pending;
+    item.recheck = true;
+    item.progress = None;
+    moved
 }

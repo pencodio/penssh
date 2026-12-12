@@ -22,6 +22,7 @@ impl Queue {
         }
         row.ended = true;
         row.samples.clear();
+        self.journal_base += 1;
         let name = row.short_label();
         if let Some(note) = failure_note(row) {
             self.logs
@@ -109,7 +110,7 @@ impl Queue {
             .map(|folder| (folder.relative.clone(), folder.modified, folder.create))
             .collect();
         let mut dropped = Vec::new();
-        row.items = planned
+        let items: Vec<Item> = planned
             .files
             .into_iter()
             .map(|file| {
@@ -176,6 +177,8 @@ impl Queue {
                 item
             })
             .collect();
+        row.set_items(items);
+        self.journal_base += 1;
         self.dropped_parts.extend(dropped);
         row.file_count = Some(row.items.len());
         row.phase = Phase::Ready;
@@ -243,54 +246,28 @@ impl Queue {
         let Some(row) = self.rows.get_mut(index) else {
             return;
         };
-        let Some(item) = row
-            .items
-            .iter_mut()
-            .find(|item| item.state == ItemState::Running(job))
-        else {
+        let known = self.file_jobs.remove(&job).filter(|item_index| {
+            row.items
+                .get(*item_index)
+                .is_some_and(|item| item.state == ItemState::Running(job))
+        });
+        let found = known.or_else(|| {
+            row.items
+                .iter()
+                .position(|item| item.state == ItemState::Running(job))
+        });
+        let Some(item_index) = found else {
             return;
         };
-        let moved = item.running_bytes();
-        let resumed_at = item.resumed_at();
-        let mismatch = item
-            .track
-            .as_ref()
-            .is_some_and(|track| track.take_mismatch());
-        item.progress = None;
-        let mut failure = None;
-        let mismatch_name = mismatch.then(|| item.name.clone());
-        match outcome {
-            FileOutcome::Done | FileOutcome::AlreadyThere => {
-                item.state = ItemState::Done;
-                // The part file got the real name, or an earlier one was deleted.
-                item.track = None;
-                item.part = None;
-                item.written = 0;
-                row.resumed_bytes = row.resumed_bytes.saturating_add(resumed_at);
-            }
-            FileOutcome::Exists(entry) => {
-                // An answer given for another file there is asked again.
-                item.ask_again = item.resolved && item.existing.is_some();
-                item.existing = Some(entry);
-                item.resolved = false;
-                item.overwrite = false;
-                item.recheck = false;
-                item.state = ItemState::Pending;
-            }
-            FileOutcome::Failed(reason) => {
-                item.written = resumed_at.saturating_add(moved);
-                // The part file stays for Retry.
-                failure = Some(format!("{}: {reason}", item.source));
-                item.state = ItemState::Failed(reason);
-            }
-            FileOutcome::Cancelled => {
-                item.written = resumed_at.saturating_add(moved);
-                item.state = ItemState::Pending;
-                item.recheck = true;
-            }
+        let Some(ended) = row.update_item(item_index, |item| end_file(item, outcome)) else {
+            return;
+        };
+        if ended.done {
+            row.resumed_bytes = row.resumed_bytes.saturating_add(ended.resumed_at);
         }
-        row.moved_finished = row.moved_finished.saturating_add(moved);
-        if let Some(name) = mismatch_name {
+        row.moved_finished = row.moved_finished.saturating_add(ended.moved);
+        let failure = ended.failure;
+        if let Some(name) = ended.mismatch_name {
             self.logs
                 .push((LogLevel::Warning, resume::mismatch_line(&name)));
         }
@@ -323,9 +300,15 @@ impl Queue {
                 row.folder_of(&[folder.clone(), vec![String::new()]].concat())
                     .text()
             ));
-            for item in &mut row.items {
-                if item.relative.starts_with(folder) && !item.finished() {
-                    item.state = ItemState::Failed(reason.clone());
+            for item_index in 0..row.items.len() {
+                let under = row
+                    .items
+                    .get(item_index)
+                    .is_some_and(|item| item.relative.starts_with(folder) && !item.finished());
+                if under {
+                    row.update_item(item_index, |item| {
+                        item.state = ItemState::Failed(reason.clone());
+                    });
                 }
             }
         }
@@ -389,46 +372,28 @@ impl Queue {
         }
         let mut lines = Vec::new();
         let mut not_cleaned = Vec::new();
+        let batch_end = BatchEnd {
+            already: &already,
+            clashes: &clashes,
+            unreadable: &unreadable,
+            reason: reason.as_deref(),
+            whole: outcome.whole.as_ref(),
+        };
         for (position, item_index) in batch.items.iter().enumerate() {
-            let Some(item) = row.items.get_mut(*item_index) else {
-                continue;
-            };
-            if item.state != ItemState::Running(job) {
-                continue;
-            }
-            if already.contains(&position) {
-                item.state = ItemState::Done;
+            let in_batch = row
+                .items
+                .get(*item_index)
+                .is_some_and(|item| item.state == ItemState::Running(job));
+            if !in_batch {
                 continue;
             }
-            if let Some(entry) = clashes.get(&position) {
-                if entry.folder {
-                    lines.push(format!("{}: {}", item.source, conflict::FOLDER_EXISTS));
-                    item.state = ItemState::Failed(conflict::FOLDER_EXISTS.to_owned());
-                } else {
-                    item.existing = Some(entry.clone());
-                    item.resolved = false;
-                    item.overwrite = false;
-                    item.recheck = false;
-                    item.route = Route::OneByOne;
-                    item.state = ItemState::Pending;
-                }
-                continue;
-            }
-            if let Some(failure) = unreadable.get(&position) {
-                lines.push(format!("{}: {failure}", item.source));
-                item.state = ItemState::Failed(failure.clone());
-                continue;
-            }
-            item.state = match (&reason, &outcome.whole) {
-                (None, _) => ItemState::Done,
-                (Some(_), Some(whole)) if whole.contains(&position) => ItemState::Done,
-                (Some(reason), Some(_)) => ItemState::Failed(reason.clone()),
-                (Some(_), None) => {
-                    item.recheck = true;
+            let ended = row.update_item(*item_index, |item| batch_end.apply(item, position));
+            if let Some((line, cut)) = ended {
+                lines.extend(line);
+                if cut {
                     not_cleaned.push(*item_index);
-                    ItemState::Pending
                 }
-            };
+            }
         }
         let not_cleaned = row.written_items(&not_cleaned, &batch.report);
         if !not_cleaned.is_empty() {
@@ -478,5 +443,130 @@ impl Queue {
             }
         }
         self.end_row(index, now);
+    }
+}
+
+/// How a file job's end changed its file.
+struct FileEnd {
+    /// Sent (or found already there).
+    done: bool,
+    /// Where the try went on from.
+    resumed_at: u64,
+    /// The bytes the try moved itself.
+    moved: u64,
+    /// The file's name when its old part file did not match.
+    mismatch_name: Option<String>,
+    /// The Log line of a failure.
+    failure: Option<String>,
+}
+
+/// Puts a file job's end on its file.
+///
+/// @param item the file.
+/// @param outcome how the job ended.
+/// @return what changed.
+fn end_file(item: &mut Item, outcome: FileOutcome) -> FileEnd {
+    let moved = item.running_bytes();
+    let resumed_at = item.resumed_at();
+    let mismatch = item
+        .track
+        .as_ref()
+        .is_some_and(|track| track.take_mismatch());
+    item.progress = None;
+    let mut ended = FileEnd {
+        done: false,
+        resumed_at,
+        moved,
+        mismatch_name: mismatch.then(|| item.name.clone()),
+        failure: None,
+    };
+    match outcome {
+        FileOutcome::Done | FileOutcome::AlreadyThere => {
+            item.state = ItemState::Done;
+            // The part file got the real name, or an earlier one was deleted.
+            item.track = None;
+            item.part = None;
+            item.written = 0;
+            ended.done = true;
+        }
+        FileOutcome::Exists(entry) => {
+            // An answer given for another file there is asked again.
+            item.ask_again = item.resolved && item.existing.is_some();
+            item.existing = Some(entry);
+            item.resolved = false;
+            item.overwrite = false;
+            item.recheck = false;
+            item.state = ItemState::Pending;
+        }
+        FileOutcome::Failed(reason) => {
+            item.written = resumed_at.saturating_add(moved);
+            // The part file stays for Retry.
+            ended.failure = Some(format!("{}: {reason}", item.source));
+            item.state = ItemState::Failed(reason);
+        }
+        FileOutcome::Cancelled => {
+            item.written = resumed_at.saturating_add(moved);
+            item.state = ItemState::Pending;
+            item.recheck = true;
+        }
+    }
+    ended
+}
+
+/// How a tar batch ended, for its files.
+struct BatchEnd<'a> {
+    /// Positions of files already there (done).
+    already: &'a HashSet<usize>,
+    /// Positions of files the destination had before the batch, and what is there.
+    clashes: &'a HashMap<usize, DestEntry>,
+    /// Positions of files that could not be opened, and why.
+    unreadable: &'a HashMap<usize, String>,
+    /// Why the batch failed; None when it finished.
+    reason: Option<&'a str>,
+    /// The files whole on the server after a failure; None when the clean-up could not run.
+    whole: Option<&'a HashSet<usize>>,
+}
+
+impl BatchEnd<'_> {
+    /// Puts the batch's end on one of its files.
+    ///
+    /// @param item the file.
+    /// @param position its place in the batch.
+    /// @return a Log line for it, and whether it waits for the clean-up of a cut unpack.
+    fn apply(&self, item: &mut Item, position: usize) -> (Option<String>, bool) {
+        if self.already.contains(&position) {
+            item.state = ItemState::Done;
+            return (None, false);
+        }
+        if let Some(entry) = self.clashes.get(&position) {
+            if entry.folder {
+                item.state = ItemState::Failed(conflict::FOLDER_EXISTS.to_owned());
+                let line = format!("{}: {}", item.source, conflict::FOLDER_EXISTS);
+                return (Some(line), false);
+            }
+            item.existing = Some(entry.clone());
+            item.resolved = false;
+            item.overwrite = false;
+            item.recheck = false;
+            item.route = Route::OneByOne;
+            item.state = ItemState::Pending;
+            return (None, false);
+        }
+        if let Some(failure) = self.unreadable.get(&position) {
+            item.state = ItemState::Failed(failure.clone());
+            return (Some(format!("{}: {failure}", item.source)), false);
+        }
+        let mut cut = false;
+        item.state = match (self.reason, self.whole) {
+            (None, _) => ItemState::Done,
+            (Some(_), Some(whole)) if whole.contains(&position) => ItemState::Done,
+            (Some(reason), Some(_)) => ItemState::Failed(reason.to_owned()),
+            (Some(_), None) => {
+                item.recheck = true;
+                cut = true;
+                ItemState::Pending
+            }
+        };
+        (None, cut)
     }
 }
