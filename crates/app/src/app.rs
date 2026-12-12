@@ -430,11 +430,12 @@ impl eframe::App for PensshApp {
         self.show_sftp_windows(&ctx, now);
     }
 
-    /// Writes the window positions still pending before the app ends.
+    /// Writes the window positions and the settings changes still pending before the app ends.
     ///
     /// @param _gl the OpenGL context, unused.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.places.finish();
+        self.main.finish_settings();
     }
 }
 

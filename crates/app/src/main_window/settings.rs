@@ -127,6 +127,13 @@ impl SettingsSaver {
         }
     }
 
+    /// Waits for the saves already sent and ends the writer's thread; later changes are not
+    /// saved. Call it when the app ends.
+    pub fn finish(&mut self) {
+        // Dropping the writer waits for its thread.
+        self.writer = None;
+    }
+
     /// Counts a save that never finishes, to show the waiting state (tests).
     #[cfg(test)]
     pub fn pretend_pending(&mut self) {
@@ -152,6 +159,11 @@ impl SettingsSaver {
 }
 
 impl MainWindow {
+    /// Writes the settings changes still pending before the app ends.
+    pub fn finish_settings(&mut self) {
+        self.settings.finish();
+    }
+
     /// Opens the Settings dialog (the gear button and File > Settings…) with the values in use.
     pub fn open_settings(&mut self) {
         self.settings_dialog =
@@ -439,5 +451,38 @@ impl MainWindow {
     #[cfg(test)]
     pub fn settings_confirm(&self) -> Option<Confirm> {
         self.settings_dialog.confirm
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use penssh_core::agent::LockAfter;
+    use penssh_core::settings::{SettingsChange, read};
+
+    use super::SettingsSaver;
+
+    #[test]
+    fn finishing_the_saver_writes_the_changes_already_sent() {
+        let folder = std::env::temp_dir().join(format!(
+            "penssh-app-settings-test-{}",
+            penssh_core::profiles::new_id(&[])
+        ));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("settings.toml");
+        // Each save takes a while, as on a slow disk.
+        let notify = Arc::new(|| std::thread::sleep(std::time::Duration::from_millis(200)));
+        let mut saver = SettingsSaver::start(path.clone(), notify);
+        for lock_after in [LockAfter::Minutes15, LockAfter::Hours4] {
+            saver.save(SettingsChange {
+                lock_after: Some(lock_after),
+                default_terminal: None,
+            });
+        }
+        // The app ends right away.
+        saver.finish();
+        assert_eq!(read(Some(&path)).lock_after, Some(LockAfter::Hours4));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }
