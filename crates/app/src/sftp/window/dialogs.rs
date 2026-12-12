@@ -1,8 +1,8 @@
-// Design screens: 1.5, 1.11, 1.11b, 2.2, 2.2b, 2.3, 2.3b, 2.4, 2.7, 2.8, 2.10, 2.12, 2.12b.
+// Design screens: 1.5, 2.2, 2.2b, 2.7, 2.8, 2.10, 2.12, 2.12b.
 
 //! The dialogs of the SFTP window: Delete, rename and new folder, Permissions, the file-exists
-//! and edit-changed questions, the busy-close question, the host key questions and the password
-//! prompt.
+//! and edit-changed questions and the busy-close question. The host key questions and the
+//! password prompt are in `connect_dialogs.rs`.
 
 use super::{
     Badge, BusyWindow, Button, ButtonKind, CloseAnswer, CloseBusyInfo, DeleteInfo, EditChangedInfo,
