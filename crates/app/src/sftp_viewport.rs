@@ -46,6 +46,9 @@ struct Shared {
     shown_title: String,
     /// The window let a close through; it draws nothing until the app drops it.
     closed: bool,
+    /// The window was shown again to ask about a close from the taskbar, and its taskbar button
+    /// flashes; cleared by its next frame of its own.
+    shown_to_ask: bool,
 }
 
 /// One open SFTP window in its own native window.
@@ -97,6 +100,7 @@ impl SftpViewport {
                 place,
                 shown_title,
                 closed: false,
+                shown_to_ask: false,
             })),
         }
     }
@@ -159,17 +163,21 @@ impl SftpViewport {
     /// taskbar. A window with nothing left to do closes; one with work left is shown again, and
     /// its own frame sees the close and asks first (screen 2.10). Does nothing while the window
     /// is drawn. Call it every frame of the main window, also while the main window is minimized.
+    /// A window shown again to ask also flashes its taskbar button, once per close: Windows may
+    /// keep it behind the window in front.
     ///
     /// @param ctx the egui context, in the main window's frame.
     /// @param events where the window sends what it hands back.
-    pub fn follow_undrawn(&self, ctx: &egui::Context, events: &EventSender) {
+    /// @return true when this frame showed the window again to ask and flashed it.
+    pub fn follow_undrawn(&self, ctx: &egui::Context, events: &EventSender) -> bool {
         let id = self.id;
         let Some(info) = ctx.input(|input| input.raw.viewports.get(&id).cloned()) else {
-            return;
+            return false;
         };
         if info.visible() != Some(false) {
-            return;
+            return false;
         }
+        let mut flash_title = None;
         let now = Instant::now();
         let time = ctx.input(|input| input.time);
         let mut handed_back = Vec::new();
@@ -177,10 +185,10 @@ impl SftpViewport {
             let mut guard = lock(&self.shared);
             let shared = &mut *guard;
             if shared.closed {
-                return;
+                return false;
             }
             let Some(window) = shared.window.as_mut() else {
-                return;
+                return false;
             };
             let (due, wait) = shared.place.follow_undrawn(&info, ctx.zoom_factor(), now);
             if let Some(saved) = due {
@@ -202,11 +210,22 @@ impl SftpViewport {
                     // The close stays in the window's input until its next frame.
                     ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
+                    if !shared.shown_to_ask {
+                        shared.shown_to_ask = true;
+                        flash_title = Some(shared.shown_title.clone());
+                    }
                 }
             }
         }
         for event in handed_back {
             let _ = events.send((id, event));
+        }
+        match flash_title {
+            Some(title) => {
+                crate::win::flash_sftp_taskbar(&title);
+                true
+            }
+            None => false,
         }
     }
 }
@@ -240,6 +259,7 @@ fn draw_window(
         if shared.closed {
             return;
         }
+        shared.shown_to_ask = false;
         let Some(window) = shared.window.as_mut() else {
             return;
         };
@@ -497,6 +517,60 @@ mod tests {
         assert!(receiver.try_recv().is_err(), "it does not close");
         assert!(commands.contains(&egui::ViewportCommand::Minimized(false)));
         assert!(commands.contains(&egui::ViewportCommand::Focus));
+    }
+
+    /// Runs one frame of the main window that only follows an undrawn window.
+    ///
+    /// @param ctx the egui context.
+    /// @param window the window.
+    /// @param info its viewport info as the main window sees it.
+    /// @param events where it sends what it hands back.
+    /// @return true when the frame flashed the window's taskbar button.
+    fn follow_frame(
+        ctx: &egui::Context,
+        window: &SftpViewport,
+        info: egui::ViewportInfo,
+        events: &EventSender,
+    ) -> bool {
+        let mut input = egui::RawInput::default();
+        input.viewports.insert(window.id(), info);
+        let mut flashed = false;
+        let mut output = ctx.run_pass(input, |ctx| {
+            flashed = window.follow_undrawn(ctx, events);
+            window.show(ctx, events);
+        });
+        output.textures_delta.clear();
+        flashed
+    }
+
+    #[test]
+    fn a_window_shown_again_to_ask_flashes_once_per_close() {
+        let (ctx, window) = native_window();
+        let (sender, _receiver) = channel();
+        let busy = undrawn_info(true, true);
+        // Nothing to do: it closes, nothing flashes.
+        let (idle_ctx, idle) = native_window();
+        assert!(!follow_frame(&idle_ctx, &idle, busy.clone(), &sender));
+
+        window.with_window(|window| {
+            window.change_core_snapshot(|snapshot| snapshot.busy.running = 1);
+        });
+        assert!(follow_frame(&ctx, &window, busy.clone(), &sender));
+        // Main window frames until the window draws again do not flash it again.
+        assert!(!follow_frame(&ctx, &window, busy.clone(), &sender));
+        // Its own frame shows the 2.10 dialog; a later close from the taskbar flashes again.
+        // (Drawn here inside the main window, as a context without native windows does.)
+        ctx.set_embed_viewports(true);
+        let mut output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            window.show(ctx, &sender);
+        });
+        output.textures_delta.clear();
+        ctx.set_embed_viewports(false);
+        assert!(follow_frame(&ctx, &window, busy, &sender));
+        // A window that is drawn is not followed from the main window.
+        let mut drawn = undrawn_info(false, true);
+        drawn.occluded = Some(false);
+        assert!(!follow_frame(&ctx, &window, drawn, &sender));
     }
 
     #[test]

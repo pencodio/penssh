@@ -36,17 +36,38 @@ pub fn active_window() -> usize {
 ///
 /// @param title the main window's title: "PenSSH".
 pub fn flash_taskbar(title: &str) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FLASHW_ALL, FLASHW_TIMERNOFG, FLASHWINFO, FlashWindowEx,
-    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FLASHW_ALL, FLASHW_TIMERNOFG};
 
-    let Some(window) = own_window(title) else {
-        return;
-    };
+    if let Some(window) = own_windows(title).first() {
+        flash(*window, FLASHW_ALL | FLASHW_TIMERNOFG);
+    }
+}
+
+/// Flashes the taskbar button of an SFTP window until it comes to the front (docs/spec.md,
+/// "SFTP windows": a busy window restored after a close from the taskbar, which Windows may keep
+/// behind the window in front). Windows of the same title all flash: the title is all that
+/// tells the windows apart from here.
+///
+/// @param title the window's title.
+pub fn flash_sftp_taskbar(title: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FLASHW_TIMERNOFG, FLASHW_TRAY};
+
+    for window in own_windows(title) {
+        flash(window, FLASHW_TRAY | FLASHW_TIMERNOFG);
+    }
+}
+
+/// Flashes one window.
+///
+/// @param window a window of this process.
+/// @param flags what flashes and until when (`FLASHW_*`).
+fn flash(window: windows_sys::Win32::Foundation::HWND, flags: u32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FLASHWINFO, FlashWindowEx};
+
     let info = FLASHWINFO {
         cbSize: u32::try_from(std::mem::size_of::<FLASHWINFO>()).unwrap_or(0),
         hwnd: window,
-        dwFlags: FLASHW_ALL | FLASHW_TIMERNOFG,
+        dwFlags: flags,
         uCount: 0,
         dwTimeout: 0,
     };
@@ -57,11 +78,11 @@ pub fn flash_taskbar(title: &str) {
     }
 }
 
-/// Finds a top-level window of this process by its title.
+/// Finds the top-level windows of this process with a title.
 ///
 /// @param title the title.
-/// @return the window, or None.
-fn own_window(title: &str) -> Option<windows_sys::Win32::Foundation::HWND> {
+/// @return the windows, in the order Windows lists them.
+fn own_windows(title: &str) -> Vec<windows_sys::Win32::Foundation::HWND> {
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetWindowTextW, GetWindowThreadProcessId,
@@ -70,14 +91,14 @@ fn own_window(title: &str) -> Option<windows_sys::Win32::Foundation::HWND> {
     struct Search {
         pid: u32,
         title: Vec<u16>,
-        found: HWND,
+        found: Vec<HWND>,
     }
 
     /// Looks at one window.
     ///
     /// @param window the window.
     /// @param search the search, as a pointer.
-    /// @return 0 to stop when found, 1 to go on.
+    /// @return 1 to go on.
     unsafe extern "system" fn look(window: HWND, search: LPARAM) -> windows_sys::core::BOOL {
         // SAFETY: `search` is the pointer to the Search below, alive during EnumWindows.
         let search = unsafe { &mut *(search as *mut Search) };
@@ -87,13 +108,12 @@ fn own_window(title: &str) -> Option<windows_sys::Win32::Foundation::HWND> {
         if pid != search.pid {
             return 1;
         }
-        let mut text = [0_u16; 64];
+        let mut text = [0_u16; 256];
         // SAFETY: the buffer and its length match.
-        let length = unsafe { GetWindowTextW(window, text.as_mut_ptr(), 64) };
+        let length = unsafe { GetWindowTextW(window, text.as_mut_ptr(), 256) };
         let length = usize::try_from(length).unwrap_or(0);
         if text.get(..length) == Some(search.title.as_slice()) {
-            search.found = window;
-            return 0;
+            search.found.push(window);
         }
         1
     }
@@ -101,9 +121,9 @@ fn own_window(title: &str) -> Option<windows_sys::Win32::Foundation::HWND> {
     let mut search = Search {
         pid: std::process::id(),
         title: title.encode_utf16().collect(),
-        found: std::ptr::null_mut(),
+        found: Vec::new(),
     };
     // SAFETY: the callback only reads and writes `search`, which outlives the call.
     unsafe { EnumWindows(Some(look), &raw mut search as LPARAM) };
-    (!search.found.is_null()).then_some(search.found)
+    search.found
 }

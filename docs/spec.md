@@ -1066,7 +1066,8 @@ maximized.
   (also while it is minimized, in `App::logic`) follows such a window from its viewport info
   (`follow_undrawn`, `sftp_viewport.rs:165`): its layout and minimized state, and a close from
   the taskbar. With nothing left to do it closes; with work left it is shown again and asks
-  first (screen 2.10). The Quit check (screen 1.5) takes each window's newest state from core
+  first (screen 2.10), and its taskbar button flashes until it comes to the front (Windows may
+  keep it behind the window in front; `FLASHW_TRAY | FLASHW_TIMERNOFG`, once per close). The Quit check (screen 1.5) takes each window's newest state from core
   first.
 - `PensshApp::open_sftp` (`app.rs:183`) works out the placement when the window opens and keeps
   the builder in its `SftpViewport`; `show_sftp_windows` (`app.rs:360`) passes that same builder
