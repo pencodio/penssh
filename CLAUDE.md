@@ -15,6 +15,16 @@ Rules that matter most:
   from the brief ("Licence and credit").
 - Secrets (passwords, passphrases, decrypted keys) never go to files, logs, the Log tab, command
   lines or environment variables.
+- File size: keep a source file under about 800 lines of non-test code and a function under
+  about 80 lines (UI drawing functions up to about 150). These are guides, not hard limits.
+  - Split by responsibility into a folder module (`queue/mod.rs`, `queue/journal.rs`,
+    `queue/view.rs`), not at an arbitrary line count. Each new file starts with a short comment
+    saying what it holds.
+  - Unit tests longer than about 300 lines go in a sibling `tests.rs` (`#[cfg(test)] mod tests;`).
+  - Before adding to a file or function already over the guide, split the part the task touches
+    first, in its own move-only commit (no behaviour change), then make the change in the next
+    commit.
+  - Do not split a whole file only for its size; split what a task touches.
 - Run cargo from PowerShell, not Git Bash.
 - Build, test and run through `scripts/build.ps1`
   (`powershell -ExecutionPolicy Bypass -File scripts/build.ps1 <cargo arguments>`; no arguments

@@ -23,7 +23,10 @@ How:
      `crates/app` only shows state and sends commands, and never blocks on network or disk.
   4. Repo rules: design first (mockup, INDEX row, preview case, the comment naming the
      screens), the e-sh credit line on borrowed code, docblocks with params and return, no
-     arrow-style shorthand where a plain function reads better, English only.
+     arrow-style shorthand where a plain function reads better, English only. File size (see
+     CLAUDE.md): new code that pushes a file or function past the guide without splitting the
+     part it touches is a finding; so is a split mixed into the same commit as a behaviour
+     change.
   5. Design: UI code matches its mockup in `design/screens/` (texts, layout, states) and takes
      colours, sizes and spacing from `design/tokens.json` through the app's theme; a colour or
      size written into the code instead is a finding.
