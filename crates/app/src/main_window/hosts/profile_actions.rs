@@ -1,0 +1,445 @@
+// Design screens: 1.2c, 1.2d (the actions behind the Hosts page; the dialogs are drawn in
+// `profile_dialog.rs`).
+
+//! What the Hosts page does with profiles and hosts: saving, importing and deleting them, and
+//! starting a terminal or an SFTP window for one.
+
+use super::{
+    AgentCommand, Banner, HostRef, Login, MainDialog, MainWindow, Path, Plan, Profile,
+    ProfileDialog, ProfileFields, SaveAnswer, SaveWork, Source, TerminalCommand, TerminalOutcome,
+    TerminalRequest, egui, plan, profiles, secrets, terminal,
+};
+
+impl MainWindow {
+    // ------------------------------------------------------------------ actions
+
+    /// Opens the New profile dialog with port 22, a key login with no key yet and the default
+    /// terminal.
+    pub fn open_new_profile(&mut self) {
+        self.profile = ProfileDialog {
+            editing: None,
+            fields: ProfileFields::new_profile(self.default_terminal),
+            ..ProfileDialog::default()
+        };
+        self.open_key_box("");
+        self.open_dialog(MainDialog::Profile);
+    }
+
+    /// Opens Edit profile for a profile and selects it.
+    ///
+    /// @param index the profile's place in the list.
+    pub fn open_edit_profile(&mut self, index: usize) {
+        let Some(profile) = self.store.profiles().get(index) else {
+            return;
+        };
+        let mut fields = ProfileFields::from_profile(profile);
+        fields.terminal = Some(profile.terminal.unwrap_or(self.default_terminal));
+        self.selected = Some(profile.id.clone());
+        let password_saved = match self.source {
+            Source::Fixtures => profile.login == Login::Password,
+            Source::Files { .. } => secrets::exists(&plan::profile_password_target(&profile.id)),
+        };
+        let key_file = fields.key_file.clone();
+        self.profile = ProfileDialog {
+            editing: Some(profile.id.clone()),
+            fields,
+            password_saved,
+            ..ProfileDialog::default()
+        };
+        // The key's type, state and warnings are read off the UI thread.
+        self.open_key_box(&key_file);
+        self.open_dialog(MainDialog::Profile);
+    }
+
+    /// Checks the dialog fields and saves the profile (Save). The key file check and the write
+    /// of `profiles.toml` run on a thread of their own; `follow_profile_save` takes the answer.
+    /// A second Save while one runs is ignored.
+    pub fn save_profile(&mut self) {
+        if self.profile_save.is_some() {
+            return;
+        }
+        let id = self
+            .profile
+            .editing
+            .clone()
+            .unwrap_or_else(|| profiles::new_id(self.store.profiles()));
+        let work = SaveWork {
+            store: self.store.clone(),
+            fields: self.profile.fields.clone(),
+            id,
+            checks_files: matches!(self.source, Source::Files { .. }),
+        };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // The window may be gone: nobody needs the answer then.
+            let _ = sender.send(work.run());
+        });
+        self.profile_save = Some(receiver);
+    }
+
+    /// Checks and saves the dialog's profile right here, for screens and tests that need the
+    /// answer at once.
+    #[cfg(any(test, feature = "design-preview"))]
+    pub fn save_profile_now(&mut self) {
+        let id = self
+            .profile
+            .editing
+            .clone()
+            .unwrap_or_else(|| profiles::new_id(self.store.profiles()));
+        let work = SaveWork {
+            store: self.store.clone(),
+            fields: self.profile.fields.clone(),
+            id,
+            checks_files: matches!(self.source, Source::Files { .. }),
+        };
+        self.apply_save_answer(work.run());
+    }
+
+    /// Makes the dialog look as if its Save never answers (tests).
+    #[cfg(test)]
+    pub fn hold_profile_save(&mut self) {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        // Keep the sender alive for the rest of the test run so the receiver never disconnects.
+        Box::leak(Box::new(sender));
+        self.profile_save = Some(receiver);
+    }
+
+    /// Gives up the held save (tests).
+    #[cfg(test)]
+    pub fn release_profile_save(&mut self) {
+        self.profile_save = None;
+    }
+
+    /// Imports a config host as the Import button does (tests).
+    ///
+    /// @param index the host's place in the config list.
+    #[cfg(test)]
+    pub fn import_host_now(&mut self, index: usize) {
+        self.import_host(index);
+    }
+
+    /// Deletes the open dialog's profile as Delete does (tests).
+    #[cfg(test)]
+    pub fn delete_profile_now(&mut self) {
+        self.delete_profile();
+    }
+
+    /// Takes the answer of the save thread: a saved profile closes the dialog, messages stay in
+    /// it.
+    ///
+    /// @param ctx the egui context, redrawn while the thread works.
+    pub(in super::super) fn follow_profile_save(&mut self, ctx: &egui::Context) {
+        let Some(receiver) = self.profile_save.as_ref() else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(answer) => {
+                self.profile_save = None;
+                self.apply_save_answer(answer);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.profile_save = None;
+                self.profile.save_error = Some("The profile was not saved.".to_owned());
+            }
+        }
+    }
+
+    /// Applies what the save found.
+    ///
+    /// @param answer the answer of `SaveWork::run`.
+    pub(super) fn apply_save_answer(&mut self, answer: SaveAnswer) {
+        match answer {
+            SaveAnswer::Saved { id, store } => {
+                self.store = *store;
+                self.profile.errors = profiles::FieldErrors::default();
+                self.profile.save_error = None;
+                self.selected = Some(id);
+                if self.dialog == Some(MainDialog::Profile) {
+                    self.dialog = None;
+                }
+            }
+            SaveAnswer::Invalid(errors) => {
+                self.profile.errors = *errors;
+                self.profile.save_error = None;
+            }
+            SaveAnswer::Failed(message) => {
+                self.profile.errors = profiles::FieldErrors::default();
+                self.profile.save_error = Some(message);
+            }
+        }
+    }
+
+    /// Deletes the profile of the open dialog (Delete in screen 1.2c), with its queue journals
+    /// and its entry of `places.toml`.
+    pub(super) fn delete_profile(&mut self) {
+        if self.profile_save.is_some() {
+            return;
+        }
+        let Some(id) = self.profile.editing.clone() else {
+            return;
+        };
+        match self.store.delete_profile(&id) {
+            Ok(()) => {
+                if self.selected.as_deref() == Some(id.as_str()) {
+                    self.selected = None;
+                }
+                self.forget_password(&id);
+                if matches!(self.source, Source::Files { .. }) {
+                    penssh_core::transfer::journal::forget_profile(&id);
+                }
+                // Its last folders and bookmarks go too, off the UI thread.
+                self.places
+                    .forget_host_in_background(penssh_core::places::host_key(&HostRef::Profile(
+                        id.clone(),
+                    )));
+            }
+            Err(error) => {
+                self.banner = Some(Banner {
+                    title: "The profile was not deleted.".to_owned(),
+                    detail: error.to_string(),
+                });
+            }
+        }
+    }
+
+    /// Deletes a profile's password from Credential Manager (Forget in screen 1.2d, and when
+    /// the profile is deleted).
+    ///
+    /// @param id the profile id.
+    pub(super) fn forget_password(&mut self, id: &str) {
+        self.profile.password_saved = false;
+        if !matches!(self.source, Source::Files { .. }) {
+            return;
+        }
+        if let Err(error) = secrets::delete(&plan::profile_password_target(id)) {
+            self.banner = Some(Banner {
+                title: "The saved password was not deleted.".to_owned(),
+                detail: error.to_string(),
+            });
+        }
+    }
+
+    /// Makes a profile from a host of `~/.ssh/config` and saves it (Import).
+    ///
+    /// @param index the host's place in the config list.
+    pub(super) fn import_host(&mut self, index: usize) {
+        // The store belongs to a running save until it answers.
+        if self.profile_save.is_some() {
+            return;
+        }
+        let Some(host) = self.config.hosts.get(index) else {
+            return;
+        };
+        let id = profiles::new_id(self.store.profiles());
+        let profile = profiles::import(host, &id, self.store.profiles(), self.default_terminal);
+        let name = profile.name.clone();
+        match self.store.save_profile(profile) {
+            Ok(()) => self.selected = Some(id),
+            Err(error) => {
+                self.banner = Some(Banner {
+                    title: format!("{name} was not imported."),
+                    detail: error.to_string(),
+                });
+            }
+        }
+    }
+
+    /// Opens `ssh` for a profile in its terminal (docs/spec.md, Milestone 10, "Using a key").
+    /// A key profile without a key file opens Edit profile instead. While the agent runs, a key
+    /// profile's key is made ready first: the agent unlocks it (asking in the passphrase dialog,
+    /// 1.6, when it must) and the terminal starts when it says the key is ready.
+    ///
+    /// @param index the profile's place in the list.
+    pub(super) fn profile_terminal(&mut self, index: usize) {
+        let Some(profile) = self.store.profiles().get(index).cloned() else {
+            return;
+        };
+        // A key profile without a key file cannot log in, agent or not: Edit profile instead.
+        if self.open_edit_without_key(index) {
+            return;
+        }
+        if profile.login == Login::Key && self.agent_view.terminal_pipe().is_some() {
+            let home = penssh_core::paths::home_dir();
+            self.next_terminal_request += 1;
+            let id = self.next_terminal_request;
+            self.terminal_requests.push((id, profile.id.clone()));
+            self.agent
+                .send(AgentCommand::UnlockForTerminal(TerminalRequest {
+                    id,
+                    key_file: penssh_core::paths::expand_tilde(&profile.key_file, home.as_deref()),
+                    profile: profile.name.clone(),
+                }));
+            return;
+        }
+        self.launch_profile_terminal(&profile, None);
+    }
+
+    /// Opens Edit profile with the key marked when a key profile has no key file yet (the
+    /// "No key" row), instead of connecting.
+    ///
+    /// @param index the profile's place in the list.
+    /// @return true when Edit profile opened.
+    pub(in super::super) fn open_edit_without_key(&mut self, index: usize) -> bool {
+        let no_key = self.store.profiles().get(index).is_some_and(|profile| {
+            profile.login == Login::Key && profile.key_file.trim().is_empty()
+        });
+        if no_key {
+            self.open_edit_profile(index);
+            self.profile.errors.key_file = Some(profiles::NO_KEY_FILE.to_owned());
+        }
+        no_key
+    }
+
+    /// Starts `ssh` for a profile in its terminal.
+    ///
+    /// @param profile the profile.
+    /// @param public_file the public file of its unlocked key, or None.
+    pub(super) fn launch_profile_terminal(
+        &mut self,
+        profile: &Profile,
+        public_file: Option<&Path>,
+    ) {
+        let home = penssh_core::paths::home_dir();
+        let kind = profile.terminal.unwrap_or(self.default_terminal);
+        let args = terminal::ssh_args_for_profile(
+            profile,
+            home.as_deref(),
+            self.agent_view.terminal_pipe(),
+            public_file,
+        );
+        self.ssh.ask_terminal(&profile.name, kind, args);
+    }
+
+    /// Takes how the agent ended terminal requests: a ready key starts its terminal, a key file
+    /// that is gone or unreadable shows the error banner, Cancel starts nothing.
+    pub(in super::super) fn take_terminal_outcomes(&mut self) {
+        for (id, outcome) in self.agent.take_terminal_outcomes() {
+            let Some(place) = self
+                .terminal_requests
+                .iter()
+                .position(|(request, _)| *request == id)
+            else {
+                continue;
+            };
+            let (_, profile_id) = self.terminal_requests.remove(place);
+            let Some(profile) = self
+                .store
+                .profiles()
+                .iter()
+                .find(|profile| profile.id == profile_id)
+                .cloned()
+            else {
+                continue;
+            };
+            match outcome {
+                TerminalOutcome::Ready {
+                    identity_file: public_file,
+                } => {
+                    self.launch_profile_terminal(&profile, Some(&public_file));
+                }
+                TerminalOutcome::Failed(reason) => {
+                    self.banner = Some(Banner {
+                        title: format!("Could not open a terminal for {}.", profile.name),
+                        detail: format!(
+                            "{}: {}. Choose another key in Edit profile.",
+                            profile.key_file,
+                            reason.trim_end_matches('.')
+                        ),
+                    });
+                }
+                TerminalOutcome::Cancelled => {}
+            }
+        }
+    }
+
+    /// Opens `ssh <name>` for a host of `~/.ssh/config` in the default terminal.
+    ///
+    /// @param index the host's place in the config list.
+    pub(super) fn config_terminal(&mut self, index: usize) {
+        let Some(host) = self.config.hosts.get(index) else {
+            return;
+        };
+        let name = host.name.clone();
+        let args = terminal::ssh_args_for_config_host(&name, self.agent_view.terminal_pipe());
+        self.ssh.ask_terminal(&name, self.default_terminal, args);
+    }
+
+    /// Opens a terminal for what an SFTP window shows (its Open terminal button).
+    ///
+    /// @param target the profile or config host.
+    pub fn terminal_for(&mut self, target: &HostRef) {
+        match target {
+            HostRef::Profile(id) => {
+                if let Some(index) = self
+                    .store
+                    .profiles()
+                    .iter()
+                    .position(|profile| profile.id == *id)
+                {
+                    self.profile_terminal(index);
+                }
+            }
+            HostRef::ConfigHost(name) => {
+                if let Some(index) = self.config.hosts.iter().position(|host| host.name == *name) {
+                    self.config_terminal(index);
+                }
+            }
+        }
+    }
+
+    /// Builds what an SFTP window connects to.
+    ///
+    /// @param target the profile or config host.
+    /// @return the title and the plan, or the title and why it cannot be made.
+    pub fn sftp_plan(&self, target: &HostRef) -> (String, Result<Plan, String>) {
+        let user = plan::windows_user();
+        match target {
+            HostRef::Profile(id) => {
+                match self
+                    .store
+                    .profiles()
+                    .iter()
+                    .find(|profile| profile.id == *id)
+                {
+                    Some(profile) => (
+                        profile.name.clone(),
+                        plan::for_profile(profile, &self.config.hosts, &user),
+                    ),
+                    None => (id.clone(), Err("The profile no longer exists.".to_owned())),
+                }
+            }
+            HostRef::ConfigHost(name) => (
+                name.clone(),
+                plan::for_config_host(name, &self.config.hosts, &user),
+            ),
+        }
+    }
+
+    /// Starts a terminal whose `ssh.exe` look-up ended, or only records it while showing fixtures.
+    /// A missing `ssh.exe` already showed its banner.
+    ///
+    /// @param name the profile or host name, for the error banner.
+    /// @param command what to run, or why it cannot be.
+    pub(in super::super) fn run_terminal(
+        &mut self,
+        name: &str,
+        command: Result<TerminalCommand, terminal::TerminalError>,
+    ) {
+        let Ok(command) = command else {
+            return;
+        };
+        if matches!(self.source, Source::Fixtures) {
+            self.launched.push(command);
+            return;
+        }
+        if let Err(error) = terminal::spawn(&command) {
+            self.banner = Some(Banner {
+                title: format!("Could not open a terminal for {name}."),
+                detail: error.to_string(),
+            });
+        }
+    }
+}
