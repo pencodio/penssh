@@ -3462,3 +3462,383 @@ pipe, the profiles code and the main window.
 7. Docs (penssh-docs): a guide for other programs and AI agents (`penssh ssh` not plain ssh in
    Git Bash, `status` then `request`, the honest limits of the prompt, the `reg delete` line for
    the toast's app id), the keys guide (keys stay in their files), README and changelog.
+
+## Milestone 12: Compress and extract
+
+Asked by the owner on 2026-12-13. After this milestone both panes of the SFTP window can pack
+the selected files and folders into a `.zip` or `.tar.gz` and unpack `.zip`, `.tar`, `.tar.gz`
+and `.tgz` files. On this PC the work is done in Rust in `crates/core`; on the server PenSSH runs
+the server's own `tar`, `gzip`, `zip` and `unzip` over an SSH exec channel, so nothing is
+downloaded. Each job is a row of the Queue tab with its progress and Cancel. Extracting never
+replaces a file that already exists. Left out: other formats (`.7z`, `.rar`, `.tar.bz2`,
+`.tar.xz`, `.zst`), encrypted zip files (reading or making), adding to or listing an existing
+archive, a compression level choice, packing on one side and sending to the other in one go,
+and extracting on a server whose tools are missing (no fallback through a download).
+
+### Decisions
+
+Points marked "owner, 2026-12-13" were set by the owner: when the milestone was asked for, or
+by accepting the planner's recommendation for all of "Questions for the owner" the same day.
+
+- **Both panes** (owner, 2026-12-13). Remote pane: the server's commands over exec, no
+  download. Local pane: Rust in core, with the crates `zip` (new), `tar` (already a workspace
+  dependency, `Cargo.toml:71`) and `flate2` (already built for russh's `flate2` feature,
+  `Cargo.toml:49`; Cargo.lock has flate2 1.1.11 with zlib-rs; core gets it as a direct
+  dependency).
+- **Formats** (owner, 2026-12-13): make `.zip` and `.tar.gz`; extract `.zip`, `.tar`,
+  `.tar.gz` and `.tgz`. The kind comes from the name's ending, letter case ignored.
+- **zip crate** (owner, 2026-12-13): `zip` 9.9.0 (read in the registry: MIT, rust-version 1.89) with
+  `default-features = false` and the features `deflate-flate2-zlib-rs` (Stored and Deflate,
+  reading and writing) and `deflate64` (reading only; Windows Explorer writes Deflate64 for big
+  files). No `aes-crypto`, `bzip2`, `zstd`, `lzma`, `xz`, `ppmd`. Its own dependencies
+  (`crc32fast`, `indexmap`, `memchr`, `typed-path`, `constant_time_eq`, `zeroize`) and
+  `deflate64` must pass `cargo deny check`.
+- **Jobs are queue rows** (owner, 2026-12-13): progress, Cancel, Retry, the close and quit questions
+  and the Log already work for rows; a footer spinner like the permissions change (2.12c) would
+  have no Cancel. Archive rows are a third kind next to transfers and opened files, kept in
+  their own plain-state list like `Edits` (`crates/core/src/transfer/edit.rs:313`) and merged
+  into the published rows by id (`Transfers::fill`, `crates/core/src/sftp/transfers.rs:598`,
+  the edit rows at `:609`). They are never paused, never journaled and never resumed after a
+  restart.
+- **Extract never replaces a file** (owner, 2026-12-13): an entry whose path already exists is kept
+  as it is and counted ("kept 3 files that already existed"). The file-exists dialog (2.2) is
+  not used: the server tools cannot ask per file, and listing the archive first would read a
+  `.tar.gz` twice. "Extract to…" into a new folder is the way to get a clean copy.
+- **One job at a time per side** (owner, 2026-12-13): at most one local and one remote archive job
+  run at once in a window; others wait. They run outside the transfer slots (`[transfers]
+  parallel`): local jobs use this PC's CPU and disk, remote ones the server's CPU.
+- **Never a half archive under its real name**: a new archive is written as
+  `.<name>.penssh-part` in its folder (hidden attribute on this PC) and renamed to its name only
+  when complete, never over an existing file (like M7 "Never a half file under the real name").
+  A local extract writes each file as `<name>.penssh-part` and renames it when it is whole.
+- **Server commands run under `sh -c`** with the paths as positional arguments, so the user's
+  login shell (bash, zsh, csh, fish) never parses a path; the names of a compress go to the tool
+  on standard input, so a big selection never makes the exec request too long.
+- **Code layout**: `crates/core/src/archive/` with `mod.rs` (kinds, the jobs' plain state and
+  rows), `names.rs` (default names, stems, name and member path checks), `local_zip.rs`,
+  `local_tar.rs` and `remote.rs` (probe, commands, output reading, stop). The window's task glue
+  goes in `crates/core/src/sftp/transfers/archives.rs`, next to `editing.rs`. In the app, the
+  two dialogs go in a new `crates/app/src/sftp/archive_dialogs.rs`, so `window.rs` (841 lines)
+  does not grow.
+
+### Brief and earlier milestones
+
+The owner agreed to these on 2026-12-13 (question 8); step 5 writes them into the brief.
+- Brief, "What is reused and what is not" (`docs/brief.md:196`-`:198`): `zip` and `flate2`
+  leave the list of crates penssh does not need.
+- Brief, external programs (`docs/brief.md:199`-`:201`): on the server also `sh`, `gzip`,
+  `zip`, `unzip` and `kill`, for compress and extract.
+- Brief, libraries (`docs/brief.md:202`-`:204`): `zip` and `flate2` join the list.
+- M7 "Closing with work left" with M9's 2.10 and 1.5 texts: they gain the archive part of
+  "Queue rows" below.
+
+### Menu lines (screens 2.6, 2.6d, 2.16)
+
+- The row menus (`SftpWindow::open_context_menu`, `crates/app/src/sftp/window/menus.rs:20`) get
+  a group after the transfer lines, between two separators:
+  - **Compress…** (archive icon), for any selection in either pane.
+  - **Extract here** and **Extract to…** (archive icon), only when every selected entry is a
+    file (or a link to a file) whose name ends in `.zip`, `.tar`, `.tar.gz` or `.tgz`; otherwise
+    the two lines are not shown.
+- Off, like Rename, while the pane is not ready (not connected, not listed yet). Remote lines
+  are also off, with a tooltip, while the server's tools are unknown or missing:
+  - before the probe has answered: "Checking the server's tools…";
+  - the server refuses exec channels: "The server does not run commands (SFTP only).";
+  - Compress… with neither `tar` and `gzip` nor `zip`: "tar and zip were not found on the
+    server.";
+  - Extract with a selected `.zip` and no `unzip`: "unzip was not found on the server."; a
+    `.tar` and no `tar`: "tar was not found on the server."; a `.tar.gz` or `.tgz` without `tar`
+    or `gzip`: "tar and gzip are needed on the server." (the first archive that cannot be
+    extracted gives the tooltip).
+- No keys (like Permissions…). `MenuAction` (`crates/app/src/sftp/window.rs:140`) gets
+  `Compress`, `ExtractHere` and `ExtractTo`.
+- A new icon `archive` (`crates/app/assets/icons/archive.svg`, the path in
+  `design/build-screens.js`) joins `Icon` (`crates/app/src/ui/icons.rs:10`).
+
+### Compress dialog (screens 2.17, 2.17b)
+
+- Title "Compress <name>" for one entry, otherwise "Compress <n> files", "<n> folders" or
+  "<n> items" (the words of `describe`, `crates/app/src/sftp/window.rs:751`); subtitle
+  "in <pane folder>"; archive icon on the blue badge; width 440.
+- **Archive name**, focused, with the part before the extension selected as in Rename
+  (`show_rename`, `crates/app/src/sftp/window/dialogs.rs:87`). The default: one folder
+  `<folder>.<ext>`; one file its name without its last extension (`index.php` → `index.zip`,
+  `.env` → `.env.zip`); several entries the pane folder's name (`2026.zip`), or `archive` at a
+  drive root or `/`. Then made free against the listing with the Keep both rule (`free_name`,
+  `crates/core/src/transfer/conflict.rs:144`): `2026 (1).zip`.
+- **Format**: a segmented control ".zip" / ".tar.gz". Default `.zip` in the local pane and
+  `.tar.gz` in the remote pane. Changing it changes the name's ending when the name ends with
+  the other one. Hints: local ".zip": "Windows opens .zip files by itself."; local ".tar.gz":
+  "Windows 11 opens .tar.gz files in Explorer."; remote ".zip": ".zip keeps no permissions or
+  links."; remote ".tar.gz": ".tar.gz keeps permissions and links.". A format whose tools are
+  missing on the server is off and the hint starts with ".zip needs zip on the server, which was
+  not found." or ".tar.gz needs tar and gzip on the server, which were not found." (2.17b).
+- **Name checks** while typing (red hint under the field, Compress off): the checks of 2.8
+  (M6 "File operations"), plus: the name must end in the chosen extension ("The name must end in
+  .zip."); "<name> already exists in this folder." (any letter case, from the listing). Remote
+  only: a selected name with a line break gives "<name> has a line break in its name, which the
+  server's tools cannot take." under the format, Compress off.
+- Buttons Cancel and **Compress** (default, Enter). Escape is Cancel. Compress sends
+  `SftpCommand::Compress` and shows the Queue tab, like a transfer.
+
+### Extract here and Extract to… (screen 2.18)
+
+- **Extract here** extracts each selected archive into the pane's folder. No dialog.
+- **Extract to…** opens 2.18: title "Extract <archive>" or "Extract <n> archives", subtitle
+  "in <pane folder>", width 460, field **Into folder** (mono), hint "The folder is made when it
+  does not exist. Files that already exist there are kept, never replaced." Buttons Cancel and
+  **Extract** (default, Enter); Escape is Cancel.
+  - One archive: the field starts as `<pane folder>/<stem>` (`\` in the local pane) with
+    `<stem>` selected; the stem is the name without `.zip`, `.tar`, `.tar.gz` or `.tgz`.
+  - Several archives: the field starts as the pane folder, each archive goes into
+    `<field>/<its stem>`, and the hint adds "Each archive goes into a folder named after it."
+  - The text is read like the address bar (`Pane::typed_target`,
+    `crates/app/src/sftp/pane/mod.rs:309`: a full path, `~`), and a text without a separator is
+    a folder of the pane's folder. Empty, or a path the pane cannot use: red hint "Type a
+    folder.", Extract off. A name that is a file in the listing: "<name> is a file.". Other
+    problems come from core when the job starts (the row fails with the reason).
+- Both send `SftpCommand::Extract` and show the Queue tab.
+
+### Queue rows (screen 2.19)
+
+- Icon archive (`RowIcon::Archive`; `RowIcon` is at `crates/core/src/transfer/queue/types.rs:35`).
+  Names: "Compress to <archive> (37 of 128 files)", "(128 files)" when Done; "Extract
+  <archive> (37 of 128 files)" when the count is known (a local zip), "(1 204 files)" when it is
+  not (a local tar and every remote extract). The note "on the server" marks remote rows; other
+  note parts follow after " · ": "kept 3 files that already existed", "skipped 2 entries"
+  (unsafe paths and links, see below), and for a Failed row the reason in red.
+- States (`RowState`, `types.rs:16`): Checking ("Checking…", a compress walks its sources),
+  Waiting, Running, Done, Failed. Status column: the time left (as for transfers) when the end is
+  known, otherwise "Compressing…" or "Extracting…".
+- Bar: a local compress counts the bytes of the files read; a local extract the bytes of the
+  archive read (so a `.tar.gz` has a true bar); a remote compress the sizes (from Checking) of
+  the files the tool has named. A remote extract has no known end: its bar is hatched
+  (`pen::hatch`, `crates/app/src/ui/pen.rs:172`) while Running. Size column: the sources' total
+  (compress) or the archive's size (extract). Speed: local rows and a remote compress; empty
+  for a remote extract.
+- Buttons (`buttons_for`, `crates/core/src/transfer/queue/view.rs:123`): Cancel while
+  Checking, Waiting or Running; Retry when Failed; none when Done. No Pause or Resume: Pause
+  all, Resume all and the queue journal leave archive rows alone.
+- Summary (`summarize`, `view.rs:358`): archive rows count in "<done> of <n> done" and
+  "<n> failed"; their files, bytes and speed stay out of the file count, the bar and the speed.
+- `BusyCounts` (`types.rs:118`) gets `archives` (archive rows not Done or Failed). Screen 2.10
+  adds "Closing stops <n> compress or extract jobs." ("1 compress or extract job") after the
+  transfers text (`transfers_text`, `crates/app/src/sftp/transfer_dialogs.rs:486`); 1.5 adds
+  the part "<n> archive jobs" to the window's line. A window with only archive jobs asks too.
+- Clear finished removes Done archive rows; Retry failed retries Failed ones.
+
+### Local jobs (this PC)
+
+Everything runs in `spawn_blocking` in core, with a stop flag and byte and file counters that the
+task reads for the row (published at most 10 times a second, `PUBLISH_EVERY`,
+`crates/core/src/sftp/transfers.rs:64`). Buffers have a fixed size (256 KiB), so a big archive
+uses no more memory than a small one.
+
+**Compress**
+- Checking walks the selection with the transfer walk (`walk_local`,
+  `crates/core/src/transfer/walk.rs:105`): a picked link is followed; inside folders, links to
+  files are stored as files, and links to folders, junctions and mount points are skipped with
+  the walk's Log line (`skipped_line`, `walk.rs:70`). Hidden and system files are included.
+- `.zip`: Deflate (default level) for files, Stored for empty ones; names with `/`, UTF-8;
+  folders as `name/` entries, empty folders kept; each entry gets the DOS time (local time) and
+  the extended timestamp field (UTC seconds) of the source's modified time; ZIP64 where a file
+  or the archive passes 4 GiB or 65 535 entries.
+- `.tar.gz`: the `tar` crate with GNU long names, modes 0644 and 0755 (`FILE_MODE` and
+  `FOLDER_MODE`, `crates/core/src/transfer/tar_stream.rs:73`, `:75`), times kept, paths built
+  like the tar batches' (`archive_path`, `tar_stream.rs:367`), through flate2's gzip writer
+  (default level).
+- Members are the selected names and what is under them, relative to the pane folder. The part
+  file is never put in the archive.
+- A file that cannot be read stops the job: the part is deleted and the row fails with
+  "<path>: <reason>" (M6 sentences, `errors::io_text`, `crates/core/src/errors.rs:42`). Retry
+  starts again.
+- At the end the part is renamed to the archive name; when that name was taken meanwhile, the
+  row fails with "A file with this name exists." (`FILE_EXISTS`, `conflict.rs:14`) and the part
+  is deleted.
+
+**Extract**
+- A member's path is used only when every part is a plain name: not empty, no `..`, no root, no
+  drive (`C:`), no `\\server`; `\` counts as a separator (some Windows tools write it). For zip
+  the check starts from `ZipFile::enclosed_name` (zip 9.9.0, `src/read/zipfile.rs:129`) and adds
+  the Windows parts. Other members are skipped with the Log line "Skipped <member>: its path
+  leaves the destination folder." A name Windows does not allow (`windows_name_problem`,
+  `conflict.rs:168`) fails that file with its sentence.
+- A member whose path goes through an existing link, junction or mount point under the
+  destination is skipped: "Skipped <member>: its folder is a link." (so no archive writes
+  outside the destination through a junction).
+- Links (tar symlinks and hard links, zip entries with the link mode) are skipped: "Skipped the
+  link <member>: links in archives are not made on this PC." Devices and pipes: "Skipped
+  <member>: not a file or folder."
+- A file whose path exists (any letter case) is kept, not written, and counted; a folder that
+  exists is used. A file onto a folder, or a folder onto a file, fails that entry ("A folder
+  with this name exists." / "A file with this name exists.", `conflict.rs:12`, `:14`).
+- Times: a zip file gets its extended timestamp when it has one, else its DOS time read as local
+  time; tar headers carry UTC seconds. The time is set on the part file before the rename.
+  Folders get theirs at the end, deepest first (`set_folder_time`,
+  `crates/core/src/local.rs:232`). A missing or invalid time leaves the extract time.
+- Whole-archive errors fail the row: "<name> is not a valid zip file.", "<name> is not a valid
+  .tar.gz file." (a bad gzip or tar header, or a cut file), "<name> is encrypted. PenSSH cannot
+  extract encrypted zip files." A member with another compression method fails that file:
+  "<member> uses a compression method PenSSH cannot read (<method>)." Disk full and other write
+  errors fail the file with the M6 sentence; its part is deleted.
+- A row with any failed file ends Failed with "<f> of <n> files failed: <first reason>" (the M7
+  folder wording); each failure has its Log line "<member>: <reason>".
+- Local paths longer than 260 characters work (as M7).
+
+### Remote jobs (on the server)
+
+**Tools probe**
+- After each connection, next to the tar probe (`tar_stream::probe`,
+  `crates/core/src/transfer/tar_stream.rs:696`, started at
+  `crates/core/src/sftp/transfers.rs:299`), one exec runs `sh -c 'for t in tar gzip zip unzip;
+  do command -v "$t" >/dev/null 2>&1 && echo "$t"; done; exit 0'` with the 15 s limit
+  (`PROBE_TIMEOUT`, `tar_stream.rs:58`). The answer goes to `SftpSnapshot::archive_tools`:
+  `Unknown` until then, `NoCommands` when the exec request is refused, otherwise the tools found
+  (a timeout counts as none found).
+- Log: "Archive tools on the server: tar, gzip, zip, unzip", "Archive tools on the server: tar,
+  gzip (zip and unzip not found)", or "The server does not run commands: Compress and Extract
+  are off in the remote pane."
+
+**Commands.** Each runs on a new exec channel of the window's connection. `'…'` is `quote`
+(`tar_stream.rs:179`). tar runs with `LC_ALL=C` like the tar batches, so its messages are English
+and its names escaped, read back with `unescape` (`tar_stream.rs:301`); zip and unzip keep the
+server's locale, because unzip writes non-ASCII names as `#U…` in the C locale.
+- Every command prints `penssh-pid $$` first and then `exec`s the tool, so the tool runs under
+  that process id, which PenSSH reads to stop it.
+- Compress `.tar.gz`: `sh -c 'cd -- "$1" && rm -f -- "$2" && echo "penssh-pid $$" && exec env
+  LC_ALL=C tar -czvf "$2" -T -' sh '<folder>' '.<archive>.penssh-part'`; the names go on
+  standard input, one per line, each as `./<name>` (so a name starting with `-` is not an
+  option), then end of input.
+- Compress `.zip`: the same with `exec zip -r -y "$2" -@` (`-y` stores links as links, like
+  tar).
+- Extract `.tar`: `sh -c 'mkdir -p -- "$1" && echo "penssh-pid $$" && exec env LC_ALL=C tar
+  -xvokf "$2" -C "$1"' sh '<dest>' '<archive>'`; `.tar.gz` and `.tgz` use `-xzvokf`. `-k` keeps
+  existing files and `-o` is as in the tar batches.
+- Extract `.zip`: the same shape with `exec unzip -n "$2" -d "$1"` (`-n`: never overwrite,
+  never ask).
+- No option that turns off the tools' own checks is passed: GNU tar and Info-ZIP unzip refuse
+  members with `..` and strip a leading `/` by themselves.
+- PenSSH never reads or writes the archive's bytes; only the tool on the server does.
+
+**Progress and the end**
+- Checking for a remote compress walks the selection over SFTP (`walk_remote`,
+  `crates/core/src/transfer/walk/remote.rs:91`) for the file count and sizes.
+- Standard output is read line by line: tar `-v` prints each member as it starts it; zip prints
+  "adding: <name> (…)"; unzip prints "inflating:", "extracting:", "creating:" and "linking:".
+  Names ending in `/` and "creating:" lines are folders and do not count as files.
+- tar extract: error lines ending in "Cannot open: File exists" (`NOT_OPENED`,
+  `tar_stream.rs:69`) count as kept files; exit 0, or exit 2 when every error line is of that
+  kind, is Done. unzip: exit 0 or 1 (warnings) is Done; unzip `-n` skips existing files without
+  a line, so a remote zip row has no kept count. tar compress exit 1 ("file changed as we read
+  it") is Done with tar's message in the Log. Anything else fails the row with the first error
+  line, or "The command stopped: <reason>" (like `stopped_text`, `tar_stream.rs:468`).
+- A compress that ended well renames the part over SFTP to the archive name, never over an
+  existing file (`remote::rename`, `crates/core/src/sftp/remote.rs:486`); a taken name fails the
+  row as on this PC and the part is deleted. A failed compress deletes its part (`rm -f`).
+
+**Cancel, close and lost connection**
+- Cancel, and closing the window, run `kill -TERM <pid>` on another exec channel while the
+  command has not sent its exit status, then wait up to 2 s for it. A compress then deletes its
+  part; an extract deletes the file the tool named last, unless the tool refused it (it was new
+  and may be cut). Files extracted before stay. The Log says "Cancelled <row name>".
+- A lost connection fails remote archive rows with "Connection lost. The command may still be
+  running on the server." The row remembers its part (compress) or the last named file
+  (extract); Retry deletes it first, then runs again. Local archive rows go on.
+
+### When a job ends
+
+- Log: "Compress <what> in <folder> to <archive>" at the start and "Done <archive> in 12 s
+  (128 files, 612 MB)" at the end; "Extract <archive> to <folder>" and "Done extracting
+  <archive> in 4 s (128 files, kept 3)"; "Failed <row name>: <reason>".
+- When the pane still shows the folder where the archive was made, it is listed again with the
+  new archive selected (as New folder selects its folder, `Listing::select`,
+  `crates/core/src/sftp/snapshot.rs:138`). After an extract, the pane is listed again when it
+  shows the destination folder or the folder that holds it, keeping the selection by name.
+
+### Core API for the UI
+
+- `SftpCommand` (`crates/core/src/sftp/snapshot.rs:342`) gains
+  `Compress { local, folder, names, archive }` (the format from the archive's ending) and
+  `Extract { local, folder, names, into: Option<Folder> }` (None: Extract here; with several
+  archives each goes into `into/<stem>`). Archive rows answer `CancelRow`, `RetryRow`,
+  `RetryFailed` and `ClearFinished`; `PauseRow` and `ResumeRow` ignore them.
+- `SftpSnapshot` (`snapshot.rs:226`) gains `archive_tools: ArchiveTools`, with text helpers
+  for the tooltips and hints above.
+- Pure helpers the dialogs call (`archive::names`): the archive kind of a name, its stem, the
+  default archive name, the name checks.
+- `SftpHandle::fixtures` (`crates/core/src/sftp/mod.rs:285`) answers the two commands in memory
+  (a row that goes Running, then Done), and `fixtures::queue_2_19()` gives the rows of 2.19.
+
+### Secrets
+
+Nothing new is secret. The commands hold folder and file names only; the names of a compress
+go on standard input. Encrypted zip files are refused, so no password is asked for, passed to
+`unzip` or kept. Archive contents never go to the Log.
+
+### Tests
+
+- Unit (core): archive kinds and stems (`A.TAR.GZ`, `x.tgz`, `x.tar`, `x.zip`; `x.tar.gz.bak`
+  is none); default names (one folder, one file, a dot file, several, a root) and free names;
+  the server commands with a `'` in a path, a name starting with `-`, a non-ASCII name; reading
+  tar, zip and unzip output lines, the pid line, escaped tar names, "File exists" lines and the
+  exit status rules; the probe answer and a refused exec; member path checks (`../x`,
+  `a/../../b`, `/etc/x`, `C:\x`, `\\srv\x`, `a\..\b`, `CON`, `a:b`); a member through a
+  junction in a temporary folder; local round trips in a temporary folder for `.zip` and
+  `.tar.gz` (an empty folder, a non-ASCII name, a 0-byte file, times kept both ways, the
+  extended timestamp preferred to the DOS time); extracting twice into one folder keeps every
+  file and counts them; Cancel of a local compress leaves no part file; a cut `.tar.gz`, a
+  `.zip` that is not a zip, an encrypted zip and a bzip2 member (fixture bytes); links skipped;
+  row names, notes, buttons and the summary with archive rows; Pause all leaves them alone; the
+  busy count.
+- UI (`egui_kittest`): the menu lines shown, hidden and off with each tooltip (fixture
+  `archive_tools`); 2.17 defaults per pane, a format change rewrites the extension, each name
+  error, Enter and Escape; 2.17b's off format; 2.18 defaults for one and several archives,
+  Enter sends `Extract` with the folder; 2.19 rows (archive icon, hatched bar, Cancel only,
+  Retry); the 2.10 sentence.
+- Preview: 2.6, 2.6d, 2.16, 2.17, 2.17b, 2.18 and 2.19 from fixtures, compared with the mockups
+  (`design/render.ps1`).
+- Real tests (`--ignored`), only on `cayhost-buondua` in `~/tmp/penssh-test-<random>` (created
+  and removed by the test); not run while another agent runs real tests:
+  - the probe (prints the tools found; no assert on which);
+  - compress a folder of 300 small files with a link, a name with `'` and a name starting with
+    `-` to `.tar.gz`, and to `.zip` when zip is there: the server's `tar -tzf` / `unzip -Z1`
+    list every name, no `.penssh-part` is left, times and the link are kept;
+  - extract both into a new folder, then into the same folder again: the second run keeps every
+    file (the tar count is checked);
+  - Cancel of a compress of a 200 MiB file made with `head -c` from `/dev/urandom`: the process
+    is gone (`kill -0` fails) and no part file is left;
+  - an archive with a `../escape` member, made by the test and uploaded: nothing appears outside
+    the destination.
+
+### Questions for the owner
+
+Answered by the owner on 2026-12-13: the first option of each, as the spec says.
+1. Extract and existing files: keep them and count them / ask once per job (Overwrite all or
+   Keep all) before it starts / the file-exists dialog per file (local only).
+2. Progress: queue rows with Cancel / a footer spinner in the pane like 2.12c (no Cancel).
+3. "Extract here": straight into the pane's folder / always into a new `<stem>` folder.
+4. Archive jobs at once: one local and one remote / one per window / no limit.
+5. Links on the server: stored as links (tar's default, zip `-y`) / followed (`tar -h`, plain
+   `zip`).
+6. A local file that cannot be read during a compress: the job fails and leaves no archive / the
+   archive is made without it and the row shows a warning.
+7. zip features: add `deflate64` for reading / Stored and Deflate only.
+8. The brief changes in "Brief and earlier milestones": yes / no.
+
+### Steps
+
+One after another: they share the sftp task, the queue code and the fixtures.
+1. Local engine (penssh-coder): the `zip` and `flate2` dependencies, `crates/core/src/archive/`
+   kinds, names, member path checks, local zip and tar.gz compress and extract with part files,
+   times, the stop flag and counters; the unit tests of "Local jobs".
+2. Queue and commands (penssh-coder): `SftpCommand::Compress` / `Extract`, archive rows in the
+   window's task (`sftp/transfers/archives.rs`), one job per side, Cancel, Retry, the Log
+   lines, the pane refresh, `BusyCounts::archives`, `archive_tools` (always `Unknown` in a real
+   window until step 4), the fixture handle and `fixtures::queue_2_19()`.
+3. UI (penssh-coder-sonnet, reviewed): the archive icon, the menu lines (2.6, 2.6d, 2.16), the
+   dialogs 2.17, 2.17b and 2.18 in `archive_dialogs.rs`, the archive rows and hatched bar in
+   the Queue tab (2.19), the 2.10 and 1.5 texts, previews and UI tests.
+4. Server side (penssh-coder): the tools probe, the commands, output reading, kill, the part
+   rename, the remote Checking walk, lost connections and Retry; the real tests.
+5. Docs (penssh-docs): a guide page for compress and extract, README, changelog, and the brief
+   changes once the owner agrees.

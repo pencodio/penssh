@@ -28,3 +28,8 @@ Milestones in order. Details for each are in `docs/brief.md`; the full behaviour
     owner on 2026-12-12; profiles keep their key file path): a generated ssh_config, the `penssh` command (`--help`, `list`, `status`,
     `request`, `ssh`) for AI agents and scripts, askpass for password profiles, an Access requests
     dialog with a Windows notification, and Include / PATH buttons in Settings.
+12. **Compress and extract**: in both panes of the SFTP window, Compress… to `.zip` or
+    `.tar.gz` and Extract here / Extract to… for `.zip`, `.tar`, `.tar.gz` and `.tgz`; on this
+    PC in Rust (`zip`, `tar`, `flate2`), on the server with its own `tar`, `gzip`, `zip` and
+    `unzip` over SSH, no download; each job a Queue row with Cancel; extracting never replaces
+    a file.

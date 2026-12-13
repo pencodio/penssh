@@ -55,7 +55,9 @@ var ICONS = {
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/>',
   bookmark: '<path d="M6 3h12v18l-6-4.5L6 21z"/>',
   pause: '<path d="M9 5v14M15 5v14"/>',
-  play: '<path d="M7 4l13 8-13 8z"/>'
+  play: '<path d="M7 4l13 8-13 8z"/>',
+  // Milestone 12: compress and extract (a box with a lid).
+  archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>'
 };
 
 /**
@@ -436,7 +438,9 @@ function queuePanel(q) {
     var note = j[7] ? ' <span class="small" style="color:' + noteColour + '">· ' + j[7] + '</span>' : '';
     rows += '<div class="job' + (j[0] === 'err' ? ' failed' : '') + '"><span style="display:flex;color:#6B6B66">' + icon(j[8] || 'upload') + '</span>' +
       '<span class="nm2">' + j[1] + note + '</span>' +
-      '<span class="' + barClass + '"><i style="width:' + Math.round(j[2] * 100) + '%"></i></span>' +
+      // A progress of null is a hatched bar: the end is not known (milestone 12, remote extract).
+      (j[2] === null ? '<span class="bar hatch"></span>' :
+        '<span class="' + barClass + '"><i style="width:' + Math.round(j[2] * 100) + '%"></i></span>') +
       '<span class="mu">' + j[3] + '</span><span class="mu">' + j[4] + '</span>' +
       '<span class="mu" style="color:' + stateColour + '">' + j[5] + '</span><span style="display:flex;justify-content:flex-end">' + action + '</span></div>';
   }
@@ -1273,15 +1277,17 @@ var rowMenu = menu([
   ['Open', 'Enter', '', 'file'],
   ['Upload to /var/www/shop', '', 'hov', 'upload'],
   'sep',
+  ['Compress…', '', '', 'archive'],
+  'sep',
   ['Rename', 'F2', '', ''],
   ['Copy path', '', '', 'copy'],
   'sep',
   ['Delete', 'Del', 'danger', 'trash']
-], 236, 320, 236);
+], 236, 300, 236);
 
 screens.push({
   number: '2.6', file: '2.6-row-menu.html', title: 'SFTP · Right-click on files', size: [1100, 640],
-  description: 'Right-click menu on the three selected local files (remote rows: screen 2.6d).',
+  description: 'Right-click menu on the three selected local files (remote rows: screen 2.6d). Compress… since milestone 12; Extract here and Extract to… show only when every selected entry is an archive (screen 2.16).',
   css: SFTP_CSS, body: sftpWindow({ status: 'connected', bottom: 'empty', overlay: rowMenu })
 });
 
@@ -1290,12 +1296,14 @@ var remoteRowMenu = menu([
   ['Download to D:\\Photos\\2026', '', 'hov', 'download'],
   ['Download to…', '', '', 'download'],
   'sep',
+  ['Compress…', '', '', 'archive'],
+  'sep',
   ['Rename', 'F2', '', ''],
   ['Permissions…', '', '', 'lock'],
   ['Copy path', '', '', 'copy'],
   'sep',
   ['Delete', 'Del', 'danger', 'trash']
-], 760, 364, 236);
+], 760, 296, 236);
 
 var remoteSelectedRows = REMOTE_ROWS.map(function (row, index) {
   return index === 5 ? row.slice(0, 4).concat(['sel']) : row;
@@ -1986,6 +1994,151 @@ screens.push({
       foot: '<span class="btn btn-d">Replace the saved key</span><span style="flex:1"></span><span class="btn btn-p">Cancel</span>'
     })
   })
+});
+
+// ---------------------------------------------------------------- milestone 12
+
+// Compress and extract: a disabled segment, the name error and the hatched bar of a row whose
+// end is not known.
+var ARCHIVE_CSS = [
+  ".seg .off{color:#A3A39D;background:#F7F6F1}",
+  ".input.err{border:1.5px solid #C2372B}",
+  ".hint.err{color:#A3301F}",
+  ".bar.hatch{background-color:#EFEEE8;background-image:repeating-linear-gradient(-45deg,#B5B5AF 0 2px,transparent 2px 7px)}"
+].join('\n');
+
+REMOTE_RIGHTS['backup-2026-12-08.tar.gz'] = ['rw-r--r--', 'deploy'];
+
+/**
+ * The remote rows with an archive after robots.txt.
+ * @param {number} selected - index of the selected row (the archive is 8).
+ * @returns {Array} the rows.
+ */
+function archiveRemoteRows(selected) {
+  var rows = REMOTE_ROWS.concat([['file', 'backup-2026-12-08.tar.gz', '48.2 MB', '2026-12-08 03:10']]);
+  return rows.map(function (row, index) {
+    return index === selected ? row.slice(0, 4).concat(['sel']) : row;
+  });
+}
+
+var archiveMenu = menu([
+  ['Open', 'Enter', '', 'file'],
+  ['Download to D:\\Photos\\2026', '', '', 'download'],
+  ['Download to…', '', '', 'download'],
+  'sep',
+  ['Compress…', '', '', 'archive'],
+  ['Extract here', '', 'hov', 'archive'],
+  ['Extract to…', '', '', 'archive'],
+  'sep',
+  ['Rename', 'F2', '', ''],
+  ['Permissions…', '', '', 'lock'],
+  ['Copy path', '', '', 'copy'],
+  'sep',
+  ['Delete', 'Del', 'danger', 'trash']
+], 760, 232, 236);
+
+screens.push({
+  number: '2.16', file: '2.16-archive-menu.html', title: 'SFTP · Right-click on an archive', size: [1100, 640],
+  description: 'Right-click on a selected .tar.gz on the server (milestone 12): Extract here and Extract to… show only when every selected entry is a .zip, .tar, .tar.gz or .tgz file. The local pane has the same three lines.',
+  css: SFTP_CSS + "\n" + RIGHTS_CSS + "\n" + ARCHIVE_CSS,
+  body: sftpWindow({
+    status: 'connected', bottom: 'empty', overlay: archiveMenu, localRows: greyLocalRows,
+    remoteRows: archiveRemoteRows(8), remoteFoot: '13 items · 1 selected (48.2 MB)'
+  })
+});
+
+/**
+ * Builds the body of the Compress dialog.
+ * @param {object} c - name (HTML inside the input), error (text or ''), zip and tarGz ('on',
+ *   '' or 'off'), hint (the format hint).
+ * @returns {string} HTML of the body.
+ */
+function compressBody(c) {
+  var input = '<span class="input ' + (c.error ? 'err' : 'focus') + '"><span>' + c.name + '</span></span>';
+  var nameField = '<div class="field"><label>Archive name</label>' + input +
+    (c.error ? '<div class="hint err">' + c.error + '</div>' : '') + '</div>';
+  var format = '<div class="seg" style="align-self:flex-start"><span class="' + c.zip + '">.zip</span>' +
+    '<span class="' + c.tarGz + '">.tar.gz</span></div>';
+  return nameField + field('Format', format, c.hint);
+}
+
+screens.push({
+  number: '2.17', file: '2.17-compress.html', title: 'Compress', size: [1100, 640],
+  description: 'Compress… on three local files (milestone 12). The name is free in the folder and its part before the extension is selected; .zip is the default on this PC, .tar.gz on the server. Choosing a format changes the extension. The archive is made in the same folder and shows as a row in the Queue tab.',
+  css: SFTP_CSS + "\n" + ARCHIVE_CSS,
+  body: sftpWindow({
+    status: 'connected', bottom: 'empty',
+    overlay: dialog({
+      title: 'Compress 3 files', subtitle: 'in D:\\Photos\\2026', width: 440,
+      icon: icon('archive', 20, '#2E54B8'), iconBg: '#E8EEFB',
+      body: compressBody({
+        name: '<span style="background:#C9D6F5">2026</span>.zip', error: '', zip: 'on', tarGz: '',
+        hint: 'Windows opens .zip files by itself.'
+      }),
+      foot: '<span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Compress</span>'
+    })
+  })
+});
+
+screens.push({
+  number: '2.17b', file: '2.17b-compress-remote.html', title: 'Compress on the server', size: [1100, 640],
+  description: 'Compress… on a server folder when zip is not installed there (the .zip choice is off) and the typed name already exists (Compress is off until the name is free).',
+  css: SFTP_CSS + "\n" + RIGHTS_CSS + "\n" + ARCHIVE_CSS,
+  body: sftpWindow({
+    status: 'connected', bottom: 'empty', localRows: greyLocalRows,
+    remoteRows: archiveRemoteRows(0), remoteFoot: '13 items · 1 selected',
+    overlay: dialog({
+      title: 'Compress html', subtitle: 'in <span class="mono small">/var/www/shop</span>', width: 440,
+      icon: icon('archive', 20, '#2E54B8'), iconBg: '#E8EEFB',
+      body: compressBody({
+        name: 'backup-2026-12-08.tar.gz', error: 'backup-2026-12-08.tar.gz already exists in this folder.',
+        zip: 'off', tarGz: 'on',
+        hint: '.zip needs zip on the server, which was not found. .tar.gz keeps permissions and links.'
+      }),
+      foot: '<span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p btn-off" style="background:#FFFFFF">Compress</span>'
+    })
+  })
+});
+
+var extractToBody = field('Into folder',
+  '<span class="input focus"><span class="mono small">/var/www/shop/<span style="background:#C9D6F5">backup-2026-12-08</span></span></span>',
+  'The folder is made when it does not exist. Files that already exist there are kept, never replaced.');
+
+screens.push({
+  number: '2.18', file: '2.18-extract-to.html', title: 'Extract to', size: [1100, 640],
+  description: 'Extract to… on a server archive (milestone 12): the folder starts as the archive\'s name without its extension, in the pane\'s folder, with that name selected. A typed name without a slash is a folder of the pane\'s folder. The local pane\'s dialog is the same with a Windows path.',
+  css: SFTP_CSS + "\n" + RIGHTS_CSS + "\n" + ARCHIVE_CSS,
+  body: sftpWindow({
+    status: 'connected', bottom: 'empty', localRows: greyLocalRows,
+    remoteRows: archiveRemoteRows(8), remoteFoot: '13 items · 1 selected (48.2 MB)',
+    overlay: dialog({
+      title: 'Extract backup-2026-12-08.tar.gz', subtitle: 'in <span class="mono small">/var/www/shop</span>', width: 460,
+      icon: icon('archive', 20, '#2E54B8'), iconBg: '#E8EEFB',
+      body: extractToBody,
+      foot: '<span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Extract</span>'
+    })
+  })
+});
+
+var cancelOnly = '<span class="btn btn-t btn-i" style="width:24px" aria-label="Cancel">' + icon('x', 12) + '</span>';
+
+var archiveQueue = {
+  jobs: [
+    ['run', 'Compress to Holiday.zip (37 of 128 files)', 0.31, '612 MB', '42.0 MB/s', '10 s', cancelOnly, '', 'archive'],
+    ['run', 'Extract backup-2026-12-08.tar.gz (1 204 files)', null, '48.2 MB', '', 'Extracting…', cancelOnly, 'on the server', 'archive'],
+    ['ok', 'Extract site.zip (86 files)', 1.0, '3.4 MB', '', 'Done', '', 'kept 3 files that already existed', 'archive'],
+    ['err', 'Compress to logs.tar.gz', 0.4, '1.1 GB', '', 'Failed', 'Retry', 'on the server · No space left on device', 'archive'],
+    ['run', 'IMG_20261124_181611.jpg', 0.64, '4.9 MB', '3.2 MB/s', '1 s', pauseCancel(false)]
+  ],
+  summary: '1 of 5 done · 1 failed · <span style="display:inline-block;width:90px" class="bar"><i style="width:64%"></i></span> 64 % · 3.2 MB/s · 1 s left',
+  buttons: '<span class="btn btn-s">' + icon('pause', 14) + 'Pause all</span><span class="btn btn-s">Retry failed</span><span class="btn btn-s">Clear finished</span>'
+};
+
+screens.push({
+  number: '2.19', file: '2.19-sftp-queue-archives.html', title: 'SFTP · Queue with compress and extract rows', size: [1100, 640],
+  description: 'Compress and extract jobs are Queue rows with the archive icon (milestone 12): a local compress with its time left, an extract on the server whose end is not known (hatched bar, file count only), a done extract that kept existing files, a failed compress with Retry, next to an upload. Archive rows have Cancel only (no Pause); their bytes and speed stay out of the summary.',
+  css: SFTP_CSS + "\n" + ARCHIVE_CSS,
+  body: sftpWindow({ status: 'connected', bottom: 'queue', queue: archiveQueue })
 });
 
 // ---------------------------------------------------------------- write
