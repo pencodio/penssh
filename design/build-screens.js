@@ -322,14 +322,19 @@ function sftpWindow(o) {
     statusHtml = '<span class="dot" style="background:#C2372B"></span><span style="color:#A3301F">Disconnected</span> ·<span class="mono">deploy@web-01.example.com:22</span>';
   }
 
-  var toolbar = '<div class="toolbar">' +
-    '<span class="btn">' + icon('terminal') + 'Open terminal</span>' +
+  // Milestone 14: the toolbar keeps only the status (same height); each pane has its own
+  // terminal button instead of the window's Open terminal.
+  var toolbar = '<div class="toolbar" style="min-height:32px">' +
     '<span style="flex:1"></span><span class="status">' + statusHtml + '</span></div>';
 
-  // New folder, Delete and Refresh act on the pane they sit in.
+  // New folder, Delete, Refresh and Open terminal here act on the pane they sit in.
   var paneActions = '<span class="btn btn-s btn-i" aria-label="New folder" title="New folder">' + icon('newfolder') + '</span>' +
     '<span class="btn btn-s btn-i" aria-label="Delete" title="Delete">' + icon('trash') + '</span>' +
     '<span class="btn btn-s btn-i" aria-label="Refresh" title="Refresh">' + icon('refresh') + '</span>';
+  var localTerminal = '<span class="btn btn-s btn-i" aria-label="Open terminal here" title="Open Windows Terminal in this folder">' + icon('terminal') + '</span>';
+  // The remote one needs a folder: off before the first listing (connecting, or never connected).
+  var remoteTerminalOff = o.status === 'connecting' || o.status === 'failed' ? ' btn-off' : '';
+  var remoteTerminal = '<span class="btn btn-s btn-i' + remoteTerminalOff + '" aria-label="Open terminal here" title="Open an SSH terminal in this folder">' + icon('terminal') + '</span>';
 
   var localRows = (o.localRows || LOCAL_ROWS).map(fileRow).join('');
   var localPane = '<section class="pane" aria-label="Local"><div class="pane-head"><div class="pane-tools">' +
@@ -339,7 +344,7 @@ function sftpWindow(o) {
     '<span class="drive" aria-label="Drive">D:' + icon('chevron', 14, '#6B6B66') + '</span>' +
     '<span class="sep"></span>' +
     '<span class="btn btn-s btn-i' + (connected ? ' btn-p' : ' btn-off') + '" aria-label="Upload" title="Upload">' + icon('upload') + '</span>' +
-    paneActions + '<span style="flex:1"></span>' + '<label class="filter">' + icon('search', 14) + 'Filter</label></div>' +
+    paneActions + localTerminal + '<span style="flex:1"></span>' + '<label class="filter">' + icon('search', 14) + 'Filter</label></div>' +
     '<div class="path"><a>D:</a><span class="slash">\\</span><a>Photos</a><span class="slash">\\</span><a>2026</a></div></div>' +
     '<div class="cols"><span class="sorted">Name ↑</span><span>Size</span><span>Modified</span></div>' +
     '<div class="list">' + localRows + '</div><div class="foot">10 512 items · 3 selected (15.3 MB)</div></section>';
@@ -381,7 +386,7 @@ function sftpWindow(o) {
     '<span class="btn btn-s btn-i btn-on" aria-label="Hidden files shown">' + icon('eye') + '</span>' +
     '<span class="sep"></span>' +
     '<span class="btn btn-s btn-i' + remoteOff + '" aria-label="Download" title="Download">' + icon('download') + '</span>' +
-    paneActions + '<span style="flex:1"></span>' + '<label class="filter">' + icon('search', 14) + 'Filter</label></div>' +
+    paneActions + remoteTerminal + '<span style="flex:1"></span>' + '<label class="filter">' + icon('search', 14) + 'Filter</label></div>' +
     (o.remotePath || '<div class="path"><a>/</a><a>var</a><span class="slash">/</span><a>www</a><span class="slash">/</span><a>shop</a></div>') + '</div>' +
     '<div class="cols">' + remoteCols + '</div>' +
     '<div class="list">' + remoteBody + '</div>' + cover + '<div class="foot">' + remoteFoot + '</div>' +
@@ -1062,7 +1067,7 @@ screens.push({
 
 screens.push({
   number: '2.1', file: '2.1-sftp.html', title: 'SFTP', size: [1100, 640],
-  description: 'SFTP window, connected, three local files selected, empty queue.',
+  description: 'SFTP window, connected, three local files selected, empty queue. Since milestone 14 the toolbar holds only the status, and each pane has an Open terminal here button after Refresh.',
   css: SFTP_CSS, body: sftpWindow({ status: 'connected', bottom: 'empty' })
 });
 
@@ -1278,6 +1283,7 @@ function menu(items, left, top, width) {
 
 var rowMenu = menu([
   ['Open', 'Enter', '', 'file'],
+  ['Open in terminal', '', '', 'terminal'],
   ['Upload to /var/www/shop', '', 'hov', 'upload'],
   'sep',
   ['Cut', 'Ctrl+X', '', 'cut'],
@@ -1290,16 +1296,17 @@ var rowMenu = menu([
   ['Copy path', '', '', ''],
   'sep',
   ['Delete', 'Del', 'danger', 'trash']
-], 236, 216, 236);
+], 236, 196, 236);
 
 screens.push({
   number: '2.6', file: '2.6-row-menu.html', title: 'SFTP · Right-click on files', size: [1100, 640],
-  description: 'Right-click menu on the three selected local files (remote rows: screen 2.6d). Compress… since milestone 12; Extract here and Extract to… show only when every selected entry is an archive (screen 2.16). Cut, Copy and Paste since milestone 13; Copy path keeps no icon, since Copy has the copy icon.',
+  description: 'Right-click menu on the three selected local files (remote rows: screen 2.6d). Compress… since milestone 12; Extract here and Extract to… show only when every selected entry is an archive (screen 2.16). Cut, Copy and Paste since milestone 13; Copy path keeps no icon, since Copy has the copy icon. Open in terminal since milestone 14: on a folder row that folder, otherwise the folder the pane shows.',
   css: SFTP_CSS, body: sftpWindow({ status: 'connected', bottom: 'empty', overlay: rowMenu })
 });
 
 var remoteRowMenu = menu([
   ['Open', 'Enter', '', 'file'],
+  ['Open in terminal', '', '', 'terminal'],
   ['Download to D:\\Photos\\2026', '', 'hov', 'download'],
   ['Download to…', '', '', 'download'],
   'sep',
@@ -1314,7 +1321,7 @@ var remoteRowMenu = menu([
   ['Copy path', '', '', ''],
   'sep',
   ['Delete', 'Del', 'danger', 'trash']
-], 760, 186, 236);
+], 760, 152, 236);
 
 var remoteSelectedRows = REMOTE_ROWS.map(function (row, index) {
   return index === 5 ? row.slice(0, 4).concat(['sel']) : row;
@@ -1338,6 +1345,7 @@ screens.push({
 var emptyMenu = menu([
   ['New folder', '', 'hov', 'newfolder'],
   ['Paste', 'Ctrl+V', '', 'paste'],
+  ['Open in terminal', '', '', 'terminal'],
   ['Refresh', 'F5', '', 'refresh'],
   ['Up', 'Backspace', '', 'up'],
   'sep',

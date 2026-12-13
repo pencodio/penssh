@@ -4110,3 +4110,179 @@ One after another: they share the job rows, the sftp task and the SFTP window.
 5. Server side (penssh-coder): `cp` and `mv` in the M12 probe, the rename-first move, the script,
    kill of the process group, lost connections and Retry; the real tests. About 3.5 h.
 6. Docs (penssh-docs): a guide page, README, changelog. About 1 h.
+
+## Milestone 14: Open terminal per pane
+
+Asked by the owner on 2026-12-13. Today the SFTP toolbar has one "Open terminal" button that
+opens `ssh` for the window's profile or config host in its home folder (M6 "File operations",
+`SftpWindow::toolbar`, `crates/app/src/sftp/window/panels.rs:62`, the button at `:80`-`:87`,
+`SftpAction::OpenTerminal`, `crates/app/src/sftp/window.rs:98`, handled at
+`crates/app/src/app.rs:347` by `MainWindow::terminal_for`,
+`crates/app/src/main_window/hosts/profile_actions.rs:416`). After this milestone that button is
+gone and the toolbar keeps only the connection status. Each pane gets a terminal button: the
+remote pane's opens an SSH terminal that starts in the folder the pane shows; the local pane's
+opens the default Windows terminal in its folder. The row menus get "Open in terminal" for a
+folder row or the pane's folder. The Hosts page's terminal buttons do not change.
+
+This milestone does not need M12 or M13 and can be built before them: it touches the same menu
+code (`menus.rs`) only by adding one line after Open, and the mockups already show where that
+line goes next to the lines M12 and M13 add.
+
+### Decisions
+
+Points marked "owner, 2026-12-13" come from the owner: the request, or the planner's recommendation
+for all of "Questions for the owner", accepted the same day.
+
+- **Toolbar** (owner, 2026-12-13): the window's Open terminal button goes; the status stays at
+  the right, and the toolbar keeps its height (2.1), so the panes do not move.
+- **Starting folder on the server** (owner, 2026-12-13): `ssh -t … <destination> "<command>"` with the
+  command `cd '<folder>'; exec $SHELL -l`. The server's login shell runs it. It has no double
+  quote, no `--` and no `&&`, so it means the same in sh, bash, zsh, ksh, fish and csh/tcsh and
+  survives Windows PowerShell 5.1, which loses `"` inside arguments it passes to programs. When
+  `cd` fails (the folder was deleted, no permission), the shell prints its own error and the
+  login shell starts in the home folder, as today. `-l` makes it a login shell, so it reads the
+  same profile files as a plain login.
+- **Local terminal** (owner, 2026-12-13): the default terminal of Settings (M10 "Settings dialog"),
+  not the profile's terminal, since the local folder belongs to no server.
+- **Errors** (owner, 2026-12-13): a terminal that cannot start shows the main window's error banner,
+  as the toolbar button does today; the SFTP window's Log gets the line "Could not open a
+  terminal: <reason>" as well, so the user who looks at the SFTP window sees it.
+- **No key** (owner, 2026-12-13), like Permissions… and Compress…: the button and the menu line are
+  enough.
+
+### Brief and earlier milestones
+
+These follow from the owner's request.
+- Brief, prototype screens (`docs/brief.md:59`-`:61`): "toolbar (Open terminal and the
+  connection status)" becomes "toolbar (the connection status)", and the panes' buttons add
+  "Open terminal here".
+- M6 "File operations" (`docs/spec.md:404`): "**Open terminal** (toolbar) opens a terminal for
+  the same profile or config host as the Hosts page does (milestone 4), not in the current
+  folder." is replaced by this milestone.
+- M10 "Using a key" (`docs/spec.md:2161`): "The same steps run for Open terminal in an SFTP
+  window" now means the remote pane's terminal button and menu line.
+
+### Pane buttons (screens 2.1, 2.1d, and every SFTP screen)
+
+- A terminal icon button after Refresh in each pane's tools (`Icon::Terminal`), 28 × 28 like
+  the others.
+- Local: tooltip "Open <terminal> in this folder" (`TerminalKind::label`,
+  `crates/core/src/terminal.rs:36`: "Open Windows Terminal in this folder"). Off before the
+  pane's first listing: "The folder is still loading."
+- Remote: tooltip "Open an SSH terminal in this folder". Off before the remote pane's first
+  listing ("The server folder is still loading."), and in a window without a target (the
+  fixture window, `SftpWindow::target`, `crates/app/src/sftp/window.rs:208`, as today's button
+  at `panels.rs:83`). On while disconnected or reconnecting once a folder was shown: the
+  terminal makes its own connection with `ssh.exe` and uses the last folder the pane showed.
+- The folder is the one the pane shows (`Pane::path_text`,
+  `crates/app/src/sftp/pane/mod.rs:631`), not a folder typed in the address
+  bar and not yet opened.
+
+### Row menu line (screens 2.6, 2.6b, 2.6d)
+
+- **Open in terminal** (terminal icon) right after Open in the row menus of both panes, and
+  after Paste in the empty-space menu (`SftpWindow::open_context_menu`,
+  `crates/app/src/sftp/window/menus.rs:20`; `MenuAction`, `crates/app/src/sftp/window.rs:140`,
+  gets `OpenInTerminal`). The archive menu of M12 (2.16) gets it in the same place.
+- The folder: the right-clicked row when it is a folder or a link to a folder (the remote path
+  `<pane folder>/<name>`, as Open would list it; a link is opened by its own path, the server
+  follows it); otherwise (a file row, several rows, empty space) the pane's folder.
+- Off with the same rules and tooltips as the pane's button.
+
+### Remote terminal
+
+- The flow of today's button (`terminal_for`, `profile_actions.rs:416`): a profile goes through
+  `profile_terminal` (`profile_actions.rs:299`; a key profile without a key file opens Edit
+  profile; a locked key asks for its passphrase in the main window, 1.6, then opens the
+  terminal), a config host through `config_terminal` (`:403`). The folder now travels with the
+  request: `SftpAction::OpenTerminal { target, folder }`, `terminal_for(target, folder)`, and the
+  waiting unlock requests (`MainWindow::terminal_requests`,
+  `crates/app/src/main_window/mod.rs:234`, today `(id, profile id)`) also keep the folder, so the
+  terminal opened after the passphrase starts in it.
+- Arguments: a profile's options as today (`ssh_options_for_profile`, `terminal.rs:135`:
+  IdentityAgent, port, key, ProxyJump), then `-t`, the destination (`ssh_destination`, `:173`),
+  then the command as one argument. A config host: `-o IdentityAgent=…` (as
+  `ssh_args_for_config_host`, `:186`), `-t`, the host name, the command. ProxyJump, ports and
+  everything else in `~/.ssh/config` apply as before, since ssh reads them.
+- The command: `cd '<folder>'; exec $SHELL -l`, the folder quoted for the server's shell with
+  `quote` (`crates/core/src/transfer/tar_stream.rs:179`: `'` becomes `'\''`). The terminal layer
+  adds its own escaping as today: `\;` for Windows Terminal (`wt_escape`, `terminal.rs:422`)
+  and a PowerShell single-quoted string for pwsh and powershell (`powershell_quote`, `:430`), so
+  `$SHELL` is never expanded on this PC. Non-ASCII folder names pass as UTF-8 (Windows OpenSSH
+  sends its arguments as UTF-8).
+- The home folder: when the pane shows the login folder (`PaneSnapshot::home`,
+  `crates/core/src/sftp/snapshot.rs:162`), no command is added, so the terminal is exactly
+  today's.
+- Known limits, in the user guide: a host whose `~/.ssh/config` block has `RemoteCommand` makes
+  ssh refuse a command ("Cannot execute command-line and remote command."), shown in the
+  terminal; a folder whose name has `!` may fail under csh/tcsh (history expansion), and the
+  shell then starts in the home folder; an SFTP-only server (internal-sftp, a chroot) closes the
+  terminal with its own message, as today; a chrooted SFTP path may not exist for the shell.
+- Title: the profile or host name, as today.
+
+### Local terminal
+
+- `terminal::local_command(kind, title, folder)` (new in `crates/core/src/terminal.rs`):
+  - Windows Terminal: `wt.exe new-tab -d <folder> --title <title>` (each argument through
+    `wt_escape`); the tab runs Windows Terminal's default profile.
+  - pwsh and powershell: `-NoLogo -NoExit -Command "$Host.UI.RawUI.WindowTitle = '<title>';
+    Set-Location -LiteralPath '<folder>'"`, both values through `powershell_quote`, started with
+    `spawn` (`terminal.rs:373`). `-LiteralPath` keeps `[`, `]` and `*` plain; it also takes paths
+    over 260 characters.
+- Title: the folder's last name (`2026`; `D:` for a drive root). No `ssh.exe` look-up.
+- A folder deleted meanwhile: Windows Terminal shows its own error and opens in its default
+  folder; PowerShell prints the error and stays in its start folder.
+- `TerminalError::NotFound` (`terminal.rs:406`) says "Pick another terminal in Settings." for a
+  local terminal (today's text names Edit profile).
+
+### Log
+
+The SFTP window's Log gets "Opened a terminal in <folder>" (remote: "Opened an SSH terminal in
+<folder>") when the command was handed to Windows, or "Could not open a terminal: <reason>".
+
+### Secrets
+
+Nothing new is secret. The command lines hold the folder path, as they already hold the host,
+user, key file path and pipe name; passwords and passphrases stay where M10 and M11 put them.
+
+### Tests
+
+- Unit (core): the remote command for `/var/www/shop`, a folder with a space, with `'`, with
+  `;` (Windows Terminal escape), with non-ASCII; the full argument lists for a key profile with
+  a port and ProxyJump, a password profile and a config host, for each terminal kind; no command
+  for the login folder; `local_command` for each kind with `D:\`, a path with `'` and `[`, and a
+  path over 260 characters.
+- UI (`egui_kittest`): no Open terminal in the toolbar; each pane's button with its tooltip, off
+  before the first listing; the menu line's folder (folder row, file row, several rows, empty
+  space) in the action sent; the remote button on while disconnected after a listing.
+- Preview: 2.1, 2.1d, 2.5, 2.6, 2.6b, 2.6d compared with the mockups.
+- Real (`--ignored`, `cayhost-buondua`, `~/tmp/penssh-test-<random>`): the built command with
+  `exec $SHELL -l` replaced by `pwd`, run by `ssh.exe` with the built arguments (no terminal),
+  for folders named `a'b c` and with a non-ASCII name: `pwd` prints the folder; and a deleted
+  folder: the shell's error, then the home folder. The owner checks a real terminal by hand in
+  Windows Terminal, pwsh and Windows PowerShell.
+
+### Questions for the owner
+
+Answered by the owner on 2026-12-13: the first option of each, as the spec says.
+1. Server command: `cd '<folder>'; exec $SHELL -l` (works in any login shell) / wrap in
+   `sh -c` (needs `"`, which Windows PowerShell 5.1 can lose).
+2. Local terminal: the Settings default / the window's profile terminal.
+3. Remote button while disconnected: on, with the last folder shown / off.
+4. Errors: main window banner plus a Log line in the SFTP window / an error banner in the SFTP
+   window.
+5. A key: none / Ctrl+T for the active pane.
+6. The toolbar: keep it, with only the status / remove it and show the status in the window
+   title or the footer (moves the panes up 52 px; more mockup changes).
+
+### Steps
+
+One after another (they share `terminal.rs` and the SFTP window).
+1. Core (penssh-coder): the remote command and quoting in `terminal.rs`, `-t` and the command in
+   the profile and config host arguments, `local_command`, the NotFound text; unit tests and the
+   real `pwd` test. About 1.5 h.
+2. App (penssh-coder-sonnet, reviewed): remove the toolbar button, the two pane buttons, the menu
+   lines, `SftpAction::OpenTerminal { target, folder }` and `OpenLocalTerminal`, the folder kept
+   in `terminal_requests`, the Log lines; previews and UI tests. About 2 h plus review.
+3. Docs (penssh-docs): the guide's terminal part and its limits, README, changelog, the brief
+   line. About 0.5 h.
