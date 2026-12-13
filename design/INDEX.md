@@ -66,10 +66,10 @@ The files in `screens/` are built by `build-screens.js`. Change the script, then
 | 2.4 | Password prompt (the passphrase prompt has the same shape) | [`screens/2.4-password.html`](screens/2.4-password.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/ui/dialog.rs` |
 | 2.5 | Disconnected after 5 failed attempts: banner with Reconnect, remote pane dimmed, transfers paused | [`screens/2.5-disconnected.html`](screens/2.5-disconnected.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/sftp/pane_view.rs` |
 | 2.5b | Reconnecting by itself: attempt 2 of 5 with a countdown, Reconnect now and Stop | [`screens/2.5b-reconnecting.html`](screens/2.5b-reconnecting.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/sftp/pane_view.rs` |
-| 2.6 | Right-click on the selected files; Compress… (milestone 12) | [`screens/2.6-row-menu.html`](screens/2.6-row-menu.html) | `crates/app/src/ui/menu.rs` |
-| 2.6b | Right-click on empty space | [`screens/2.6b-empty-menu.html`](screens/2.6b-empty-menu.html) | `crates/app/src/ui/menu.rs` |
+| 2.6 | Right-click on the selected files; Compress… (milestone 12); Cut, Copy, Paste (milestone 13) | [`screens/2.6-row-menu.html`](screens/2.6-row-menu.html) | `crates/app/src/ui/menu.rs` |
+| 2.6b | Right-click on empty space; Paste (milestone 13) | [`screens/2.6b-empty-menu.html`](screens/2.6b-empty-menu.html) | `crates/app/src/ui/menu.rs` |
 | 2.6c | Drive list open (other drop-down lists look the same) | [`screens/2.6c-drive-list.html`](screens/2.6c-drive-list.html) | `crates/app/src/ui/menu.rs` |
-| 2.6d | Right-click on a selected server file; Compress… (milestone 12) | [`screens/2.6d-remote-row-menu.html`](screens/2.6d-remote-row-menu.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/ui/menu.rs` |
+| 2.6d | Right-click on a selected server file; Compress… (milestone 12); Cut, Copy, Paste (milestone 13) | [`screens/2.6d-remote-row-menu.html`](screens/2.6d-remote-row-menu.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/ui/menu.rs` |
 | 2.7 | Delete confirmation (Cancel is the default) | [`screens/2.7-delete.html`](screens/2.7-delete.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/ui/dialog.rs` |
 | 2.8 | Rename (New folder uses the same dialog) | [`screens/2.8-rename.html`](screens/2.8-rename.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/ui/dialog.rs` |
 | 2.9 | Dragging files over the other pane (also from Explorer) | [`screens/2.9-drag.html`](screens/2.9-drag.html) | `crates/app/src/sftp/pane_view.rs`, `crates/app/src/sftp/window.rs` |
@@ -86,3 +86,5 @@ The files in `screens/` are built by `build-screens.js`. Change the script, then
 | 2.17b | Compress on the server with zip not found (.zip off) and a name that exists (milestone 12) | [`screens/2.17b-compress-remote.html`](screens/2.17b-compress-remote.html) | new `crates/app/src/sftp/archive_dialogs.rs`, `crates/app/src/ui/dialog.rs` |
 | 2.18 | Extract to…: the folder field starts as the archive's name in the pane's folder (milestone 12) | [`screens/2.18-extract-to.html`](screens/2.18-extract-to.html) | new `crates/app/src/sftp/archive_dialogs.rs`, `crates/app/src/ui/dialog.rs` |
 | 2.19 | Queue tab with compress and extract rows: archive icon, Cancel only, a hatched bar when the end is not known (milestone 12) | [`screens/2.19-sftp-queue-archives.html`](screens/2.19-sftp-queue-archives.html) | `crates/app/src/sftp/queue_view.rs` |
+| 2.20 | Paste into a folder that already has some of the names: Keep both or Skip them, asked once (milestone 13) | [`screens/2.20-paste-exists.html`](screens/2.20-paste-exists.html) | new `crates/app/src/sftp/paste_dialog.rs`, `crates/app/src/ui/dialog.rs` |
+| 2.21 | Cut rows faded in the remote pane; Queue with copy and move rows of pastes in one pane, and an upload of a cut (milestone 13) | [`screens/2.21-sftp-queue-paste.html`](screens/2.21-sftp-queue-paste.html) | `crates/app/src/sftp/pane_view/list.rs`, `crates/app/src/sftp/queue_view.rs` |

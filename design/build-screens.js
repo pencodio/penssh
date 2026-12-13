@@ -57,7 +57,10 @@ var ICONS = {
   pause: '<path d="M9 5v14M15 5v14"/>',
   play: '<path d="M7 4l13 8-13 8z"/>',
   // Milestone 12: compress and extract (a box with a lid).
-  archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>'
+  archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>',
+  // Milestone 13: cut (scissors) and paste (a clipboard).
+  cut: '<circle cx="6" cy="18" r="3"/><circle cx="18" cy="18" r="3"/><path d="M8.2 15.8 19 4M15.8 15.8 5 4"/>',
+  paste: '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1M9 10h6M9 14h4"/>'
 };
 
 /**
@@ -1277,17 +1280,21 @@ var rowMenu = menu([
   ['Open', 'Enter', '', 'file'],
   ['Upload to /var/www/shop', '', 'hov', 'upload'],
   'sep',
+  ['Cut', 'Ctrl+X', '', 'cut'],
+  ['Copy', 'Ctrl+C', '', 'copy'],
+  ['Paste', 'Ctrl+V', '', 'paste'],
+  'sep',
   ['Compress…', '', '', 'archive'],
   'sep',
   ['Rename', 'F2', '', ''],
-  ['Copy path', '', '', 'copy'],
+  ['Copy path', '', '', ''],
   'sep',
   ['Delete', 'Del', 'danger', 'trash']
-], 236, 300, 236);
+], 236, 216, 236);
 
 screens.push({
   number: '2.6', file: '2.6-row-menu.html', title: 'SFTP · Right-click on files', size: [1100, 640],
-  description: 'Right-click menu on the three selected local files (remote rows: screen 2.6d). Compress… since milestone 12; Extract here and Extract to… show only when every selected entry is an archive (screen 2.16).',
+  description: 'Right-click menu on the three selected local files (remote rows: screen 2.6d). Compress… since milestone 12; Extract here and Extract to… show only when every selected entry is an archive (screen 2.16). Cut, Copy and Paste since milestone 13; Copy path keeps no icon, since Copy has the copy icon.',
   css: SFTP_CSS, body: sftpWindow({ status: 'connected', bottom: 'empty', overlay: rowMenu })
 });
 
@@ -1296,14 +1303,18 @@ var remoteRowMenu = menu([
   ['Download to D:\\Photos\\2026', '', 'hov', 'download'],
   ['Download to…', '', '', 'download'],
   'sep',
+  ['Cut', 'Ctrl+X', '', 'cut'],
+  ['Copy', 'Ctrl+C', '', 'copy'],
+  ['Paste', 'Ctrl+V', '', 'paste'],
+  'sep',
   ['Compress…', '', '', 'archive'],
   'sep',
   ['Rename', 'F2', '', ''],
   ['Permissions…', '', '', 'lock'],
-  ['Copy path', '', '', 'copy'],
+  ['Copy path', '', '', ''],
   'sep',
   ['Delete', 'Del', 'danger', 'trash']
-], 760, 296, 236);
+], 760, 186, 236);
 
 var remoteSelectedRows = REMOTE_ROWS.map(function (row, index) {
   return index === 5 ? row.slice(0, 4).concat(['sel']) : row;
@@ -1326,6 +1337,7 @@ screens.push({
 
 var emptyMenu = menu([
   ['New folder', '', 'hov', 'newfolder'],
+  ['Paste', 'Ctrl+V', '', 'paste'],
   ['Refresh', 'F5', '', 'refresh'],
   ['Up', 'Backspace', '', 'up'],
   'sep',
@@ -1334,7 +1346,7 @@ var emptyMenu = menu([
 
 screens.push({
   number: '2.6b', file: '2.6b-empty-menu.html', title: 'SFTP · Right-click on empty space', size: [1100, 640],
-  description: 'Right-click menu below the last row of the remote pane.',
+  description: 'Right-click menu below the last row of the remote pane. Paste (milestone 13) pastes into the folder the pane shows.',
   css: SFTP_CSS, body: sftpWindow({ status: 'connected', bottom: 'empty', overlay: emptyMenu })
 });
 
@@ -2139,6 +2151,60 @@ screens.push({
   description: 'Compress and extract jobs are Queue rows with the archive icon (milestone 12): a local compress with its time left, an extract on the server whose end is not known (hatched bar, file count only), a done extract that kept existing files, a failed compress with Retry, next to an upload. Archive rows have Cancel only (no Pause); their bytes and speed stay out of the summary.',
   css: SFTP_CSS + "\n" + ARCHIVE_CSS,
   body: sftpWindow({ status: 'connected', bottom: 'queue', queue: archiveQueue })
+});
+
+// ---------------------------------------------------------------- milestone 13
+
+// Cut rows are drawn faded until they are pasted or the clipboard changes.
+var PASTE_CSS = ".row.cut .nm{opacity:.5}";
+
+var pasteClashBody =
+  '<div>These items are already in the folder:</div>' +
+  '<div class="code" style="display:flex;flex-direction:column;gap:2px">index.php<br>robots.txt</div>' +
+  '<div style="display:flex;flex-direction:column;gap:8px">' +
+  '<div class="check"><span class="radio on"></span>Keep both <span class="muted">(paste them as index (1).php, robots (1).txt)</span></div>' +
+  '<div class="check"><span class="radio"></span>Skip them <span class="muted">(paste the other item only)</span></div></div>' +
+  '<div class="hint">Paste never replaces a file or folder. To replace them, delete them first.</div>';
+
+screens.push({
+  number: '2.20', file: '2.20-paste-exists.html', title: 'Paste: items already exist', size: [1100, 640],
+  description: 'Paste into a folder that already has some of the names (milestone 13): asked once, before anything is copied or moved. Keep both is the default; Paste never replaces. Pasting into the same folder the items came from needs no question: copies get free names.',
+  css: SFTP_CSS + "\n" + RIGHTS_CSS,
+  body: sftpWindow({
+    status: 'connected', bottom: 'empty', localRows: greyLocalRows,
+    remotePath: '<div class="path"><a>/</a><a>var</a><span class="slash">/</span><a>www</a><span class="slash">/</span><a>backup</a></div>',
+    overlay: dialog({
+      title: '2 items already exist', subtitle: 'in <span class="mono small">/var/www/backup</span>', width: 460,
+      icon: icon('paste', 20, '#2E54B8'), iconBg: '#E8EEFB',
+      body: pasteClashBody,
+      foot: '<span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Paste</span>'
+    })
+  })
+});
+
+var cutRemoteRows = REMOTE_ROWS.map(function (row, index) {
+  return index === 6 || index === 7 ? row.slice(0, 4).concat(['cut']) : row;
+});
+
+var pasteCancel = '<span class="btn btn-t btn-i" style="width:24px" aria-label="Cancel">' + icon('x', 12) + '</span>';
+
+var pasteQueue = {
+  jobs: [
+    ['run', 'Copy 3 items to /var/www/backup (1 of 3 items)', 0.33, '2.6 KB', '', 'Copying…', pasteCancel, 'on the server', 'copy'],
+    ['run', 'Move Holiday/ to E:\\Backup (37 of 128 files)', 0.29, '612 MB', '88.0 MB/s', '5 s', pasteCancel, '', 'arrowRight'],
+    ['ok', 'Copy IMG_20261124_181530.jpg to D:\\Photos\\2026', 1.0, '5.1 MB', '', 'Done', '', 'pasted as IMG_20261124_181530 (1).jpg', 'copy'],
+    ['err', 'Move logs/ to /srv/archive', 0.0, '', '', 'Failed', 'Retry', 'on the server · Permission denied · logs/ was not removed', 'arrowRight'],
+    ['run', 'IMG_20261124_181744.jpg', 0.64, '5.3 MB', '3.2 MB/s', '1 s', pauseCancel(false), 'moved: removed from this PC when done']
+  ],
+  summary: '1 of 5 done · 1 failed · <span style="display:inline-block;width:90px" class="bar"><i style="width:64%"></i></span> 64 % · 3.2 MB/s · 1 s left',
+  buttons: '<span class="btn btn-s">' + icon('pause', 14) + 'Pause all</span><span class="btn btn-s">Retry failed</span><span class="btn btn-s">Clear finished</span>'
+};
+
+screens.push({
+  number: '2.21', file: '2.21-sftp-queue-paste.html', title: 'SFTP · Cut rows and paste jobs in the Queue', size: [1100, 640],
+  description: 'Milestone 13: index.php and robots.txt are cut (faded) and wait for a paste. Pastes in the same pane are Queue rows with Cancel only: a copy on the server (counted by items), a move between two drives of this PC, a copy into the same folder under a free name, a failed move that left its source. A cut pasted into the other pane is an upload or download whose sources are removed when it is done.',
+  css: SFTP_CSS + "\n" + RIGHTS_CSS + "\n" + PASTE_CSS,
+  body: sftpWindow({ status: 'connected', bottom: 'queue', queue: pasteQueue, remoteRows: cutRemoteRows })
 });
 
 // ---------------------------------------------------------------- write

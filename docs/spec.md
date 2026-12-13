@@ -3842,3 +3842,271 @@ One after another: they share the sftp task, the queue code and the fixtures.
    rename, the remote Checking walk, lost connections and Retry; the real tests.
 5. Docs (penssh-docs): a guide page for compress and extract, README, changelog, and the brief
    changes once the owner agrees.
+
+## Milestone 13: Copy, cut and paste
+
+Asked by the owner on 2026-12-13. After this milestone both panes have Cut, Copy and Paste in
+their row menus and on Ctrl+X, Ctrl+C and Ctrl+V. A paste in the same pane copies or moves on
+the same side: on this PC in Rust in core, on the server with the server's own `cp` and `mv` (or
+an SFTP rename), so nothing travels through the PC. A paste in the other pane is the upload or
+download of M7, through the queue and the file-exists dialog; a pasted cut then removes its
+sources once they arrived. The local pane shares the Windows clipboard: files copied in Explorer
+paste into either pane, and files copied in the local pane paste in Explorer. Paste never
+replaces a file. Left out: pasting server files into Explorer (it needs a download Explorer waits
+for; see Decisions), pasting server files into the window of another server, Undo, and copying
+on an SFTP-only server (no exec).
+
+This milestone is built after M12 and reuses its code: the job rows of the archive jobs, the
+server tools probe and the `sh -c` command shape (M12 "Remote jobs").
+
+### Decisions
+
+Points marked "owner, 2026-12-13" were set by the owner, who accepted the planner's recommendation
+for all of "Questions for the owner" that day.
+
+- **One clipboard per PenSSH** (owner, 2026-12-13): Cut or Copy in any SFTP window replaces what was
+  there before; the clipboard is shared by all SFTP windows (the app makes it once and hands it
+  to every window, like the places store). It holds either local paths or server items (the
+  window's `user@host:port`, the folder and the names), and whether they were cut.
+- **The Windows clipboard is the truth for local files** (owner, 2026-12-13): Copy and Cut in the
+  local pane put the paths on the Windows clipboard as `CF_HDROP` with "Preferred DropEffect"
+  (copy or move), as Explorer does, so Explorer and other apps can paste them. Copy and Cut in
+  the remote pane put the server items' full paths as text (`CF_UNICODETEXT`, like Copy path)
+  and keep the items in PenSSH's own clipboard. Paste reads the Windows clipboard's sequence
+  number (`GetClipboardSequenceNumber`): when another program changed it since PenSSH's last Cut
+  or Copy, a `CF_HDROP` there is pasted as local files (a cut when its effect is move), and
+  PenSSH's own clipboard is dropped. Text on the clipboard is never pasted as files.
+- **Server files are not pasted into Explorer** (owner, 2026-12-13): Explorer would need the files'
+  bytes at paste time (virtual files, `CFSTR_FILEDESCRIPTOR` with `IStream`s), so it would wait
+  on the network and show its own progress without PenSSH's queue, resume or Cancel. Dragging
+  out to Explorer (M7 "Dragging to Explorer") and Download stay the ways out.
+- **Paste never replaces** (owner, 2026-12-13): pasting into the folder the items came from makes
+  copies under free names (the Keep both rule, `free_name`,
+  `crates/core/src/transfer/conflict.rs:144`: `index (1).php`); pasting into another folder where
+  some top-level names exist asks once (2.20): Keep both (free names, the default) or Skip
+  them. Inside a folder nothing merges, because a clashing folder is pasted whole under a free
+  name or skipped. Cross-pane pastes keep M7's file-exists dialog (2.2) unchanged.
+- **Same-pane jobs are job rows** (owner, 2026-12-13): copies and moves that take time are Queue rows
+  of the kind M12 made for archive jobs, with Cancel and Retry, no Pause, not journaled. Step 1
+  renames M12's archive row list to a general job list (archive, copy, move). Moves that are
+  one rename are done at once, like Rename, with no row.
+- **A cut source is removed only after it arrived**: an item's source is removed only when its
+  own copy ended Done with no file failed or skipped. Local sources go to the Recycle Bin
+  (`local::recycle`, `crates/core/src/local.rs:402`, as Delete does); server sources are deleted
+  for good (`remote::delete`, `crates/core/src/sftp/remote.rs:501`). Anything left gets the Log
+  line "<name> was not removed: <why>" and the row note "<name> was not removed".
+- **Server copies use the server's tools** (owner, 2026-12-13): `cp -RPp` and `mv` under `sh -c`, in
+  M12's command shape. The M12 tools probe also looks for `cp` and `mv`. On a server that runs no
+  commands, Paste in the remote pane of server items is off (a fallback through the PC would be
+  slow and is left out).
+- **Code layout**: core `crates/core/src/paste/` (`mod.rs` the plan of a paste: kinds, free
+  names, clashes, the checks; `local.rs` the local copy and move; `remote.rs` the server commands
+  and output), with the task glue in `crates/core/src/sftp/transfers/jobs.rs` (M12's
+  `archives.rs` renamed in step 1). App: the clipboard state in
+  `crates/app/src/sftp/clipboard.rs`, the Win32 clipboard in a new
+  `crates/app/src/win/clipboard.rs` (next to `win/drag_out.rs`, whose `CF_HDROP` builder,
+  `crates/app/src/win/drag_out.rs:300`, becomes shared and takes many files), and the 2.20
+  dialog in a new `crates/app/src/sftp/paste_dialog.rs`.
+
+### Menu lines and keys (screens 2.6, 2.6b, 2.6d)
+
+- The row menus (`SftpWindow::open_context_menu`, `crates/app/src/sftp/window/menus.rs:20`) get
+  a group after the transfer lines: **Cut** (cut icon, "Ctrl+X"), **Copy** (copy icon,
+  "Ctrl+C"), **Paste** (paste icon, "Ctrl+V"). Copy path keeps its place and loses its icon.
+  The empty-space menu (2.6b) gets **Paste** after New folder. M12's archive menu (2.16) gets the
+  same group in the same place.
+- Keys in the lists (`handle_keys`, `crates/app/src/sftp/window/pane_actions.rs:95`; only when no
+  text box has the keyboard, so Ctrl+C in the address bar or filter still copies text): Ctrl+X,
+  Ctrl+C, Ctrl+V on the active pane. New icons `cut` and `paste` (paths in
+  `design/build-screens.js`) and `ArrowRight` (`arrowRight.svg` exists) join `Icon`
+  (`crates/app/src/ui/icons.rs:10`).
+- Cut and Copy are off with nothing selected and, in the remote pane, while not ready (the
+  tooltips of Rename). They never touch the server.
+- **Paste** pastes into the folder the pane shows. Off, with a tooltip, when:
+  - nothing is on either clipboard: "Nothing to paste.";
+  - the pane is not ready (as Rename);
+  - server items from another server: "These files are on <host>. Open them there, or download
+    them first." (`<host>` as the window title shows it);
+  - server items into a remote pane whose server runs no commands, or has no `cp` (copy) or
+    `mv` (cut, after a failed rename): "The server does not run commands (SFTP only)." /
+    "cp was not found on the server.";
+  - a folder pasted into itself or a folder under it: "A folder cannot be pasted into itself.";
+  - a cut pasted into the folder it came from: nothing happens (no tooltip; the cut stays).
+  Server items pasted in a window of the same `user@host:port` work like a same-pane paste.
+- **Cut rows** are drawn faded (the name and icon at half opacity, 2.21) in the pane they came
+  from while they wait for a paste; the fading goes when the clipboard changes, the paste ends,
+  or the window that cut them closes.
+
+### What a paste does
+
+| Copied from | Pasted into | Copy | Cut |
+|---|---|---|---|
+| local pane, or Explorer | local pane | local copy job | rename on the same drive, else local copy job, then Recycle Bin |
+| local pane, or Explorer | remote pane | M7 Upload | M7 Upload, then Recycle Bin |
+| remote pane | remote pane, same server | server copy job | SFTP rename, else server move job |
+| remote pane | local pane | M7 Download | M7 Download, then delete on the server |
+
+- **Cross pane**: the paste sends `SftpCommand::Upload` (`crates/core/src/sftp/snapshot.rs:397`)
+  or `Download` (`:399`) of the clipboard's items into the pane's folder, exactly like the
+  Upload and Download buttons (Log, Queue tab, file-exists dialog, times kept, resume). The
+  source folder is the one the items were cut or copied in, even if the pane moved on since. A
+  cut adds `remove_sources: true`: when a row ends Done with no failed or skipped file, its
+  sources are removed as in Decisions, and the row note says "moved: removed from this PC when
+  done" / "moved: removed from the server when done" while it runs. A row that was resumed
+  after a restart (M9 journal) keeps the flag.
+- **Clashes in the same pane**: in the folder the items came from, copies take free names, no
+  question. In another folder, the clashing top-level names (from the listing, letter case
+  ignored on this PC, exact on the server) bring 2.20 once: title "<n> items already exist"
+  ("<name> already exists" for one), subtitle "in <folder>", the names (at most 5, then "and
+  <n> more"), options "Keep both (paste them as <free names>)" (default) and "Skip them (paste
+  the other <n> items only)" (hidden when all clash: then the option reads "Skip them" and
+  Paste with it does nothing), the hint "Paste never replaces a file or folder. To replace them,
+  delete them first.", buttons Cancel and **Paste** (default, Enter); Escape is Cancel. Core
+  checks again when the job starts: a name taken meanwhile gets the next free name.
+- After a paste of a cut that was sent (even if some items later fail), the clipboard is
+  emptied (as in Explorer); after a paste of a copy it stays, for pasting again.
+
+### Local copy and move (this PC)
+
+- **Move on one drive**: each item is renamed into the folder (`local::rename`,
+  `crates/core/src/local.rs:172`, `MoveFileExW` without replace), the panes list again, and the
+  Log says "Moved <what> to <folder>". No row. An item whose rename fails with
+  `ERROR_NOT_SAME_DEVICE` goes into a move job; other errors show the error banner "Could not
+  move <name>." with the reason, as M6 operations do.
+- **Copy job** (and a move between drives): Checking walks the items (`walk_local`,
+  `crates/core/src/transfer/walk.rs:105`, same link rules as uploads). Each file is copied with
+  `CopyFileExW` to `<name>.penssh-part` (hidden) next to its target, with its progress callback
+  feeding the row and returning cancel when the stop flag is set, then renamed to its name;
+  `CopyFileExW` keeps the modified time and attributes. Folders are made, and get their times at
+  the end, deepest first (`set_folder_time`, `local.rs:232`). It runs in `spawn_blocking`.
+- A file that fails (read, write, disk full) fails with its M6 sentence and the row goes on;
+  the part is deleted. The row ends "<f> of <n> files failed: <first reason>". A move job
+  removes each top-level source only when everything under it copied.
+- Rows: copy icon "Copy <what> to <folder> (37 of 128 files)", arrow icon "Move <what> to
+  <folder> (…)"; bar, size, speed and time left from bytes, as transfers. Cancel stops the copy,
+  deletes the part being written and leaves the files already copied (Log "Cancelled <row>").
+
+### Server copy and move
+
+- **Move**: each item is renamed into the folder over SFTP (`remote::rename`,
+  `crates/core/src/sftp/remote.rs:486`, never over an existing name). No row. When a rename fails
+  with the generic SFTP failure (most often another file system) and `mv` is there, the rest go
+  to a move job; other errors show the error banner "Could not move <name>.".
+- **Copy and move jobs** run one script on an exec channel, in M12's shape (`penssh-pid $$`
+  first, paths never parsed by the login shell):
+  `sh -c 'echo "penssh-pid $$"; while IFS= read -r s && IFS= read -r d; do if [ -e "$d" ] || [ -L
+  "$d" ]; then echo "penssh-exists $d"; elif cp -RPp -- "$s" "$d"; then echo "penssh-done $d";
+  else echo "penssh-failed $d"; fi; done'` (with `mv -- "$s" "$d"` for a move), the source and
+  target paths on standard input, two lines per item. `-P` copies links as links; `-p` keeps
+  modes and times (and owners only when root). Names with a line break are refused before the
+  job: "<name> has a line break in its name, which the server's tools cannot take."
+- Progress: Checking walks the items over SFTP (`walk_remote`,
+  `crates/core/src/transfer/walk/remote.rs:91`) for the size column; the bar and the name count
+  top-level items ("Copy 3 items to /var/www/backup (1 of 3 items)"), status "Copying…" or
+  "Moving…"; no speed. The note "on the server".
+- A `penssh-failed` item takes the first line `cp` or `mv` wrote to standard error as its reason;
+  a `penssh-exists` item (taken meanwhile) fails with "A file with this name exists." The row
+  ends Failed when any item failed.
+- Cancel and closing the window send `kill -TERM <pid>` as M12 does. So that the running `cp`
+  or `mv` stops too, the script runs it in the background and waits for it, with a trap that
+  passes the signal on (`trap 'kill "$c" 2>/dev/null; exit 143' TERM`, then `cp … & c=$!; wait
+  "$c"`); the coder writes the final script from this shape. The item being copied is then
+  removed (`rm -rf -- "$d"`, only a target the script created this run). A lost connection fails
+  the row with M12's sentence; Retry removes that item first.
+
+### Windows clipboard
+
+- Written by the app's UI thread with OLE (`OleSetClipboard` with a data object like the one of
+  `win/drag_out.rs:374`, then `OleFlushClipboard` so the data stays after PenSSH closes):
+  `CF_HDROP` of the local items' full paths (long paths kept) and "Preferred DropEffect" (1 copy,
+  2 move). Remote Cut or Copy writes the paths as text only.
+- Read on Paste and when a menu opens (to set Paste on or off): `CF_HDROP` paths and the
+  "Preferred DropEffect". An Explorer cut pasted in PenSSH is moved by PenSSH itself (rename, or
+  copy or upload and then the Recycle Bin), and PenSSH then empties the Windows clipboard, so
+  the cut cannot be pasted twice.
+- Paths only, never file contents. If the clipboard cannot be opened (another program holds it),
+  Cut and Copy still fill PenSSH's own clipboard and the Log says "Could not use the Windows
+  clipboard: <reason>".
+
+### When the clipboard ends
+
+- Server items are dropped when their window closes (not on a reconnect; the paths are checked
+  again when pasted, and missing ones fail with the M6 sentence). Local items stay on the Windows
+  clipboard after PenSSH closes.
+- A paste of a cut empties both clipboards; Cut or Copy elsewhere, or another program's copy,
+  replaces them.
+
+### Core API for the UI
+
+- `SftpCommand` gains `Paste { local, to: Folder, items: PasteItems, cut: bool, clash:
+  ClashChoice }` for same-pane pastes (`PasteItems` is local paths or server folder and names;
+  `ClashChoice` is KeepBoth or Skip; core makes the free names), and `Upload` / `Download` gain
+  `remove_sources: bool`. Job rows answer `CancelRow`, `RetryRow`, `RetryFailed`,
+  `ClearFinished`.
+- `SftpSnapshot::archive_tools` (M12) also tells whether `cp` and `mv` were found; its helpers
+  give the Paste tooltips.
+- Pure helpers in `paste::` for the dialog: the clashing names, the free names, the "into itself"
+  check. `SftpHandle::fixtures` (`crates/core/src/sftp/mod.rs:285`) answers `Paste` in memory, and
+  `fixtures::queue_2_21()` gives the rows of 2.21.
+
+### Secrets
+
+Nothing new is secret. The clipboards hold paths and names only; server commands get paths on
+standard input. Nothing new goes to files, logs, command lines or environment variables.
+
+### Tests
+
+- Unit (core): the table above (which command a paste becomes); free names in the source folder
+  and clash lists (letter case on this PC); "into itself" with `a` and `a/b`, and `ab` (not
+  inside `a`); the server script with `'`, a leading `-` and non-ASCII names, its output lines and
+  exit rules; the line-break refusal; local copy in a temporary folder (times kept, a folder with
+  an empty folder, a junction skipped, Cancel leaves no part, disk errors fail the file); a move
+  on one drive is a rename; `remove_sources` removes only when the row is Done without skipped or
+  failed files (fake queue).
+- App unit: `CF_HDROP` built for 1 and 3 paths and read back; the sequence number rule (own copy
+  versus another program's copy).
+- UI (`egui_kittest`): the menu lines and tooltips in each case of "Paste off"; Ctrl+X, Ctrl+C,
+  Ctrl+V on the active pane, not while the filter has the keyboard; faded cut rows and their
+  end; 2.20 (defaults, the one-name title, Skip hidden when all clash, Enter, Escape); the job
+  rows of 2.21.
+- Preview: 2.6, 2.6b, 2.6d, 2.16, 2.20, 2.21 from fixtures, compared with the mockups.
+- Manual (the owner): copy in Explorer and paste in each pane; copy and cut in the local pane and
+  paste in Explorer.
+- Real tests (`--ignored`), only on `cayhost-buondua` in `~/tmp/penssh-test-<random>`:
+  copy of a folder of 300 files with a link, a `'` name and a `-x` name into a sub folder and
+  into the same folder (free names), times, modes and the link kept; a move across folders as one
+  rename; Cancel of a copy of a 200 MiB file leaves no target and no `cp` process; a cut pasted
+  into the local pane (download) removes the server files only after Done, and a cut whose
+  download had a skipped file keeps its source. Not run while another agent runs real tests.
+
+### Questions for the owner
+
+Answered by the owner on 2026-12-13: the first option of each, as the spec says.
+1. Windows clipboard: shared for local files both ways / PenSSH's own clipboard only.
+2. Server files pasted into Explorer: not in this milestone / virtual files (Explorer waits
+   for the download, no queue).
+3. Paste where names exist (same pane): ask once, Keep both or Skip / always free names, no
+   question / the file-exists dialog per file.
+4. Same folder copies: `index (1).php` (M7's Keep both) / `index - Copy.php` (Explorer's).
+5. Local sources of a moved paste: Recycle Bin / deleted for good.
+6. Server items into a window of another server: off / download to a temp folder, then upload.
+7. SFTP-only servers: Paste of server items off / copy through the PC (download and upload).
+8. Cut rows: faded / no mark.
+
+### Steps
+
+One after another: they share the job rows, the sftp task and the SFTP window.
+1. Job rows (penssh-coder-sonnet, reviewed; move-only first): M12's archive row list becomes a
+   general job list (`sftp/transfers/jobs.rs`), with no behaviour change; then the copy and move
+   kinds and icons in the rows. About 1.5 h.
+2. Local engine (penssh-coder): `paste::` plan, free names, clash lists, local copy job with
+   `CopyFileExW`, moves by rename, `SftpCommand::Paste`, `remove_sources` on Upload and Download
+   with the removal after Done, fixtures. About 4 h.
+3. Clipboard and UI (penssh-coder-sonnet, reviewed): the shared clipboard, menus and keys
+   (2.6, 2.6b, 2.6d, 2.16), faded cut rows, 2.20, the Paste tooltips, previews and UI tests,
+   with internal clipboard only. About 3 h plus review.
+4. Windows clipboard (penssh-coder): `win/clipboard.rs`, the shared `CF_HDROP` builder,
+   sequence numbers, Preferred and Performed DropEffect; manual check with Explorer. About 2.5 h.
+5. Server side (penssh-coder): `cp` and `mv` in the M12 probe, the rename-first move, the script,
+   kill of the process group, lost connections and Retry; the real tests. About 3.5 h.
+6. Docs (penssh-docs): a guide page, README, changelog. About 1 h.
