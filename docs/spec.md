@@ -4375,3 +4375,343 @@ One after another (they share `terminal.rs` and the SFTP window).
    in `terminal_requests`, the Log lines; previews and UI tests. About 2 h plus review.
 3. Docs (penssh-docs): the guide's terminal part and its limits, README, changelog, the brief
    line. About 0.5 h.
+
+## Milestone 15: Panes follow changes on their own
+
+Asked by the owner on 2026-12-14; spec approved the same day, not built yet. Today a pane lists its folder again only on F5 or Refresh
+(`SftpWindow::refresh`, `crates/app/src/sftp/window/pane_actions.rs:218`), after its own New
+folder, Rename and Delete (`Core::operation`, `crates/core/src/sftp/task/operations.rs:83`), after
+a permissions change (`Core::chmod_done`, `crates/core/src/sftp/task/chmod.rs:115`) and after an
+archive job (`Core::refresh_after_jobs`, `crates/core/src/sftp/task/archives.rs:79`). A file that
+Explorer, another program or a finished download puts in the local folder, and the files of a
+finished upload in the remote folder, show only after F5.
+
+After this milestone:
+- the local pane lists its folder again on its own shortly after anything in it changes. Core
+  watches the one folder the pane shows with Windows' change notifications; nothing polls;
+- the remote pane lists its folder again when an upload into it ends: once per queue row, and
+  once for several rows that end close together;
+- these automatic listings are quiet: the old rows stay on screen and usable until the new
+  listing replaces them in place. No "Loading…" cover, no spinner, no scroll jump; the selection
+  and the cursor stay on their names.
+
+Left for later: other changes on the server (another program, another window) are not noticed;
+an opened file's saves (Editing rows) do not refresh the remote pane.
+
+The milestone needs no other milestone and adds no screen: it changes no drawing, only when
+the rows change, and adds Log lines (screen 2.1c shows the Log tab).
+
+### Decisions
+
+Points marked "owner, 2026-12-14" come from the owner's request and their answers that day;
+points marked "planner" were proposed by the planner and approved by the owner on 2026-12-14
+("Questions for the owner").
+
+- **How** (planner): a small watcher of our own in core on `FindFirstChangeNotificationW` /
+  `FindNextChangeNotification` (windows-sys 0.61, already in the tree; the features
+  `Win32_Storage_FileSystem` and `Win32_System_Threading` are already on in
+  `crates/core/Cargo.toml`), not the `notify` crate. PenSSH only needs "something in this
+  folder changed", then lists the folder. `notify` 9.0.0 (CC0-1.0, allowed by `deny.toml`) would
+  add `notify`, `notify-types` and `xxhash-rust` and a thread of its own anyway, to parse
+  `ReadDirectoryChangesW` records PenSSH would throw away, and it solves neither the deleted
+  folder nor the USB drive below.
+- **What is watched** (owner, 2026-12-14): only the folder the local pane shows, not its
+  subfolders, plus the folder names in its parent (to notice the shown folder being deleted,
+  renamed or moved to the Recycle Bin). A drive root has no parent watch. The watch moves when
+  the pane shows another folder and ends when the window closes. Before the pane's first
+  listing there is no watch. The local pane always shows a folder once listed (the drive list
+  is a menu, `MenuAction::Drive`, `crates/app/src/sftp/window/menus.rs:345`), so no drive list
+  view needs a case of its own.
+- **Remote pane after uploads** (owner, 2026-12-14): in scope. One listing when an upload row
+  ends (a whole folder upload is one row, so it refreshes once at its end, not per file), and
+  one listing for several rows that end close together, at the same pace as the watch.
+- **Quiet listings** (owner, 2026-12-14): the watch's listings and the after-upload listings do
+  not mark the pane as loading, so the app shows no cover; they are dropped when the user opens
+  another folder meanwhile; a failed one shows no banner, only a Log line, and leaves the old
+  rows.
+- **Pace** (owner request, planner's numbers): the first listing 200 ms after a change or a row
+  end (a save that writes a temp file and renames it, or rows that end together, give one
+  listing), then at most one listing every 500 ms per pane while changes go on; the last change
+  is always listed.
+- **Removable and USB drives are not watched** (planner): an open folder handle makes Windows'
+  "Safely remove" say the drive is in use. Removable and CD drives, and any drive whose bus is
+  USB, SD or MMC (a USB hard disk shows as a fixed disk), keep F5; a download row that ends into
+  the shown folder still refreshes the pane there (as an upload does for the remote pane).
+- **A folder that is gone** (planner): the local pane opens the nearest folder above it that
+  still exists, like Explorer, with a Log line.
+- **A watch that cannot start** (owner, 2026-12-14): F5 as today, and one Log line per drive per
+  window. No banner.
+
+### Quiet listings (screens 2.1, 2.1c)
+
+What "quiet" means for the user, for every automatic listing of this milestone (and for the
+others the owner moves here, "Questions for the owner", 3):
+- The old rows stay on screen and usable (select, open, drag, menus, keys) until the new listing
+  arrives; then it replaces them in place. The pane never gets the "Loading…" cover
+  (`loading_cover::cover`, `crates/app/src/sftp/loading_cover.rs:14`, which the window shows
+  for a pane whose `PaneSnapshot::loading` lasted over 0.2 s, `SftpWindow::sync`,
+  `crates/app/src/sftp/window.rs:529`), the footer spinner does not run, and no button or menu
+  line is turned off.
+- The selection and the cursor stay on their names, as F5 keeps them (`Pane::apply`,
+  `crates/app/src/sftp/pane/mod.rs:222`); rows that are gone leave the selection. The list does
+  not scroll: F5 makes `SftpWindow::sync` set `scroll_to_cursor` after every listing
+  (`window.rs:514`); a quiet listing does not.
+- The filter, the sort order, the Back history and the address bar do not change.
+- A quiet listing waits in the window and is applied in the first frame where none of these
+  holds: a mouse button is down over that pane's list (a press, a rubber band, a drag of rows
+  that has not left the window), a row menu of that pane is open (`SftpWindow::menu`,
+  `window.rs:250`), or a drag from that pane runs (`SftpWindow::drag`, `:260`). A newer listing
+  replaces a waiting one. Open dialogs (Rename, Delete, Compress, Permissions) do not hold it:
+  they keep the names they were opened with, as they do today.
+- It is dropped when the user asks for another listing of the pane meanwhile (opens a folder,
+  Back, Up, F5): every listing has a request number and only the pane's newest is shown
+  (`Core::request`, `crates/core/src/sftp/task.rs:450`).
+- When it fails, the old rows stay; no banner, no address bar change (it does not raise
+  `failed_lists`, today's failure handling in `Core::finished`, `task.rs:527`-`:528`), and a Log
+  line (below). A local folder that is gone is the exception ("The window's task", `Gone`).
+
+### What the user sees
+
+- Local pane: a file or folder made, deleted, renamed, written to or given other attributes in
+  its folder by any program (Explorer, an editor, a build, a download of this or another PenSSH
+  window, an archive job, a Paste of M13) shows within about half a second. Sizes and Modified
+  times of files being written change at the same pace. Hidden part files of downloads
+  (`.<name>.penssh-part`) show while they are written only when hidden files are shown, as with
+  F5 today.
+- Remote pane: when an upload row ends (Done or Failed, some files may have arrived) or is
+  cancelled after it started, and the remote pane shows the row's destination folder or a
+  folder inside it, the pane lists its folder about 200 ms later. A whole folder upload lists
+  once at the end of its row. Rows that end within the same 500 ms give one listing. Not while
+  disconnected: the pane lists its folder after reconnecting as today.
+- Local pane on a drive that is not watched (USB, or the watch did not start): a download row
+  that ends into its folder or a folder inside it lists it the same way.
+
+### Log (screen 2.1c)
+
+Only these lines:
+- Info: the watch cannot start, or stops (access denied, a network server that refuses change
+  notices, a network drive that went away): `Changes in <folder> are not followed: <reason>
+  Press F5 to refresh.` Once per drive per window: other folders of that drive try again but do
+  not log again.
+- Info: a removable, CD or USB drive, the first time the pane shows a folder of it: `Changes on
+  <D:> are not followed, so Windows can remove the drive safely. Press F5 to refresh.`
+- Info: the shown local folder is gone: `<folder> is no longer there; showing <other folder>.`
+- Warning: a quiet listing failed: `Could not refresh <folder>: <reason>` Once per folder until
+  a listing of it works again.
+
+`<reason>` is the error sentence, with its final period, as listings give it today (local:
+`errors::io_text`, `crates/core/src/errors.rs:42`, through `local::list`,
+`crates/core/src/local.rs:109`-`:110`; remote: the lister's reason, `remote_list`,
+`crates/core/src/sftp/task/listing.rs:323`). No line for a watch that starts, moves or ends, nor
+for a quiet listing that works.
+
+### The watcher (`crates/core/src/folder_watch.rs`, new)
+
+Win32 and a thread; it knows nothing of SFTP.
+- `FolderWatch::start(folder: PathBuf, report: impl Fn(WatchReport) + Send + 'static) ->
+  FolderWatch`. It returns at once; the handles are opened on the watch's own thread (opening a
+  network folder can take seconds and must not hold up the window's task). Dropping the
+  `FolderWatch` sets its stop event; the thread closes its handles and ends within a few
+  milliseconds; drop does not wait for it.
+- `WatchReport::Changed`, `WatchReport::Gone` (the folder no longer opens),
+  `WatchReport::NotFollowed(reason)` (it could not start, or stopped). After `Gone` or
+  `NotFollowed` the thread has closed its handles and ends.
+- The thread: `std::thread::Builder`, named `penssh-folder-watch`, stack 64 KiB. It opens
+  `FindFirstChangeNotificationW(folder, FALSE, FILE_NAME | DIR_NAME | ATTRIBUTES | SIZE |
+  LAST_WRITE)`, unless the folder is a drive root `FindFirstChangeNotificationW(parent, FALSE,
+  DIR_NAME)`, and a manual-reset stop event (`CreateEventW`), and waits on all of them with
+  `WaitForMultipleObjects`, no timeout. Last access and security changes are not watched
+  (listing a folder must not wake its own watch).
+- On a change of the folder: re-arm it first (`FindNextChangeNotification`), then check that
+  the folder still opens (`std::fs::metadata`); if not, close the handles at once and report
+  `Gone` (a folder deleted for good stays "delete pending", and visible in Explorer, until the
+  last handle on it closes; that must not be PenSSH's). Else wait 200 ms (on the stop event
+  only), report `Changed`, then wait 300 ms more before waiting for changes again. Changes in
+  those 500 ms signal the re-armed handle, so they are listed next time.
+- On a change of the parent: re-arm it, and report `Gone` (handles closed first) only when the
+  folder no longer opens; a sibling folder being made or renamed reports nothing.
+- A failed wait or re-arm: close the handles; `Gone` when the folder no longer opens, else
+  `NotFollowed` with the error.
+- `followable(drive: &str) -> Result<(), Unfollowed>` (same file), asked before a watch starts:
+  `Unfollowed::Removable` for `GetDriveTypeW` removable (2) or CD (5) (the values
+  `local::drive_label` uses, `crates/core/src/local.rs:31`-`:36`, `:95`), and for a volume whose
+  `IOCTL_STORAGE_QUERY_PROPERTY` (`StorageDeviceProperty`) bus type is `BusTypeUsb`,
+  `BusTypeSd` or `BusTypeMmc`. The volume is opened as `\\.\D:` with no access rights (no
+  administrator needed); when the query fails the drive counts as followable. New windows-sys
+  features for core: `Win32_System_IO` and `Win32_System_Ioctl`.
+- Network drives are watched: SMB servers send change notices. A server that refuses gives
+  `NotFollowed`; one that accepts and never sends changes is not noticed (F5 still works; a
+  known limit for the user guide).
+
+### Rows that end (`crates/core/src/transfer/queue/`)
+
+- `Queue::end_row` (`crates/core/src/transfer/queue/finish.rs:16`) runs once per row when all
+  its work is over (Done or Failed). It also notes the row's direction and destination folder
+  (`RowRequest::destination`, `crates/core/src/transfer/queue/types.rs:165`) in a list the
+  window's task takes, as it takes the Log lines (`Queue::take_logs`,
+  `crates/core/src/transfer/queue/mod.rs:291`). `Queue::cancel` (`mod.rs:504`) notes it too
+  when the row had started sending.
+- `Transfers` turns them into `PaneRefresh` entries (`crates/core/src/sftp/transfers/archives.rs:64`)
+  marked quiet: an upload for the remote pane; a download for the local pane, used only when
+  the local pane has no running watch (a watched folder already sees the files arrive).
+- `Core::refresh_after_jobs` (`crates/core/src/sftp/task/archives.rs:79`) checks them as today
+  (the shown folder is the destination or inside it, `listing_after`, `:111`), but a quiet one
+  does not list at once: it asks the pane's quiet listing below, with its pace.
+
+### The window's task (`crates/core/src/sftp/task/watching.rs`, new)
+
+- `Core` (`crates/core/src/sftp/task.rs:128`) gets the running watch (its serial, the folder,
+  the `FolderWatch`), the drives already logged, and per pane: when a quiet listing is due, when
+  the last one started, and whether one runs. Watch reports reach the task as
+  `Done::Watch { serial, report }` through the `done` channel (`Done`, `task.rs:60`; the
+  unbounded tokio sender works from a plain thread). A report of an older serial is dropped.
+- Start or move: when a local listing is shown (`Core::show_listing`,
+  `crates/core/src/sftp/task/listing.rs:232`) and its folder is not the watched one (letter case
+  ignored, as `same_folder`, `crates/core/src/sftp/task/archives.rs:125`), the old watch is
+  dropped and a new one starts if `followable` allows (`followable` runs on a blocking thread,
+  since it opens the volume). A listing of the same folder keeps the watch. A folder that fails
+  to open leaves the pane, and the watch, on the folder shown before.
+- Asking a quiet listing (a watch `Changed`, or a quiet `PaneRefresh`): it is due 200 ms after
+  the first ask, and no sooner than 500 ms after the pane's last quiet listing started; more
+  asks before it is due change nothing. The watch thread keeps its own pace too, so the local
+  pane's first listing comes about 200 ms after the change. `Core::tick` (`task.rs:614`, every
+  100 ms, `PUBLISH_EVERY`, `crates/core/src/sftp/transfers.rs:68`) starts a due listing.
+- A due listing waits while any listing of the pane runs (a request of the pane not yet
+  answered: one the user asked for, the listing after an operation, another quiet one) and
+  starts when that ends. Today's `loading` flag cannot tell this once quiet listings leave it
+  unset, so the task keeps the pane's newest answered request number and compares it with
+  `latest_local` / `latest_remote` (`task.rs:144`-`:145`).
+- A quiet listing: the pane's shown folder, listed with a request number of its own (so any
+  newer listing of the pane wins) but without `start_request` (`listing.rs:518`), so
+  `PaneSnapshot::loading` stays false; local through `local_list` (`listing.rs:332`), remote
+  through the listing gate (`ListGate`, `listing.rs:269`, so it waits for a running New folder,
+  Rename or Delete) and only while connected. It is handed over with `ListKind::Changed`. A
+  failure gives the "Could not refresh" line, or `Gone` for a local folder that no longer
+  exists.
+- `Gone`: on a blocking thread, the nearest folder above that opens, else the Windows user
+  folder (`paths::home_dir`, `crates/core/src/paths.rs:9`); then a normal listing of it with
+  `ListKind::Back` (the gone folder is not added to the Back history) and the Log line. If the
+  user opened another folder meanwhile, nothing happens.
+- `NotFollowed`: the Log line once per drive; the watch is dropped. Showing another folder tries
+  again.
+- The window closes: `Core::close` (`crates/core/src/sftp/task/connection.rs:17`) drops the
+  watch first, so no listing starts while the window closes.
+
+### Core API
+
+- `ListKind::Changed` (`ListKind`, `crates/core/src/sftp/snapshot.rs:136`): "The same folder
+  again, listed on its own (the folder changed on disk, or an upload into it ended): like
+  Refresh, but the view does not scroll to the cursor and the window may hold it while the user
+  presses, drags or has a menu open."
+- App changes for it: `Pane::apply` treats `Changed` as `Refresh` (`pane/mod.rs:227`, the
+  address-bar request is kept); `SftpWindow::sync` does not set `scroll_to_cursor` for it
+  (`window.rs:514`) and holds it as said in "Quiet listings". The cover needs no change: it
+  follows `loading`, which quiet listings do not set. `crates/app/src/sftp/window.rs` is at the
+  size guide (about 790 lines before its test module at `:788`): move the listing part of `sync`
+  into `window/sync.rs` first, in a move-only commit.
+
+### Cost
+
+Per open SFTP window whose local folder is on a watched drive: one thread (64 KiB stack),
+blocked in `WaitForMultipleObjects` while nothing changes, so no CPU and no polling; three
+kernel handles (the folder, its parent, the stop event). Moving to another folder ends that
+thread and starts a new one (well under a millisecond). While the folder keeps changing, at most
+two listings a second of that one folder, on a blocking thread as F5's; a folder of 10 500
+entries costs what one F5 costs today, each time. The remote pane: one listing per ended upload
+row, at most two a second, over the listing session the pane already uses. A window on a USB
+drive, or with no folder listed yet, has no watch.
+
+### Secrets
+
+Nothing new is secret. The Log lines hold folder paths, as the Log already does.
+
+### Tests
+
+- Unit (core, `folder_watch.rs`, a temporary folder on the system drive, no server):
+  - a new file, a deleted file, a rename and a file appended to each report `Changed` within
+    1 s;
+  - 300 files made as fast as possible give at most `elapsed / 500 ms + 2` reports, and the
+    last report comes after the last file (a listing then shows all 300);
+  - deleting the watched folder for good (`remove_dir_all`) reports `Gone`, and within 1 s the
+    parent no longer lists it and a new folder of the same name can be made (the delete
+    pending check);
+  - renaming the watched folder, and moving it into another folder, report `Gone`; making or
+    renaming a sibling folder reports nothing;
+  - a folder that does not exist reports `NotFollowed`; dropping the watch ends its thread (the
+    folder can then be deleted at once) and no report comes after the drop.
+- Unit (core, the queue): `end_row` notes an upload row once, with its destination, for Done
+  and for Failed; a folder upload of 50 files notes once; a cancelled row notes only after it
+  started sending.
+- Unit (core, the task, with the fake server): a quiet listing does not set `loading` and does
+  not raise `failed_lists`; it waits while another listing of the pane runs and starts after;
+  it is dropped when the user opened another folder meanwhile; three upload rows ending within
+  100 ms give one remote listing, a fourth 300 ms later a second one no sooner than 500 ms after
+  the first; a remote quiet listing waits behind a running Rename; a failed one logs once per
+  folder and keeps the listing; a download row refreshes the local pane only without a watch;
+  `Gone` opens the nearest folder that exists with `ListKind::Back` and the Log line; the watch
+  moves with the shown folder and not on a failed open; the "not followed" line once per drive;
+  `followable` for a drive letter that does not exist.
+- UI (`egui_kittest`): a `Changed` listing keeps selection and cursor by name, does not scroll,
+  and never shows the cover; it waits while the pointer is down over that pane's list and while
+  its row menu is open, and is applied after; a newer one replaces a waiting one.
+- Real (`--ignored`, `cayhost-buondua`, `~/tmp/penssh-test-<random>`): upload a folder of 60
+  small files (tar batches) and two single files into the folder the remote pane shows; the
+  pane gets exactly two `Changed` listings, the last one with all entries, and `loading` never
+  becomes true for them.
+- By hand (owner): Explorer copies into the shown local folder, a download into it, the shown
+  folder moved to the Recycle Bin, a USB stick (no watch, "Safely remove" works), a mapped
+  network drive, a folder upload into the remote pane.
+
+### Questions for the owner
+
+All answered on 2026-12-14: the remote pane after an upload (in scope, its own step) and quiet
+automatic listings (see Decisions); questions 1 to 5 below as recommended (our own watcher, USB
+drives not watched, the operations' listings quiet and F5 as today, no highlight, 200 and
+500 ms). Also accepted: a folder that is still uploading in another row shows up as soon as any
+quiet listing of its parent runs, with only the files sent so far; the listing at the end of its
+row shows it whole. Nothing marks or hides such a folder.
+1. Watcher: our own on `FindFirstChangeNotificationW` (no new crate, about 200 lines) / the
+   `notify` crate (three new crates, still needs the delete and USB handling). Recommended: our
+   own.
+2. USB and removable drives: not watched, F5 there (a download into them still refreshes) /
+   watched, and the watch let go when Windows asks to remove the drive (a hidden message window
+   per watch thread with `RegisterDeviceNotificationW`; about one more hour, Opus) / watched,
+   and "Safely remove" may say the drive is in use while a window shows it. Recommended: not
+   watched.
+3. Other listings of the same folder, quiet too, keeping the cover only for opening another
+   folder (Open, Back, Up, a bookmark, a typed path, the start and reconnect listings):
+   - the listings after the pane's own New folder, Rename, Delete, a permissions change and an
+     archive job: quiet. Their own errors still show the banner as today; the footer spinner
+     of Delete and permissions changes (`PaneSnapshot::busy`) stays, since it tells the
+     operation runs. Recommended: yes. Cost: about 1 h in step 2 (Opus): `Core::operation`,
+     `chmod_done` and `refresh_after_jobs` take the quiet path; a remote operation's listing
+     must still wait for the operation (it already runs after it in the same task).
+   - F5 and Refresh: recommended to stay as today (the cover after 0.2 s): the user asked and a
+     slow server should show that something happens; on a fast folder the cover never shows
+     anyway. Making it quiet too costs about 15 minutes more.
+   Options: both quiet / operations quiet, F5 as today / neither.
+   Recommended: operations quiet, F5 as today.
+4. A short highlight on rows that are new after a quiet listing (a tint that fades over about
+   1 s): recommended against for now. A new row lands where the sort puts it, often outside the
+   visible rows, so the highlight is seen only sometimes; it needs a mockup state, a token in
+   `design/tokens.json`, the names of the old listing kept in the pane, and repaints during the
+   fade. About 1.5 h with the mockup. Options: no / yes.
+5. Pace: 200 ms to the first listing, then at most one per 500 ms / 300 ms and 300 ms (faster,
+   up to three listings a second). Recommended: 200 and 500.
+
+### Steps
+
+One after another (steps 1 to 3 share the task; step 3 uses the test server).
+1. Watcher (penssh-coder, Opus): `folder_watch.rs` (thread, handles, pace, delete pending
+   check, `followable`), the windows-sys features; its unit tests. About 1.5 h.
+2. Quiet listings and the local watch in the task (penssh-coder, Opus): `watching.rs`,
+   `ListKind::Changed`, the per-pane pace and the answered-request tracking, `Gone`, the Log
+   lines; the operations' listings quiet too (question 3); task unit tests. About 3 h.
+3. Remote after uploads (penssh-coder, Opus): the row-end notes in the queue, quiet
+   `PaneRefresh`, downloads for an unwatched local pane; queue and task unit tests and the real
+   folder upload test on `cayhost-buondua`. About 1.5 h.
+4. App (penssh-coder-sonnet, reviewed): the move-only split of `SftpWindow::sync`, then
+   `Changed` in `Pane::apply` and `sync` (no scroll; held while pressing, a menu or a drag); UI
+   tests. About 1 h plus review.
+5. Docs (penssh-docs): the user guide (panes follow changes; USB drives and quiet network
+   servers need F5), changelog. About 0.3 h.

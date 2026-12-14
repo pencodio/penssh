@@ -40,3 +40,7 @@ Milestones in order. Details for each are in `docs/brief.md`; the full behaviour
 14. **Open terminal per pane** (done): the SFTP toolbar's Open terminal goes; each pane gets a terminal
     button and the row menus "Open in terminal": the remote pane opens `ssh` in the folder it
     shows, the local pane the default Windows terminal in its folder. Independent of 12 and 13.
+15. **Panes follow changes on their own** (planned 2026-12-14, not built): the local pane watches
+    the folder it shows and lists it again when it changes; the remote pane lists its folder
+    again when an upload into it ends; these listings are quiet (no Loading cover, the old rows
+    stay until the new ones replace them). Independent of 13.
