@@ -1,9 +1,9 @@
 //! Listing folders in the SFTP task: the start folder tries, the local and remote listings, the
-//! gate that orders listings against file operations, and the folder operations that follow.
+//! gate that orders listings against file operations.
 
 use super::{
     Arc, Core, Done, Duration, Entry, ErrorBanner, Folder, ListKind, ListResult, Lister, Listing,
-    LogLevel, PaneSnapshot, SftpSession, local, mpsc, remote,
+    LogLevel, PaneSnapshot, local, mpsc,
 };
 
 impl Core {
@@ -294,57 +294,6 @@ impl ListGate {
         } else {
             None
         }
-    }
-}
-
-/// A file operation of a pane.
-pub(super) enum Operation {
-    NewFolder(String),
-    Rename(String, String),
-    Delete(Vec<String>),
-}
-
-impl Operation {
-    /// Runs it on the server.
-    ///
-    /// @param sftp the session.
-    /// @return the reason when it failed.
-    pub(super) async fn run_remote(&self, sftp: &SftpSession) -> Result<(), String> {
-        match self {
-            Operation::NewFolder(path) => remote::create_folder(sftp, path).await,
-            Operation::Rename(from, to) => remote::rename(sftp, from, to).await,
-            Operation::Delete(paths) => {
-                for path in paths {
-                    remote::delete(sftp, path).await?;
-                }
-                Ok(())
-            }
-        }
-    }
-
-    /// Runs it on the local disk, off the async loop.
-    ///
-    /// @return the reason when it failed.
-    pub(super) async fn run_local(&self) -> Result<(), String> {
-        let work: Box<dyn FnOnce() -> Result<(), String> + Send> = match self {
-            Operation::NewFolder(path) => {
-                let path = std::path::PathBuf::from(path);
-                Box::new(move || local::create_folder(&path))
-            }
-            Operation::Rename(from, to) => {
-                let from = std::path::PathBuf::from(from);
-                let to = std::path::PathBuf::from(to);
-                Box::new(move || local::rename(&from, &to))
-            }
-            Operation::Delete(paths) => {
-                let paths: Vec<std::path::PathBuf> =
-                    paths.iter().map(std::path::PathBuf::from).collect();
-                Box::new(move || local::recycle(&paths))
-            }
-        };
-        tokio::task::spawn_blocking(work)
-            .await
-            .unwrap_or_else(|_| Err("The operation stopped unexpectedly.".to_owned()))
     }
 }
 

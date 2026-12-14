@@ -33,14 +33,16 @@ use crate::transfer::journal::{self, Instances, Taken};
 mod chmod;
 mod connection;
 mod listing;
+mod operations;
 
 #[cfg(test)]
 use listing::{HeldList, StartOutcome, StartTry, remote_folder_while_connecting};
 
+use operations::Operation;
+
 use listing::{
-    ListGate, Operation, finish_request, first_that_lists, local_list, open_error, opening_sender,
-    remote_list, remote_start_tries, save_last_folders_within, show_opening, start_folder,
-    start_request,
+    ListGate, finish_request, first_that_lists, opening_sender, remote_list, remote_start_tries,
+    save_last_folders_within, show_opening, start_folder, start_request,
 };
 
 /// What a window's task needs to start.
@@ -528,72 +530,6 @@ impl Core {
         }
         start_request(self.snapshot.pane_mut(local));
         self.requests
-    }
-
-    /// Runs a file operation, then lists the folder again.
-    ///
-    /// @param local the pane.
-    /// @param folder the folder.
-    /// @param title the banner title when it fails.
-    /// @param select the entry to select after.
-    /// @param busy a delete (the footer spinner).
-    /// @param operation what to do.
-    fn operation(
-        &mut self,
-        local: bool,
-        folder: Folder,
-        title: String,
-        select: Option<String>,
-        busy: bool,
-        operation: Operation,
-    ) {
-        let sftp = if local {
-            None
-        } else {
-            match self.sftp() {
-                Some(sftp) => Some(sftp),
-                None => {
-                    self.snapshot.pane_mut(local).busy = false;
-                    return;
-                }
-            }
-        };
-        let lister = if local {
-            None
-        } else {
-            self.lister()
-                .or_else(|| sftp.clone().map(|first| Lister::new(None, None, first)))
-        };
-        if !local {
-            self.gate.begin_operation();
-        }
-        let request = self.request(local);
-        let done = self.done.clone();
-        tokio::spawn(async move {
-            let result = match sftp.as_ref() {
-                Some(sftp) => operation.run_remote(sftp).await,
-                None => operation.run_local().await,
-            };
-            let listing = match lister.as_ref() {
-                Some(lister) => remote_list(lister, folder.clone()).await,
-                None => local_list(folder.clone()).await,
-            }
-            .map_err(|reason| open_error(&folder, reason));
-            let (failed, select) = match result {
-                Ok(()) => (None, select),
-                Err(reason) => (Some(ErrorBanner { title, reason }), None),
-            };
-            let _ = done.send(Done::Pane {
-                local,
-                request,
-                failed,
-                listing,
-                kind: ListKind::Refresh,
-                select,
-                ends_busy: busy,
-                ends_operation: !local,
-            });
-        });
     }
 
     /// Handles finished work.
