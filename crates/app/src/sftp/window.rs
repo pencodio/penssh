@@ -2,8 +2,8 @@
 // 2.6b, 2.6c, 2.6d, 2.7, 2.8, 2.9, 2.10, 2.11, 2.12, 2.12b, 2.12c, 2.13, 2.14, 2.16, 2.17,
 // 2.17b, 2.18, 2.19.
 
-//! The SFTP window: the banners, the status bar with the connection status (connect failed, lost
-//! connection, a failed operation), the local and remote panes, the Queue and Log tabs, the
+//! The SFTP window: the banners (connect failed, lost connection, a failed operation), the status
+//! bar with the connection status, the local and remote panes, the Queue and Log tabs, the
 //! menus and dialogs, dragging rows between the panes and dropping files from Explorer. The
 //! Queue tab is drawn in `queue_view.rs`, the transfer dialogs in `transfer_dialogs.rs`.
 //!
