@@ -1,7 +1,7 @@
 // Design screens: 2.1, 2.1d, 2.5, 2.5b, 2.6, 2.6b, 2.6d (the pane terminal buttons and the Open in
 // terminal menu line), 1.1c (the error banner of a terminal that did not start).
 
-//! UI tests of milestone 14: the SFTP window's toolbar without a terminal button, each pane's
+//! UI tests of milestone 14: the SFTP window without a toolbar terminal button, each pane's
 //! terminal button and the menu line with the folder they send, the main window starting those
 //! terminals, and the Log lines.
 
@@ -182,7 +182,7 @@ fn remote_action(folder: Folder) -> SftpAction {
 }
 
 #[test]
-fn the_toolbar_has_no_open_terminal_button_and_each_pane_has_its_own() {
+fn the_window_has_no_open_terminal_button_and_each_pane_has_its_own() {
     let harness = fixture_window();
     assert!(harness.query_by_label("Open terminal").is_none());
     assert_eq!(terminal_buttons(&harness).len(), 2);
@@ -341,7 +341,7 @@ fn the_menu_line_opens_a_folder_row_a_link_to_a_folder_and_otherwise_the_pane_fo
 }
 
 /// A point of the remote pane below its rows, once `few_rows` shortened the list.
-const EMPTY_SPACE: Pos2 = Pos2::new(700.0, 400.0);
+const EMPTY_SPACE: Pos2 = Pos2::new(700.0, 370.0);
 
 /// Cuts the remote listing to three rows, so the pane has empty space under them.
 ///

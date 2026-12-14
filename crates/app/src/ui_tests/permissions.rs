@@ -10,9 +10,9 @@ use super::*;
 // ---------------------------------------------------------------- permissions (2.11, 2.12, 2.12b, 2.12c)
 
 /// The head of the Permissions column on screen 2.1 (remote pane).
-pub(super) const PERMISSIONS_HEAD: Pos2 = Pos2::new(960.0, 158.0);
+pub(super) const PERMISSIONS_HEAD: Pos2 = Pos2::new(960.0, 105.0);
 /// The head of the Owner column on screen 2.1 (remote pane).
-pub(super) const OWNER_HEAD: Pos2 = Pos2::new(1030.0, 158.0);
+pub(super) const OWNER_HEAD: Pos2 = Pos2::new(1030.0, 105.0);
 /// The Octal field of screen 2.12.
 pub(super) const OCTAL_FIELD: Pos2 = Pos2::new(410.0, 392.0);
 
@@ -22,7 +22,7 @@ pub(super) const OCTAL_FIELD: Pos2 = Pos2::new(410.0, 392.0);
 /// @param row the row index.
 /// @return the y position.
 pub(super) const fn row_y(row: u16) -> f32 {
-    186.0 + 23.0 * row as f32
+    133.0 + 23.0 * row as f32
 }
 
 /// The names of the remote rows in the order shown.

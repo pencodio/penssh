@@ -146,7 +146,7 @@ pub fn banner(ui: &mut egui::Ui, rect: Rect, count: usize, title: &str) -> Optio
     pressed
 }
 
-/// Where the banner goes under the toolbar and the banners above it.
+/// Where the banner goes under the banners above it, or at the top of the window.
 ///
 /// @param window the whole window.
 /// @param top the bottom of what is above.

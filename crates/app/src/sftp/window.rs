@@ -2,7 +2,7 @@
 // 2.6b, 2.6c, 2.6d, 2.7, 2.8, 2.9, 2.10, 2.11, 2.12, 2.12b, 2.12c, 2.13, 2.14, 2.16, 2.17,
 // 2.17b, 2.18, 2.19.
 
-//! The SFTP window: the toolbar and connection status, the banners (connect failed, lost
+//! The SFTP window: the banners, the status bar with the connection status (connect failed, lost
 //! connection, a failed operation), the local and remote panes, the Queue and Log tabs, the
 //! menus and dialogs, dragging rows between the panes and dropping files from Explorer. The
 //! Queue tab is drawn in `queue_view.rs`, the transfer dialogs in `transfer_dialogs.rs`.
@@ -77,6 +77,9 @@ use describe::{describe, describe_paths};
 
 /// The height of the bottom panel with its border (`.bottom`).
 const BOTTOM_HEIGHT: f32 = 172.0;
+
+/// The height of the status bar at the bottom of the window (`.statusbar`).
+const STATUS_BAR_HEIGHT: f32 = 28.0;
 
 /// The dialog open over the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -639,9 +642,12 @@ impl SftpWindow {
         ui.painter().rect_filled(whole, 0.0, theme.paper);
         self.handle_keys(ui.ctx());
 
-        let toolbar = Rect::from_min_size(whole.min, Vec2::new(whole.width(), 53.0));
-        self.toolbar(ui, toolbar);
-        let mut top = toolbar.bottom();
+        let status_bar = Rect::from_min_max(
+            Pos2::new(whole.left(), whole.bottom() - STATUS_BAR_HEIGHT),
+            whole.max,
+        );
+        self.status_bar(ui, status_bar);
+        let mut top = whole.top();
         if !matches!(
             self.snapshot.connection,
             ConnectionState::Connected | ConnectionState::Connecting
@@ -667,8 +673,8 @@ impl SftpWindow {
             top = banner.bottom();
         }
         let bottom = Rect::from_min_max(
-            Pos2::new(whole.left() + 12.0, whole.bottom() - 12.0 - BOTTOM_HEIGHT),
-            Pos2::new(whole.right() - 12.0, whole.bottom() - 12.0),
+            Pos2::new(whole.left() + 12.0, status_bar.top() - 12.0 - BOTTOM_HEIGHT),
+            Pos2::new(whole.right() - 12.0, status_bar.top() - 12.0),
         );
         let panes = Rect::from_min_max(
             Pos2::new(whole.left() + 12.0, top + 12.0),

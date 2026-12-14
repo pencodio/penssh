@@ -1,4 +1,4 @@
-//! The SFTP window (design screens 2.1 to 2.14): two file panes, the toolbar, the Queue and Log
+//! The SFTP window (design screens 2.1 to 2.14): two file panes, the status bar, the Queue and Log
 //! tabs, and its dialogs.
 
 pub mod archive_dialogs;

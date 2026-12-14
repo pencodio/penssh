@@ -1,7 +1,7 @@
-// Design screens: 2.1, 2.1d, 2.1e, 2.1h, 2.5, 2.5b, 2.7 (toolbar with the status only, banners,
+// Design screens: 2.1, 2.1d, 2.1e, 2.1h, 2.5, 2.5b, 2.7 (status bar at the bottom, banners,
 // bottom panel).
 
-//! The toolbar, the status line, the banners (connecting, lost connection, restored work, a failed
+//! The status bar with the connection status, the banners (connecting, lost connection, restored work, a failed
 //! operation) and the bottom panel with its Queue and Log tabs.
 
 use super::{
@@ -53,28 +53,22 @@ enum LogTool {
 }
 
 impl SftpWindow {
-    // ------------------------------------------------------------------ toolbar and banners
+    // ------------------------------------------------------------------ status bar and banners
 
-    /// Draws the toolbar: only the connection status, at the right (`.toolbar`, `.status`). Each
-    /// pane has its own terminal button.
+    /// Draws the status bar at the bottom of the window: only the connection status, at the
+    /// right (`.statusbar`, `.status`). Each pane has its own terminal button.
     ///
     /// @param ui the window.
-    /// @param rect the toolbar.
-    pub(super) fn toolbar(&self, ui: &mut Ui, rect: Rect) {
+    /// @param rect the status bar.
+    pub(super) fn status_bar(&self, ui: &mut Ui, rect: Rect) {
         let theme = theme();
         ui.painter().rect_filled(rect, 0.0, theme.surface);
-        pen::hline(
-            ui,
-            rect.left(),
-            rect.right(),
-            rect.bottom() - 1.0,
-            theme.line,
-        );
+        pen::hline(ui, rect.left(), rect.right(), rect.top(), theme.line);
         pen::place(
             ui,
-            rect.shrink2(Vec2::new(12.0, 10.0)),
+            rect.shrink2(Vec2::new(12.0, 5.0)),
             pen::row(),
-            "sftp-toolbar",
+            "sftp-status-bar",
             |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.with_layout(pen::row_from_right(), |ui| self.status(ui));
@@ -82,9 +76,9 @@ impl SftpWindow {
         );
     }
 
-    /// Draws the connection status at the right of the toolbar.
+    /// Draws the connection status at the right of the status bar.
     ///
-    /// @param ui the toolbar, laid out from the right.
+    /// @param ui the status bar, laid out from the right.
     pub(super) fn status(&self, ui: &mut Ui) {
         let theme = theme();
         let small = theme.body(12.0);
