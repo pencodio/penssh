@@ -419,6 +419,47 @@ fn cancel_removes_a_waiting_or_running_row_and_stops_its_job() {
 }
 
 #[test]
+fn a_cancelled_job_keeps_its_side_until_its_task_ends() {
+    let now = Instant::now();
+    let mut jobs = ArchiveJobs::new();
+    jobs.add(1, Side::Local, compress("Holiday.zip"));
+    jobs.add(2, Side::Local, compress("Holiday.zip"));
+    jobs.add(3, Side::Remote, extract("site.tar.gz", None));
+    jobs.add(4, Side::Local, extract("Holiday.zip", None));
+    assert_eq!(jobs.start(now).len(), 2, "one job per side starts");
+    assert!(jobs.cancel(1).is_some());
+    assert!(!jobs.has(1), "the cancelled row leaves the queue at once");
+    // Its task may still hold the part file: the next local job waits.
+    assert!(jobs.start(now).is_empty());
+    assert!(jobs.running(), "the remote job still runs");
+    jobs.stopped(1);
+    let started: Vec<u64> = jobs.start(now).iter().map(|job| job.row).collect();
+    assert_eq!(started, vec![2]);
+    // A cancel that came after the job ended well also frees the side when the report comes.
+    assert!(jobs.cancel(2).is_some());
+    assert!(jobs.start(now).is_empty());
+    jobs.compressed(
+        2,
+        &CompressDone {
+            archive: photos().local_path().join("Holiday.zip"),
+            files: 1,
+            bytes: 1,
+        },
+        now,
+    );
+    assert!(!jobs.has(2));
+    let started: Vec<u64> = jobs.start(now).iter().map(|job| job.row).collect();
+    assert_eq!(started, vec![4]);
+    // A cancelled waiting row never held its side.
+    jobs.add(5, Side::Local, compress("More.zip"));
+    jobs.add(6, Side::Local, compress("Last.zip"));
+    assert!(jobs.cancel(5).is_some());
+    jobs.failed(4, "No space.", now);
+    let started: Vec<u64> = jobs.start(now).iter().map(|job| job.row).collect();
+    assert_eq!(started, vec![6]);
+}
+
+#[test]
 fn retry_waits_again_and_clear_finished_removes_done_rows() {
     let now = Instant::now();
     let mut jobs = ArchiveJobs::new();

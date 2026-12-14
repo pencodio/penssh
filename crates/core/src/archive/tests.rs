@@ -265,6 +265,26 @@ fn cancel_of_a_local_compress_leaves_no_part_file() {
 }
 
 #[test]
+fn a_cancel_after_the_last_write_leaves_no_archive() {
+    for archive in ["Empty.zip", "Empty.tar.gz"] {
+        let temp = temp_folder();
+        let pane = temp.0.join("pane");
+        // Only an empty folder: the writer reads no file, so nothing sees the stop flag before
+        // the rename.
+        std::fs::create_dir_all(pane.join("Empty")).unwrap();
+        let plan = check_compress(&pane, &["Empty".to_owned()]).unwrap();
+        let progress = JobProgress::default();
+        progress.stop();
+        assert_eq!(
+            compress(&plan, &pane, archive, &progress),
+            Err(JobError::Stopped)
+        );
+        no_part_files(&pane);
+        assert!(!pane.join(archive).exists());
+    }
+}
+
+#[test]
 fn a_name_taken_meanwhile_fails_the_compress_and_leaves_no_part() {
     let temp = temp_folder();
     let pane = temp.0.join("pane");

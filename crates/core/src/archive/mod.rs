@@ -332,6 +332,11 @@ pub fn compress(
         let _ = std::fs::remove_file(&part);
         return Err(error);
     }
+    // A Cancel after the last read: no archive appears.
+    if progress.stopped() {
+        let _ = std::fs::remove_file(&part);
+        return Err(JobError::Stopped);
+    }
     let _ = crate::local::set_hidden(&part, false);
     if let Err(reason) = rename_part(&part, &target) {
         let _ = std::fs::remove_file(&part);

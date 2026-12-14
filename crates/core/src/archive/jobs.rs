@@ -346,6 +346,9 @@ pub struct JobStart {
 pub struct ArchiveJobs {
     rows: Vec<ArchiveRow>,
     logs: Vec<(LogLevel, String)>,
+    /// Cancelled jobs whose task has not ended yet: their side stays busy, so the next job
+    /// does not meet their files.
+    cancelled: Vec<(RowId, Side)>,
 }
 
 impl ArchiveJobs {
@@ -416,7 +419,9 @@ impl ArchiveJobs {
     pub fn start(&mut self, now: Instant) -> Vec<JobStart> {
         let mut started = Vec::new();
         for side in [Side::Local, Side::Remote] {
-            if self.rows.iter().any(|row| row.side == side && row.busy()) {
+            if self.rows.iter().any(|row| row.side == side && row.busy())
+                || self.cancelled.iter().any(|(_, held)| *held == side)
+            {
                 continue;
             }
             let Some(row) = self
@@ -517,6 +522,7 @@ impl ArchiveJobs {
     /// @param done what was packed.
     /// @param now the time.
     pub fn compressed(&mut self, row: RowId, done: &CompressDone, now: Instant) {
+        self.release(row);
         let Some((found, took)) = self.end(row, Phase::Done, now) else {
             return;
         };
@@ -538,6 +544,7 @@ impl ArchiveJobs {
     /// @param done what was extracted.
     /// @param now the time.
     pub fn extracted(&mut self, row: RowId, done: &ExtractDone, now: Instant) {
+        self.release(row);
         let note = done.failure_note();
         let phase = if note.is_some() {
             Phase::Failed
@@ -590,6 +597,7 @@ impl ArchiveJobs {
     /// @param reason the sentence.
     /// @param now the time.
     pub fn failed(&mut self, row: RowId, reason: &str, now: Instant) {
+        self.release(row);
         let Some((found, _)) = self.end(row, Phase::Failed, now) else {
             return;
         };
@@ -602,15 +610,18 @@ impl ArchiveJobs {
         self.logs.push((LogLevel::Warning, line));
     }
 
-    /// A job stopped without Cancel (the window closes): its row goes.
+    /// A job stopped: after Cancel its side is free again; without Cancel (the window
+    /// closes) its row goes.
     ///
     /// @param row the row.
     pub fn stopped(&mut self, row: RowId) {
+        self.release(row);
         self.rows
             .retain(|candidate| candidate.id != row || !candidate.busy());
     }
 
-    /// Cancel on a row that waits or runs: the row goes and the Log says so.
+    /// Cancel on a row that waits or runs: the row goes and the Log says so. A running job
+    /// keeps its side until its task reports that it ended.
     ///
     /// @param row the row.
     /// @return the stop flag of its running try (already told to stop), or None when the row
@@ -622,9 +633,19 @@ impl ArchiveJobs {
             .position(|candidate| candidate.id == row && !candidate.finished())?;
         let removed = self.rows.remove(index);
         removed.progress.stop();
+        if removed.busy() {
+            self.cancelled.push((removed.id, removed.side));
+        }
         self.logs
             .push((LogLevel::Info, format!("Cancelled {}", removed.name())));
         Some(removed.progress)
+    }
+
+    /// The task of a job ended: a cancelled job frees its side.
+    ///
+    /// @param row the row.
+    fn release(&mut self, row: RowId) {
+        self.cancelled.retain(|(cancelled, _)| *cancelled != row);
     }
 
     /// Retry on a Failed row: it waits for its side again.
