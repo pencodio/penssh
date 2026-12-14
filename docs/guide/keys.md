@@ -4,9 +4,10 @@ This page explains how PenSSH uses SSH keys: how you give a profile its key, whe
 a passphrase, how long a key stays unlocked, and what the server sees. The examples use the
 server `web-01.example.com` and the user `deploy`.
 
-In short: each profile has its own key. You import the key file once. The first time a terminal
-or an SFTP window needs the key, PenSSH asks for its passphrase. Then the key stays unlocked for a
-while, and every terminal and SFTP window that uses it logs in without asking.
+In short: each profile has its own key. You choose the key file once. The first time a terminal,
+an SFTP window or another program needs the key, PenSSH asks for its passphrase. Then the key
+stays unlocked for a while, and every terminal and SFTP window that uses it logs in without
+asking. The key stays in its file: PenSSH keeps only its path and never copies the key.
 
 ## Give a profile a key
 
@@ -61,11 +62,15 @@ it the first time something needs the key.
   <file name>". Type the passphrase and click **Unlock and open terminal**. **Cancel**
   (or Escape) opens no terminal. A wrong passphrase shows "Wrong passphrase. Try again."
 - **SFTP window.** The window asks in its own prompt, as it does for a password.
+- **Other programs.** A script or an AI agent that logs in with `penssh ssh` gets a prompt in
+  PenSSH that asks whether to allow it. If the key is locked, the same prompt asks for the
+  passphrase. See [Other programs and AI agents](other-programs.md).
 
 ![The dialog that asks for a passphrase before a terminal](images/keys-1.6.png)
 
-After the key is unlocked, terminals and SFTP windows of every profile with that key log in
-without asking, until the key locks. A key without a passphrase is unlocked without a dialog.
+After the key is unlocked, terminals, SFTP windows and allowed programs of every profile with that
+key log in without asking, until the key locks. A key without a passphrase is unlocked without a
+dialog.
 
 ### Remember in Windows Credential Manager
 
@@ -109,7 +114,8 @@ the timer of that key starts again for a full period, so `ssh.exe` can still log
 Closing PenSSH always wipes every key, whatever you chose.
 
 **Default terminal** in the same dialog is the terminal for `~/.ssh/config` hosts and for
-profiles that do not choose one. Click **Save** to apply the values. They are written to
+profiles that do not choose one. The section **Other programs** is described in
+[Other programs and AI agents](other-programs.md). Click **Save** to apply the values. They are written to
 `%APPDATA%\penssh\settings.toml`:
 
 ```toml
@@ -127,8 +133,11 @@ when it saves, but not comments.
 
 While at least one key is unlocked, a status bar at the bottom of the main window shows a green
 dot, "1 key unlocked" or "N keys unlocked", and "· the first locks in M min". Click **Lock all**
-to wipe every key at once. With **Until PenSSH closes**, the "first locks" part is left out. The
-bar is hidden while no key is unlocked.
+to wipe every key at once. **Lock all** also ends the permissions that you gave to other programs.
+With **Until PenSSH closes**, the "first locks" part is left out. The bar is hidden while no key
+is unlocked, unless a program is allowed or a request of a program waits. It then says "No key
+unlocked", and, for programs, "· 1 program allowed" with an **Activity** button (see
+[Other programs and AI agents](other-programs.md)).
 
 ![The main window with the status bar](images/keys-1.1.png)
 
@@ -140,16 +149,23 @@ If the built-in agent cannot start, the bar shows "Agent not running." with the 
 PenSSH has a built-in **agent**: a small program inside PenSSH that holds unlocked keys and signs
 for `ssh.exe`, so `ssh.exe` never needs the key itself. The agent listens on a **named pipe**, a
 Windows channel between programs on one PC. Its name is `\\.\pipe\penssh-agent-<your Windows
-user name>`. Only your Windows account can open it.
+user name>`, with 16 random digits added for the terminals that PenSSH opens. PenSSH makes the
+name new at each start and never writes it to a file. Only your Windows account can open the pipe,
+and other computers cannot. Other programs reach the agent through a second pipe, without the
+digits; PenSSH asks you before such a program uses a key. See
+[Other programs and AI agents](other-programs.md).
 
 For a profile with a key, **Terminal** starts `ssh.exe` with the pipe and the **public** key:
 
 ```
-ssh -o IdentityAgent=\\.\pipe\penssh-agent-<user> -i <public key file> -o IdentitiesOnly=yes deploy@web-01.example.com
+ssh -o IdentityAgent=<the pipe> -i <public key file> -o IdentitiesOnly=yes deploy@web-01.example.com
 ```
 
-(The port, a ProxyJump and the other options are added as the profile says.) `ssh.exe` signs with
-the key in the agent, and only with that key.
+(The port, a ProxyJump and the other options are added as the profile says. `ssh` reads a
+backslash in an option value as an escape, so PenSSH writes each backslash of the pipe name
+twice.) `ssh.exe` signs with the key in the agent, and only with that key.
+
+A **ProxyJump** is a jump host: `ssh` connects to it first and reaches the server through it.
 
 PenSSH writes the public key to `%LOCALAPPDATA%\penssh\public\<name>.pub`. The name is made from
 the key's fingerprint. These files hold public keys only; they are not secret. PenSSH never
@@ -172,16 +188,22 @@ keys and ask in PenSSH when a key is locked. Click **Import** on a host to make 
 On the card "From ~/.ssh/config", **Open ~/.ssh/config** (also **File** > **Open SSH config…**)
 opens the file in your editor. The file has no extension, so Windows may ask which app to use. When
 you save the file, the hosts list changes by itself. If the file does not exist, the button is off:
-"There is no ~/.ssh/config file. PenSSH never creates or writes it." If it cannot be opened, a
-banner says "Could not open ~/.ssh/config."
+"There is no ~/.ssh/config file." If it cannot be opened, a banner says "Could not open
+~/.ssh/config."
+
+PenSSH changes `~/.ssh/config` in one case only: when you click **Add to ~/.ssh/config…** in
+**Settings** and confirm, it adds two lines at the top of the file. See
+[Other programs and AI agents](other-programs.md).
 
 ## Security notes
 
 - The **server** only sees your public key and a signature that proves you hold the private key.
   The private key never leaves your PC, and neither does the passphrase.
 - Passphrases and passwords are kept in **Windows Credential Manager** only. Unlocked keys are in
-  PenSSH's memory only, and PenSSH wipes them when they lock and when it closes. The agent's pipe
-  is open to your Windows account only. PenSSH does not forward the agent to servers.
+  PenSSH's memory only, and PenSSH wipes them when they lock and when it closes. The agent's pipes
+  are open to your Windows account only. PenSSH does not forward the agent to servers. A program
+  that is not PenSSH must be allowed by you before it uses a key (see
+  [Other programs and AI agents](other-programs.md), which also lists the limits of that prompt).
 - `profiles.toml`, the public key files and the backup described below hold no secrets.
 - **One key per profile** also avoids the error "Too many authentication failures". A server
   counts every key that `ssh` offers, and refuses you after a few wrong tries. The terminal of a
@@ -216,6 +238,7 @@ message about the migration. If `profiles.toml` cannot be read, PenSSH changes n
 
 ## What PenSSH does not do
 
-There is no key generator, no "copy my public key to the server" helper and no key rotation.
+There is no key store (PenSSH does not copy keys into itself), no key generator, no "copy my
+public key to the server" helper and no key rotation.
 Create keys with `ssh-keygen` and add the public key to `~/.ssh/authorized_keys` on the server
 yourself.

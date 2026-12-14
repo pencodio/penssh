@@ -20,6 +20,11 @@ An SSH profile manager and two-pane SFTP client for Windows, written in Rust wit
   `.tgz`, in both panes. On the server PenSSH runs the server's own `tar`, `gzip`, `zip` and
   `unzip`, so nothing is downloaded. Each job is a row in the queue; extracting never replaces a
   file.
+- Other programs use your profiles. The `penssh` command (`penssh ssh web-01 uptime`, `list`,
+  `status`, `request`) lets a script or an AI agent log in through PenSSH, which asks you before a
+  program uses a profile for the first time and shows every grant in a log. After one click in
+  Settings, plain `ssh web-01`, `scp` and `sftp` of Windows know your profiles too. Keys and
+  passwords stay in PenSSH.
 
 ## Download
 
@@ -35,6 +40,9 @@ Requirements: Windows 10 or 11, 64-bit. Terminals need the OpenSSH Client; see
 2. Unpack the zip anywhere.
 3. Run `penssh.exe`. There is no installer and no admin rights are needed.
 
+The zip also has a folder `cli` with the `penssh` command (`cli\penssh.exe`) and its helper
+`penssh-askpass.exe`. See [Other programs and AI agents](docs/guide/other-programs.md).
+
 PenSSH is not code signed, so Windows SmartScreen may show "Windows protected your PC". Choose
 **More info**, then **Run anyway**.
 
@@ -43,17 +51,23 @@ PenSSH keeps its data here:
 - `%APPDATA%\penssh`: profiles (and the backup `profiles.toml.before-keys` of an upgrade), settings,
   and the last folders and bookmarks (`places.toml`).
 - `%LOCALAPPDATA%\penssh`: window positions, temporary copies of opened remote files, public key
-  files for `ssh.exe` (`public`) and the list of unfinished transfers (`queue`).
+  files for `ssh.exe` (`public`), the list of unfinished transfers (`queue`), the ssh config that
+  PenSSH writes for other programs (`ssh_config`) and the icon of its Windows notifications
+  (`penssh-64.png`).
 - Windows Credential Manager: saved passwords (`penssh/<profile id>`) and key passphrases
   (`penssh/key/<fingerprint>`). Keys stay in memory only.
 
-To remove PenSSH, delete the unpacked folder and the two `penssh` folders above. To remove saved
-passwords, open Credential Manager, then Windows Credentials, and delete the entries that start
-with `penssh/`.
+To remove PenSSH, delete the unpacked folder and the two `penssh` folders above. If you added the
+`cli` folder to your `PATH`, remove it in Settings first (**Remove from PATH**), and delete the two
+lines that PenSSH added to `~/.ssh/config`, if you added them. To remove saved passwords, open
+Credential Manager, then Windows Credentials, and delete the entries that start with `penssh/`.
+The registry key for Windows notifications is described in
+[Other programs and AI agents](docs/guide/other-programs.md).
 
 ## Guide
 
 - [Keys: import, passphrases and the built-in agent](docs/guide/keys.md)
+- [Other programs and AI agents: the `penssh` command, `ssh web-01`, the permission prompt](docs/guide/other-programs.md)
 - [Uploads, downloads and opening files](docs/guide/transfers.md)
 - [Compress and extract](docs/guide/archives.md)
 - [Permissions and owners on the server](docs/guide/permissions.md)

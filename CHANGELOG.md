@@ -18,9 +18,23 @@ First release.
   `profiles.toml.before-keys`.
 - Open a terminal in the folder a pane shows: the terminal button of each pane and **Open in
   terminal** in the right-click menus. The server pane opens an SSH terminal there, the PC pane
-  opens your default Windows terminal. The SFTP window's toolbar no longer has an Open terminal
-  button.
+  opens your default Windows terminal.
+- The SFTP window has no toolbar. The connection status is in a status bar at the bottom right.
 - Open `~/.ssh/config` in your editor from the hosts list or the File menu.
+- Let other programs use your profiles. The command `penssh` (`penssh --help`, `list`, `status`,
+  `request`, `ssh`, `open`) is in the `cli` folder of the zip, and Settings can add that folder to
+  your `PATH`. `penssh ssh web-01 uptime` logs in with a profile's key or password; AI agents and
+  scripts should use it instead of plain `ssh`, which Git Bash cannot point at PenSSH. The first
+  time a program uses a profile, PenSSH shows who asks, flashes its taskbar button and sends a
+  Windows notification, and you choose Deny, Allow once, Allow for 1 hour or Allow until PenSSH
+  closes. A locked key asks for its passphrase in the same prompt. The Program access log lists
+  every grant. Unknown or changed host keys of such programs are shown in PenSSH, never in the
+  terminal. `penssh list --json` has no `stored` field: keys stay in their files. The prompt is
+  a guard, not a wall; the guide lists its limits.
+- Make plain `ssh web-01`, `scp` and `sftp` of Windows know every profile: Settings can add two
+  lines at the top of `~/.ssh/config` that include the file PenSSH writes for them.
+- See the host name for `ssh` ("Other programs: ssh web-01") next to the Name in the profile
+  dialog.
 - Pause and resume transfers, one row or all of them. A transfer cut off by a lost connection, a
   closed window or a crash goes on from the byte where it stopped; unfinished transfers come back
   paused when you open the host again, with Resume all and Discard.

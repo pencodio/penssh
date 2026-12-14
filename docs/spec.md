@@ -1468,7 +1468,8 @@ and one SSH connection shared by the SFTP windows of a host (dropped, see "Statu
 ### Status
 
 Built: pause and resume, the queue journal, the Permissions and Owner columns, the Permissions
-dialog and chmod, last folders and bookmarks.
+dialog and chmod, last folders and bookmarks. User docs (step 8) done, checked against the code
+again 2026-12-14.
 
 **Shared connection dropped** (owner, 2026-12-12). Step 7, "One connection for the windows of a
 host", paused on 2026-12-10, will not be built: each SFTP window keeps its own SSH connection,
@@ -3462,6 +3463,7 @@ pipe, the profiles code and the main window.
 7. Docs (penssh-docs): a guide for other programs and AI agents (`penssh ssh` not plain ssh in
    Git Bash, `status` then `request`, the honest limits of the prompt, the `reg delete` line for
    the toast's app id), the keys guide (keys stay in their files), README and changelog.
+   Done 2026-12-14: `docs/guide/other-programs.md`, `docs/guide/keys.md`, README, CHANGELOG.
 
 ## Milestone 12: Compress and extract
 

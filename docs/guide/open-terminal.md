@@ -26,8 +26,8 @@ folder is still loading." (left) or "The server folder is still loading." (right
 first listing the right button stays on while the connection is lost or reconnecting. The
 terminal makes its own connection with `ssh.exe` and uses the last folder the pane showed.
 
-The SFTP window has no terminal button in its toolbar any more. The toolbar shows only the
-connection status.
+The SFTP window has no toolbar. The terminal buttons are in the panes, and the connection status
+is in the status bar at the bottom right of the window.
 
 ## Open in terminal in the right-click menu
 

@@ -6,6 +6,12 @@ the user `deploy`.
 
 The SFTP window has two panes. The left pane shows your PC, the right pane shows the server.
 
+At the bottom of the window, a status bar shows the state of the connection at the right: a dot
+and "Connected · deploy@web-01.example.com:22" (green dot), "Connecting to <address>…" (with
+" via <jump host>" when the connection goes through a ProxyJump, a jump host that `ssh` reaches
+first), "Reconnecting · <address>", "Not connected · <address>" or "Disconnected · <address>". The
+window has no toolbar; each pane has its own buttons.
+
 ## Upload and download
 
 You can start a transfer in four ways. The destination is always the folder that is open in the
@@ -337,13 +343,11 @@ not kept: their temporary copies are deleted.
 
 Quitting PenSSH (**File** > **Quit**, or closing the main window) asks "Quit PenSSH?" when any
 SFTP window has such work. It lists each busy window, for example "web-01: 3 transfers, 1 file
-open for editing". The dialog says "Quitting pauses them. They can be resumed where they stopped
-the next time you open the host." **Quit** pauses them in the same way. **Cancel** keeps PenSSH
-running. Without such work, windows and PenSSH close at once.
+open for editing". The dialog says "Quitting pauses transfers, which can be resumed the next time you open the host."
+**Quit** pauses them in the same way. Compress and extract jobs cannot be paused: when a window
+has some, the line adds them ("web-01: 3 transfers, 2 archive jobs, 1 file open for editing") and
+the dialog adds "Compress and extract jobs stop." **Cancel** keeps PenSSH running. Without such
+work, windows and PenSSH close at once.
 
 See also [Permissions and owners on the server](permissions.md) and
 [Last folders and bookmarks](places.md).
-
-## Coming later
-
-- One SSH connection shared by windows of the same host (planned, on hold).
