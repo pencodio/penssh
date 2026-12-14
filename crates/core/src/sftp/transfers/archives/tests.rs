@@ -141,7 +141,8 @@ fn a_local_compress_and_two_extracts_run_and_ask_for_the_pane_again() {
         );
         let refreshes = transfers.take_refreshes();
         assert_eq!(refreshes.len(), 2);
-        assert_eq!(refreshes[0].folders, vec![out.clone(), folder.clone()]);
+        assert_eq!(refreshes[0].folders.first(), Some(&out));
+        assert!(refreshes[0].folders.contains(&folder));
         assert_eq!(refreshes[0].select, None);
         let (rows, lines, _) = published(&mut transfers);
         assert_eq!(rows.len(), 3);
@@ -159,7 +160,54 @@ fn a_local_compress_and_two_extracts_run_and_ask_for_the_pane_again() {
         // Clear finished removes the Done archive rows.
         transfers.clear_finished();
         assert!(published(&mut transfers).0.is_empty());
+
+        // Several archives into a new subfolder: the job makes `many` in the pane's folder,
+        // so a pane that shows that folder is listed again.
+        std::fs::copy(temp.0.join("Holiday.zip"), temp.0.join("Second.zip")).unwrap();
+        let mut many = folder.clone();
+        many.parts.push("many".to_owned());
+        transfers.extract(
+            Side::Local,
+            &folder,
+            vec![
+                ("Holiday.zip".to_owned(), Some(10)),
+                ("Second.zip".to_owned(), Some(10)),
+            ],
+            Some(&many),
+        );
+        run_jobs(&mut transfers, &mut reports).await;
+        assert!(temp.0.join("many").join("Second").join("Holiday").is_dir());
+        let refreshes = transfers.take_refreshes();
+        assert_eq!(refreshes.len(), 2);
+        for refresh in &refreshes {
+            assert!(refresh.folders.contains(&many), "{refresh:?}");
+            assert!(refresh.folders.contains(&folder), "{refresh:?}");
+        }
     });
+}
+
+#[test]
+fn an_extract_lists_again_every_folder_above_its_destination() {
+    let deep = Folder::from_remote_path("/srv/www/new/site");
+    let refresh = PaneRefresh::after(
+        Side::Remote,
+        &crate::archive::jobs::JobRequest::Extract {
+            folder: Folder::from_remote_path("/srv/www"),
+            archive: "site.tar.gz".to_owned(),
+            into: deep.clone(),
+            size: None,
+        },
+    );
+    assert_eq!(
+        refresh.folders,
+        vec![
+            deep,
+            Folder::from_remote_path("/srv/www/new"),
+            Folder::from_remote_path("/srv/www"),
+            Folder::from_remote_path("/srv"),
+            Folder::from_remote_path("/"),
+        ]
+    );
 }
 
 #[test]

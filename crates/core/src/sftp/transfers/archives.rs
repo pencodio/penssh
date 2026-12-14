@@ -71,7 +71,9 @@ pub(in crate::sftp) struct PaneRefresh {
 
 impl PaneRefresh {
     /// The refresh after a job: a compress lists its folder with the new archive selected; an
-    /// extract lists the destination folder or the folder that holds it.
+    /// extract lists the destination folder or a folder that holds it, at any depth: the job
+    /// makes every missing folder on the way (several archives go into `<into>/<stem>`, and
+    /// `<into>` may be new too).
     ///
     /// @param side the pane.
     /// @param request what the job did.
@@ -87,10 +89,9 @@ impl PaneRefresh {
             },
             JobRequest::Extract { into, .. } => {
                 let mut folders = vec![into.clone()];
-                if !into.parts.is_empty() {
-                    let mut parent = into.clone();
-                    parent.parts.pop();
-                    folders.push(parent);
+                let mut holder = into.clone();
+                while holder.parts.pop().is_some() {
+                    folders.push(holder.clone());
                 }
                 PaneRefresh {
                     side,

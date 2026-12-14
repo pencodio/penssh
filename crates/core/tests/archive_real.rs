@@ -23,7 +23,7 @@ use penssh_core::agent::{AgentCommand, KeyAgent, LockAfter};
 use penssh_core::archive::ArchiveTools;
 use penssh_core::engine::Engine;
 use penssh_core::places::{Places, PlacesData};
-use penssh_core::sftp::{Folder, SftpCommand, SftpHandle, SftpSnapshot, Side};
+use penssh_core::sftp::{Folder, ListKind, SftpCommand, SftpHandle, SftpSnapshot, Side};
 use penssh_core::ssh::plan::{self, LoginPlan, Plan};
 use penssh_core::ssh::{Prompt, PromptAnswer, Settings};
 use penssh_core::transfer::queue::{QueueRow, RowState};
@@ -546,4 +546,194 @@ fn an_archive_with_an_escaping_member_writes_nothing_outside_the_destination() {
             "{archive} wrote outside the destination: {outside}"
         );
     }
+}
+
+/// Waits until a pane shows a folder whose names pass a check.
+///
+/// @param window the window.
+/// @param local true for the local pane.
+/// @param folder the folder.
+/// @param what what is waited for, for the failure message.
+/// @param check the check on the names of the listing.
+/// @return the snapshot that passed.
+fn wait_listed(
+    window: &Window,
+    local: bool,
+    folder: &Folder,
+    what: &str,
+    check: impl Fn(&[&str]) -> bool,
+) -> SftpSnapshot {
+    wait_for(&window.handle, 20, what, |snapshot| {
+        snapshot
+            .pane(local)
+            .listing
+            .as_ref()
+            .is_some_and(|listing| {
+                let names: Vec<&str> = listing
+                    .entries
+                    .iter()
+                    .map(|entry| entry.name.as_str())
+                    .collect();
+                listing.folder == *folder && check(&names)
+            })
+    })
+}
+
+/// Runs archive jobs and checks that the pane is listed again after each (docs/spec.md,
+/// Milestone 12, "When a job ends"): a compress selects the new archive; Extract here, Extract
+/// to… a new subfolder, and several archives into the pane's folder or a new subfolder show the
+/// new folders.
+///
+/// @param window the window.
+/// @param side the pane.
+/// @param folder the folder the pane shows; it holds the folders site and other.
+/// @param remove deletes an entry of the folder by name.
+/// @param copy copies an archive of the folder to a new name.
+fn check_refreshes(
+    window: &mut Window,
+    side: Side,
+    folder: &Folder,
+    remove: &dyn Fn(&str),
+    copy: &dyn Fn(&str, &str),
+) {
+    let local = side == Side::Local;
+    let below_shown = |name: &str| {
+        let mut inner = folder.clone();
+        inner.parts.push(name.to_owned());
+        inner
+    };
+    window.handle.send(SftpCommand::List {
+        local,
+        folder: folder.clone(),
+        kind: ListKind::Open,
+    });
+    wait_listed(window, local, folder, "the test folder", |names| {
+        names.contains(&"site") && names.contains(&"other")
+    });
+    for (name, archive) in [("site", "site.tar.gz"), ("other", "other.tar.gz")] {
+        run_done(
+            window,
+            SftpCommand::Compress {
+                side,
+                folder: folder.clone(),
+                names: vec![name.to_owned()],
+                archive: archive.to_owned(),
+            },
+            60,
+        );
+        let snapshot = wait_listed(window, local, folder, "the new archive", |names| {
+            names.contains(&archive)
+        });
+        let listing = snapshot.pane(local).listing.clone().unwrap();
+        assert_eq!(
+            listing.select.as_deref(),
+            Some(archive),
+            "the archive is selected"
+        );
+    }
+    remove("other");
+    copy("site.tar.gz", "a.tar.gz");
+    copy("site.tar.gz", "b.tar.gz");
+    window.handle.send(SftpCommand::List {
+        local,
+        folder: folder.clone(),
+        kind: ListKind::Refresh,
+    });
+    wait_listed(window, local, folder, "the copies", |names| {
+        !names.contains(&"other") && names.contains(&"b.tar.gz")
+    });
+
+    run_done(
+        window,
+        SftpCommand::Extract {
+            side,
+            folder: folder.clone(),
+            names: vec!["other.tar.gz".to_owned()],
+            into: None,
+        },
+        60,
+    );
+    wait_listed(window, local, folder, "other after Extract here", |names| {
+        names.contains(&"other")
+    });
+    // Extract to… a new subfolder, as the dialog starts for one archive.
+    run_done(
+        window,
+        SftpCommand::Extract {
+            side,
+            folder: folder.clone(),
+            names: vec!["site.tar.gz".to_owned()],
+            into: Some(below_shown("one")),
+        },
+        60,
+    );
+    wait_listed(window, local, folder, "one after Extract to…", |names| {
+        names.contains(&"one")
+    });
+    // Several archives into the pane's folder, as the dialog starts for them.
+    window.handle.send(SftpCommand::Extract {
+        side,
+        folder: folder.clone(),
+        names: vec!["a.tar.gz".to_owned(), "b.tar.gz".to_owned()],
+        into: Some(folder.clone()),
+    });
+    wait_finished(window, 60);
+    window.handle.send(SftpCommand::ClearFinished);
+    wait_listed(
+        window,
+        local,
+        folder,
+        "a and b after Extract to…",
+        |names| names.contains(&"a") && names.contains(&"b"),
+    );
+    // Several archives into a new subfolder.
+    window.handle.send(SftpCommand::Extract {
+        side,
+        folder: folder.clone(),
+        names: vec!["a.tar.gz".to_owned(), "b.tar.gz".to_owned()],
+        into: Some(below_shown("many")),
+    });
+    wait_finished(window, 60);
+    window.handle.send(SftpCommand::ClearFinished);
+    wait_listed(window, local, folder, "many after Extract to…", |names| {
+        names.contains(&"many")
+    });
+}
+
+#[test]
+#[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
+fn the_remote_pane_is_listed_again_after_each_archive_job() {
+    let mut window = open_window();
+    wait_for(&window.handle, 30, "the tools probe", |snapshot| {
+        snapshot.archive_tools != ArchiveTools::Unknown
+    });
+    let root = quoted(&window);
+    remote_shell(&format!(
+        "cd {root} && mkdir site other && printf s > site/s.txt && printf o > other/o.txt"
+    ));
+    let folder = window.remote.clone();
+    let remove = |name: &str| {
+        remote_shell(&format!("rm -rf -- {root}/{name}"));
+    };
+    let copy = |from: &str, to: &str| {
+        remote_shell(&format!("cp -- {root}/{from} {root}/{to}"));
+    };
+    check_refreshes(&mut window, Side::Remote, &folder, &remove, &copy);
+}
+
+#[test]
+#[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
+fn the_local_pane_is_listed_again_after_each_archive_job() {
+    let mut window = open_window();
+    let root = window.local.clone();
+    for (name, file) in [("site", "s.txt"), ("other", "o.txt")] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+        std::fs::write(root.join(name).join(file), name).unwrap();
+    }
+    let folder = Folder::from_local_path(&root).unwrap();
+    let remove = |name: &str| std::fs::remove_dir_all(root.join(name)).unwrap();
+    let copy = |from: &str, to: &str| {
+        std::fs::copy(root.join(from), root.join(to)).unwrap();
+    };
+    check_refreshes(&mut window, Side::Local, &folder, &remove, &copy);
 }
