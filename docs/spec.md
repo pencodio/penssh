@@ -4083,10 +4083,10 @@ for all of "Questions for the owner" that day.
 
 ### Core API for the UI
 
-- `SftpCommand` gains `Paste { local, to: Folder, items: PasteItems, cut: bool, clash:
-  ClashChoice }` for same-pane pastes (`PasteItems` is local paths or server folder and names;
-  `ClashChoice` is KeepBoth or Skip; core makes the free names), and `Upload` / `Download` gain
-  `remove_sources: bool`. Job rows answer `CancelRow`, `RetryRow`, `RetryFailed`,
+- `SftpCommand` gains `Paste { side: Side, to: Folder, items: PasteItems, cut: bool, clash:
+  ClashChoice }` for same-pane pastes (`Side` from M12 step 2; `PasteItems` is local paths or
+  server folder and names; `ClashChoice` is KeepBoth or Skip; core makes the free names), and
+  `Upload` / `Download` gain `remove_sources: bool`. Job rows answer `CancelRow`, `RetryRow`, `RetryFailed`,
   `ClearFinished`.
 - `SftpSnapshot::archive_tools` (M12) also tells whether `cp` and `mv` were found; its helpers
   give the Paste tooltips.
