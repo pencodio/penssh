@@ -21,7 +21,7 @@ Milestones in order. Details for each are in `docs/brief.md`; the full behaviour
    windows of a host, was dropped by the owner on 2026-12-12): pause and resume of queue rows,
    resuming interrupted uploads and downloads (also after a restart), Permissions and Owner
    columns and chmod in the remote pane, the last folders and bookmarks per host.
-10. **Keys made simple**: each profile owns its key (Import key… / Change…), no Keys page and no
+10. **Keys made simple** (done): each profile owns its key (Import key… / Change…), no Keys page and no
     sidebar, one passphrase prompt in PenSSH for terminals and SFTP, a status bar with the unlocked
     keys and Lock all, a Settings dialog, and Open ~/.ssh/config in the user's editor.
 11. **Other programs use the profiles** (done; the key store first planned here was dropped by the

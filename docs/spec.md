@@ -2696,10 +2696,13 @@ Programs allowed: claude.exe for web-01 until 13:41.
 ssh config: ~/AppData/Local/penssh/ssh_config (included in ~/.ssh/config)
 ```
 
+A key that never locks shows "(no time limit)"; a program allowed once shows "for its next
+connection", and one allowed until PenSSH closes "until PenSSH closes".
+
 When PenSSH does not answer: "penssh: PenSSH is not running. Run "penssh open" or ask the user
 to start it." and exit 3. JSON: `format`, `running`, `version`, `pid`, `keys` (`name`,
 `fingerprint`, `locks_in_minutes` or `null`), `allowed` (`program`, `profile`, `until` or
-`null`), `ssh_config`, `included`.
+`null`, `once`: true for a program allowed once), `ssh_config`, `included`.
 
 **`penssh status <host> [--json]`** answers for one profile and for the program that runs the
 command (found as "Access control" finds it, from the `penssh` process up). Text:
