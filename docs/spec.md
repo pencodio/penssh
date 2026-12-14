@@ -4294,6 +4294,22 @@ These follow from the owner's request.
 - `TerminalError::NotFound` (`terminal.rs:406`) says "Pick another terminal in Settings." for a
   local terminal (today's text names Edit profile).
 
+### Core API (built in step 1, for step 2)
+
+All in `crates/core/src/terminal.rs`:
+- `remote_command(folder: &Folder, login_folder: Option<&Folder>) -> Option<String>`: the
+  command `cd '<folder>'; exec $SHELL -l`, or None when `folder` is the login folder
+  (`PaneSnapshot::home` of the remote pane); an unknown login folder (None) gives the command.
+- `ssh_args_for_profile(profile, home, agent_pipe, identity_file, remote_command: Option<&str>)`
+  and `ssh_args_for_config_host(name, agent_pipe, remote_command: Option<&str>)`: with a
+  command they end in `-t <destination> <command>`; with None they are today's arguments (the
+  Hosts page passes None).
+- `local_command(kind, title, folder: &Folder) -> TerminalCommand` and
+  `local_title(folder: &Folder) -> String` (the last name, or "D:" for a drive root). Start it
+  with `spawn`; no `ssh.exe` look-up.
+- `TerminalCommand` has `side: Side` (`Remote` from `command`, `Local` from `local_command`),
+  and `TerminalError::NotFound` has `side`, which picks "Edit profile" or "Settings" in its text.
+
 ### Log
 
 The SFTP window's Log gets "Opened a terminal in <folder>" (remote: "Opened an SSH terminal in

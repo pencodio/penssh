@@ -1,7 +1,9 @@
-//! Opening `ssh` in a terminal window: Windows Terminal, PowerShell 7 or Windows PowerShell.
+//! Opening `ssh`, or a shell in a local folder, in a terminal window: Windows Terminal,
+//! PowerShell 7 or Windows PowerShell.
 //!
 //! PenSSH has no terminal of its own. The command lines built here never hold a secret; the
-//! profile checks keep spaces, quotes and `;` out of the values that go into them.
+//! profile checks keep spaces, quotes and `;` out of the profile values that go into them, and
+//! folder paths are quoted for the server's shell and escaped for the terminal.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -9,6 +11,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::profiles::{Login, Profile};
+use crate::sftp::{Folder, Side};
+use crate::transfer::tar_stream::quote;
 
 /// A terminal program PenSSH can open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +100,8 @@ fn find_on_path_with(
 pub struct TerminalCommand {
     /// The terminal it runs in.
     pub kind: TerminalKind,
+    /// Where its shell runs: `Remote` for `ssh`, `Local` for a terminal in a local folder.
+    pub side: Side,
     /// The program: "wt.exe", "pwsh.exe" or "powershell.exe".
     pub program: &'static str,
     /// The arguments, each passed to the program as one argument.
@@ -111,16 +117,53 @@ pub struct TerminalCommand {
 /// @param agent_pipe the built-in agent's pipe while it runs, for `-o IdentityAgent=`.
 /// @param identity_file the file the agent made ready for this key (its public key file), or
 ///   None.
+/// @param remote_command the command to run on the server ([`remote_command`]), or None for a
+///   plain login shell in the home folder.
 /// @return the arguments after `ssh`.
 pub fn ssh_args_for_profile(
     profile: &Profile,
     home: Option<&Path>,
     agent_pipe: Option<&str>,
     identity_file: Option<&Path>,
+    remote_command: Option<&str>,
 ) -> Vec<String> {
     let mut args = ssh_options_for_profile(profile, home, agent_pipe, identity_file);
-    args.push(ssh_destination(profile));
+    push_destination(&mut args, ssh_destination(profile), remote_command);
     args
+}
+
+/// Ends `ssh` arguments with the destination and, when there is one, the remote command:
+/// `-t <destination> <command>`. `-t` asks for a terminal on the server, which ssh leaves out
+/// when a command is given.
+///
+/// @param args the options so far.
+/// @param destination the profile's destination or the config host's name.
+/// @param remote_command the command, or None.
+fn push_destination(args: &mut Vec<String>, destination: String, remote_command: Option<&str>) {
+    match remote_command {
+        Some(remote_command) => {
+            args.push("-t".to_owned());
+            args.push(destination);
+            args.push(remote_command.to_owned());
+        }
+        None => args.push(destination),
+    }
+}
+
+/// What the server runs to start its login shell in a folder: `cd '<folder>'; exec $SHELL -l`.
+/// It has no double quote, no `--` and no `&&`, so every login shell (sh, bash, zsh, ksh, fish,
+/// csh) reads it the same way, and Windows PowerShell 5.1 passes it on whole. When `cd` fails
+/// the shell prints its error and starts in the home folder.
+///
+/// @param folder the remote folder the terminal starts in.
+/// @param login_folder the folder the server logs in to (`PaneSnapshot::home`), if known.
+/// @return the command, or None when the folder is the login folder: the terminal is then a
+///   plain login.
+pub fn remote_command(folder: &Folder, login_folder: Option<&Folder>) -> Option<String> {
+    if login_folder == Some(folder) {
+        return None;
+    }
+    Some(format!("cd {}; exec $SHELL -l", quote(&folder.text())))
 }
 
 /// The options of [`ssh_args_for_profile`] without the destination at its end, so a caller can
@@ -182,10 +225,16 @@ pub fn ssh_destination(profile: &Profile) -> String {
 ///
 /// @param name the host name in the config.
 /// @param agent_pipe the built-in agent's pipe while it runs, for `-o IdentityAgent=`.
+/// @param remote_command the command to run on the server ([`remote_command`]), or None for a
+///   plain login shell in the home folder.
 /// @return the arguments after `ssh`.
-pub fn ssh_args_for_config_host(name: &str, agent_pipe: Option<&str>) -> Vec<String> {
+pub fn ssh_args_for_config_host(
+    name: &str,
+    agent_pipe: Option<&str>,
+    remote_command: Option<&str>,
+) -> Vec<String> {
     let mut args = identity_agent_args(agent_pipe);
-    args.push(name.to_owned());
+    push_destination(&mut args, name.to_owned(), remote_command);
     args
 }
 
@@ -255,9 +304,59 @@ pub fn command(
     };
     TerminalCommand {
         kind,
+        side: Side::Remote,
         program: kind.program(),
         args,
     }
+}
+
+/// Builds the command that opens a terminal in a local folder (the local pane's terminal
+/// button). Windows Terminal opens a tab of its default profile there; PowerShell moves to it
+/// with `Set-Location -LiteralPath`, which keeps `[`, `]` and `*` plain and takes long paths.
+///
+/// @param kind the terminal: the default terminal of Settings.
+/// @param title the window or tab title ([`local_title`]).
+/// @param folder the local folder.
+/// @return the program and its arguments.
+pub fn local_command(kind: TerminalKind, title: &str, folder: &Folder) -> TerminalCommand {
+    let folder = folder.text();
+    let args = match kind {
+        TerminalKind::WindowsTerminal => vec![
+            "new-tab".to_owned(),
+            "-d".to_owned(),
+            wt_escape(&folder),
+            "--title".to_owned(),
+            wt_escape(title),
+        ],
+        TerminalKind::Pwsh | TerminalKind::Powershell => vec![
+            "-NoLogo".to_owned(),
+            "-NoExit".to_owned(),
+            "-Command".to_owned(),
+            format!(
+                "$Host.UI.RawUI.WindowTitle = {}; Set-Location -LiteralPath {}",
+                powershell_quote(title),
+                powershell_quote(&folder)
+            ),
+        ],
+    };
+    TerminalCommand {
+        kind,
+        side: Side::Local,
+        program: kind.program(),
+        args,
+    }
+}
+
+/// The title of a local terminal: the folder's last name, or the drive for a drive root.
+///
+/// @param folder the local folder.
+/// @return "2026" for `D:\Photos\2026`, "D:" for `D:\`.
+pub fn local_title(folder: &Folder) -> String {
+    folder
+        .parts
+        .last()
+        .cloned()
+        .unwrap_or_else(|| folder.drive.clone())
 }
 
 /// The program name that finds `ssh.exe` through `PATH`.
@@ -386,6 +485,7 @@ pub fn spawn(command: &TerminalCommand) -> Result<(), TerminalError> {
             Err(TerminalError::NotFound {
                 terminal: command.kind.label(),
                 program: command.program,
+                side: command.side,
             })
         }
         Err(source) => Err(TerminalError::Start {
@@ -401,11 +501,16 @@ pub enum TerminalError {
     /// The OpenSSH Client of Windows is not installed. Shown after `SSH_MISSING_TITLE`.
     #[error("{}", SSH_INSTALL_STEPS)]
     SshMissing,
-    /// The program is not installed or not on `PATH`.
-    #[error("{terminal} ({program}) was not found. Pick another terminal in Edit profile.")]
+    /// The program is not installed or not on `PATH`. The text sends the user where that
+    /// terminal is chosen: Edit profile for an `ssh` terminal, Settings for a local one.
+    #[error(
+        "{terminal} ({program}) was not found. Pick another terminal in {}.",
+        terminal_choice_place(*side)
+    )]
     NotFound {
         terminal: &'static str,
         program: &'static str,
+        side: Side,
     },
     /// The program is there but did not start.
     #[error("{terminal} did not start: {source}")]
@@ -413,6 +518,17 @@ pub enum TerminalError {
         terminal: &'static str,
         source: std::io::Error,
     },
+}
+
+/// Where the user picks the terminal of a side.
+///
+/// @param side where the terminal's shell runs.
+/// @return "Edit profile" for `Remote`, "Settings" for `Local`.
+fn terminal_choice_place(side: Side) -> &'static str {
+    match side {
+        Side::Remote => "Edit profile",
+        Side::Local => "Settings",
+    }
 }
 
 /// Escapes `;` for Windows Terminal, which treats it as a command separator.

@@ -352,6 +352,7 @@ impl MainWindow {
             home.as_deref(),
             self.agent_view.terminal_pipe(),
             public_file,
+            None,
         );
         self.ssh.ask_terminal(&profile.name, kind, args);
     }
@@ -406,7 +407,7 @@ impl MainWindow {
             return;
         };
         let name = host.name.clone();
-        let args = terminal::ssh_args_for_config_host(&name, self.agent_view.terminal_pipe());
+        let args = terminal::ssh_args_for_config_host(&name, self.agent_view.terminal_pipe(), None);
         self.ssh.ask_terminal(&name, self.default_terminal, args);
     }
 
