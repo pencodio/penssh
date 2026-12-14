@@ -17,7 +17,7 @@ use crate::sftp::archive_dialogs::{self, ArchiveDialog, CompressDialog, ExtractD
 ///
 /// @param local true for the local pane.
 /// @return the side.
-fn side_of(local: bool) -> Side {
+pub(super) fn side_of(local: bool) -> Side {
     if local { Side::Local } else { Side::Remote }
 }
 

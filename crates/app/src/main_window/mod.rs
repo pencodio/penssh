@@ -15,6 +15,7 @@
 pub mod about;
 mod access;
 mod config_open;
+pub mod folder_terminal;
 mod hosts;
 mod key_field;
 mod menus;
@@ -47,6 +48,7 @@ use penssh_core::ssh::plan::HostRef;
 use penssh_core::terminal::{TerminalCommand, TerminalKind};
 
 use crate::main_window::config_open::ConfigOpen;
+use crate::main_window::folder_terminal::{TerminalReport, TerminalWait};
 use crate::main_window::key_field::KeyBox;
 use crate::main_window::quit::{BusyWindow, QuitAnswer};
 use crate::main_window::settings::{SettingsDialog, SettingsSaver};
@@ -230,8 +232,10 @@ pub struct MainWindow {
     config_open: ConfigOpen,
     /// The hosts with transfers that did not finish last time (screen 1.1h).
     unfinished: unfinished::Unfinished,
-    /// Terminals waiting for their key in the agent: request id and profile id.
-    terminal_requests: Vec<(u64, String)>,
+    /// Terminals waiting for their key in the agent.
+    terminal_requests: Vec<TerminalWait>,
+    /// How the terminals asked for by SFTP windows ended, until the app hands them to the windows.
+    terminal_reports: Vec<TerminalReport>,
     /// The last terminal request id used.
     next_terminal_request: u64,
     /// The last folders and bookmarks: the app's one store, handed to every SFTP window; one in
@@ -393,6 +397,7 @@ impl MainWindow {
             config_open: ConfigOpen::new(record_links),
             unfinished: unfinished::Unfinished::default(),
             terminal_requests: Vec::new(),
+            terminal_reports: Vec::new(),
             next_terminal_request: 0,
             places: Places::in_memory(PlacesData::default()),
             programs: OtherPrograms::inactive(),
@@ -582,7 +587,7 @@ impl MainWindow {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         for terminal in self.ssh.take_ready_terminals() {
-            self.run_terminal(&terminal.name, terminal.command);
+            self.run_terminal(&terminal.name, terminal.command, terminal.origin);
         }
     }
 

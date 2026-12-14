@@ -43,6 +43,8 @@ pub enum PaneEvent {
     Delete,
     /// The Refresh button was clicked.
     Refresh,
+    /// The terminal button was clicked.
+    Terminal,
     /// The drive box was clicked; the list opens under this point.
     DriveMenu(Pos2),
     /// The Bookmarks button was clicked; the list opens under this point (screen 2.13).
@@ -109,6 +111,10 @@ pub struct PaneLook {
     pub bookmarks_off: Option<&'static str>,
     /// The Upload or Download button is off, with this tooltip ("Not connected.").
     pub transfer_off: Option<&'static str>,
+    /// The terminal button is off, with this tooltip ("The folder is still loading.").
+    pub terminal_off: Option<&'static str>,
+    /// The terminal button's tooltip while it is on: "Open Windows Terminal in this folder".
+    pub terminal_tip: String,
 }
 
 /// What a pane remembers between frames besides its [`Pane`] state.

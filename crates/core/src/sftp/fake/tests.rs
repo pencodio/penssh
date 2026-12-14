@@ -485,3 +485,21 @@ fn the_fixture_window_compresses_and_extracts_in_memory() {
     assert_eq!(snapshot.queue[3].state, RowState::Waiting);
     assert_eq!(snapshot.queue[3].buttons, vec![RowButton::Cancel]);
 }
+
+#[test]
+fn add_log_puts_a_line_in_the_log_with_its_level() {
+    let mut handle = SftpHandle::fixtures("web-01");
+    let before = handle.snapshot().log.len();
+    handle.send(SftpCommand::AddLog {
+        level: crate::ssh::LogLevel::Error,
+        text: "Could not open a terminal: Windows Terminal was not found.".to_owned(),
+    });
+    let snapshot = handle.snapshot();
+    assert_eq!(snapshot.log.len(), before + 1);
+    let line = snapshot.log.last().unwrap();
+    assert_eq!(line.level, crate::ssh::LogLevel::Error);
+    assert_eq!(
+        line.text,
+        "Could not open a terminal: Windows Terminal was not found."
+    );
+}

@@ -28,10 +28,11 @@ use penssh_core::places::{self, Places, same_folder};
 use penssh_core::secrets::Secret;
 use penssh_core::sftp::{
     ChmodProgress, ConnectionState, Folder, ListKind, OpenPrompt, SftpCommand, SftpHandle,
-    SftpSnapshot,
+    SftpSnapshot, Side,
 };
 use penssh_core::ssh::plan::{HostRef, Plan};
 use penssh_core::ssh::{LogLevel, Prompt, PromptAnswer, Settings};
+use penssh_core::terminal::TerminalKind;
 #[cfg(any(test, feature = "design-preview"))]
 use penssh_core::transfer::Direction;
 use penssh_core::transfer::conflict::ClashAnswer;
@@ -66,6 +67,7 @@ mod drag;
 mod menus;
 mod pane_actions;
 mod panels;
+mod terminal;
 pub use panels::BottomTab;
 #[cfg(any(test, feature = "design-preview"))]
 mod preview;
@@ -101,8 +103,18 @@ pub enum SftpDialog {
 /// What the window asks the app to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SftpAction {
-    /// Open a terminal for the same profile or config host (toolbar).
-    OpenTerminal(HostRef),
+    /// Open an SSH terminal for the same profile or config host, in a folder of the remote pane
+    /// (its terminal button or the "Open in terminal" line).
+    OpenTerminal {
+        target: HostRef,
+        /// The folder the terminal starts in.
+        folder: Folder,
+        /// What the server runs to start there (`terminal::remote_command`); None for the
+        /// login folder.
+        remote_command: Option<String>,
+    },
+    /// Open the default Windows terminal in a folder of the local pane.
+    OpenLocalTerminal { folder: Folder },
 }
 
 /// The texts of the Delete dialog and what it deletes.
@@ -160,6 +172,8 @@ enum MenuAction {
     Refresh,
     Up,
     ToggleHidden,
+    /// Open in terminal (screens 2.6, 2.6b, 2.6d and 2.16).
+    OpenInTerminal,
     /// Compress… (screens 2.6, 2.6d and 2.16).
     Compress,
     /// Extract here (screen 2.16).
@@ -261,6 +275,11 @@ pub struct SftpWindow {
     /// How often the folder picker of "Download to…" opened (tests, which cannot show it).
     #[cfg(test)]
     pickers_opened: usize,
+    /// The default terminal of Settings, which the local pane's terminal button opens; the app
+    /// keeps it current.
+    terminal: TerminalKind,
+    /// What the window asks the app to do, handed over at the end of the frame.
+    queued_action: Option<SftpAction>,
     /// The folder the picker answers in tests, or None for Cancel.
     #[cfg(test)]
     picked_folder: Option<PathBuf>,
@@ -314,6 +333,8 @@ impl SftpWindow {
             title: format!("{title} · SFTP · {}", penssh_core::DISPLAY_NAME),
             target,
             handle,
+            terminal: TerminalKind::WindowsTerminal,
+            queued_action: None,
             seen: 0,
             snapshot,
             local,
@@ -619,7 +640,7 @@ impl SftpWindow {
         self.handle_keys(ui.ctx());
 
         let toolbar = Rect::from_min_size(whole.min, Vec2::new(whole.width(), 53.0));
-        let action = self.toolbar(ui, toolbar);
+        self.toolbar(ui, toolbar);
         let mut top = toolbar.bottom();
         if !matches!(
             self.snapshot.connection,
@@ -666,6 +687,8 @@ impl SftpWindow {
             bookmarks_open: self.bookmarks_open(true),
             bookmarks_off: self.bookmarks_off(true),
             transfer_off: self.transfer_blocker(true),
+            terminal_off: self.terminal_blocker(Side::Local),
+            terminal_tip: self.terminal_tip(Side::Local),
             ..PaneLook::default()
         };
         let events = pane_view::show(
@@ -713,7 +736,7 @@ impl SftpWindow {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs_f64(seconds));
         }
-        action
+        self.queued_action.take()
     }
 
     /// How the remote pane is drawn: empty after a failed first connection, dimmed while the
@@ -756,6 +779,8 @@ impl SftpWindow {
             bookmarks_open: self.bookmarks_open(false),
             bookmarks_off: self.bookmarks_off(false),
             transfer_off: self.transfer_blocker(false),
+            terminal_off: self.terminal_blocker(Side::Remote),
+            terminal_tip: self.terminal_tip(Side::Remote),
         }
     }
 }

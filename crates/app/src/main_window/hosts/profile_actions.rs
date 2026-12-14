@@ -9,6 +9,7 @@ use super::{
     ProfileDialog, ProfileFields, SaveAnswer, SaveWork, Source, TerminalCommand, TerminalOutcome,
     TerminalRequest, egui, plan, profiles, secrets, terminal,
 };
+use crate::main_window::folder_terminal::{TerminalOrigin, TerminalWait};
 
 impl MainWindow {
     // ------------------------------------------------------------------ actions
@@ -297,6 +298,19 @@ impl MainWindow {
     ///
     /// @param index the profile's place in the list.
     pub(super) fn profile_terminal(&mut self, index: usize) {
+        self.profile_terminal_from(index, None);
+    }
+
+    /// Opens `ssh` for a profile like [`MainWindow::profile_terminal`]. With an origin (an SFTP
+    /// window's pane) the terminal starts in the pane's folder and its end is reported to the window.
+    ///
+    /// @param index the profile's place in the list.
+    /// @param origin the SFTP window's pane and folder, or None for the Hosts page.
+    pub(in super::super) fn profile_terminal_from(
+        &mut self,
+        index: usize,
+        origin: Option<TerminalOrigin>,
+    ) {
         let Some(profile) = self.store.profiles().get(index).cloned() else {
             return;
         };
@@ -308,7 +322,11 @@ impl MainWindow {
             let home = penssh_core::paths::home_dir();
             self.next_terminal_request += 1;
             let id = self.next_terminal_request;
-            self.terminal_requests.push((id, profile.id.clone()));
+            self.terminal_requests.push(TerminalWait {
+                id,
+                profile_id: profile.id.clone(),
+                origin,
+            });
             self.agent
                 .send(AgentCommand::UnlockForTerminal(TerminalRequest {
                     id,
@@ -317,7 +335,7 @@ impl MainWindow {
                 }));
             return;
         }
-        self.launch_profile_terminal(&profile, None);
+        self.launch_profile_terminal(&profile, None, origin);
     }
 
     /// Opens Edit profile with the key marked when a key profile has no key file yet (the
@@ -340,21 +358,26 @@ impl MainWindow {
     ///
     /// @param profile the profile.
     /// @param public_file the public file of its unlocked key, or None.
+    /// @param origin the SFTP window's pane and folder, or None for the Hosts page.
     pub(super) fn launch_profile_terminal(
         &mut self,
         profile: &Profile,
         public_file: Option<&Path>,
+        origin: Option<TerminalOrigin>,
     ) {
         let home = penssh_core::paths::home_dir();
         let kind = profile.terminal.unwrap_or(self.default_terminal);
+        let remote_command = origin
+            .as_ref()
+            .and_then(|origin| origin.remote_command.as_deref());
         let args = terminal::ssh_args_for_profile(
             profile,
             home.as_deref(),
             self.agent_view.terminal_pipe(),
             public_file,
-            None,
+            remote_command,
         );
-        self.ssh.ask_terminal(&profile.name, kind, args);
+        self.ssh.ask_terminal(&profile.name, kind, args, origin);
     }
 
     /// Takes how the agent ended terminal requests: a ready key starts its terminal, a key file
@@ -364,11 +387,13 @@ impl MainWindow {
             let Some(place) = self
                 .terminal_requests
                 .iter()
-                .position(|(request, _)| *request == id)
+                .position(|request| request.id == id)
             else {
                 continue;
             };
-            let (_, profile_id) = self.terminal_requests.remove(place);
+            let TerminalWait {
+                profile_id, origin, ..
+            } = self.terminal_requests.remove(place);
             let Some(profile) = self
                 .store
                 .profiles()
@@ -382,16 +407,18 @@ impl MainWindow {
                 TerminalOutcome::Ready {
                     identity_file: public_file,
                 } => {
-                    self.launch_profile_terminal(&profile, Some(&public_file));
+                    self.launch_profile_terminal(&profile, Some(&public_file), origin);
                 }
                 TerminalOutcome::Failed(reason) => {
+                    let detail = format!(
+                        "{}: {}. Choose another key in Edit profile.",
+                        profile.key_file,
+                        reason.trim_end_matches('.')
+                    );
+                    self.report_terminal(origin, Err(detail.clone()));
                     self.banner = Some(Banner {
                         title: format!("Could not open a terminal for {}.", profile.name),
-                        detail: format!(
-                            "{}: {}. Choose another key in Edit profile.",
-                            profile.key_file,
-                            reason.trim_end_matches('.')
-                        ),
+                        detail,
                     });
                 }
                 TerminalOutcome::Cancelled => {}
@@ -403,35 +430,33 @@ impl MainWindow {
     ///
     /// @param index the host's place in the config list.
     pub(super) fn config_terminal(&mut self, index: usize) {
+        self.config_terminal_from(index, None);
+    }
+
+    /// Opens `ssh <name>` for a host of `~/.ssh/config`. With an origin (an SFTP window's pane)
+    /// the terminal starts in the pane's folder and its end is reported to the window.
+    ///
+    /// @param index the host's place in the config list.
+    /// @param origin the SFTP window's pane and folder, or None for the Hosts page.
+    pub(in super::super) fn config_terminal_from(
+        &mut self,
+        index: usize,
+        origin: Option<TerminalOrigin>,
+    ) {
         let Some(host) = self.config.hosts.get(index) else {
             return;
         };
         let name = host.name.clone();
-        let args = terminal::ssh_args_for_config_host(&name, self.agent_view.terminal_pipe(), None);
-        self.ssh.ask_terminal(&name, self.default_terminal, args);
-    }
-
-    /// Opens a terminal for what an SFTP window shows (its Open terminal button).
-    ///
-    /// @param target the profile or config host.
-    pub fn terminal_for(&mut self, target: &HostRef) {
-        match target {
-            HostRef::Profile(id) => {
-                if let Some(index) = self
-                    .store
-                    .profiles()
-                    .iter()
-                    .position(|profile| profile.id == *id)
-                {
-                    self.profile_terminal(index);
-                }
-            }
-            HostRef::ConfigHost(name) => {
-                if let Some(index) = self.config.hosts.iter().position(|host| host.name == *name) {
-                    self.config_terminal(index);
-                }
-            }
-        }
+        let remote_command = origin
+            .as_ref()
+            .and_then(|origin| origin.remote_command.as_deref());
+        let args = terminal::ssh_args_for_config_host(
+            &name,
+            self.agent_view.terminal_pipe(),
+            remote_command,
+        );
+        self.ssh
+            .ask_terminal(&name, self.default_terminal, args, origin);
     }
 
     /// Builds what an SFTP window connects to.
@@ -463,27 +488,37 @@ impl MainWindow {
     }
 
     /// Starts a terminal whose `ssh.exe` look-up ended, or only records it while showing fixtures.
-    /// A missing `ssh.exe` already showed its banner.
+    /// A missing `ssh.exe` already showed its banner. A terminal asked for by an SFTP window also
+    /// reports how it went.
     ///
     /// @param name the profile or host name, for the error banner.
     /// @param command what to run, or why it cannot be.
+    /// @param origin the SFTP window's pane and folder, or None for the Hosts page.
     pub(in super::super) fn run_terminal(
         &mut self,
         name: &str,
         command: Result<TerminalCommand, terminal::TerminalError>,
+        origin: Option<TerminalOrigin>,
     ) {
-        let Ok(command) = command else {
-            return;
+        let command = match command {
+            Ok(command) => command,
+            Err(_missing) => {
+                let reason = terminal::SSH_MISSING_TITLE.trim_end_matches('.').to_owned();
+                self.report_terminal(origin, Err(reason));
+                return;
+            }
         };
         if matches!(self.source, Source::Fixtures) {
             self.launched.push(command);
+            self.report_terminal(origin, Ok(()));
             return;
         }
-        if let Err(error) = terminal::spawn(&command) {
-            self.banner = Some(Banner {
-                title: format!("Could not open a terminal for {name}."),
-                detail: error.to_string(),
-            });
+        match terminal::spawn(&command) {
+            Ok(()) => self.report_terminal(origin, Ok(())),
+            Err(error) => {
+                self.show_terminal_banner(name, origin.as_ref(), error.to_string());
+                self.report_terminal(origin, Err(error.to_string()));
+            }
         }
     }
 }

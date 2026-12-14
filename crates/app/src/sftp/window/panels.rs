@@ -1,12 +1,13 @@
-// Design screens: 2.1, 2.1d, 2.1e, 2.1h, 2.5, 2.5b, 2.7 (toolbar, status, banners, bottom panel).
+// Design screens: 2.1, 2.1d, 2.1e, 2.1h, 2.5, 2.5b, 2.7 (toolbar with the status only, banners,
+// bottom panel).
 
 //! The toolbar, the status line, the banners (connecting, lost connection, restored work, a failed
 //! operation) and the bottom panel with its Queue and Log tabs.
 
 use super::{
     Arc, BannerButton, Button, ButtonSize, Color32, ConnectionState, DiscardAnswer, FontId, Icon,
-    Instant, LogLevel, Pos2, Rect, ScrollArea, Segment, Sense, SftpAction, SftpCommand, SftpDialog,
-    SftpWindow, Ui, Vec2, egui, pen, queue_view, restored, theme,
+    Instant, LogLevel, Pos2, Rect, ScrollArea, Segment, Sense, SftpCommand, SftpDialog, SftpWindow,
+    Ui, Vec2, egui, pen, queue_view, restored, theme,
 };
 
 /// The tabs of the bottom panel, in their order.
@@ -54,12 +55,12 @@ enum LogTool {
 impl SftpWindow {
     // ------------------------------------------------------------------ toolbar and banners
 
-    /// Draws the toolbar and the connection status (`.toolbar`, `.status`).
+    /// Draws the toolbar: only the connection status, at the right (`.toolbar`, `.status`). Each
+    /// pane has its own terminal button.
     ///
     /// @param ui the window.
     /// @param rect the toolbar.
-    /// @return Open terminal, when clicked.
-    pub(super) fn toolbar(&mut self, ui: &mut Ui, rect: Rect) -> Option<SftpAction> {
+    pub(super) fn toolbar(&self, ui: &mut Ui, rect: Rect) {
         let theme = theme();
         ui.painter().rect_filled(rect, 0.0, theme.surface);
         pen::hline(
@@ -69,7 +70,6 @@ impl SftpWindow {
             rect.bottom() - 1.0,
             theme.line,
         );
-        let mut open_terminal = false;
         pen::place(
             ui,
             rect.shrink2(Vec2::new(12.0, 10.0)),
@@ -77,21 +77,9 @@ impl SftpWindow {
             "sftp-toolbar",
             |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                if Button::new("Open terminal")
-                    .icon(Icon::Terminal)
-                    .enabled(self.target.is_some())
-                    .show(ui)
-                    .clicked()
-                {
-                    open_terminal = true;
-                }
                 ui.with_layout(pen::row_from_right(), |ui| self.status(ui));
             },
         );
-        if open_terminal {
-            return self.target.clone().map(SftpAction::OpenTerminal);
-        }
-        None
     }
 
     /// Draws the connection status at the right of the toolbar.

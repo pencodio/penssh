@@ -378,6 +378,7 @@ impl Core {
             SftpCommand::DismissError => self.snapshot.error = None,
             SftpCommand::ClearLog => self.snapshot.log = Arc::new(Vec::new()),
             SftpCommand::ReportError { title, reason } => self.snapshot.show_error(&title, &reason),
+            SftpCommand::AddLog { level, text } => self.snapshot.add_log(level, &text),
             SftpCommand::Drives => {
                 let done = self.done.clone();
                 tokio::spawn(async move {

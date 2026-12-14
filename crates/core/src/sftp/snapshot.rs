@@ -411,6 +411,9 @@ pub enum SftpCommand {
     DismissError,
     /// Show an error found by the window itself (a check before a command).
     ReportError { title: String, reason: String },
+    /// Add a line to the Log tab for something the app did outside core (a terminal opened
+    /// from a pane). The text is never a secret.
+    AddLog { level: LogLevel, text: String },
     /// Read the drive list again.
     Drives,
     /// Upload local files, folders and links (the local selection, rows dragged onto the

@@ -1,4 +1,4 @@
-// Design screens: 2.1, 2.5, 2.12c, 2.13, 2.14 (the pane head: buttons, drive box, address bar).
+// Design screens: 2.1, 2.1d, 2.5, 2.12c, 2.13, 2.14 (the pane head: buttons, drive box, address bar).
 
 //! The head of a file pane: its buttons, the drive box, the address bar and the typed path.
 
@@ -113,6 +113,18 @@ pub(super) fn draw_head(
                 events.push(event);
             }
         }
+        let terminal_tip = look.terminal_off.unwrap_or(look.terminal_tip.as_str());
+        if Button::new("")
+            .icon(Icon::Terminal)
+            .name("Open terminal here")
+            .size(ButtonSize::Small)
+            .enabled(look.terminal_off.is_none())
+            .show(ui)
+            .on_hover_text(terminal_tip)
+            .clicked()
+        {
+            events.push(PaneEvent::Terminal);
+        }
         ui.with_layout(pen::row_from_right(), |ui| {
             let mut filter = pane.filter.clone();
             let style = InputStyle {
@@ -132,7 +144,10 @@ pub(super) fn draw_head(
                 });
                 events.push(PaneEvent::FocusList);
             }
-            let response = pen::text_input(ui, "filter", &mut filter, "Filter", 180.0, style)
+            // The local pane's buttons leave a little less than 180 points: the box shrinks, as the
+            // mockup's flex row does, instead of covering the last button.
+            let width = ui.available_width().min(180.0);
+            let response = pen::text_input(ui, "filter", &mut filter, "Filter", width, style)
                 .on_hover_text("Filter by name (Ctrl+F)");
             if std::mem::take(&mut view.focus_filter) {
                 response.request_focus();

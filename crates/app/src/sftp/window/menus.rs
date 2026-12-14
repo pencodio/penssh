@@ -1,8 +1,10 @@
-// Design screens: 2.6, 2.6b, 2.6c, 2.6d, 2.11, 2.13, 2.16 (the row, drive and bookmark menus).
+// Design screens: 2.6, 2.6b, 2.6c, 2.6d, 2.11, 2.13, 2.16 (the row, drive and bookmark menus, with
+// the Open in terminal line).
 
 //! The menus of the SFTP window: opening the context, drive and bookmarks menus and running the
 //! chosen item.
 
+use super::archive::side_of;
 use super::{
     Folder, Icon, ListKind, Menu, MenuAction, MenuItem, MenuOutcome, OpenMenu, Pos2, SftpCommand,
     SftpWindow, egui, pen, places, same_folder,
@@ -43,11 +45,13 @@ impl SftpWindow {
             // The transfer lines are off for the same reasons as the toolbar buttons.
             let blocker = self.transfer_blocker(local);
             let tooltip = blocker.unwrap_or("");
+            let (terminal_line, terminal_action) = self.terminal_menu_line(side_of(local));
             let mut items = vec![
                 MenuItem::new("Open", "Enter", Some(Icon::File)).off_when(off, ""),
+                terminal_line,
                 MenuItem::new(label, "", Some(icon)).off_when(blocker.is_some(), tooltip),
             ];
-            let mut actions = vec![MenuAction::Open, MenuAction::Transfer];
+            let mut actions = vec![MenuAction::Open, terminal_action, MenuAction::Transfer];
             if !local {
                 items.push(
                     MenuItem::new("Download to…", "", Some(Icon::Download))
@@ -92,9 +96,11 @@ impl SftpWindow {
             actions.extend([MenuAction::CopyPath, MenuAction::None, MenuAction::Delete]);
             (items, actions, 236.0)
         } else {
+            let (terminal_line, terminal_action) = self.terminal_menu_line(side_of(local));
             (
                 vec![
                     MenuItem::new("New folder", "", Some(Icon::NewFolder)).off_when(off, ""),
+                    terminal_line,
                     MenuItem::new("Refresh", "F5", Some(Icon::Refresh)).off_when(off, ""),
                     MenuItem::new("Up", "Backspace", Some(Icon::Up)).off_when(off, ""),
                     MenuItem::separator(),
@@ -105,6 +111,7 @@ impl SftpWindow {
                 ],
                 vec![
                     MenuAction::NewFolder,
+                    terminal_action,
                     MenuAction::Refresh,
                     MenuAction::Up,
                     MenuAction::None,
@@ -324,6 +331,7 @@ impl SftpWindow {
             MenuAction::Transfer => self.start_transfer(local, None),
             MenuAction::DownloadTo => self.pick_download_folder(),
             MenuAction::Rename => self.show_rename(local),
+            MenuAction::OpenInTerminal => self.open_menu_terminal(side_of(local)),
             MenuAction::Compress => self.show_compress(local),
             MenuAction::ExtractHere => self.extract_here(local),
             MenuAction::ExtractTo => self.show_extract_to(local),

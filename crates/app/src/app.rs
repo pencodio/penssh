@@ -12,10 +12,12 @@ use penssh_core::engine::Engine;
 use penssh_core::other_programs::settings_rows::{RowsPlaces, SettingsRows};
 use penssh_core::other_programs::{OtherPrograms, OtherProgramsSetup};
 use penssh_core::places::Places;
+use penssh_core::sftp::Side;
 use penssh_core::ssh::plan::HostRef;
 use penssh_core::transfer::journal::Instances;
 use penssh_core::window_layout::{SavedWindow, WindowKind};
 
+use crate::main_window::folder_terminal::TerminalOrigin;
 use crate::main_window::quit::BusyWindow;
 use crate::main_window::{Banner, MainAction, MainWindow};
 use crate::sftp::window::{SftpAction, SftpWindow};
@@ -344,11 +346,42 @@ impl PensshApp {
         let events: Vec<(egui::ViewportId, SftpEvent)> = self.sftp_events.try_iter().collect();
         for (id, event) in events {
             match event {
-                SftpEvent::Action(SftpAction::OpenTerminal(target)) => {
-                    self.main.terminal_for(&target);
+                SftpEvent::Action(SftpAction::OpenTerminal {
+                    target,
+                    folder,
+                    remote_command,
+                }) => {
+                    let origin = TerminalOrigin {
+                        window: id,
+                        side: Side::Remote,
+                        folder,
+                        remote_command,
+                    };
+                    self.main.terminal_for(&target, origin);
+                }
+                SftpEvent::Action(SftpAction::OpenLocalTerminal { folder }) => {
+                    let origin = TerminalOrigin {
+                        window: id,
+                        side: Side::Local,
+                        folder,
+                        remote_command: None,
+                    };
+                    self.main.local_terminal(origin);
                 }
                 SftpEvent::Layout(saved) => self.store_layout(WindowKind::Sftp, Some(saved)),
                 SftpEvent::Closed => self.sftp_windows.retain(|open| open.id() != id),
+            }
+        }
+        self.deliver_terminal_reports();
+    }
+
+    /// Hands the SFTP windows how the terminals they asked for ended, for their Log.
+    fn deliver_terminal_reports(&mut self) {
+        for report in self.main.take_terminal_reports() {
+            for open in &self.sftp_windows {
+                if open.id() == report.origin.window {
+                    open.with_window(|window| window.log_terminal(&report));
+                }
             }
         }
     }
@@ -358,7 +391,9 @@ impl PensshApp {
     ///
     /// @param ctx the egui context.
     fn show_sftp_windows(&self, ctx: &egui::Context) {
+        let terminal = self.main.default_terminal();
         for open in &self.sftp_windows {
+            open.with_window(|window| window.set_terminal(terminal));
             open.show(ctx, &self.sftp_sender);
         }
     }
@@ -436,6 +471,7 @@ impl eframe::App for PensshApp {
             None => {}
         }
         self.show_sftp_windows(&ctx);
+        self.deliver_terminal_reports();
     }
 
     /// Writes the window positions and the settings changes still pending before the app ends.

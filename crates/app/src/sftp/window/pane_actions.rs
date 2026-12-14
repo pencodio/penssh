@@ -4,6 +4,7 @@
 //! back, refreshing, copying paths, and starting a transfer.
 
 use super::BottomTab;
+use super::archive::side_of;
 use super::{
     Event, Folder, Key, KeyOutcome, ListKind, Modifiers, Opened, Pane, PaneEvent, PathBuf,
     SftpCommand, SftpWindow, describe, egui,
@@ -42,6 +43,7 @@ impl SftpWindow {
                     self.active_local = local;
                     self.refresh(local);
                 }
+                PaneEvent::Terminal => self.open_pane_terminal(side_of(local)),
                 PaneEvent::DriveMenu(pos) => self.open_drive_menu(ctx, pos),
                 PaneEvent::BookmarksMenu(pos) => self.open_bookmarks_menu(ctx, local, pos),
                 PaneEvent::PathPart(index) => {

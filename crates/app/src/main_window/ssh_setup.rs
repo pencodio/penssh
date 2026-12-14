@@ -13,6 +13,7 @@ use penssh_core::terminal::{
 };
 
 use super::Banner;
+use super::folder_terminal::TerminalOrigin;
 
 /// How long the green "installed" note stays (seconds).
 const INSTALLED_NOTE_SECONDS: f64 = 5.0;
@@ -44,6 +45,8 @@ struct PendingTerminal {
     kind: TerminalKind,
     ssh_args: Vec<String>,
     answer: Receiver<Option<SshFound>>,
+    /// The SFTP window's pane that asked, or None for the Hosts page.
+    origin: Option<TerminalOrigin>,
 }
 
 /// A terminal whose look-up for `ssh.exe` ended.
@@ -52,6 +55,8 @@ pub struct ReadyTerminal {
     pub name: String,
     /// What to start, or `SshMissing` when `ssh.exe` was not found.
     pub command: Result<TerminalCommand, TerminalError>,
+    /// The SFTP window's pane that asked, or None for the Hosts page.
+    pub origin: Option<TerminalOrigin>,
 }
 
 /// The state of the ssh-missing banner and the install behind it.
@@ -99,12 +104,20 @@ impl SshSetup {
     /// @param name the profile or host name: the window title.
     /// @param kind the terminal program.
     /// @param ssh_args the arguments after `ssh`.
-    pub fn ask_terminal(&mut self, name: &str, kind: TerminalKind, ssh_args: Vec<String>) {
+    /// @param origin the SFTP window's pane that asked, or None for the Hosts page.
+    pub fn ask_terminal(
+        &mut self,
+        name: &str,
+        kind: TerminalKind,
+        ssh_args: Vec<String>,
+        origin: Option<TerminalOrigin>,
+    ) {
         self.pending.push(PendingTerminal {
             name: name.to_owned(),
             kind,
             ssh_args,
             answer: self.tools.find_in_background(),
+            origin,
         });
     }
 
@@ -135,6 +148,7 @@ impl SshSetup {
             ready.push(ReadyTerminal {
                 name: terminal.name,
                 command,
+                origin: terminal.origin,
             });
         }
         self.pending = waiting;
@@ -432,6 +446,7 @@ mod tests {
             "web-01",
             TerminalKind::Powershell,
             vec!["web-01".to_owned()],
+            None,
         );
         let started = Instant::now();
         let mut ready = Vec::new();
@@ -451,7 +466,12 @@ mod tests {
     #[test]
     fn a_terminal_without_ssh_gets_no_command_and_shows_the_banner() {
         let mut setup = SshSetup::new(tools(false, false, LaunchResult::Exited(0)));
-        setup.ask_terminal("web-01", TerminalKind::Pwsh, vec!["web-01".to_owned()]);
+        setup.ask_terminal(
+            "web-01",
+            TerminalKind::Pwsh,
+            vec!["web-01".to_owned()],
+            None,
+        );
         let started = Instant::now();
         let mut ready = Vec::new();
         while ready.is_empty() && started.elapsed() < Duration::from_secs(5) {

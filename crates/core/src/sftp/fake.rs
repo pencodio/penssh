@@ -237,6 +237,7 @@ impl Fake {
             SftpCommand::DismissError => snapshot.error = None,
             SftpCommand::ClearLog => snapshot.log = Arc::new(Vec::new()),
             SftpCommand::ReportError { title, reason } => snapshot.show_error(&title, &reason),
+            SftpCommand::AddLog { level, text } => snapshot.add_log(level, &text),
             SftpCommand::Drives => {
                 if self.source == Source::RealDisk {
                     snapshot.drives = local::drives();

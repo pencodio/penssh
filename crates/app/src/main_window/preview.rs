@@ -119,14 +119,6 @@ impl MainWindow {
         self.settings = SettingsSaver::start(path, std::sync::Arc::new(|| {}));
     }
 
-    /// The default terminal of config hosts and new profiles (tests).
-    ///
-    /// @return the kind.
-    #[cfg(test)]
-    pub fn default_terminal(&self) -> TerminalKind {
-        self.default_terminal
-    }
-
     /// Puts the window in the state of a design screen.
     ///
     /// @param screen the screen number: 1.1 to 1.4.
