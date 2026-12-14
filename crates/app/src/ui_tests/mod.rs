@@ -19,7 +19,7 @@ use penssh_core::other_programs::OtherPrograms;
 use penssh_core::other_programs::access::{AccessCommand, AccessView, AllowScope};
 use penssh_core::places::BookmarkList;
 use penssh_core::sftp::permissions::BitBox;
-use penssh_core::sftp::{ConnectionState, Folder, ListKind, Listing};
+use penssh_core::sftp::{ConnectionState, Folder, ListKind, Listing, Side};
 use penssh_core::terminal::SshFound;
 use penssh_core::transfer::Direction;
 use penssh_core::transfer::conflict::{ClashAnswer, FileExistsQuestion};
@@ -109,11 +109,11 @@ fn click_at<State>(harness: &mut Harness<'_, State>, pos: Pos2, button: PointerB
 /// The names of the selected rows of a pane.
 ///
 /// @param window the SFTP window.
-/// @param local true for the local pane.
+/// @param side the pane.
 /// @return the names.
-fn selected(window: &SftpWindow, local: bool) -> Vec<String> {
+fn selected(window: &SftpWindow, side: Side) -> Vec<String> {
     window
-        .pane_state(local)
+        .pane_state(side)
         .selected_entries()
         .iter()
         .map(|entry| entry.name.clone())

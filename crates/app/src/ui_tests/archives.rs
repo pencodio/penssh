@@ -25,12 +25,12 @@ const EXTRACT_HINT: &str = "The folder is made when it does not exist. Files tha
 /// sort before the other files land in the first rows, where a click can reach them.
 ///
 /// @param harness the window.
-/// @param local true for the local pane.
+/// @param side the pane.
 /// @param names the names of the new files.
-fn add_files(harness: &mut Harness<'_, SftpWindow>, local: bool, names: &[&str]) {
+fn add_files(harness: &mut Harness<'_, SftpWindow>, side: Side, names: &[&str]) {
     let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
     harness.state_mut().change_snapshot(move |snapshot| {
-        let pane = if local {
+        let pane = if side.is_local() {
             &mut snapshot.local
         } else {
             &mut snapshot.remote
@@ -57,17 +57,17 @@ fn add_files(harness: &mut Harness<'_, SftpWindow>, local: bool, names: &[&str])
 /// The centre of a pane row by name.
 ///
 /// @param harness the window.
-/// @param local true for the local pane.
+/// @param side the pane.
 /// @param name the row's name.
 /// @return the point to click.
-fn row_pos(harness: &Harness<'_, SftpWindow>, local: bool, name: &str) -> Pos2 {
+fn row_pos(harness: &Harness<'_, SftpWindow>, side: Side, name: &str) -> Pos2 {
     let index = harness
         .state()
-        .pane_state(local)
+        .pane_state(side)
         .rows()
         .position(|row| row.name == name)
         .unwrap();
-    let x = if local { 150.0 } else { 700.0 };
+    let x = if side.is_local() { 150.0 } else { 700.0 };
     Pos2::new(x, row_y(u16::try_from(index).unwrap()))
 }
 
@@ -84,10 +84,10 @@ fn ctrl_click(harness: &mut Harness<'_, SftpWindow>, pos: Pos2) {
 /// Selects a row and opens its menu.
 ///
 /// @param harness the window.
-/// @param local true for the local pane.
+/// @param side the pane.
 /// @param name the row's name.
-fn menu_on(harness: &mut Harness<'_, SftpWindow>, local: bool, name: &str) {
-    let pos = row_pos(harness, local, name);
+fn menu_on(harness: &mut Harness<'_, SftpWindow>, side: Side, name: &str) {
+    let pos = row_pos(harness, side, name);
     click_at(harness, pos, PointerButton::Primary);
     click_at(harness, pos, PointerButton::Secondary);
 }
@@ -175,17 +175,17 @@ fn painted_contains(harness: &Harness<'_, SftpWindow>, text: &str) -> bool {
 /// The open Compress dialog's name and its problem, as the dialog's checks give them.
 ///
 /// @param harness the window.
-/// @param local true for the local pane.
+/// @param side the pane.
 /// @return the archive name, its format and the red hint.
 fn compress_state(
     harness: &Harness<'_, SftpWindow>,
-    local: bool,
+    side: Side,
 ) -> (String, ArchiveKind, Option<String>) {
     match harness.state().archive_state() {
         Some(ArchiveDialog::Compress(dialog)) => (
             dialog.archive_name().to_owned(),
             dialog.format(),
-            dialog.name_problem(harness.state().pane_state(local)),
+            dialog.name_problem(harness.state().pane_state(side)),
         ),
         _ => panic!("no Compress dialog is open"),
     }
@@ -251,7 +251,7 @@ fn the_extract_lines_need_every_selected_entry_to_be_an_archive() {
     // Every row selected: folders and files that are not archives come along.
     harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
     harness.run_steps(STEPS);
-    let pos = row_pos(&harness, false, SERVER_ARCHIVE);
+    let pos = row_pos(&harness, Side::Remote, SERVER_ARCHIVE);
     click_at(&mut harness, pos, PointerButton::Secondary);
     assert!(harness.query_by_label("Compress…").is_some());
     assert!(harness.query_by_label("Extract here").is_none());
@@ -262,16 +262,16 @@ fn the_extract_lines_need_every_selected_entry_to_be_an_archive() {
 fn the_local_pane_has_the_extract_lines_on_a_zip() {
     let mut harness = super::sftp_window();
     harness.run_steps(STEPS);
-    add_files(&mut harness, true, &["a-site.zip", "b-notes.txt"]);
-    menu_on(&mut harness, true, "a-site.zip");
+    add_files(&mut harness, Side::Local, &["a-site.zip", "b-notes.txt"]);
+    menu_on(&mut harness, Side::Local, "a-site.zip");
     assert!(!is_off(&harness, "Extract here"));
     assert!(!is_off(&harness, "Extract to…"));
     // A zip with a file that is not an archive: no Extract lines.
     harness.key_press(Key::Escape);
     harness.run_steps(STEPS);
-    let other = row_pos(&harness, true, "b-notes.txt");
+    let other = row_pos(&harness, Side::Local, "b-notes.txt");
     ctrl_click(&mut harness, other);
-    let zip = row_pos(&harness, true, "a-site.zip");
+    let zip = row_pos(&harness, Side::Local, "a-site.zip");
     click_at(&mut harness, zip, PointerButton::Secondary);
     assert!(harness.query_by_label("Compress…").is_some());
     assert!(harness.query_by_label("Extract here").is_none());
@@ -297,7 +297,7 @@ fn a_folder_named_like_an_archive_is_not_extracted() {
         listing.serial += 1;
     });
     harness.run_steps(STEPS);
-    menu_on(&mut harness, true, "a-old.zip");
+    menu_on(&mut harness, Side::Local, "a-old.zip");
     assert!(harness.query_by_label("Compress…").is_some());
     assert!(harness.query_by_label("Extract here").is_none());
 }
@@ -360,8 +360,8 @@ fn a_zip_without_unzip_gives_its_own_tooltip() {
     harness
         .state_mut()
         .change_snapshot(move |snapshot| snapshot.archive_tools = no_unzip);
-    add_files(&mut harness, false, &["site.zip"]);
-    menu_on(&mut harness, false, "site.zip");
+    add_files(&mut harness, Side::Remote, &["site.zip"]);
+    menu_on(&mut harness, Side::Remote, "site.zip");
     assert!(tooltip_of(
         &mut harness,
         "Extract to…",
@@ -420,7 +420,7 @@ fn the_local_dialog_starts_with_the_folder_name_and_zip() {
     assert_eq!(harness.state().dialog(), Some(SftpDialog::Archive));
     assert!(painted(&harness, "Compress 3 files"));
     assert!(painted(&harness, "Windows opens .zip files by itself."));
-    let (name, format, problem) = compress_state(&harness, true);
+    let (name, format, problem) = compress_state(&harness, Side::Local);
     assert_eq!(name, "2026.zip");
     assert_eq!(format, ArchiveKind::Zip);
     assert_eq!(problem, None);
@@ -443,7 +443,7 @@ fn the_server_dialog_starts_with_tar_gz_and_a_folder_name() {
     harness.get_by_label("Compress…").click();
     harness.run_steps(STEPS);
     assert!(painted(&harness, "Compress html"));
-    let (name, format, _) = compress_state(&harness, false);
+    let (name, format, _) = compress_state(&harness, Side::Remote);
     assert_eq!(name, "html.tar.gz");
     assert_eq!(format, ArchiveKind::TarGz);
     assert!(painted(&harness, ".tar.gz keeps permissions and links."));
@@ -453,11 +453,11 @@ fn the_server_dialog_starts_with_tar_gz_and_a_folder_name() {
 fn a_taken_default_name_gets_a_number() {
     let mut harness = super::sftp_window();
     harness.run_steps(STEPS);
-    add_files(&mut harness, true, &["2026.zip"]);
+    add_files(&mut harness, Side::Local, &["2026.zip"]);
     let ctx = harness.ctx.clone();
     assert!(harness.state_mut().show_screen(&ctx, "2.17"));
     harness.run_steps(STEPS);
-    assert_eq!(compress_state(&harness, true).0, "2026 (1).zip");
+    assert_eq!(compress_state(&harness, Side::Local).0, "2026 (1).zip");
 }
 
 #[test]
@@ -465,7 +465,7 @@ fn choosing_a_format_changes_the_ending_of_the_name() {
     let mut harness = sftp_screen("2.17");
     harness.get_by_label(".tar.gz").click();
     harness.run_steps(STEPS);
-    let (name, format, _) = compress_state(&harness, true);
+    let (name, format, _) = compress_state(&harness, Side::Local);
     assert_eq!((name.as_str(), format), ("2026.tar.gz", ArchiveKind::TarGz));
     assert!(painted(
         &harness,
@@ -473,20 +473,20 @@ fn choosing_a_format_changes_the_ending_of_the_name() {
     ));
     harness.get_by_label(".zip").click();
     harness.run_steps(STEPS);
-    assert_eq!(compress_state(&harness, true).0, "2026.zip");
+    assert_eq!(compress_state(&harness, Side::Local).0, "2026.zip");
 
     // A name that ends in neither keeps its text.
     type_text(&mut harness, "photos");
     harness.get_by_label(".tar.gz").click();
     harness.run_steps(STEPS);
-    assert_eq!(compress_state(&harness, true).0, "photos");
+    assert_eq!(compress_state(&harness, Side::Local).0, "photos");
 }
 
 #[test]
 fn each_name_problem_turns_compress_off_with_its_hint() {
     let mut harness = super::sftp_window();
     harness.run_steps(STEPS);
-    add_files(&mut harness, true, &["photos.zip"]);
+    add_files(&mut harness, Side::Local, &["photos.zip"]);
     let ctx = harness.ctx.clone();
     assert!(harness.state_mut().show_screen(&ctx, "2.17"));
     harness.run_steps(STEPS);
@@ -505,7 +505,7 @@ fn each_name_problem_turns_compress_off_with_its_hint() {
     for (typed, hint) in cases {
         type_text(&mut harness, typed);
         assert_eq!(
-            compress_state(&harness, true).2.as_deref(),
+            compress_state(&harness, Side::Local).2.as_deref(),
             Some(hint),
             "{typed:?}"
         );
@@ -515,7 +515,7 @@ fn each_name_problem_turns_compress_off_with_its_hint() {
     // A free name brings it back.
     type_text(&mut harness, "pictures.zip");
     assert!(!is_off(&harness, "Compress"));
-    assert_eq!(compress_state(&harness, true).2, None);
+    assert_eq!(compress_state(&harness, Side::Local).2, None);
 }
 
 #[test]
@@ -583,7 +583,7 @@ fn a_format_without_its_tools_is_off_and_cannot_be_chosen() {
         ".zip needs zip on the server, which was not found. .tar.gz keeps permissions and links."
     ));
     // The typed name exists in the folder: Compress is off until it is free.
-    let (name, format, problem) = compress_state(&harness, false);
+    let (name, format, problem) = compress_state(&harness, Side::Remote);
     assert_eq!(
         (name.as_str(), format),
         (SERVER_ARCHIVE, ArchiveKind::TarGz)
@@ -602,7 +602,7 @@ fn a_format_without_its_tools_is_off_and_cannot_be_chosen() {
     // A click on the off .zip changes nothing.
     harness.get_by_label(".zip").click();
     harness.run_steps(STEPS);
-    let (name, format, _) = compress_state(&harness, false);
+    let (name, format, _) = compress_state(&harness, Side::Remote);
     assert_eq!((name.as_str(), format), ("html.tar.gz", ArchiveKind::TarGz));
 }
 
@@ -617,10 +617,10 @@ fn the_default_format_is_the_one_the_server_can_make() {
     harness
         .state_mut()
         .change_snapshot(move |snapshot| snapshot.archive_tools = only_zip);
-    menu_on(&mut harness, false, "html");
+    menu_on(&mut harness, Side::Remote, "html");
     harness.get_by_label("Compress…").click();
     harness.run_steps(STEPS);
-    let (name, format, _) = compress_state(&harness, false);
+    let (name, format, _) = compress_state(&harness, Side::Remote);
     assert_eq!((name.as_str(), format), ("html.zip", ArchiveKind::Zip));
     assert!(is_off(&harness, ".tar.gz"));
 }
@@ -629,8 +629,8 @@ fn the_default_format_is_the_one_the_server_can_make() {
 fn a_server_name_with_a_line_break_cannot_be_compressed() {
     let mut harness = super::sftp_window();
     harness.run_steps(STEPS);
-    add_files(&mut harness, false, &["two\nlines.txt"]);
-    menu_on(&mut harness, false, "two\nlines.txt");
+    add_files(&mut harness, Side::Remote, &["two\nlines.txt"]);
+    menu_on(&mut harness, Side::Remote, "two\nlines.txt");
     harness.get_by_label("Compress…").click();
     harness.run_steps(STEPS);
     assert!(painted(
@@ -658,8 +658,8 @@ fn extract_to_starts_with_the_archive_stem_in_the_pane_folder() {
 fn extract_to_in_the_local_pane_uses_a_windows_path() {
     let mut harness = super::sftp_window();
     harness.run_steps(STEPS);
-    add_files(&mut harness, true, &["a-site.zip"]);
-    menu_on(&mut harness, true, "a-site.zip");
+    add_files(&mut harness, Side::Local, &["a-site.zip"]);
+    menu_on(&mut harness, Side::Local, "a-site.zip");
     harness.get_by_label("Extract to…").click();
     harness.run_steps(STEPS);
     assert_eq!(extract_text(&harness), "D:\\Photos\\2026\\a-site");
@@ -737,9 +737,9 @@ fn enter_with_a_bad_folder_keeps_extract_to_open_and_sends_nothing() {
 fn several_archives_go_into_folders_named_after_them() {
     let mut harness = super::sftp_window();
     harness.run_steps(STEPS);
-    add_files(&mut harness, false, &["site.zip", SERVER_ARCHIVE]);
-    let first = row_pos(&harness, false, "site.zip");
-    let second = row_pos(&harness, false, SERVER_ARCHIVE);
+    add_files(&mut harness, Side::Remote, &["site.zip", SERVER_ARCHIVE]);
+    let first = row_pos(&harness, Side::Remote, "site.zip");
+    let second = row_pos(&harness, Side::Remote, SERVER_ARCHIVE);
     click_at(&mut harness, first, PointerButton::Primary);
     ctrl_click(&mut harness, second);
     click_at(&mut harness, second, PointerButton::Secondary);

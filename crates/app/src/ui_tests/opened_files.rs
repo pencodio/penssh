@@ -15,7 +15,7 @@ fn enter_on_a_remote_file_opens_it_for_editing_and_stop_ends_it() {
     harness.run_steps(STEPS);
     click_at(&mut harness, REMOTE_FILE_ROW, PointerButton::Primary);
     assert_eq!(
-        selected(harness.state(), false),
+        selected(harness.state(), Side::Remote),
         vec!["composer.json".to_owned()]
     );
     harness.key_press(Key::Enter);

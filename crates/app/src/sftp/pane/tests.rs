@@ -3,7 +3,7 @@
 use super::{KeyOutcome, ListKey, Opened, Pane, format_size, group_thousands};
 use penssh_core::entry::SortColumn;
 use penssh_core::fixtures;
-use penssh_core::sftp::{Folder, ListKind, Listing};
+use penssh_core::sftp::{Folder, ListKind, Listing, Side};
 use std::sync::Arc;
 
 #[test]
@@ -91,7 +91,7 @@ fn a_filter_that_hid_the_cursor_row_gives_it_back_when_cleared() {
 
 #[test]
 fn the_remote_list_has_no_parent_row() {
-    let mut remote = Pane::new(false);
+    let mut remote = Pane::new(Side::Remote);
     remote.apply(&Listing {
         serial: 1,
         folder: Folder::from_remote_path("/var/www/shop"),
@@ -120,7 +120,7 @@ fn the_remote_list_has_no_parent_row() {
 }
 
 fn photos() -> Pane {
-    let mut pane = Pane::new(true);
+    let mut pane = Pane::new(Side::Local);
     assert!(pane.apply(&listing(1, &["Photos", "2026"], ListKind::Open, None)));
     pane
 }
@@ -145,7 +145,7 @@ fn typed_paths_ignore_slashes_and_go_up() {
         "D:\\Photos\\2025"
     );
     assert_eq!(pane.typed_target("  "), None);
-    let mut remote = Pane::new(false);
+    let mut remote = Pane::new(Side::Remote);
     remote.apply(&Listing {
         serial: 1,
         folder: Folder::from_remote_path("/var/www"),
@@ -322,7 +322,7 @@ fn a_refresh_under_a_filter_keeps_the_selection_and_cursor_by_name() {
 #[test]
 fn the_pane_shares_the_listing_instead_of_copying_it() {
     let entries = Arc::new(fixtures::local_folder("D:", &["Photos", "2026"]).unwrap());
-    let mut pane = Pane::new(true);
+    let mut pane = Pane::new(Side::Local);
     pane.apply(&Listing {
         serial: 1,
         folder: Folder::local("D:", vec!["Photos".to_owned(), "2026".to_owned()]),

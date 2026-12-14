@@ -11,7 +11,7 @@ use super::*;
 fn delete_from_the_local_pane_removes_the_selection_after_confirming() {
     let mut harness = sftp_window();
     harness.run_steps(STEPS);
-    let before = harness.state().pane_state(true).row_count();
+    let before = harness.state().pane_state(Side::Local).row_count();
     click_local_delete(&mut harness);
     harness.run_steps(STEPS);
     assert_eq!(harness.state().dialog(), Some(SftpDialog::Delete));
@@ -24,20 +24,23 @@ fn delete_from_the_local_pane_removes_the_selection_after_confirming() {
     }
     harness.run_steps(STEPS);
     assert_eq!(harness.state().dialog(), None);
-    assert_eq!(harness.state().pane_state(true).row_count(), before - 3);
+    assert_eq!(
+        harness.state().pane_state(Side::Local).row_count(),
+        before - 3
+    );
 }
 
 #[test]
 fn escape_closes_the_delete_dialog_without_deleting() {
     let mut harness = sftp_window();
     harness.run_steps(STEPS);
-    let before = harness.state().pane_state(true).row_count();
+    let before = harness.state().pane_state(Side::Local).row_count();
     click_local_delete(&mut harness);
     harness.run_steps(STEPS);
     harness.key_press(Key::Escape);
     harness.run_steps(STEPS);
     assert_eq!(harness.state().dialog(), None);
-    assert_eq!(harness.state().pane_state(true).row_count(), before);
+    assert_eq!(harness.state().pane_state(Side::Local).row_count(), before);
 }
 
 #[test]
@@ -49,12 +52,12 @@ fn arrow_keys_move_the_selection() {
     harness.key_press(Key::ArrowDown);
     harness.run_steps(STEPS);
     assert_eq!(
-        selected(harness.state(), true),
+        selected(harness.state(), Side::Local),
         vec!["Screenshots".to_owned()]
     );
     harness.key_press_modifiers(Modifiers::SHIFT, Key::ArrowDown);
     harness.run_steps(STEPS);
-    assert_eq!(selected(harness.state(), true).len(), 2);
+    assert_eq!(selected(harness.state(), Side::Local).len(), 2);
 }
 
 #[test]
@@ -74,7 +77,7 @@ fn f2_renames_the_row_under_the_cursor() {
     assert_eq!(harness.state().dialog(), None);
     let names: Vec<&str> = harness
         .state()
-        .pane_state(true)
+        .pane_state(Side::Local)
         .rows()
         .map(|row| row.name.as_str())
         .collect();
@@ -93,7 +96,7 @@ fn right_click_opens_a_menu_that_escape_closes() {
         PointerButton::Secondary,
     );
     assert!(harness.state().menu_open());
-    assert_eq!(selected(harness.state(), true).len(), 3);
+    assert_eq!(selected(harness.state(), Side::Local).len(), 3);
     harness.key_press(Key::Escape);
     harness.run_steps(STEPS);
     assert!(!harness.state().menu_open());
@@ -108,7 +111,10 @@ fn a_click_selects_one_row_and_ctrl_click_adds_one() {
         Pos2::new(150.0, row_y(0)),
         PointerButton::Primary,
     );
-    assert_eq!(selected(harness.state(), true), vec!["Holiday".to_owned()]);
+    assert_eq!(
+        selected(harness.state(), Side::Local),
+        vec!["Holiday".to_owned()]
+    );
     // Ctrl held down while clicking the second row.
     harness.event(Event::ModifiersChanged(Modifiers::COMMAND));
     click_at(
@@ -117,7 +123,7 @@ fn a_click_selects_one_row_and_ctrl_click_adds_one() {
         PointerButton::Primary,
     );
     harness.event(Event::ModifiersChanged(Modifiers::NONE));
-    assert_eq!(selected(harness.state(), true).len(), 2);
+    assert_eq!(selected(harness.state(), Side::Local).len(), 2);
 }
 
 /// Tells whether a button or menu line is off.

@@ -9,7 +9,6 @@ use super::main_window::terminal_request;
 use super::opened_files::run_until;
 use super::permissions::row_y;
 use super::*;
-
 use penssh_core::sftp::Side;
 use penssh_core::ssh::LogLevel;
 use penssh_core::ssh::plan::HostRef;
@@ -63,8 +62,8 @@ fn fixture_window() -> Harness<'static, Driven> {
 /// @return the harness.
 fn window_before_listing() -> Harness<'static, Driven> {
     driven(SftpWindow::with_fixtures_changed("web-01", |snapshot| {
-        for local in [true, false] {
-            let pane = snapshot.pane_mut(local);
+        for side in [Side::Local, Side::Remote] {
+            let pane = snapshot.pane_mut(side);
             pane.listing = None;
             pane.loading = true;
         }
@@ -117,28 +116,28 @@ fn click_terminal_button(harness: &mut Harness<'static, Driven>, side: Side) {
 /// The centre of a pane row by name.
 ///
 /// @param harness the window.
-/// @param local true for the local pane.
+/// @param side the pane.
 /// @param name the row's name.
 /// @return the point to click.
-fn row_pos(harness: &Harness<'static, Driven>, local: bool, name: &str) -> Pos2 {
+fn row_pos(harness: &Harness<'static, Driven>, side: Side, name: &str) -> Pos2 {
     let index = harness
         .state()
         .window
-        .pane_state(local)
+        .pane_state(side)
         .rows()
         .position(|row| row.name == name)
         .unwrap();
-    let x = if local { 150.0 } else { 700.0 };
+    let x = if side.is_local() { 150.0 } else { 700.0 };
     Pos2::new(x, row_y(u16::try_from(index).unwrap()))
 }
 
 /// Right-clicks a row and chooses Open in terminal.
 ///
 /// @param harness the window.
-/// @param local true for the local pane.
+/// @param side the pane.
 /// @param name the row's name.
-fn choose_on_row(harness: &mut Harness<'static, Driven>, local: bool, name: &str) {
-    let pos = row_pos(harness, local, name);
+fn choose_on_row(harness: &mut Harness<'static, Driven>, side: Side, name: &str) {
+    let pos = row_pos(harness, side, name);
     click_at(harness, pos, PointerButton::Secondary);
     harness.get_by_label("Open in terminal").click();
     harness.run_steps(STEPS);
@@ -147,20 +146,20 @@ fn choose_on_row(harness: &mut Harness<'static, Driven>, local: bool, name: &str
 /// The folder a pane shows.
 ///
 /// @param harness the window.
-/// @param local true for the local pane.
+/// @param side the pane.
 /// @return the folder.
-fn pane_folder(harness: &Harness<'static, Driven>, local: bool) -> Folder {
-    harness.state().window.pane_state(local).folder()
+fn pane_folder(harness: &Harness<'static, Driven>, side: Side) -> Folder {
+    harness.state().window.pane_state(side).folder()
 }
 
 /// The folder of a row of a pane, as opening it would list it.
 ///
 /// @param harness the window.
-/// @param local true for the local pane.
+/// @param side the pane.
 /// @param name the row's name.
 /// @return the pane's folder with the name after it.
-fn child_folder(harness: &Harness<'static, Driven>, local: bool, name: &str) -> Folder {
-    let mut folder = pane_folder(harness, local);
+fn child_folder(harness: &Harness<'static, Driven>, side: Side, name: &str) -> Folder {
+    let mut folder = pane_folder(harness, side);
     folder.parts.push(name.to_owned());
     folder
 }
@@ -242,7 +241,7 @@ fn the_local_button_opens_the_folder_the_pane_shows() {
     let mut harness = fixture_window();
     assert!(!button_is_off(&harness, Side::Local));
     click_terminal_button(&mut harness, Side::Local);
-    let folder = pane_folder(&harness, true);
+    let folder = pane_folder(&harness, Side::Local);
     assert_eq!(
         harness.state().actions,
         [SftpAction::OpenLocalTerminal { folder }]
@@ -253,7 +252,7 @@ fn the_local_button_opens_the_folder_the_pane_shows() {
 fn the_remote_button_sends_the_target_the_folder_and_the_server_command() {
     let mut harness = fixture_window();
     click_terminal_button(&mut harness, Side::Remote);
-    let folder = pane_folder(&harness, false);
+    let folder = pane_folder(&harness, Side::Remote);
     assert_eq!(folder.text(), "/var/www/shop");
     let SftpAction::OpenTerminal {
         remote_command,
@@ -309,7 +308,7 @@ fn the_remote_button_stays_on_while_disconnected_after_a_listing() {
         harness.run_steps(STEPS);
         assert!(!button_is_off(&harness, Side::Remote));
         click_terminal_button(&mut harness, Side::Remote);
-        let folder = pane_folder(&harness, false);
+        let folder = pane_folder(&harness, Side::Remote);
         assert_eq!(harness.state().actions, [remote_action(folder)]);
     }
 }
@@ -318,25 +317,25 @@ fn the_remote_button_stays_on_while_disconnected_after_a_listing() {
 fn the_menu_line_opens_a_folder_row_a_link_to_a_folder_and_otherwise_the_pane_folder() {
     // A folder row of each pane.
     let mut harness = fixture_window();
-    choose_on_row(&mut harness, true, "Holiday");
-    let holiday = child_folder(&harness, true, "Holiday");
+    choose_on_row(&mut harness, Side::Local, "Holiday");
+    let holiday = child_folder(&harness, Side::Local, "Holiday");
     assert_eq!(
         harness.state().actions,
         [SftpAction::OpenLocalTerminal { folder: holiday }]
     );
     let mut harness = fixture_window();
-    choose_on_row(&mut harness, false, "html");
-    let html = child_folder(&harness, false, "html");
+    choose_on_row(&mut harness, Side::Remote, "html");
+    let html = child_folder(&harness, Side::Remote, "html");
     assert_eq!(harness.state().actions, [remote_action(html)]);
     // A link to a folder is opened by its own path.
     let mut harness = fixture_window();
-    choose_on_row(&mut harness, false, "current");
-    let current = child_folder(&harness, false, "current");
+    choose_on_row(&mut harness, Side::Remote, "current");
+    let current = child_folder(&harness, Side::Remote, "current");
     assert_eq!(harness.state().actions, [remote_action(current)]);
     // A file row opens the pane's folder.
     let mut harness = fixture_window();
-    choose_on_row(&mut harness, false, "index.php");
-    let shop = pane_folder(&harness, false);
+    choose_on_row(&mut harness, Side::Remote, "index.php");
+    let shop = pane_folder(&harness, Side::Remote);
     assert_eq!(harness.state().actions, [remote_action(shop)]);
 }
 
@@ -362,8 +361,8 @@ fn few_rows(harness: &mut Harness<'static, Driven>) {
 fn the_menu_line_opens_the_pane_folder_for_several_rows_and_empty_space() {
     // Two folders selected: no single folder, so the pane's folder.
     let mut harness = fixture_window();
-    let holiday = row_pos(&harness, true, "Holiday");
-    let screenshots = row_pos(&harness, true, "Screenshots");
+    let holiday = row_pos(&harness, Side::Local, "Holiday");
+    let screenshots = row_pos(&harness, Side::Local, "Screenshots");
     click_at(&mut harness, holiday, PointerButton::Primary);
     harness.event(Event::ModifiersChanged(Modifiers::COMMAND));
     click_at(&mut harness, screenshots, PointerButton::Primary);
@@ -371,7 +370,7 @@ fn the_menu_line_opens_the_pane_folder_for_several_rows_and_empty_space() {
     click_at(&mut harness, holiday, PointerButton::Secondary);
     harness.get_by_label("Open in terminal").click();
     harness.run_steps(STEPS);
-    let folder = pane_folder(&harness, true);
+    let folder = pane_folder(&harness, Side::Local);
     assert_eq!(
         harness.state().actions,
         [SftpAction::OpenLocalTerminal { folder }]
@@ -383,7 +382,7 @@ fn the_menu_line_opens_the_pane_folder_for_several_rows_and_empty_space() {
     click_at(&mut harness, EMPTY_SPACE, PointerButton::Secondary);
     harness.get_by_label("Open in terminal").click();
     harness.run_steps(STEPS);
-    let shop = pane_folder(&harness, false);
+    let shop = pane_folder(&harness, Side::Remote);
     assert_eq!(harness.state().actions, [remote_action(shop)]);
 }
 

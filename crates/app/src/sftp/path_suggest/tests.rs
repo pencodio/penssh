@@ -7,7 +7,7 @@ use super::*;
 /// The remote place /var/www with home /home/deploy.
 fn remote() -> Place {
     Place {
-        local: false,
+        side: Side::Remote,
         current: Folder::from_remote_path("/var/www"),
         home: Some(Folder::from_remote_path("/home/deploy")),
     }
@@ -126,7 +126,7 @@ fn local_tab_ignores_case_and_keeps_the_typed_slash() {
     let mut suggestions = Suggestions::default();
     suggestions.begin();
     let place = Place {
-        local: true,
+        side: Side::Local,
         current: Folder::local("D:", Vec::new()),
         home: None,
     };
