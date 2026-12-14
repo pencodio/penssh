@@ -74,20 +74,14 @@ impl MainWindow {
                     ui.spacing_mut().item_spacing.y = 10.0;
                     let hint =
                         name_hint(saved_profiles, dialog_state.editing.as_deref(), &form.name);
-                    field_with_hint(ui, "Name", hint.as_deref(), |ui| {
-                        let response = pen::text_input(
-                            ui,
-                            "name",
-                            &mut form.name,
-                            "",
-                            full,
-                            marked(InputStyle::default(), &errors.name),
-                        );
-                        if focus {
-                            response.request_focus();
-                        }
-                        error_text(ui, errors.name.as_deref());
-                    });
+                    name_row(
+                        ui,
+                        &mut form.name,
+                        errors.name.as_deref(),
+                        hint.as_deref(),
+                        focus,
+                        full,
+                    );
                     ui.horizontal_top(|ui| {
                         field_width(ui, full - 90.0, "Host", |ui| {
                             pen::text_input(
@@ -472,5 +466,34 @@ fn field_with_hint(ui: &mut Ui, label: &str, alias: Option<&str>, control: impl 
             },
         );
         control(ui);
+    });
+}
+
+/// Draws the Name row: the label with its hint, the input and its error.
+///
+/// @param ui the dialog body.
+/// @param name the name being typed.
+/// @param error the error under the input, or None.
+/// @param hint the alias for the hint, or None for no hint.
+/// @param focus true to give the input the keyboard.
+/// @param width the input width.
+fn name_row(
+    ui: &mut Ui,
+    name: &mut String,
+    error: Option<&str>,
+    hint: Option<&str>,
+    focus: bool,
+    width: f32,
+) {
+    field_with_hint(ui, "Name", hint, |ui| {
+        let style = InputStyle {
+            error: error.is_some(),
+            ..InputStyle::default()
+        };
+        let response = pen::text_input(ui, "name", name, "", width, style);
+        if focus {
+            response.request_focus();
+        }
+        error_text(ui, error);
     });
 }
