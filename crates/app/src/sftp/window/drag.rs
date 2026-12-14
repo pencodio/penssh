@@ -15,7 +15,7 @@ impl SftpWindow {
 
     /// Starts dragging the selection of a pane.
     ///
-    /// @param local the pane the rows come from.
+    /// @param side the pane the rows come from.
     /// @param pos a fixed pointer position (design preview), or None.
     pub(super) fn start_drag(&mut self, side: Side, pos: Option<Pos2>) {
         let label = describe(&self.pane(side).selected_entries());

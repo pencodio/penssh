@@ -33,7 +33,7 @@ impl SftpWindow {
     /// Rename while the pane is not ready; in the remote pane also, with a tooltip, while the
     /// server's tools are unknown or missing.
     ///
-    /// @param local the pane the menu belongs to.
+    /// @param side the pane the menu belongs to.
     /// @return the lines and what each does.
     pub(super) fn archive_menu_lines(&self, side: Side) -> (Vec<MenuItem>, Vec<MenuAction>) {
         let tools = self.snapshot.archive_tools;

@@ -9,8 +9,10 @@ use super::{
 use crate::archive::ArchiveTools;
 
 /// One of the two panes of an SFTP window: this PC on the left, the server on the right.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// The default is the local pane, the one active when a window opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Side {
+    #[default]
     Local,
     Remote,
 }

@@ -317,7 +317,7 @@ impl SftpWindow {
     /// Carries out a menu line.
     ///
     /// @param ctx the egui context.
-    /// @param local the pane the menu belongs to.
+    /// @param side the pane the menu belongs to.
     /// @param action what to do.
     pub(super) fn menu_action(&mut self, ctx: &egui::Context, side: Side, action: MenuAction) {
         match action {

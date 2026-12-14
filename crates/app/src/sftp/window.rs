@@ -121,7 +121,7 @@ pub enum SftpAction {
 }
 
 /// The texts of the Delete dialog and what it deletes.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct DeleteInfo {
     side: Side,
     folder: Folder,
@@ -130,23 +130,6 @@ struct DeleteInfo {
     intro: String,
     names: Vec<String>,
     note: String,
-}
-
-impl Default for DeleteInfo {
-    /// An empty Delete dialog text, shown for no pane yet.
-    ///
-    /// @return the empty texts, for the local pane.
-    fn default() -> Self {
-        Self {
-            side: Side::Local,
-            folder: Folder::default(),
-            entries: Vec::new(),
-            title: String::new(),
-            intro: String::new(),
-            names: Vec::new(),
-            note: String::new(),
-        }
-    }
 }
 
 /// What the Rename / New folder dialog is for.
