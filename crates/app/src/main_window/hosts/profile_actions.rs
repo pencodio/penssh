@@ -503,7 +503,7 @@ impl MainWindow {
         let command = match command {
             Ok(command) => command,
             Err(_missing) => {
-                let reason = terminal::SSH_MISSING_TITLE.trim_end_matches('.').to_owned();
+                let reason = terminal::SSH_MISSING_TITLE.to_owned();
                 self.report_terminal(origin, Err(reason));
                 return;
             }
