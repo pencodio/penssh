@@ -6,6 +6,9 @@ them and cannot know where you moved them. Set their place in the terminal progr
 (PenSSH does remember its own main and SFTP windows; see "Where windows open" in
 [Uploads, downloads and opening files](transfers.md).)
 
+For a terminal that starts in a folder of an SFTP pane, see
+[Open a terminal from the SFTP window](open-terminal.md).
+
 ## Windows Terminal
 
 Open Windows Terminal, then **Settings** > **Startup**:

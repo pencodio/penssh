@@ -37,6 +37,6 @@ Milestones in order. Details for each are in `docs/brief.md`; the full behaviour
     paste in the same pane copies or moves on that side (Rust on this PC, `cp` / `mv` or an SFTP
     rename on the server), a paste in the other pane uploads or downloads through the queue;
     the local pane shares the Windows clipboard with Explorer; paste never replaces a file.
-14. **Open terminal per pane**: the SFTP toolbar's Open terminal goes; each pane gets a terminal
+14. **Open terminal per pane** (done): the SFTP toolbar's Open terminal goes; each pane gets a terminal
     button and the row menus "Open in terminal": the remote pane opens `ssh` in the folder it
     shows, the local pane the default Windows terminal in its folder. Independent of 12 and 13.

@@ -206,4 +206,3 @@ sentence about transfers, when both kinds of work exist.
 ## Coming later
 
 - Cut, Copy and Paste in both panes, which reuse the job rows described here.
-- A terminal button per pane.

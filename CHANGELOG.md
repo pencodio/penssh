@@ -16,6 +16,10 @@ First release.
   in Windows Credential Manager. PuTTY `.ppk` keys work in terminals. Profiles of an older PenSSH
   that logged in with the Agent are changed to Key; the old file is kept as
   `profiles.toml.before-keys`.
+- Open a terminal in the folder a pane shows: the terminal button of each pane and **Open in
+  terminal** in the right-click menus. The server pane opens an SSH terminal there, the PC pane
+  opens your default Windows terminal. The SFTP window's toolbar no longer has an Open terminal
+  button.
 - Open `~/.ssh/config` in your editor from the hosts list or the File menu.
 - Pause and resume transfers, one row or all of them. A transfer cut off by a lost connection, a
   closed window or a crash goes on from the byte where it stopped; unfinished transfers come back

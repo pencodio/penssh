@@ -7,7 +7,9 @@ An SSH profile manager and two-pane SFTP client for Windows, written in Rust wit
   of `~/.ssh/config`. A key's passphrase is asked once and can be saved in Windows Credential
   Manager.
 - Terminals open in Windows Terminal, PowerShell 7 or Windows PowerShell with `ssh.exe`, logged in
-  automatically through penssh's built-in key agent (keys stay in memory only).
+  automatically through penssh's built-in key agent (keys stay in memory only). Each pane of the
+  SFTP window has a terminal button and an Open in terminal menu line that start a terminal in
+  that folder, on the server or on your PC.
 - A two-pane SFTP window per server. Upload, download and drag files between the panes or drop
   them from Explorer. A queue shows the progress; many small files go in tar batches; a remote
   file opens in its Windows app and its saves go back to the server. Transfers can be paused and
@@ -56,6 +58,7 @@ with `penssh/`.
 - [Compress and extract](docs/guide/archives.md)
 - [Permissions and owners on the server](docs/guide/permissions.md)
 - [Last folders and bookmarks](docs/guide/places.md)
+- [Open a terminal from the SFTP window](docs/guide/open-terminal.md)
 - [Terminal window position](docs/guide/terminals.md)
 - [Installing OpenSSH Client](docs/guide/openssh-client.md) (terminals need `ssh.exe`; SFTP does not)
 
