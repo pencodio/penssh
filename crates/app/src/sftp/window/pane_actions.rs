@@ -4,10 +4,9 @@
 //! back, refreshing, copying paths, and starting a transfer.
 
 use super::BottomTab;
-use super::archive::side_of;
 use super::{
     Event, Folder, Key, KeyOutcome, ListKind, Modifiers, Opened, Pane, PaneEvent, PathBuf,
-    SftpCommand, SftpWindow, describe, egui,
+    SftpCommand, SftpWindow, Side, describe, egui,
 };
 use crate::sftp::pane::ListKey;
 
@@ -17,76 +16,76 @@ impl SftpWindow {
     /// Carries out what the user did in a pane.
     ///
     /// @param ctx the egui context.
-    /// @param local the pane.
+    /// @param side the pane.
     /// @param events what the user did.
     pub(super) fn handle_pane_events(
         &mut self,
         ctx: &egui::Context,
-        local: bool,
+        side: Side,
         events: Vec<PaneEvent>,
     ) {
         for event in events {
             match event {
-                PaneEvent::Back => self.go_back(local),
-                PaneEvent::Up => self.go_up(local),
+                PaneEvent::Back => self.go_back(side),
+                PaneEvent::Up => self.go_up(side),
                 PaneEvent::ToggleHidden => self.toggle_hidden(),
-                PaneEvent::Transfer => self.start_transfer(local, None),
+                PaneEvent::Transfer => self.start_transfer(side, None),
                 PaneEvent::NewFolder => {
-                    self.active_local = local;
-                    self.show_new_folder(local);
+                    self.active_side = side;
+                    self.show_new_folder(side);
                 }
                 PaneEvent::Delete => {
-                    self.active_local = local;
-                    self.show_delete(local);
+                    self.active_side = side;
+                    self.show_delete(side);
                 }
                 PaneEvent::Refresh => {
-                    self.active_local = local;
-                    self.refresh(local);
+                    self.active_side = side;
+                    self.refresh(side);
                 }
-                PaneEvent::Terminal => self.open_pane_terminal(side_of(local)),
+                PaneEvent::Terminal => self.open_pane_terminal(side),
                 PaneEvent::DriveMenu(pos) => self.open_drive_menu(ctx, pos),
-                PaneEvent::BookmarksMenu(pos) => self.open_bookmarks_menu(ctx, local, pos),
+                PaneEvent::BookmarksMenu(pos) => self.open_bookmarks_menu(ctx, side, pos),
                 PaneEvent::PathPart(index) => {
-                    self.active_local = local;
-                    let folder = self.pane(local).part_target(index);
-                    self.list(local, folder, ListKind::Open);
+                    self.active_side = side;
+                    let folder = self.pane(side).part_target(index);
+                    self.list(side, folder, ListKind::Open);
                 }
                 PaneEvent::PathTyped(typed) => {
-                    self.active_local = local;
-                    if let Some(folder) = self.pane(local).typed_target(&typed) {
-                        self.list(local, folder, ListKind::Open);
+                    self.active_side = side;
+                    if let Some(folder) = self.pane(side).typed_target(&typed) {
+                        self.list(side, folder, ListKind::Open);
                     }
                 }
                 PaneEvent::FocusList => {
-                    self.active_local = local;
-                    self.pane(local).cursor_or_first();
-                    let view = self.view(local);
+                    self.active_side = side;
+                    self.pane(side).cursor_or_first();
+                    let view = self.view(side);
                     view.show_cursor = true;
                     view.scroll_to_cursor = true;
                 }
                 PaneEvent::ListFolders(folder) => {
-                    self.handle.send(SftpCommand::ListFolders { local, folder });
+                    self.handle.send(SftpCommand::ListFolders { side, folder });
                 }
-                PaneEvent::Filter(filter) => self.pane(local).set_filter(&filter),
-                PaneEvent::Sort(column) => self.pane(local).sort_by(column),
+                PaneEvent::Filter(filter) => self.pane(side).set_filter(&filter),
+                PaneEvent::Sort(column) => self.pane(side).sort_by(column),
                 PaneEvent::Pressed {
                     row,
                     control,
                     shift,
                 } => {
-                    self.active_local = local;
-                    self.view(local).show_cursor = false;
+                    self.active_side = side;
+                    self.view(side).show_cursor = false;
                     ctx.memory_mut(|memory| {
                         if let Some(focused) = memory.focused() {
                             memory.surrender_focus(focused);
                         }
                     });
-                    self.pane(local).press(row, control, shift);
+                    self.pane(side).press(row, control, shift);
                 }
-                PaneEvent::Released { row, dragged } => self.pane(local).release(row, dragged),
-                PaneEvent::Opened(row) => self.open_row(local, row),
-                PaneEvent::ContextMenu { row, pos } => self.open_context_menu(ctx, local, row, pos),
-                PaneEvent::DragStarted => self.start_drag(local, None),
+                PaneEvent::Released { row, dragged } => self.pane(side).release(row, dragged),
+                PaneEvent::Opened(row) => self.open_row(side, row),
+                PaneEvent::ContextMenu { row, pos } => self.open_context_menu(ctx, side, row, pos),
+                PaneEvent::DragStarted => self.start_drag(side, None),
             }
         }
     }
@@ -104,15 +103,15 @@ impl SftpWindow {
         }
         if ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::L)) {
             // Ctrl+L: the active pane's address bar, all its text selected.
-            let local = self.active_local;
-            let text = self.pane(local).bar_folder().text();
-            self.view(local).edit_path(text);
+            let side = self.active_side;
+            let text = self.pane(side).bar_folder().text();
+            self.view(side).edit_path(text);
             return;
         }
         if ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::F)) {
             // Ctrl+F: the active pane's filter box, all its text selected.
-            let local = self.active_local;
-            self.view(local).focus_filter = true;
+            let side = self.active_side;
+            self.view(side).focus_filter = true;
             return;
         }
         if ctx.memory(|memory| memory.focused().is_some()) {
@@ -132,33 +131,36 @@ impl SftpWindow {
                 Key::F5 => ListKey::Refresh,
                 Key::A if modifiers.command => ListKey::SelectAll,
                 Key::D if modifiers.command => {
-                    self.toggle_bookmark(self.active_local);
+                    self.toggle_bookmark(self.active_side);
                     continue;
                 }
                 Key::Tab => {
                     // The other pane's list keeps its own cursor and selection. egui would
                     // give the keyboard to the first button: keep it in the lists.
-                    self.active_local = !self.active_local;
+                    self.active_side = match self.active_side {
+                        Side::Local => Side::Remote,
+                        Side::Remote => Side::Local,
+                    };
                     ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
-                    let view = self.view(self.active_local);
+                    let view = self.view(self.active_side);
                     view.show_cursor = true;
                     view.scroll_to_cursor = true;
                     continue;
                 }
                 _ => continue,
             };
-            let local = self.active_local;
-            let outcome = self.pane(local).key(list_key, modifiers.shift);
-            let view = self.view(local);
+            let side = self.active_side;
+            let outcome = self.pane(side).key(list_key, modifiers.shift);
+            let view = self.view(side);
             view.show_cursor = true;
             view.scroll_to_cursor = true;
             match outcome {
                 KeyOutcome::Done => {}
-                KeyOutcome::Open(row) => self.open_row(local, row),
-                KeyOutcome::Parent => self.go_up(local),
-                KeyOutcome::Rename => self.show_rename(local),
-                KeyOutcome::Delete => self.show_delete(local),
-                KeyOutcome::Refresh => self.refresh(local),
+                KeyOutcome::Open(row) => self.open_row(side, row),
+                KeyOutcome::Parent => self.go_up(side),
+                KeyOutcome::Rename => self.show_rename(side),
+                KeyOutcome::Delete => self.show_delete(side),
+                KeyOutcome::Refresh => self.refresh(side),
             }
         }
     }
@@ -168,15 +170,15 @@ impl SftpWindow {
     /// Opens a row: lists a folder; a local file opens in its Windows app, a remote file opens
     /// for editing (its row shows in the Queue tab).
     ///
-    /// @param local the pane.
+    /// @param side the pane.
     /// @param row the row.
-    pub(super) fn open_row(&mut self, local: bool, row: usize) {
-        self.active_local = local;
-        match self.pane(local).open_row(row) {
-            Opened::Folder(folder) => self.list(local, folder, ListKind::Open),
+    pub(super) fn open_row(&mut self, side: Side, row: usize) {
+        self.active_side = side;
+        match self.pane(side).open_row(row) {
+            Opened::Folder(folder) => self.list(side, folder, ListKind::Open),
             Opened::File(name) => {
-                let folder = self.pane(local).folder();
-                if local {
+                let folder = self.pane(side).folder();
+                if side.is_local() {
                     self.handle.send(SftpCommand::OpenLocal {
                         path: folder.local_path().join(name),
                     });
@@ -191,39 +193,39 @@ impl SftpWindow {
 
     /// Goes to the parent folder of a pane.
     ///
-    /// @param local the pane.
-    pub(super) fn go_up(&mut self, local: bool) {
-        self.active_local = local;
-        if let Some(folder) = self.pane(local).parent_target() {
-            self.list(local, folder, ListKind::Open);
+    /// @param side the pane.
+    pub(super) fn go_up(&mut self, side: Side) {
+        self.active_side = side;
+        if let Some(folder) = self.pane(side).parent_target() {
+            self.list(side, folder, ListKind::Open);
         }
     }
 
     /// Goes back to the folder shown before.
     ///
-    /// @param local the pane.
-    pub(super) fn go_back(&mut self, local: bool) {
-        self.active_local = local;
-        if !local && !self.connected() {
+    /// @param side the pane.
+    pub(super) fn go_back(&mut self, side: Side) {
+        self.active_side = side;
+        if side == Side::Remote && !self.connected() {
             return;
         }
-        if let Some(folder) = self.pane(local).back_target() {
-            self.list(local, folder, ListKind::Back);
+        if let Some(folder) = self.pane(side).back_target() {
+            self.list(side, folder, ListKind::Back);
         }
     }
 
     /// Lists a pane's folder again, keeping the selection by name.
     ///
-    /// @param local the pane.
-    pub(super) fn refresh(&mut self, local: bool) {
-        let pane = self.pane(local);
+    /// @param side the pane.
+    pub(super) fn refresh(&mut self, side: Side) {
+        let pane = self.pane(side);
         if !pane.loaded {
             return;
         }
         pane.notice = None;
         let folder = pane.folder();
-        self.list(local, folder, ListKind::Refresh);
-        if local {
+        self.list(side, folder, ListKind::Refresh);
+        if side.is_local() {
             self.handle.send(SftpCommand::Drives);
         }
     }
@@ -238,10 +240,10 @@ impl SftpWindow {
 
     /// Tells whether an action on a pane can run: the remote pane needs the connection.
     ///
-    /// @param local the pane.
+    /// @param side the pane.
     /// @return true when it can.
-    pub(super) fn pane_ready(&self, local: bool) -> bool {
-        if local {
+    pub(super) fn pane_ready(&self, side: Side) -> bool {
+        if side.is_local() {
             self.local.loaded
         } else {
             self.connected() && self.remote.loaded
@@ -251,9 +253,9 @@ impl SftpWindow {
     /// Copies the full paths of the selected rows, one per line.
     ///
     /// @param ctx the egui context.
-    /// @param local the pane.
-    pub(super) fn copy_paths(&mut self, ctx: &egui::Context, local: bool) {
-        let pane = self.pane(local);
+    /// @param side the pane.
+    pub(super) fn copy_paths(&mut self, ctx: &egui::Context, side: Side) {
+        let pane = self.pane(side);
         let paths: Vec<String> = pane
             .selected_entries()
             .iter()
@@ -268,23 +270,26 @@ impl SftpWindow {
 
     /// Gives a pane to read.
     ///
-    /// @param local true for the local pane.
+    /// @param side the pane.
     /// @return the pane.
-    pub(super) fn pane_of(&self, local: bool) -> &Pane {
-        if local { &self.local } else { &self.remote }
+    pub(super) fn pane_of(&self, side: Side) -> &Pane {
+        match side {
+            Side::Local => &self.local,
+            Side::Remote => &self.remote,
+        }
     }
 
     /// Tells why a transfer from a pane cannot start (the tooltip of the off Upload and Download
     /// buttons and menu lines).
     ///
-    /// @param from_local true for an upload (the local pane's selection), false for a download.
+    /// @param from_side the pane whose selection is sent: Local for an upload, Remote for a download.
     /// @return the reason, or None when the transfer can start.
-    pub(super) fn transfer_blocker(&self, from_local: bool) -> Option<&'static str> {
+    pub(super) fn transfer_blocker(&self, from_side: Side) -> Option<&'static str> {
         if !self.connected() {
             return Some("Not connected.");
         }
-        if self.pane_of(from_local).selected_entries().is_empty() {
-            return Some(if from_local {
+        if self.pane_of(from_side).selected_entries().is_empty() {
+            return Some(if from_side.is_local() {
                 "Select files in the local pane first."
             } else {
                 "Select files on the server first."
@@ -299,20 +304,20 @@ impl SftpWindow {
     /// Sends the selection of a pane to the current folder of the other pane (or to a picked
     /// folder) and shows the Queue tab. Core logs the "Upload … to …" line.
     ///
-    /// @param from_local true to upload the local selection, false to download the remote one.
+    /// @param from_side the pane whose selection is sent: Local uploads, Remote downloads.
     /// @param folder the local folder of a download picked with "Download to…", or None for the
     ///   local pane's folder.
-    pub(super) fn start_transfer(&mut self, from_local: bool, folder: Option<Folder>) {
-        if self.transfer_blocker(from_local).is_some() {
+    pub(super) fn start_transfer(&mut self, from_side: Side, folder: Option<Folder>) {
+        if self.transfer_blocker(from_side).is_some() {
             return;
         }
         let names: Vec<String> = self
-            .pane_of(from_local)
+            .pane_of(from_side)
             .selected_entries()
             .iter()
             .map(|entry| entry.name.clone())
             .collect();
-        if from_local {
+        if from_side.is_local() {
             let paths = names
                 .iter()
                 .map(|name| PathBuf::from(self.local.path_of(name)))
@@ -330,7 +335,7 @@ impl SftpWindow {
     /// Asks for a local folder with the Windows folder picker (starting in the local pane's
     /// folder) and downloads the remote selection into it.
     pub(super) fn pick_download_folder(&mut self) {
-        if self.transfer_blocker(false).is_some() {
+        if self.transfer_blocker(Side::Remote).is_some() {
             return;
         }
         let entries = self.remote.selected_entries();

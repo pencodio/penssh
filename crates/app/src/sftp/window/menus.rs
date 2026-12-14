@@ -4,10 +4,9 @@
 //! The menus of the SFTP window: opening the context, drive and bookmarks menus and running the
 //! chosen item.
 
-use super::archive::side_of;
 use super::{
     Folder, Icon, ListKind, Menu, MenuAction, MenuItem, MenuOutcome, OpenMenu, Pos2, SftpCommand,
-    SftpWindow, egui, pen, places, same_folder,
+    SftpWindow, Side, egui, pen, places, same_folder,
 };
 
 impl SftpWindow {
@@ -16,22 +15,22 @@ impl SftpWindow {
     /// Opens the right-click menu of a pane (screens 2.6 and 2.6b).
     ///
     /// @param ctx the egui context.
-    /// @param local the pane.
+    /// @param side the pane.
     /// @param row the row, or None for the free space.
     /// @param pos where the click was.
     pub(super) fn open_context_menu(
         &mut self,
         ctx: &egui::Context,
-        local: bool,
+        side: Side,
         row: Option<usize>,
         pos: Pos2,
     ) {
-        self.active_local = local;
-        let on_rows = self.pane(local).select_for_menu(row);
+        self.active_side = side;
+        let on_rows = self.pane(side).select_for_menu(row);
         // Remote lines are off while the connection is down.
-        let off = !self.pane_ready(local);
+        let off = !self.pane_ready(side);
         let (items, actions, width) = if on_rows {
-            let (label, icon) = if local {
+            let (label, icon) = if side.is_local() {
                 (
                     format!("Upload to {}", self.remote.path_text()),
                     Icon::Upload,
@@ -43,16 +42,16 @@ impl SftpWindow {
                 )
             };
             // The transfer lines are off for the same reasons as the toolbar buttons.
-            let blocker = self.transfer_blocker(local);
+            let blocker = self.transfer_blocker(side);
             let tooltip = blocker.unwrap_or("");
-            let (terminal_line, terminal_action) = self.terminal_menu_line(side_of(local));
+            let (terminal_line, terminal_action) = self.terminal_menu_line(side);
             let mut items = vec![
                 MenuItem::new("Open", "Enter", Some(Icon::File)).off_when(off, ""),
                 terminal_line,
                 MenuItem::new(label, "", Some(icon)).off_when(blocker.is_some(), tooltip),
             ];
             let mut actions = vec![MenuAction::Open, terminal_action, MenuAction::Transfer];
-            if !local {
+            if side == Side::Remote {
                 items.push(
                     MenuItem::new("Download to…", "", Some(Icon::Download))
                         .off_when(blocker.is_some(), tooltip),
@@ -60,7 +59,7 @@ impl SftpWindow {
                 actions.push(MenuAction::DownloadTo);
             }
             // Compress… and, on archives, Extract here and Extract to… (screens 2.6, 2.16).
-            let (archive_items, archive_actions) = self.archive_menu_lines(local);
+            let (archive_items, archive_actions) = self.archive_menu_lines(side);
             items.push(MenuItem::separator());
             actions.push(MenuAction::None);
             items.extend(archive_items);
@@ -70,7 +69,7 @@ impl SftpWindow {
                 MenuItem::new("Rename", "F2", None).off_when(off, ""),
             ]);
             actions.extend([MenuAction::None, MenuAction::Rename]);
-            if !local {
+            if side == Side::Remote {
                 // One permissions change runs at a time (screen 2.11).
                 let running = self.snapshot.permissions.is_some();
                 let tooltip = if running {
@@ -96,7 +95,7 @@ impl SftpWindow {
             actions.extend([MenuAction::CopyPath, MenuAction::None, MenuAction::Delete]);
             (items, actions, 236.0)
         } else {
-            let (terminal_line, terminal_action) = self.terminal_menu_line(side_of(local));
+            let (terminal_line, terminal_action) = self.terminal_menu_line(side);
             (
                 vec![
                     MenuItem::new("New folder", "", Some(Icon::NewFolder)).off_when(off, ""),
@@ -122,7 +121,7 @@ impl SftpWindow {
         };
         self.menu = Some(OpenMenu {
             menu: Menu::new(ctx, pos, width, items),
-            local,
+            side,
             actions,
             bookmarks: false,
         });
@@ -154,7 +153,7 @@ impl SftpWindow {
             .collect();
         self.menu = Some(OpenMenu {
             menu: Menu::new(ctx, pos, 180.0, items),
-            local: true,
+            side: Side::Local,
             actions,
             bookmarks: false,
         });
@@ -162,20 +161,20 @@ impl SftpWindow {
 
     /// Tells whether the Bookmarks list of a pane is open.
     ///
-    /// @param local the pane.
+    /// @param side the pane.
     /// @return true while it is open.
-    pub(super) fn bookmarks_open(&self, local: bool) -> bool {
+    pub(super) fn bookmarks_open(&self, side: Side) -> bool {
         self.menu
             .as_ref()
-            .is_some_and(|open| open.bookmarks && open.local == local)
+            .is_some_and(|open| open.bookmarks && open.side == side)
     }
 
     /// Why the Bookmarks button of a pane is off.
     ///
-    /// @param local the pane.
+    /// @param side the pane.
     /// @return "Not connected." for the remote pane while the connection is down, else None.
-    pub(super) fn bookmarks_off(&self, local: bool) -> Option<&'static str> {
-        if (!local && !self.connected()) || self.handle.bookmarks(local).is_none() {
+    pub(super) fn bookmarks_off(&self, side: Side) -> Option<&'static str> {
+        if (side == Side::Remote && !self.connected()) || self.handle.bookmarks(side).is_none() {
             return Some("Not connected.");
         }
         None
@@ -183,19 +182,19 @@ impl SftpWindow {
 
     /// The bookmarks of a pane and whether its folder is one of them.
     ///
-    /// @param local the pane.
+    /// @param side the pane.
     /// @return the bookmarks (none when the pane keeps none) and the bookmark of the pane's
     ///   folder, if any.
-    pub(super) fn pane_bookmarks(&self, local: bool) -> (Vec<String>, Option<String>) {
-        let bookmarks = self.handle.bookmarks(local).unwrap_or_default();
-        let pane = if local { &self.local } else { &self.remote };
+    pub(super) fn pane_bookmarks(&self, side: Side) -> (Vec<String>, Option<String>) {
+        let bookmarks = self.handle.bookmarks(side).unwrap_or_default();
+        let pane = self.pane_of(side);
         if !pane.loaded {
             return (bookmarks, None);
         }
         let folder = pane.path_text();
         let current = bookmarks
             .iter()
-            .find(|path| same_folder(local, path, &folder))
+            .find(|path| same_folder(side, path, &folder))
             .cloned();
         (bookmarks, current)
     }
@@ -203,14 +202,14 @@ impl SftpWindow {
     /// Opens the Bookmarks list of a pane under its button (screen 2.13).
     ///
     /// @param ctx the egui context.
-    /// @param local the pane.
+    /// @param side the pane.
     /// @param pos the top-left corner of the list.
-    pub(super) fn open_bookmarks_menu(&mut self, ctx: &egui::Context, local: bool, pos: Pos2) {
-        if self.bookmarks_off(local).is_some() {
+    pub(super) fn open_bookmarks_menu(&mut self, ctx: &egui::Context, side: Side, pos: Pos2) {
+        if self.bookmarks_off(side).is_some() {
             return;
         }
-        self.active_local = local;
-        let (bookmarks, current) = self.pane_bookmarks(local);
+        self.active_side = side;
+        let (bookmarks, current) = self.pane_bookmarks(side);
         let mut items = Vec::new();
         let mut actions = Vec::new();
         if bookmarks.is_empty() {
@@ -230,7 +229,7 @@ impl SftpWindow {
         let scrolling = items.len();
         items.push(MenuItem::separator());
         actions.push(MenuAction::None);
-        let loaded = if local {
+        let loaded = if side.is_local() {
             self.local.loaded
         } else {
             self.remote.loaded
@@ -247,7 +246,7 @@ impl SftpWindow {
         actions.push(MenuAction::ToggleBookmark);
         self.menu = Some(OpenMenu {
             menu: Menu::new(ctx, pos, 320.0, items).scrolling(scrolling),
-            local,
+            side,
             actions,
             bookmarks: true,
         });
@@ -256,24 +255,24 @@ impl SftpWindow {
     /// Bookmarks the folder of a pane, or removes its bookmark ("Bookmark this folder",
     /// "Remove this bookmark", Ctrl+D). Core saves it and logs it.
     ///
-    /// @param local the pane.
-    pub(super) fn toggle_bookmark(&mut self, local: bool) {
-        if self.bookmarks_off(local).is_some() {
+    /// @param side the pane.
+    pub(super) fn toggle_bookmark(&mut self, side: Side) {
+        if self.bookmarks_off(side).is_some() {
             return;
         }
-        let pane = if local { &self.local } else { &self.remote };
+        let pane = self.pane_of(side);
         if !pane.loaded {
             return;
         }
-        let (_, current) = self.pane_bookmarks(local);
+        let (_, current) = self.pane_bookmarks(side);
         let command = match current {
             Some(path) => SftpCommand::Bookmark {
-                local,
+                side,
                 path,
                 add: false,
             },
             None => SftpCommand::Bookmark {
-                local,
+                side,
                 path: pane.path_text(),
                 add: true,
             },
@@ -284,12 +283,12 @@ impl SftpWindow {
     /// Opens the folder of a bookmark like a typed path: Back returns; a folder that does not
     /// open keeps the pane where it is and shows the error banner.
     ///
-    /// @param local the pane.
+    /// @param side the pane.
     /// @param path the bookmark.
-    pub(super) fn open_bookmark(&mut self, local: bool, path: &str) {
-        self.active_local = local;
-        if let Some(folder) = self.pane(local).typed_target(path) {
-            self.list(local, folder, ListKind::Open);
+    pub(super) fn open_bookmark(&mut self, side: Side, path: &str) {
+        self.active_side = side;
+        if let Some(folder) = self.pane(side).typed_target(path) {
+            self.list(side, folder, ListKind::Open);
         }
     }
 
@@ -307,10 +306,10 @@ impl SftpWindow {
             MenuOutcome::Open => {}
             MenuOutcome::Closed => self.menu = None,
             MenuOutcome::Chosen(index) => {
-                let local = open.local;
+                let side = open.side;
                 let action = open.actions.get(index).cloned().unwrap_or(MenuAction::None);
                 self.menu = None;
-                self.menu_action(ctx, local, action);
+                self.menu_action(ctx, side, action);
             }
         }
     }
@@ -320,34 +319,38 @@ impl SftpWindow {
     /// @param ctx the egui context.
     /// @param local the pane the menu belongs to.
     /// @param action what to do.
-    pub(super) fn menu_action(&mut self, ctx: &egui::Context, local: bool, action: MenuAction) {
+    pub(super) fn menu_action(&mut self, ctx: &egui::Context, side: Side, action: MenuAction) {
         match action {
             MenuAction::None => {}
             MenuAction::Open => {
-                if let Some(row) = self.pane(local).cursor {
-                    self.open_row(local, row);
+                if let Some(row) = self.pane(side).cursor {
+                    self.open_row(side, row);
                 }
             }
-            MenuAction::Transfer => self.start_transfer(local, None),
+            MenuAction::Transfer => self.start_transfer(side, None),
             MenuAction::DownloadTo => self.pick_download_folder(),
-            MenuAction::Rename => self.show_rename(local),
-            MenuAction::OpenInTerminal => self.open_menu_terminal(side_of(local)),
-            MenuAction::Compress => self.show_compress(local),
-            MenuAction::ExtractHere => self.extract_here(local),
-            MenuAction::ExtractTo => self.show_extract_to(local),
+            MenuAction::Rename => self.show_rename(side),
+            MenuAction::OpenInTerminal => self.open_menu_terminal(side),
+            MenuAction::Compress => self.show_compress(side),
+            MenuAction::ExtractHere => self.extract_here(side),
+            MenuAction::ExtractTo => self.show_extract_to(side),
             MenuAction::Permissions => self.show_permissions(),
-            MenuAction::CopyPath => self.copy_paths(ctx, local),
-            MenuAction::Delete => self.show_delete(local),
-            MenuAction::NewFolder => self.show_new_folder(local),
-            MenuAction::Refresh => self.refresh(local),
-            MenuAction::Up => self.go_up(local),
+            MenuAction::CopyPath => self.copy_paths(ctx, side),
+            MenuAction::Delete => self.show_delete(side),
+            MenuAction::NewFolder => self.show_new_folder(side),
+            MenuAction::Refresh => self.refresh(side),
+            MenuAction::Up => self.go_up(side),
             MenuAction::ToggleHidden => self.toggle_hidden(),
             MenuAction::Drive(drive) => {
-                self.active_local = true;
-                self.list(true, Folder::local(&drive, Vec::new()), ListKind::Open);
+                self.active_side = Side::Local;
+                self.list(
+                    Side::Local,
+                    Folder::local(&drive, Vec::new()),
+                    ListKind::Open,
+                );
             }
-            MenuAction::OpenBookmark(path) => self.open_bookmark(local, &path),
-            MenuAction::ToggleBookmark => self.toggle_bookmark(local),
+            MenuAction::OpenBookmark(path) => self.open_bookmark(side, &path),
+            MenuAction::ToggleBookmark => self.toggle_bookmark(side),
         }
     }
 }

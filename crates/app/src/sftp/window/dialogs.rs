@@ -7,7 +7,7 @@
 use super::{
     Badge, BusyWindow, Button, ButtonKind, CloseAnswer, CloseBusyInfo, DeleteInfo, EditChangedInfo,
     EditChoice, EntryKind, FileExistsAnswer, Head, Icon, InputStyle, Key, NameDialog, NameTarget,
-    PermissionsDialog, SftpCommand, SftpDialog, SftpWindow, describe, dialog, egui,
+    PermissionsDialog, SftpCommand, SftpDialog, SftpWindow, Side, describe, dialog, egui,
     group_thousands, pane_view, pen, permissions_dialog, theme, transfer_dialogs,
 };
 
@@ -16,13 +16,13 @@ impl SftpWindow {
 
     /// Shows the Delete dialog for the selection of a pane (screen 2.7).
     ///
-    /// @param local the pane.
-    pub(super) fn show_delete(&mut self, local: bool) {
+    /// @param side the pane.
+    pub(super) fn show_delete(&mut self, side: Side) {
         const SHOWN: usize = 5;
-        if !self.pane_ready(local) {
+        if !self.pane_ready(side) {
             return;
         }
-        let pane = self.pane(local);
+        let pane = self.pane(side);
         let entries = pane.selected_entries();
         let Some(first) = entries.first() else { return };
         let all_names: Vec<String> = entries.iter().map(|entry| entry.name.clone()).collect();
@@ -44,7 +44,7 @@ impl SftpWindow {
             ));
         }
         let folder = pane.path_text();
-        let (intro, note) = if local {
+        let (intro, note) = if side.is_local() {
             let (intro, back) = if one {
                 ("This item goes to the Recycle Bin:", "it")
             } else {
@@ -69,7 +69,7 @@ impl SftpWindow {
         };
         let folder_value = pane.folder();
         self.delete = DeleteInfo {
-            local,
+            side,
             folder: folder_value,
             entries: all_names,
             title,
@@ -83,12 +83,12 @@ impl SftpWindow {
     /// Shows the Rename dialog for the entry under the cursor, or the first selected one
     /// (screen 2.8).
     ///
-    /// @param local the pane.
-    pub(super) fn show_rename(&mut self, local: bool) {
-        if !self.pane_ready(local) {
+    /// @param side the pane.
+    pub(super) fn show_rename(&mut self, side: Side) {
+        if !self.pane_ready(side) {
             return;
         }
-        let pane = self.pane(local);
+        let pane = self.pane(side);
         let selected = pane.selected_entries();
         let under_cursor = pane
             .cursor
@@ -109,7 +109,7 @@ impl SftpWindow {
         let folder = pane.folder();
         self.name = Some(NameDialog {
             target: NameTarget::Rename {
-                local,
+                side,
                 old: name.clone(),
             },
             folder,
@@ -128,7 +128,7 @@ impl SftpWindow {
     /// 2.12b). Nothing happens while the connection is down or another permissions change of
     /// this window runs.
     pub(super) fn show_permissions(&mut self) {
-        if !self.pane_ready(false) || self.snapshot.permissions.is_some() {
+        if !self.pane_ready(Side::Remote) || self.snapshot.permissions.is_some() {
             return;
         }
         let pane = &self.remote;
@@ -143,15 +143,15 @@ impl SftpWindow {
 
     /// Shows the New folder dialog.
     ///
-    /// @param local the pane.
-    pub(super) fn show_new_folder(&mut self, local: bool) {
-        if !self.pane_ready(local) {
+    /// @param side the pane.
+    pub(super) fn show_new_folder(&mut self, side: Side) {
+        if !self.pane_ready(side) {
             return;
         }
-        let folder_text = format!("in {}", self.pane(local).path_text());
-        let folder = self.pane(local).folder();
+        let folder_text = format!("in {}", self.pane(side).path_text());
+        let folder = self.pane(side).folder();
         self.name = Some(NameDialog {
-            target: NameTarget::NewFolder { local },
+            target: NameTarget::NewFolder { side },
             folder,
             heading: "New folder",
             action: "Create",
@@ -254,7 +254,7 @@ impl SftpWindow {
         }
         if confirmed {
             self.handle.send(SftpCommand::Delete {
-                local: info.local,
+                side: info.side,
                 folder: info.folder,
                 names: info.entries,
             });
@@ -353,25 +353,25 @@ impl SftpWindow {
         }
         if submit.get() {
             let new = name.text.trim().to_owned();
-            let (local, except) = match &name.target {
-                NameTarget::Rename { local, old } => (*local, Some(old.clone())),
-                NameTarget::NewFolder { local } => (*local, None),
+            let (side, except) = match &name.target {
+                NameTarget::Rename { side, old } => (*side, Some(old.clone())),
+                NameTarget::NewFolder { side } => (*side, None),
             };
             if except.as_deref() == Some(new.as_str()) {
                 return true;
             }
-            match self.pane(local).check_name(&new, except.as_deref()) {
+            match self.pane(side).check_name(&new, except.as_deref()) {
                 Ok(()) => {
                     let folder = name.folder.clone();
                     let command = match except {
                         Some(from) => SftpCommand::Rename {
-                            local,
+                            side,
                             folder,
                             from,
                             to: new,
                         },
                         None => SftpCommand::NewFolder {
-                            local,
+                            side,
                             folder,
                             name: new,
                         },

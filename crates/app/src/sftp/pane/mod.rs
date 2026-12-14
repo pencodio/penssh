@@ -12,7 +12,7 @@ mod rows;
 mod shown;
 
 use penssh_core::entry::{Entry, SortColumn};
-use penssh_core::sftp::{Folder, ListKind, Listing, completion};
+use penssh_core::sftp::{Folder, ListKind, Listing, Side, completion};
 
 pub use rows::{FileRow, RowKind, format_size, group_thousands};
 use shown::ShownList;
@@ -72,8 +72,8 @@ pub enum Opened {
 
 /// One file pane.
 pub struct Pane {
-    /// True for the local pane (left), false for the remote pane (right).
-    pub local: bool,
+    /// The local pane (left) or the remote pane (right).
+    pub side: Side,
     /// The drive of the local pane: "D:". Empty for the remote pane.
     pub drive: String,
     /// The folder, as path parts after the drive or after `/`.
@@ -123,11 +123,11 @@ pub struct Pane {
 impl Pane {
     /// Makes an empty pane; it shows a folder once a listing is applied.
     ///
-    /// @param local true for the local pane.
+    /// @param side the pane.
     /// @return the pane.
-    pub fn new(local: bool) -> Self {
+    pub fn new(side: Side) -> Self {
         Self {
-            local,
+            side,
             drive: String::new(),
             path: Vec::new(),
             loaded: false,
@@ -307,7 +307,7 @@ impl Pane {
     /// @param typed the text of the path box.
     /// @return the folder, or None for an empty text (or `~` while the home folder is unknown).
     pub fn typed_target(&self, typed: &str) -> Option<Folder> {
-        completion::resolve_typed(typed, self.local, &self.folder(), self.home.as_ref())
+        completion::resolve_typed(typed, self.side, &self.folder(), self.home.as_ref())
     }
 
     /// What opening a row asks for: a folder (or link to one) is listed.
@@ -598,7 +598,7 @@ impl Pane {
         if name == "." || name == ".." {
             return Some("This name is reserved.".to_owned());
         }
-        let forbidden: &[char] = if self.local {
+        let forbidden: &[char] = if self.side.is_local() {
             &['\\', '/', ':', '*', '?', '"', '<', '>', '|']
         } else {
             &['/']
@@ -629,7 +629,7 @@ impl Pane {
     /// @return the entry, or None.
     pub fn entry_named(&self, name: &str) -> Option<&Entry> {
         self.list.entries().iter().find(|entry| {
-            if self.local {
+            if self.side.is_local() {
                 entry.name.eq_ignore_ascii_case(name)
             } else {
                 entry.name == name
@@ -648,7 +648,7 @@ impl Pane {
         }
         let taken = self.list.entries().iter().any(|entry| {
             Some(entry.name.as_str()) != except
-                && if self.local {
+                && if self.side.is_local() {
                     entry.name.eq_ignore_ascii_case(name)
                 } else {
                     entry.name == name
@@ -668,7 +668,7 @@ impl Pane {
     ///
     /// @return the path.
     pub fn path_text(&self) -> String {
-        if self.local {
+        if self.side.is_local() {
             format!("{}\\{}", self.drive, self.path.join("\\"))
         } else {
             format!("/{}", self.path.join("/"))
@@ -681,7 +681,7 @@ impl Pane {
     /// @return the path.
     pub fn path_of(&self, name: &str) -> String {
         let folder = self.path_text();
-        let separator = if self.local { '\\' } else { '/' };
+        let separator = if self.side.is_local() { '\\' } else { '/' };
         if folder.ends_with(separator) {
             format!("{folder}{name}")
         } else {

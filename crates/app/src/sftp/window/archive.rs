@@ -13,22 +13,14 @@ use super::{
 };
 use crate::sftp::archive_dialogs::{self, ArchiveDialog, CompressDialog, ExtractDialog, Outcome};
 
-/// The pane of a `local` flag as core names it.
-///
-/// @param local true for the local pane.
-/// @return the side.
-pub(super) fn side_of(local: bool) -> Side {
-    if local { Side::Local } else { Side::Remote }
-}
-
 impl SftpWindow {
     /// The selected names of a pane when every one is an archive PenSSH extracts: a file (or a
     /// link to a file) ending in `.zip`, `.tar`, `.tar.gz` or `.tgz`.
     ///
-    /// @param local the pane.
+    /// @param side the pane.
     /// @return the names, or None when nothing is selected or some entry is not an archive.
-    fn selected_archives(&self, local: bool) -> Option<Vec<String>> {
-        let entries = self.pane_of(local).selected_entries();
+    fn selected_archives(&self, side: Side) -> Option<Vec<String>> {
+        let entries = self.pane_of(side).selected_entries();
         let all_archives = !entries.is_empty()
             && entries
                 .iter()
@@ -43,10 +35,10 @@ impl SftpWindow {
     ///
     /// @param local the pane the menu belongs to.
     /// @return the lines and what each does.
-    pub(super) fn archive_menu_lines(&self, local: bool) -> (Vec<MenuItem>, Vec<MenuAction>) {
+    pub(super) fn archive_menu_lines(&self, side: Side) -> (Vec<MenuItem>, Vec<MenuAction>) {
         let tools = self.snapshot.archive_tools;
-        let not_ready = !self.pane_ready(local);
-        let compress_reason = if local {
+        let not_ready = !self.pane_ready(side);
+        let compress_reason = if side.is_local() {
             None
         } else {
             tools.compress_off_reason()
@@ -58,8 +50,8 @@ impl SftpWindow {
             ),
         ];
         let mut actions = vec![MenuAction::Compress];
-        if let Some(names) = self.selected_archives(local) {
-            let extract_reason = if local {
+        if let Some(names) = self.selected_archives(side) {
+            let extract_reason = if side.is_local() {
                 None
             } else {
                 tools.extract_off_reason(&names)
@@ -78,25 +70,23 @@ impl SftpWindow {
 
     /// Whether the remote tools allow Compress… in a pane; the local pane always does.
     ///
-    /// @param local the pane.
+    /// @param side the pane.
     /// @return true when the line may run.
-    fn can_compress(&self, local: bool) -> bool {
-        self.pane_ready(local)
-            && (local || self.snapshot.archive_tools.compress_off_reason().is_none())
+    fn can_compress(&self, side: Side) -> bool {
+        self.pane_ready(side)
+            && (side.is_local() || self.snapshot.archive_tools.compress_off_reason().is_none())
     }
 
     /// Opens the Compress dialog for the selection of a pane (screens 2.17 and 2.17b).
     ///
-    /// @param local the pane.
-    pub(super) fn show_compress(&mut self, local: bool) {
-        if !self.can_compress(local) {
+    /// @param side the pane.
+    pub(super) fn show_compress(&mut self, side: Side) {
+        if !self.can_compress(side) {
             return;
         }
-        let described = describe(&self.pane_of(local).selected_entries());
+        let described = describe(&self.pane_of(side).selected_entries());
         let tools = self.snapshot.archive_tools;
-        let Some(dialog) =
-            CompressDialog::open(side_of(local), self.pane_of(local), &described, tools)
-        else {
+        let Some(dialog) = CompressDialog::open(side, self.pane_of(side), &described, tools) else {
             return;
         };
         self.archive = Some(ArchiveDialog::Compress(dialog));
@@ -106,14 +96,14 @@ impl SftpWindow {
     /// The archives a pane may extract now: selected, all of a kind PenSSH reads, the pane ready
     /// and, on the server, the tools found.
     ///
-    /// @param local the pane.
+    /// @param side the pane.
     /// @return the names, or None when Extract is off.
-    fn extractable(&self, local: bool) -> Option<Vec<String>> {
-        if !self.pane_ready(local) {
+    fn extractable(&self, side: Side) -> Option<Vec<String>> {
+        if !self.pane_ready(side) {
             return None;
         }
-        let names = self.selected_archives(local)?;
-        if !local
+        let names = self.selected_archives(side)?;
+        if side == Side::Remote
             && self
                 .snapshot
                 .archive_tools
@@ -128,14 +118,14 @@ impl SftpWindow {
     /// Extract here: unpacks each selected archive into the pane's folder, with no dialog, and
     /// shows the Queue tab.
     ///
-    /// @param local the pane.
-    pub(super) fn extract_here(&mut self, local: bool) {
-        let Some(names) = self.extractable(local) else {
+    /// @param side the pane.
+    pub(super) fn extract_here(&mut self, side: Side) {
+        let Some(names) = self.extractable(side) else {
             return;
         };
         self.handle.send(SftpCommand::Extract {
-            side: side_of(local),
-            folder: self.pane_of(local).folder(),
+            side,
+            folder: self.pane_of(side).folder(),
             names,
             into: None,
         });
@@ -144,12 +134,12 @@ impl SftpWindow {
 
     /// Opens the Extract to… dialog for the selected archives of a pane (screen 2.18).
     ///
-    /// @param local the pane.
-    pub(super) fn show_extract_to(&mut self, local: bool) {
-        if self.extractable(local).is_none() {
+    /// @param side the pane.
+    pub(super) fn show_extract_to(&mut self, side: Side) {
+        if self.extractable(side).is_none() {
             return;
         }
-        let Some(dialog) = ExtractDialog::open(side_of(local), self.pane_of(local)) else {
+        let Some(dialog) = ExtractDialog::open(side, self.pane_of(side)) else {
             return;
         };
         self.archive = Some(ArchiveDialog::Extract(dialog));
@@ -168,11 +158,11 @@ impl SftpWindow {
         let tools = self.snapshot.archive_tools;
         let outcome = match &mut open {
             ArchiveDialog::Compress(dialog) => {
-                let pane = self.pane_of(dialog.side.is_local());
+                let pane = self.pane_of(dialog.side);
                 archive_dialogs::show_compress(ctx, id, dialog, tools, pane)
             }
             ArchiveDialog::Extract(dialog) => {
-                let pane = self.pane_of(dialog.side.is_local());
+                let pane = self.pane_of(dialog.side);
                 archive_dialogs::show_extract(ctx, id, dialog, pane)
             }
         };
@@ -201,7 +191,7 @@ impl SftpWindow {
                 archive: dialog.archive_name().to_owned(),
             }),
             ArchiveDialog::Extract(dialog) => {
-                let pane = self.pane_of(dialog.side.is_local());
+                let pane = self.pane_of(dialog.side);
                 dialog.target(pane).ok().map(|into| SftpCommand::Extract {
                     side: dialog.side,
                     folder: dialog.folder.clone(),

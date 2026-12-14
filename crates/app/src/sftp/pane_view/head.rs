@@ -2,6 +2,8 @@
 
 //! The head of a file pane: its buttons, the drive box, the address bar and the typed path.
 
+use penssh_core::sftp::Side;
+
 use super::{
     Button, ButtonKind, ButtonSize, EventFilter, Icon, InputStyle, Key, Modifiers, Pane, PaneEvent,
     PaneLook, PaneView, Place, Pos2, Rect, Sense, StrokeKind, Ui, Vec2, dropdown_box, egui, pen,
@@ -29,7 +31,7 @@ pub(super) fn draw_head(
         head.min + Vec2::new(8.0, 8.0),
         Vec2::new(head.width() - 16.0, 28.0),
     );
-    pen::place(ui, tools, pen::row(), ("pane-tools", pane.local), |ui| {
+    pen::place(ui, tools, pen::row(), ("pane-tools", pane.side), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         draw_tool_buttons(ui, pane, look, events);
         ui.with_layout(pen::row_from_right(), |ui| {
@@ -126,7 +128,7 @@ fn draw_tool_buttons(ui: &mut Ui, pane: &Pane, look: &PaneLook, events: &mut Vec
             response.rect.bottom() + 4.0,
         )));
     }
-    if pane.local {
+    if pane.side.is_local() {
         let drive = pane.drive.clone();
         let response = dropdown_box(ui, drive_box_width(ui, &drive), 28.0, &drive, true);
         if response.clicked() {
@@ -153,7 +155,7 @@ fn draw_tool_buttons(ui: &mut Ui, pane: &Pane, look: &PaneLook, events: &mut Vec
         }
     }
     separator(ui);
-    transfer_button(ui, pane.local, look.transfer_off, events);
+    transfer_button(ui, pane.side, look.transfer_off, events);
     let actions = [
         (Icon::NewFolder, "New folder", PaneEvent::NewFolder),
         (Icon::Trash, "Delete", PaneEvent::Delete),
@@ -214,7 +216,7 @@ pub(super) fn draw_path(
     events: &mut Vec<PaneEvent>,
 ) {
     let theme = theme();
-    let edit_id = ui.scope_id().with(("path-edit", pane.local));
+    let edit_id = ui.scope_id().with(("path-edit", pane.side));
     if view.editing_path.is_some() {
         draw_path_edit(ui, rect, pane, view, edit_id, events);
         return;
@@ -222,7 +224,7 @@ pub(super) fn draw_path(
 
     let background = ui.interact(
         rect,
-        ui.scope_id().with(("path", pane.local)),
+        ui.scope_id().with(("path", pane.side)),
         Sense::click(),
     );
     ui.painter().rect(
@@ -232,11 +234,11 @@ pub(super) fn draw_path(
         egui::Stroke::new(1.0, theme.control),
         StrokeKind::Inside,
     );
-    let separator = if pane.local { "\\" } else { "/" };
+    let separator = if pane.side.is_local() { "\\" } else { "/" };
     // While a folder loads, the bar already shows it.
     let shown = pane.bar_folder();
     let mut parts: Vec<(String, Option<usize>)> = Vec::new();
-    if pane.local {
+    if pane.side.is_local() {
         parts.push((shown.drive.clone(), None));
     } else {
         parts.push(("/".to_owned(), None));
@@ -250,7 +252,7 @@ pub(super) fn draw_path(
     let mut clicked_part = false;
     for (position, (label, index)) in parts.iter().enumerate() {
         // Remote paths have no slash right after the root "/".
-        if position > 0 && !(position == 1 && !pane.local) {
+        if position > 0 && !(position == 1 && pane.side == Side::Remote) {
             let galley =
                 ui.painter()
                     .layout_no_wrap(separator.to_owned(), font.clone(), theme.disabled);
@@ -273,7 +275,7 @@ pub(super) fn draw_path(
         );
         let response = ui.interact(
             part.intersect(rect),
-            ui.scope_id().with(("path-part", pane.local, *index)),
+            ui.scope_id().with(("path-part", pane.side, *index)),
             Sense::click(),
         );
         if response.hovered() {
@@ -355,7 +357,7 @@ pub(super) fn draw_path_edit(
     }
 
     let pointer_on_list = view.suggestions.pointer_on_list(ui);
-    let list_id = ui.scope_id().with(("path-suggest", pane.local));
+    let list_id = ui.scope_id().with(("path-suggest", pane.side));
     if let Some(path) = view.suggestions.show_list(ui, rect, &text, &place, list_id) {
         view.suggestions.end();
         ui.memory_mut(|memory| memory.surrender_focus(edit_id));

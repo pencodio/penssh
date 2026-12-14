@@ -11,7 +11,7 @@ use eframe::egui::{
     self, Area, CornerRadius, Frame, Id, Margin, Order, Pos2, Rect, ScrollArea, Sense, Ui, Vec2,
 };
 use penssh_core::sftp::completion::{self, TypedPath};
-use penssh_core::sftp::{Folder, FolderNames};
+use penssh_core::sftp::{Folder, FolderNames, Side};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -24,8 +24,8 @@ use crate::ui::theme::theme;
 /// Where a typed path is read from: the pane's side, folder and home folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Place {
-    /// True for the local pane: names ignore case.
-    pub local: bool,
+    /// The pane; the local pane's names ignore case.
+    pub side: Side,
     /// The pane's folder, for relative text.
     pub current: Folder,
     /// The home folder for `~`, or None while unknown.
@@ -39,7 +39,7 @@ impl Place {
     /// @return its place.
     pub fn of(pane: &Pane) -> Place {
         Place {
-            local: pane.local,
+            side: pane.side,
             current: pane.folder(),
             home: pane.home.clone(),
         }
@@ -50,7 +50,7 @@ impl Place {
     /// @param text the text of the bar.
     /// @return the split, or None when nothing can be offered.
     fn split(&self, text: &str) -> Option<TypedPath> {
-        completion::split_typed(text, self.local, &self.current, self.home.as_ref())
+        completion::split_typed(text, self.side, &self.current, self.home.as_ref())
     }
 }
 
@@ -214,7 +214,7 @@ impl Suggestions {
         let split = place.split(text)?;
         let answer = self.cache.get(&cache_key(&split.folder))?;
         let names = answer.names.as_deref().map_or_else(Vec::new, |names| {
-            completion::matching(names, &split.prefix, place.local)
+            completion::matching(names, &split.prefix, place.side.is_local())
         });
         Some(Offer {
             head: split.head,
@@ -296,7 +296,7 @@ impl Suggestions {
         let Some(names) = answer.names.as_deref() else {
             return false;
         };
-        let matches = completion::matching(names, &split.prefix, place.local);
+        let matches = completion::matching(names, &split.prefix, place.side.is_local());
         match matches.as_slice() {
             [] => false,
             [only] => {
@@ -307,7 +307,7 @@ impl Suggestions {
                 true
             }
             _ => {
-                let common = completion::common_prefix(&matches, place.local);
+                let common = completion::common_prefix(&matches, place.side.is_local());
                 let before = text.clone();
                 if common.chars().count() > split.prefix.chars().count() {
                     *text = format!("{}{common}", split.head);

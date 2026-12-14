@@ -2,6 +2,8 @@
 
 //! The column heads, the list of rows and each row of a file pane.
 
+use penssh_core::sftp::Side;
+
 use super::{
     Button, ButtonKind, ButtonSize, FileRow, Icon, Pane, PaneEvent, PaneView, Pos2, Rect, RowKind,
     ScrollArea, Sense, SortColumn, StrokeKind, Ui, Vec2, egui, pen, theme,
@@ -16,7 +18,7 @@ use super::{
 pub(super) fn draw_columns(ui: &mut Ui, rect: Rect, pane: &Pane, events: &mut Vec<PaneEvent>) {
     let theme = theme();
     ui.painter().rect_filled(rect, 0.0, theme.subtle);
-    let edges = column_edges(rect, !pane.local);
+    let edges = column_edges(rect, pane.side == Side::Remote);
     let mut heads = vec![
         (
             "Name",
@@ -56,7 +58,7 @@ pub(super) fn draw_columns(ui: &mut Ui, rect: Rect, pane: &Pane, events: &mut Ve
         );
         let response = ui.interact(
             area,
-            ui.scope_id().with(("sort", pane.local, label)),
+            ui.scope_id().with(("sort", pane.side, label)),
             Sense::click(),
         );
         let sorted = pane.sort == column;
@@ -141,17 +143,17 @@ pub(super) fn separator(ui: &mut Ui) {
 /// pane: an icon, with its name or the reason it is off as the tooltip.
 ///
 /// @param ui the pane tools row.
-/// @param local true for the local pane (Upload).
+/// @param side the pane: Local for the local pane (Upload).
 /// @param off the reason the button is off, if it is.
 /// @param events where to put the click.
 pub(super) fn transfer_button(
     ui: &mut Ui,
-    local: bool,
+    side: Side,
     off: Option<&'static str>,
     events: &mut Vec<PaneEvent>,
 ) {
     // Upload keeps the blue of the main action.
-    let (icon, name, kind) = if local {
+    let (icon, name, kind) = if side.is_local() {
         (Icon::Upload, "Upload", ButtonKind::Primary)
     } else {
         (Icon::Download, "Download", ButtonKind::Secondary)
@@ -246,13 +248,13 @@ pub(super) fn draw_list(
         };
         scroll = scroll.vertical_scroll_offset(offset);
     }
-    let edges = column_edges(rect, !pane.local);
+    let edges = column_edges(rect, pane.side == Side::Remote);
     let cursor = if view.show_cursor { pane.cursor } else { None };
     let output = pen::place(
         ui,
         rect,
         egui::Layout::top_down(egui::Align::Min),
-        ("list", pane.local),
+        ("list", pane.side),
         |ui| {
             // show_rows counts the item spacing of this ui into every row, so it must be zero
             // here too; otherwise it draws too few rows and leaves a gap at the bottom.

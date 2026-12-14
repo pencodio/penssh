@@ -279,7 +279,7 @@ pub fn show(
         Pos2::new(inner.right(), footer.top()),
     );
 
-    let id = ui.scope_id().with(("pane", pane.local));
+    let id = ui.scope_id().with(("pane", pane.side));
     ui.scope(|ui| {
         if look.dimmed {
             ui.multiply_opacity(0.45);

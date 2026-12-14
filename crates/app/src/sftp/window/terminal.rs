@@ -75,7 +75,7 @@ impl SftpWindow {
     ///
     /// @param side the pane.
     pub(super) fn open_pane_terminal(&mut self, side: Side) {
-        let folder = self.pane_of(side == Side::Local).folder();
+        let folder = self.pane_of(side).folder();
         self.open_terminal(side, folder);
     }
 
@@ -84,7 +84,7 @@ impl SftpWindow {
     ///
     /// @param side the pane the menu belongs to.
     pub(super) fn open_menu_terminal(&mut self, side: Side) {
-        let pane = self.pane_of(side == Side::Local);
+        let pane = self.pane_of(side);
         let mut folder = pane.folder();
         if let [entry] = pane.selected_entries().as_slice()
             && entry.opens_as_folder()
@@ -102,7 +102,7 @@ impl SftpWindow {
         if self.terminal_blocker(side).is_some() {
             return;
         }
-        self.active_local = side == Side::Local;
+        self.active_side = side;
         self.queued_action = match side {
             Side::Local => Some(SftpAction::OpenLocalTerminal { folder }),
             Side::Remote => self.target.clone().map(|target| {

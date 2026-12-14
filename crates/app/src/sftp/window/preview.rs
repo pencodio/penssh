@@ -11,7 +11,7 @@ use penssh_core::time::unix_time;
 
 use super::{
     Arc, ChmodProgress, ConnectionState, Direction, Instant, OpenPrompt, PathBuf, Pos2, Prompt,
-    QueueRow, QueueSummary, SftpCommand, SftpSnapshot, SftpWindow, egui, fixtures, queue,
+    QueueRow, QueueSummary, SftpCommand, SftpSnapshot, SftpWindow, Side, egui, fixtures, queue,
 };
 use crate::sftp::archive_dialogs::ArchiveDialog;
 
@@ -74,7 +74,7 @@ impl SftpWindow {
             listing.serial += 1;
         });
         self.remote.select_name(REMOTE_ARCHIVE);
-        self.active_local = false;
+        self.active_side = Side::Remote;
     }
 
     /// Changes the fixture snapshot and takes it over at once (design preview and tests).
@@ -89,29 +89,29 @@ impl SftpWindow {
     /// Types a path in a pane's address bar with its suggestions read, and chooses a line as
     /// Down does (design screen 2.14).
     ///
-    /// @param local the pane.
+    /// @param side the pane.
     /// @param text the typed text.
     /// @param downs how many times Down is pressed.
     #[cfg(any(test, feature = "design-preview"))]
-    pub(super) fn show_typed_path(&mut self, local: bool, text: &str, downs: usize) {
-        self.view(local).type_path(text);
-        let place = crate::sftp::path_suggest::Place::of(self.pane(local));
+    pub(super) fn show_typed_path(&mut self, side: Side, text: &str, downs: usize) {
+        self.view(side).type_path(text);
+        let place = crate::sftp::path_suggest::Place::of(self.pane(side));
         if let Some(split) = penssh_core::sftp::completion::split_typed(
             text,
-            local,
+            side,
             &place.current,
             place.home.as_ref(),
         ) {
             self.handle.send(SftpCommand::ListFolders {
-                local,
+                side,
                 folder: split.folder,
             });
         }
         let snapshot = self.handle.snapshot();
-        self.view(local)
-            .take_folder_names(&snapshot.pane(local).folder_names);
+        self.view(side)
+            .take_folder_names(&snapshot.pane(side).folder_names);
         for _ in 0..downs {
-            self.view(local).step_suggestion(&place);
+            self.view(side).step_suggestion(&place);
         }
     }
 
@@ -230,30 +230,30 @@ impl SftpWindow {
                     };
                 });
             }
-            "2.6" => self.open_context_menu(ctx, true, Some(4), Pos2::new(236.0, 320.0)),
-            "2.6b" => self.open_context_menu(ctx, false, None, Pos2::new(760.0, 334.0)),
+            "2.6" => self.open_context_menu(ctx, Side::Local, Some(4), Pos2::new(236.0, 320.0)),
+            "2.6b" => self.open_context_menu(ctx, Side::Remote, None, Pos2::new(760.0, 334.0)),
             // Under the drive box, which sits after the Bookmarks button (milestone 9).
             "2.6c" => self.open_drive_menu(ctx, Pos2::new(122.0, 102.0)),
             // The remote Bookmarks list under its button; /var/www/shop is bookmarked.
-            "2.13" => self.open_bookmarks_menu(ctx, false, Pos2::new(632.0, 104.0)),
+            "2.13" => self.open_bookmarks_menu(ctx, Side::Remote, Pos2::new(632.0, 104.0)),
             // A path typed in the remote bar: the folders of /var/www/shop, "html" chosen.
-            "2.14" => self.show_typed_path(false, "/var/www/shop/", 2),
+            "2.14" => self.show_typed_path(Side::Remote, "/var/www/shop/", 2),
             // Tab moved the keyboard to the remote pane: the local selection turns grey.
             "2.15" => {
                 self.local.cursor = Some(5);
                 self.local_view.show_cursor = true;
                 self.select_remote_rows(&[5]);
                 self.remote_view.show_cursor = true;
-                self.active_local = false;
+                self.active_side = Side::Remote;
             }
-            "2.6d" => self.open_context_menu(ctx, false, Some(5), Pos2::new(760.0, 364.0)),
+            "2.6d" => self.open_context_menu(ctx, Side::Remote, Some(5), Pos2::new(760.0, 364.0)),
             // A server archive: the menu with Extract here and Extract to… (milestone 12).
             "2.16" => {
                 self.show_remote_archive();
                 let row = self.remote.cursor;
-                self.open_context_menu(ctx, false, row, Pos2::new(760.0, 232.0));
+                self.open_context_menu(ctx, Side::Remote, row, Pos2::new(760.0, 232.0));
             }
-            "2.17" => self.show_compress(true),
+            "2.17" => self.show_compress(Side::Local),
             // The server has no zip, and the typed name is taken.
             "2.17b" => {
                 self.show_remote_archive();
@@ -264,24 +264,24 @@ impl SftpWindow {
                     });
                 });
                 self.select_remote_rows(&[0]);
-                self.active_local = false;
-                self.show_compress(false);
+                self.active_side = Side::Remote;
+                self.show_compress(Side::Remote);
                 if let Some(ArchiveDialog::Compress(dialog)) = self.archive.as_mut() {
                     dialog.type_name(REMOTE_ARCHIVE);
                 }
             }
             "2.18" => {
                 self.show_remote_archive();
-                self.show_extract_to(false);
+                self.show_extract_to(Side::Remote);
             }
             "2.19" => {
                 let (rows, summary) = fixtures::queue_2_19();
                 self.show_fixture_queue(rows, summary);
             }
-            "2.7" => self.show_delete(true),
+            "2.7" => self.show_delete(Side::Local),
             "2.11" => {
                 self.select_remote_rows(&[6]);
-                self.open_context_menu(ctx, false, Some(6), Pos2::new(760.0, 344.0));
+                self.open_context_menu(ctx, Side::Remote, Some(6), Pos2::new(760.0, 344.0));
             }
             "2.12" => {
                 self.select_remote_rows(&[6]);
@@ -307,9 +307,9 @@ impl SftpWindow {
                 self.local.press(Some(3), false, false);
                 self.local.release(Some(3), false);
                 self.local.cursor = Some(3);
-                self.show_rename(true);
+                self.show_rename(Side::Local);
             }
-            "2.9" => self.start_drag(true, Some(Pos2::new(760.0, 312.0))),
+            "2.9" => self.start_drag(Side::Local, Some(Pos2::new(760.0, 312.0))),
             "2.10" => {
                 let (rows, summary) = fixtures::queue_2_1f();
                 self.show_fixture_queue(rows, summary);
@@ -455,20 +455,20 @@ impl SftpWindow {
 
     /// Gives a pane (tests).
     ///
-    /// @param local true for the local pane.
+    /// @param side the pane.
     /// @return the pane.
     #[cfg(test)]
-    pub fn pane_state(&self, local: bool) -> &Pane {
-        if local { &self.local } else { &self.remote }
+    pub fn pane_state(&self, side: Side) -> &Pane {
+        self.pane_of(side)
     }
 
     /// Gives the text of a pane's address bar while it is edited (tests).
     ///
-    /// @param local true for the local pane.
+    /// @param side the pane.
     /// @return the text, or None when the bar is not edited.
     #[cfg(test)]
-    pub fn path_edit(&self, local: bool) -> Option<String> {
-        let view = if local {
+    pub fn path_edit(&self, side: Side) -> Option<String> {
+        let view = if side.is_local() {
             &self.local_view
         } else {
             &self.remote_view
@@ -478,11 +478,11 @@ impl SftpWindow {
 
     /// Gives the lines of a pane's suggestion list while it shows, and the chosen one (tests).
     ///
-    /// @param local true for the local pane.
+    /// @param side the pane.
     /// @return the folder names (empty when the list does not show) and the chosen index.
     #[cfg(test)]
-    pub fn suggestion_lines(&self, local: bool) -> (Vec<String>, Option<usize>) {
-        let (view, pane) = if local {
+    pub fn suggestion_lines(&self, side: Side) -> (Vec<String>, Option<usize>) {
+        let (view, pane) = if side.is_local() {
             (&self.local_view, &self.local)
         } else {
             (&self.remote_view, &self.remote)
@@ -492,11 +492,11 @@ impl SftpWindow {
 
     /// Gives where a pane was drawn last (tests).
     ///
-    /// @param local true for the local pane.
+    /// @param side the pane.
     /// @return the pane's rectangle.
     #[cfg(test)]
-    pub fn pane_rect(&self, local: bool) -> Rect {
-        if local {
+    pub fn pane_rect(&self, side: Side) -> Rect {
+        if side.is_local() {
             self.local_view.rect
         } else {
             self.remote_view.rect

@@ -121,9 +121,9 @@ pub enum SftpAction {
 }
 
 /// The texts of the Delete dialog and what it deletes.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 struct DeleteInfo {
-    local: bool,
+    side: Side,
     folder: Folder,
     entries: Vec<String>,
     title: String,
@@ -132,13 +132,30 @@ struct DeleteInfo {
     note: String,
 }
 
+impl Default for DeleteInfo {
+    /// An empty Delete dialog text, shown for no pane yet.
+    ///
+    /// @return the empty texts, for the local pane.
+    fn default() -> Self {
+        Self {
+            side: Side::Local,
+            folder: Folder::default(),
+            entries: Vec::new(),
+            title: String::new(),
+            intro: String::new(),
+            names: Vec::new(),
+            note: String::new(),
+        }
+    }
+}
+
 /// What the Rename / New folder dialog is for.
 #[derive(Debug, Clone)]
 enum NameTarget {
     /// Renaming an entry of a pane.
-    Rename { local: bool, old: String },
+    Rename { side: Side, old: String },
     /// Creating a folder in a pane.
-    NewFolder { local: bool },
+    NewFolder { side: Side },
 }
 
 /// The Rename / New folder dialog.
@@ -193,7 +210,7 @@ enum MenuAction {
 /// An open menu, the pane it belongs to and what its lines do.
 struct OpenMenu {
     menu: Menu,
-    local: bool,
+    side: Side,
     actions: Vec<MenuAction>,
     /// The Bookmarks list (its button shows pressed).
     bookmarks: bool,
@@ -202,7 +219,7 @@ struct OpenMenu {
 /// Rows being dragged from one pane to the other.
 #[derive(Debug, Clone)]
 struct Drag {
-    from_local: bool,
+    from_side: Side,
     /// "3 files".
     label: String,
     /// A fixed pointer position for the design preview; None follows the pointer.
@@ -248,7 +265,7 @@ pub struct SftpWindow {
     local_waiting: Option<f64>,
     remote_waiting: Option<f64>,
     /// The pane toolbar actions and keys work on: the one clicked last.
-    active_local: bool,
+    active_side: Side,
     show_hidden: bool,
     menu: Option<OpenMenu>,
     dialog: Option<SftpDialog>,
@@ -328,8 +345,8 @@ impl SftpWindow {
         local_times: bool,
     ) -> SftpWindow {
         let snapshot = handle.snapshot();
-        let mut local = Pane::new(true);
-        let mut remote = Pane::new(false);
+        let mut local = Pane::new(Side::Local);
+        let mut remote = Pane::new(Side::Remote);
         local.local_times = local_times;
         remote.local_times = local_times;
         let mut window = SftpWindow {
@@ -346,7 +363,7 @@ impl SftpWindow {
             remote_view: PaneView::default(),
             local_waiting: None,
             remote_waiting: None,
-            active_local: true,
+            active_side: Side::Local,
             show_hidden: true,
             menu: None,
             dialog: None,
@@ -464,32 +481,30 @@ impl SftpWindow {
         let start = penssh_core::paths::home_dir()
             .and_then(|home| Folder::from_local_path(&home))
             .unwrap_or_else(|| Folder::local("C:", Vec::new()));
-        window.list(true, start, ListKind::Open);
+        window.list(Side::Local, start, ListKind::Open);
         window.handle.send(SftpCommand::Drives);
         window
     }
 
     /// Gives one of the panes.
     ///
-    /// @param local true for the local pane.
+    /// @param side the pane.
     /// @return the pane.
-    fn pane(&mut self, local: bool) -> &mut Pane {
-        if local {
-            &mut self.local
-        } else {
-            &mut self.remote
+    fn pane(&mut self, side: Side) -> &mut Pane {
+        match side {
+            Side::Local => &mut self.local,
+            Side::Remote => &mut self.remote,
         }
     }
 
     /// Gives the view state of one of the panes.
     ///
-    /// @param local true for the local pane.
+    /// @param side the pane.
     /// @return the view state.
-    fn view(&mut self, local: bool) -> &mut PaneView {
-        if local {
-            &mut self.local_view
-        } else {
-            &mut self.remote_view
+    fn view(&mut self, side: Side) -> &mut PaneView {
+        match side {
+            Side::Local => &mut self.local_view,
+            Side::Remote => &mut self.remote_view,
         }
     }
 
@@ -509,25 +524,24 @@ impl SftpWindow {
         let Some(snapshot) = self.handle.changed_since(&mut self.seen) else {
             return;
         };
-        for local in [true, false] {
-            let pane_snapshot = snapshot.pane(local);
+        for side in [Side::Local, Side::Remote] {
+            let pane_snapshot = snapshot.pane(side);
             if let Some(listing) = pane_snapshot.listing.as_ref()
-                && self.pane(local).apply(listing)
+                && self.pane(side).apply(listing)
             {
-                self.view(local).scroll_to_cursor = true;
+                self.view(side).scroll_to_cursor = true;
             }
             if let Some(folder) = pane_snapshot.opening.as_ref() {
-                self.pane(local).show_opening(folder);
+                self.pane(side).show_opening(folder);
             }
-            self.pane(local)
+            self.pane(side)
                 .follow_request(pane_snapshot.loading, pane_snapshot.failed_lists);
-            self.pane(local).home.clone_from(&pane_snapshot.home);
-            self.view(local)
+            self.pane(side).home.clone_from(&pane_snapshot.home);
+            self.view(side)
                 .take_folder_names(&pane_snapshot.folder_names);
-            let waiting = if local {
-                &mut self.local_waiting
-            } else {
-                &mut self.remote_waiting
+            let waiting = match side {
+                Side::Local => &mut self.local_waiting,
+                Side::Remote => &mut self.remote_waiting,
             };
             if !pane_snapshot.loading {
                 *waiting = None;
@@ -613,21 +627,17 @@ impl SftpWindow {
 
     /// Asks core for a listing.
     ///
-    /// @param local the pane.
+    /// @param side the pane.
     /// @param folder the folder.
     /// @param kind why.
-    fn list(&mut self, local: bool, folder: Folder, kind: ListKind) {
-        if !local && !self.connected() {
+    fn list(&mut self, side: Side, folder: Folder, kind: ListKind) {
+        if side == Side::Remote && !self.connected() {
             return;
         }
         if kind != ListKind::Refresh {
-            self.pane(local).request(folder.clone());
+            self.pane(side).request(folder.clone());
         }
-        self.handle.send(SftpCommand::List {
-            local,
-            folder,
-            kind,
-        });
+        self.handle.send(SftpCommand::List { side, folder, kind });
     }
 
     /// Draws the window and handles its input.
@@ -686,13 +696,13 @@ impl SftpWindow {
             Rect::from_min_max(Pos2::new(local_rect.right() + 12.0, panes.top()), panes.max);
 
         let local_look = PaneLook {
-            active: self.active_local,
+            active: self.active_side.is_local(),
             show_hidden: self.show_hidden,
             cover: cover(self.local_waiting, now, self.local.loaded),
             busy: self.snapshot.local.busy,
-            bookmarks_open: self.bookmarks_open(true),
-            bookmarks_off: self.bookmarks_off(true),
-            transfer_off: self.transfer_blocker(true),
+            bookmarks_open: self.bookmarks_open(Side::Local),
+            bookmarks_off: self.bookmarks_off(Side::Local),
+            transfer_off: self.transfer_blocker(Side::Local),
             terminal_off: self.terminal_blocker(Side::Local),
             terminal_tip: self.terminal_tip(Side::Local),
             ..PaneLook::default()
@@ -704,7 +714,7 @@ impl SftpWindow {
             &mut self.local_view,
             &local_look,
         );
-        self.handle_pane_events(ui.ctx(), true, events);
+        self.handle_pane_events(ui.ctx(), Side::Local, events);
         let remote_look = self.remote_look(now);
         let events = pane_view::show(
             ui,
@@ -713,7 +723,7 @@ impl SftpWindow {
             &mut self.remote_view,
             &remote_look,
         );
-        self.handle_pane_events(ui.ctx(), false, events);
+        self.handle_pane_events(ui.ctx(), Side::Remote, events);
 
         self.bottom_panel(ui, bottom);
         // A dialog that opens now (a file-exists question) ends a drag before it can drop.
@@ -770,7 +780,7 @@ impl SftpWindow {
             ),
         };
         PaneLook {
-            active: !self.active_local,
+            active: self.active_side == Side::Remote,
             dimmed,
             cover: cover_text,
             empty,
@@ -782,9 +792,9 @@ impl SftpWindow {
                 .and_then(ChmodProgress::footer_text),
             show_hidden: self.show_hidden,
             footer_suffix: suffix,
-            bookmarks_open: self.bookmarks_open(false),
-            bookmarks_off: self.bookmarks_off(false),
-            transfer_off: self.transfer_blocker(false),
+            bookmarks_open: self.bookmarks_open(Side::Remote),
+            bookmarks_off: self.bookmarks_off(Side::Remote),
+            transfer_off: self.transfer_blocker(Side::Remote),
             terminal_off: self.terminal_blocker(Side::Remote),
             terminal_tip: self.terminal_tip(Side::Remote),
         }

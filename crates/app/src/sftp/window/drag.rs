@@ -6,8 +6,8 @@
 use super::BottomTab;
 use super::{
     Drag, DragOutcome, DropLookup, ExplorerHover, Folder, Icon, Marker, Path, PathBuf, Pos2, Rect,
-    SftpCommand, SftpWindow, TryRecvError, Ui, Vec2, describe, describe_paths, drag_out, egui,
-    explorer_drop, pen, theme,
+    SftpCommand, SftpWindow, Side, TryRecvError, Ui, Vec2, describe, describe_paths, drag_out,
+    egui, explorer_drop, pen, theme,
 };
 
 impl SftpWindow {
@@ -17,10 +17,10 @@ impl SftpWindow {
     ///
     /// @param local the pane the rows come from.
     /// @param pos a fixed pointer position (design preview), or None.
-    pub(super) fn start_drag(&mut self, local: bool, pos: Option<Pos2>) {
-        let label = describe(&self.pane(local).selected_entries());
+    pub(super) fn start_drag(&mut self, side: Side, pos: Option<Pos2>) {
+        let label = describe(&self.pane(side).selected_entries());
         self.drag = Some(Drag {
-            from_local: local,
+            from_side: side,
             label,
             pos,
             may_leave: true,
@@ -51,7 +51,7 @@ impl SftpWindow {
         {
             current.may_leave = true;
         }
-        if !drag.from_local
+        if drag.from_side == Side::Remote
             && drag.pos.is_none()
             && drag.may_leave
             && left_window
@@ -62,21 +62,21 @@ impl SftpWindow {
             self.drag_out(&ctx);
             return;
         }
-        let target = if drag.from_local {
+        let target = if drag.from_side.is_local() {
             self.remote_view.rect
         } else {
             self.local_view.rect
         };
         let over_target = pointer.is_some_and(|pos| target.contains(pos))
-            && self.transfer_blocker(drag.from_local).is_none();
+            && self.transfer_blocker(drag.from_side).is_none();
         if over_target {
             let what = &drag.label;
-            let hint = if drag.from_local {
+            let hint = if drag.from_side.is_local() {
                 format!("Drop to upload {what} to {}", self.remote.path_text())
             } else {
                 format!("Drop to download {what} to {}", self.local.path_text())
             };
-            let icon = if drag.from_local {
+            let icon = if drag.from_side.is_local() {
                 Icon::Upload
             } else {
                 Icon::Download
@@ -89,7 +89,7 @@ impl SftpWindow {
         if drag.pos.is_none() && ctx.input(|input| !input.pointer.primary_down()) {
             self.drag = None;
             if over_target {
-                self.start_transfer(drag.from_local, None);
+                self.start_transfer(drag.from_side, None);
             }
         }
     }
@@ -204,7 +204,7 @@ impl SftpWindow {
     ///
     /// @return true when the drag out may start.
     pub(super) fn can_drag_out(&self) -> bool {
-        self.transfer_blocker(false).is_none() && self.drag_temp.is_some()
+        self.transfer_blocker(Side::Remote).is_none() && self.drag_temp.is_some()
     }
 
     /// Drags the remote selection out to Explorer (docs/spec.md, Milestone 7, "Dragging to
@@ -234,7 +234,7 @@ impl SftpWindow {
         if outcome == DragOutcome::Back {
             // The button is still down: the drag goes on inside the window (screen 2.9).
             self.drag = Some(Drag {
-                from_local: false,
+                from_side: Side::Remote,
                 label: what,
                 pos: None,
                 may_leave: false,
