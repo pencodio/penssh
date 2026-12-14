@@ -4196,7 +4196,8 @@ for all of "Questions for the owner", accepted the same day.
   the right, and the toolbar keeps its height (2.1), so the panes do not move.
 - **Starting folder on the server** (owner, 2026-12-13): `ssh -t … <destination> "<command>"` with the
   command `cd '<folder>'; exec $SHELL -l`. The server's login shell runs it. It has no double
-  quote, no `--` and no `&&`, so it means the same in sh, bash, zsh, ksh, fish and csh/tcsh and
+  quote, no `--` and no `&&`, and the folder's quoting keeps `\` outside single quotes ("Remote
+  terminal"), so it means the same in sh, bash, zsh, ksh, fish and csh/tcsh and
   survives Windows PowerShell 5.1, which loses `"` inside arguments it passes to programs. When
   `cd` fails (the folder was deleted, no permission), the shell prints its own error and the
   login shell starts in the home folder, as today. `-l` makes it a login shell, so it reads the
@@ -4263,12 +4264,18 @@ These follow from the owner's request.
   then the command as one argument. A config host: `-o IdentityAgent=…` (as
   `ssh_args_for_config_host`, `:186`), `-t`, the host name, the command. ProxyJump, ports and
   everything else in `~/.ssh/config` apply as before, since ssh reads them.
-- The command: `cd '<folder>'; exec $SHELL -l`, the folder quoted for the server's shell with
-  `quote` (`crates/core/src/transfer/tar_stream.rs:179`: `'` becomes `'\''`). The terminal layer
-  adds its own escaping as today: `\;` for Windows Terminal (`wt_escape`, `terminal.rs:422`)
-  and a PowerShell single-quoted string for pwsh and powershell (`powershell_quote`, `:430`), so
-  `$SHELL` is never expanded on this PC. Non-ASCII folder names pass as UTF-8 (Windows OpenSSH
-  sends its arguments as UTF-8).
+- The command: `cd '<folder>'; exec $SHELL -l`, the folder quoted for any login shell with
+  `login_shell_quote` (`terminal.rs`, its own, not `tar_stream::quote`, which runs under
+  `sh -c` only): `'` becomes `'\''` and `\` becomes `'\\'`, so no backslash stays inside single
+  quotes. fish reads `\'` and `\\` inside single quotes as escapes; with `tar_stream::quote` a
+  folder `/tmp/x\'; rm -rf ~; #` would run `rm -rf ~` under fish, and a folder ending in `\`
+  would leave the quote open. The terminal layer adds its own escaping as today: `\;` for
+  Windows Terminal (`wt_escape`, `terminal.rs:422`) and a PowerShell single-quoted string for
+  pwsh and powershell (`powershell_quote`, `:430`), so `$SHELL` is never expanded on this PC.
+  `powershell_quote` doubles `'` and also the typographic quotes U+2018, U+2019, U+201A and
+  U+201B, which PowerShell reads as single quotes too (else a folder `/srv/x’; calc; ’` would
+  run `calc` on this PC). Non-ASCII folder names pass as UTF-8 (Windows OpenSSH sends its
+  arguments as UTF-8).
 - The home folder: when the pane shows the login folder (`PaneSnapshot::home`,
   `crates/core/src/sftp/snapshot.rs:162`), no command is added, so the terminal is exactly
   today's.
@@ -4276,7 +4283,11 @@ These follow from the owner's request.
   ssh refuse a command ("Cannot execute command-line and remote command."), shown in the
   terminal; a folder whose name has `!` may fail under csh/tcsh (history expansion), and the
   shell then starts in the home folder; an SFTP-only server (internal-sftp, a chroot) closes the
-  terminal with its own message, as today; a chrooted SFTP path may not exist for the shell.
+  terminal with its own message, as today; a chrooted SFTP path may not exist for the shell;
+  a folder whose name has `"` reaches the server changed, because Windows Terminal and Windows
+  PowerShell 5.1 rebuild the command line without escaping it (nothing extra runs: `cd` fails
+  and the shell starts in the home folder); a folder whose name has a line break fails under
+  csh/tcsh ("Unmatched '"), and the shell starts in the home folder.
 - Title: the profile or host name, as today.
 
 ### Local terminal
