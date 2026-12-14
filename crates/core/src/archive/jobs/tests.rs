@@ -592,3 +592,94 @@ fn a_window_with_only_archive_jobs_asks_before_closing() {
     assert_eq!(busy.archives, 0);
     assert!(!busy.any());
 }
+
+#[test]
+fn remote_rows_wait_while_the_window_is_offline() {
+    let now = Instant::now();
+    let mut jobs = ArchiveJobs::new();
+    jobs.set_server_online(false);
+    jobs.add(1, Side::Remote, extract("site.zip", Some(10)));
+    jobs.add(2, Side::Local, extract("photos.zip", Some(10)));
+    let started: Vec<u64> = jobs.start(now).iter().map(|job| job.row).collect();
+    assert_eq!(started, vec![2], "only the local row starts");
+    assert_eq!(view(&jobs, 1, now).state, RowState::Waiting);
+    jobs.set_server_online(true);
+    let started: Vec<u64> = jobs.start(now).iter().map(|job| job.row).collect();
+    assert_eq!(started, vec![1]);
+}
+
+#[test]
+fn a_lost_connection_fails_remote_rows_and_retry_deletes_what_they_left() {
+    let now = Instant::now();
+    let mut jobs = ArchiveJobs::new();
+    jobs.add(1, Side::Remote, compress("logs.tar.gz"));
+    jobs.add(2, Side::Local, compress("Holiday.zip"));
+    jobs.add(3, Side::Remote, extract("site.tar.gz", Some(10)));
+    let started = jobs.start(now);
+    assert!(started.iter().all(|job| job.cleanup.is_none()));
+    let remote = started
+        .iter()
+        .find(|job| job.row == 1)
+        .expect("the remote compress starts");
+    remote
+        .progress
+        .set_leftover(Some("/srv/.logs.tar.gz.penssh-part".to_owned()));
+    lines(&mut jobs);
+    let ended = jobs.connection_lost(now);
+    assert_eq!(ended, vec![1], "the task of the running remote row stops");
+    let row = view(&jobs, 1, now);
+    assert_eq!(row.state, RowState::Failed);
+    assert_eq!(
+        row.note,
+        "on the server · Connection lost. The command may still be running on the server"
+    );
+    assert_eq!(row.buttons, vec![RowButton::Retry]);
+    assert_eq!(
+        lines(&mut jobs),
+        vec![
+            "Failed Compress to logs.tar.gz: Connection lost. The command may still be running \
+             on the server"
+                .to_owned()
+        ]
+    );
+    assert_eq!(
+        view(&jobs, 2, now).state,
+        RowState::Checking,
+        "local rows go on"
+    );
+    assert_eq!(
+        view(&jobs, 3, now).state,
+        RowState::Waiting,
+        "a waiting remote row waits for the next connection"
+    );
+    // Offline: nothing remote starts, not even after Retry.
+    jobs.retry(1);
+    assert!(jobs.start(now).is_empty());
+    // Connected again: the retried row goes first and deletes the part file first.
+    jobs.set_server_online(true);
+    let again = jobs.start(now).pop().expect("the retried compress starts");
+    assert_eq!(again.row, 1);
+    assert_eq!(
+        again.cleanup.as_deref(),
+        Some("/srv/.logs.tar.gz.penssh-part")
+    );
+    assert_eq!(again.progress.leftover(), None, "a new try starts clean");
+}
+
+#[test]
+fn a_cancelled_remote_job_frees_its_side_when_the_connection_drops() {
+    let now = Instant::now();
+    let mut jobs = ArchiveJobs::new();
+    jobs.add(1, Side::Remote, extract("a.zip", None));
+    jobs.add(2, Side::Remote, extract("b.zip", None));
+    jobs.start(now);
+    jobs.cancel(1);
+    assert!(
+        jobs.start(now).is_empty(),
+        "the cancelled job holds the side"
+    );
+    assert_eq!(jobs.connection_lost(now), vec![1]);
+    jobs.set_server_online(true);
+    let started: Vec<u64> = jobs.start(now).iter().map(|job| job.row).collect();
+    assert_eq!(started, vec![2]);
+}

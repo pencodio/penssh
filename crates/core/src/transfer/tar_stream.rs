@@ -55,7 +55,7 @@ pub const TEMP_MAX_AGE: i64 = 60 * 60;
 /// without a change, so an upload can be resumed after a weekend (Milestone 9).
 pub const PART_MAX_AGE: i64 = 7 * 24 * 60 * 60;
 /// The probe gives up after this long (no tar then).
-const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// The archive goes to the server in pieces of this size.
 const CHUNK: usize = 256 * 1024;
 /// Pieces the builder may make ahead of the upload.
@@ -68,7 +68,7 @@ const REPORT_LIMIT: usize = 16 * 1024 * 1024;
 /// The error tar prints for a file it never opened (with `-k`: "File exists").
 const NOT_OPENED: &[u8] = b": Cannot open: ";
 /// Closing the channel may take this long.
-const CLOSE_WAIT: Duration = Duration::from_secs(2);
+pub(crate) const CLOSE_WAIT: Duration = Duration::from_secs(2);
 /// The mode of new files in a plain batch (the server's umask applies).
 pub(crate) const FILE_MODE: u32 = 0o644;
 /// The mode of folders in the archive (the server's umask applies).
@@ -275,7 +275,7 @@ fn keep_some(buffer: &mut Vec<u8>, data: &[u8]) {
 ///
 /// @param line one line of tar's error output.
 /// @return the name, or None for any other line.
-fn not_opened_name(line: &[u8]) -> Option<String> {
+pub(crate) fn not_opened_name(line: &[u8]) -> Option<String> {
     let rest = line.strip_prefix(b"tar: ")?;
     // A colon inside the name is printed as `\:`, so the first bare colon ends it.
     let mut position = 0;
@@ -298,7 +298,7 @@ fn not_opened_name(line: &[u8]) -> Option<String> {
 ///
 /// @param text the name as tar printed it.
 /// @return the name, or None when it is not valid UTF-8 or ends half way through an escape.
-fn unescape(text: &[u8]) -> Option<String> {
+pub(crate) fn unescape(text: &[u8]) -> Option<String> {
     let mut bytes = Vec::with_capacity(text.len());
     let mut position = 0;
     while let Some(byte) = text.get(position) {

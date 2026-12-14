@@ -229,6 +229,8 @@ pub(super) struct Transfers {
     archive_tasks: std::collections::HashMap<RowId, JoinHandle<()>>,
     /// Panes to list again after archive jobs ended.
     refreshes: Vec<PaneRefresh>,
+    /// The server's archive tools, from the probe of this connection.
+    archive_tools: crate::archive::ArchiveTools,
 }
 
 impl Transfers {
@@ -269,9 +271,15 @@ impl Transfers {
             server_ready: false,
             journal: None,
             banners: Vec::new(),
-            archives: crate::archive::jobs::ArchiveJobs::new(),
+            archives: {
+                // Remote rows wait until the window is connected.
+                let mut archives = crate::archive::jobs::ArchiveJobs::new();
+                archives.set_server_online(false);
+                archives
+            },
             archive_tasks: std::collections::HashMap::new(),
             refreshes: Vec::new(),
+            archive_tools: crate::archive::ArchiveTools::Unknown,
         }
     }
 
@@ -306,6 +314,7 @@ impl Transfers {
         self.server_ready = false;
         self.queue
             .set_tar_found(if self.tar_stream { None } else { Some(false) });
+        self.archives_connected(connection.clone(), generation);
         let probe_tar = self.tar_stream;
         let done = self.done.clone();
         tokio::spawn(async move {
@@ -349,6 +358,7 @@ impl Transfers {
         self.stop_jobs(&jobs, stop_check, Stop::Keep);
         self.server_ready = false;
         self.edits_disconnected();
+        self.archives_disconnected();
         self.keep_journal(Instant::now(), true);
         self.dirty = true;
     }
@@ -646,6 +656,7 @@ impl Transfers {
         snapshot.file_exists = self.queue.question();
         snapshot.edit_changed = self.edits.question();
         snapshot.restored = self.queue.restored_count();
+        snapshot.archive_tools = self.archive_tools;
         self.keep_journal(now, false);
         self.dirty = false;
         self.last_publish = now;

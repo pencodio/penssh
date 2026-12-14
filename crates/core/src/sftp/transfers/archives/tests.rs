@@ -7,7 +7,8 @@ use std::time::Instant;
 use tokio::sync::mpsc;
 
 use super::super::{TransferDone, Transfers};
-use super::{PaneRefresh, REMOTE_NOT_YET, extract_destination, selection_text};
+use super::{ArchiveDone, PaneRefresh, extract_destination, selection_text};
+use crate::archive::{ArchiveTools, ToolSet};
 use crate::sftp::{Folder, SftpSnapshot, Side};
 use crate::transfer::Direction;
 use crate::transfer::queue::{QueueRow, RowButton, RowIcon, RowLabel, RowRequest, RowState};
@@ -242,9 +243,9 @@ fn one_job_per_side_and_pause_all_leaves_archive_rows_alone() {
 }
 
 #[test]
-fn a_remote_row_fails_until_the_server_side_is_built() {
+fn a_remote_row_waits_until_the_window_is_connected() {
     runtime().block_on(async {
-        let (done, mut reports) = mpsc::unbounded_channel();
+        let (done, _reports) = mpsc::unbounded_channel();
         let mut transfers = Transfers::new(4, true, done);
         transfers.extract(
             Side::Remote,
@@ -252,19 +253,60 @@ fn a_remote_row_fails_until_the_server_side_is_built() {
             vec![("site.zip".to_owned(), Some(100))],
             None,
         );
-        run_jobs(&mut transfers, &mut reports).await;
-        let row = published(&mut transfers).0.remove(0);
-        assert_eq!(row.state, RowState::Failed);
-        assert_eq!(
-            row.note,
-            format!("on the server · {}", REMOTE_NOT_YET.trim_end_matches('.'))
-        );
-        assert_eq!(row.buttons, vec![RowButton::Retry]);
-        assert!(
-            transfers.take_refreshes().len() == 1,
-            "the pane may show a new folder"
-        );
+        let (rows, _, snapshot) = published(&mut transfers);
+        assert_eq!(rows[0].state, RowState::Waiting);
+        assert_eq!(rows[0].note, "on the server");
+        assert_eq!(rows[0].buttons, vec![RowButton::Cancel]);
+        assert!(transfers.archive_tasks.is_empty(), "no job started");
+        assert_eq!(snapshot.archive_tools, ArchiveTools::Unknown);
+        // A lost connection leaves a waiting row waiting.
+        transfers.disconnected();
+        assert_eq!(published(&mut transfers).0[0].state, RowState::Waiting);
     });
+}
+
+#[test]
+fn the_probe_answer_of_the_current_connection_reaches_the_snapshot_and_the_log() {
+    let (done, _reports) = mpsc::unbounded_channel();
+    let mut transfers = Transfers::new(4, true, done);
+    let tools = ArchiveTools::Found(ToolSet {
+        tar: true,
+        gzip: true,
+        ..ToolSet::default()
+    });
+    // An answer of an older connection is ignored.
+    transfers.finished(TransferDone::Archive(ArchiveDone::Tools {
+        generation: 7,
+        tools,
+    }));
+    let (_, lines, snapshot) = published(&mut transfers);
+    assert_eq!(snapshot.archive_tools, ArchiveTools::Unknown);
+    assert!(lines.is_empty());
+    transfers.finished(TransferDone::Archive(ArchiveDone::Tools {
+        generation: 0,
+        tools,
+    }));
+    let (_, lines, snapshot) = published(&mut transfers);
+    assert_eq!(snapshot.archive_tools, tools);
+    assert_eq!(
+        lines,
+        vec!["Archive tools on the server: tar, gzip (zip and unzip not found)".to_owned()]
+    );
+    // tar's message of a compress that ended with 1 goes to the Log as a warning.
+    transfers.finished(TransferDone::Archive(ArchiveDone::Messages {
+        lines: vec!["tar: ./a.log: file changed as we read it".to_owned()],
+    }));
+    let mut snapshot = snapshot;
+    transfers.fill(&mut snapshot, true, Instant::now());
+    let last = snapshot.log.last().unwrap();
+    assert_eq!(last.text, "tar: ./a.log: file changed as we read it");
+    assert_eq!(last.level, crate::ssh::LogLevel::Warning);
+    // A lost connection makes the tools unknown again.
+    transfers.disconnected();
+    assert_eq!(
+        published(&mut transfers).2.archive_tools,
+        ArchiveTools::Unknown
+    );
 }
 
 #[test]

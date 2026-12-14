@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::remote::CONNECTION_LOST;
 use super::{CompressDone, ExtractDone, JobProgress, ProgressCounts};
 use crate::sftp::{Folder, Side};
 use crate::ssh::LogLevel;
@@ -102,6 +103,9 @@ pub struct ArchiveRow {
     samples: VecDeque<(Instant, u64)>,
     /// The counters when the try ended (a Done or Failed row keeps its bar).
     last: Option<ProgressCounts>,
+    /// A job on the server whose try was cut (a lost connection): its part file or the file
+    /// the tool named last, which the next try deletes first.
+    leftover: Option<String>,
 }
 
 impl ArchiveRow {
@@ -339,6 +343,8 @@ pub struct JobStart {
     pub request: JobRequest,
     /// The try's counters and stop flag.
     pub progress: Arc<JobProgress>,
+    /// A file on the server an earlier try left cut, to delete before this try runs.
+    pub cleanup: Option<String>,
 }
 
 /// The archive rows of one window.
@@ -349,6 +355,8 @@ pub struct ArchiveJobs {
     /// Cancelled jobs whose task has not ended yet: their side stays busy, so the next job
     /// does not meet their files.
     cancelled: Vec<(RowId, Side)>,
+    /// The window is not connected: remote rows wait.
+    server_offline: bool,
 }
 
 impl ArchiveJobs {
@@ -408,11 +416,12 @@ impl ArchiveJobs {
             started: None,
             samples: VecDeque::new(),
             last: None,
+            leftover: None,
         });
     }
 
     /// Starts the first waiting row of each side that has no job: a compress goes Checking, an
-    /// extract Running.
+    /// extract Running. Remote rows wait while the window is not connected.
     ///
     /// @param now the time.
     /// @return the jobs to start.
@@ -421,6 +430,7 @@ impl ArchiveJobs {
         for side in [Side::Local, Side::Remote] {
             if self.rows.iter().any(|row| row.side == side && row.busy())
                 || self.cancelled.iter().any(|(_, held)| *held == side)
+                || (side == Side::Remote && self.server_offline)
             {
                 continue;
             }
@@ -449,9 +459,44 @@ impl ArchiveJobs {
                 side,
                 request: row.request.clone(),
                 progress: row.progress.clone(),
+                cleanup: row.leftover.take(),
             });
         }
         started
+    }
+
+    /// The window connected or lost its connection: remote rows wait while it is offline.
+    ///
+    /// @param online true while connected.
+    pub fn set_server_online(&mut self, online: bool) {
+        self.server_offline = !online;
+    }
+
+    /// The connection dropped: every remote row that runs fails with [`CONNECTION_LOST`] and
+    /// remembers what its try may have left on the server, for a Retry. Cancelled remote jobs
+    /// free their side. Remote rows that wait go on waiting.
+    ///
+    /// @param now the time.
+    /// @return the rows whose tasks are to be stopped.
+    pub fn connection_lost(&mut self, now: Instant) -> Vec<RowId> {
+        self.server_offline = true;
+        let mut ended: Vec<RowId> = self
+            .rows
+            .iter()
+            .filter(|row| row.side == Side::Remote && row.busy())
+            .map(|row| row.id)
+            .collect();
+        for row in &ended {
+            self.failed(*row, CONNECTION_LOST, now);
+        }
+        ended.extend(
+            self.cancelled
+                .iter()
+                .filter(|(_, side)| *side == Side::Remote)
+                .map(|(row, _)| *row),
+        );
+        self.cancelled.retain(|(_, side)| *side != Side::Remote);
+        ended
     }
 
     /// The row of an id, to change.
@@ -508,6 +553,7 @@ impl ArchiveJobs {
             return None;
         }
         found.last = Some(found.progress.counts());
+        found.leftover = found.progress.leftover();
         found.phase = phase;
         found.samples.clear();
         let took = found.started.map_or(Duration::ZERO, |started| {

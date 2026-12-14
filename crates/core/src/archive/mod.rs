@@ -9,12 +9,14 @@
 //!
 //! `names.rs` holds the pure name rules the dialogs use too; `destination.rs` puts extracted
 //! members on the disk; `local_zip.rs` and `local_tar.rs` read and write the two formats;
-//! `jobs.rs` keeps a window's archive rows of the Queue tab; `tools.rs` the server's tools and
-//! the texts the menus and dialogs show for them.
+//! `remote.rs` runs the jobs on the server with the server's own tools; `jobs.rs` keeps a
+//! window's archive rows of the Queue tab; `tools.rs` the server's tools and the texts the
+//! menus and dialogs show for them.
 
 use std::fs::File;
 use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -29,6 +31,7 @@ pub mod jobs;
 mod local_tar;
 mod local_zip;
 pub mod names;
+pub mod remote;
 pub mod tools;
 
 pub use tools::{ArchiveTools, ToolSet};
@@ -91,6 +94,9 @@ pub struct JobProgress {
     files_done: AtomicU64,
     files_total: AtomicU64,
     files_total_known: AtomicBool,
+    /// A job on the server: the file a cut try may leave (its part file, or the file the tool
+    /// named last), which a Retry deletes first.
+    leftover: Mutex<Option<String>>,
 }
 
 /// What a job has done so far.
@@ -134,6 +140,27 @@ impl JobProgress {
                 .load(Ordering::Relaxed)
                 .then(|| self.files_total.load(Ordering::Relaxed)),
         }
+    }
+
+    /// The file a try on the server may have left cut: its part file (a compress) or the file
+    /// the tool named last (an extract).
+    ///
+    /// @return the full remote path, or None.
+    pub fn leftover(&self) -> Option<String> {
+        self.leftover
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Notes the file a try on the server may leave cut.
+    ///
+    /// @param path the full remote path, or None when nothing would be left.
+    fn set_leftover(&self, path: Option<String>) {
+        *self
+            .leftover
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = path;
     }
 
     /// Sets the bytes to do.

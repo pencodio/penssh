@@ -6,23 +6,26 @@
 //!
 //! A local job runs in `spawn_blocking` with the counters and stop flag of
 //! `archive::JobProgress`: Cancel and a closing window set the flag, and the job deletes its
-//! part file. Jobs on the server come with the tools probe (step 4 of the milestone); until
-//! then a remote row fails with [`REMOTE_NOT_YET`].
+//! part file. A job on the server (`archive::remote`) runs the server's tools on the window's
+//! connection: the same flag kills the tool. After each connection the server's tools are
+//! probed (`ArchiveTools` in the snapshot); a lost connection fails the remote rows that run,
+//! and remote rows wait while the window is not connected.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::{TransferDone, Transfers};
+use russh::client::Handle;
+
+use super::{TransferDone, Transfers, lock};
 use crate::archive::jobs::{JobRequest, JobStart};
-use crate::archive::{self, CompressDone, ExtractDone, JobError, JobProgress, names};
+use crate::archive::remote::{self, Server};
+use crate::archive::{self, ArchiveTools, CompressDone, ExtractDone, JobError, JobProgress, names};
 use crate::sftp::{Folder, Side};
 use crate::ssh::LogLevel;
+use crate::ssh::connect::Client;
 use crate::transfer::queue::RowId;
 
-/// Why a remote archive row fails while the server side is not built (milestone 12 step 4).
-pub(in crate::sftp) const REMOTE_NOT_YET: &str =
-    "Compress and extract on the server are not available in this version.";
 /// Why a job ended when its blocking thread did not answer (a panic).
 const STOPPED_UNEXPECTEDLY: &str = "The job stopped unexpectedly.";
 
@@ -44,6 +47,15 @@ pub(in crate::sftp) enum ArchiveDone {
         row: RowId,
         refresh: PaneRefresh,
         result: Result<ExtractDone, JobError>,
+    },
+    /// A tool's messages for the Log (tar's "file changed as we read it" of a compress that
+    /// ended well).
+    Messages { lines: Vec<String> },
+    /// The tools probe of a connection answered.
+    Tools {
+        /// The connection it ran on; an older one's answer is ignored.
+        generation: u64,
+        tools: ArchiveTools,
     },
 }
 
@@ -165,6 +177,36 @@ impl Transfers {
         self.archives_pump();
     }
 
+    /// The window connected: the server's tools are probed (Unknown until the answer) and
+    /// remote rows that wait may start.
+    ///
+    /// @param connection the destination's SSH session.
+    /// @param generation the connection's number, so an older probe's answer is ignored.
+    pub(super) fn archives_connected(&mut self, connection: Arc<Handle<Client>>, generation: u64) {
+        self.archive_tools = ArchiveTools::Unknown;
+        self.archives.set_server_online(true);
+        let done = self.done.clone();
+        tokio::spawn(async move {
+            let tools = remote::probe(&connection).await;
+            let _ = done.send(TransferDone::Archive(ArchiveDone::Tools {
+                generation,
+                tools,
+            }));
+        });
+        self.archives_pump();
+    }
+
+    /// The connection dropped: remote rows that run fail and remember what they may have left
+    /// on the server; their tasks stop. Local rows go on.
+    pub(super) fn archives_disconnected(&mut self) {
+        self.archive_tools = ArchiveTools::Unknown;
+        for row in self.archives.connection_lost(Instant::now()) {
+            if let Some(task) = self.archive_tasks.remove(&row) {
+                task.abort();
+            }
+        }
+    }
+
     /// Takes the panes to list again after jobs ended.
     ///
     /// @return the refreshes in the order the jobs ended.
@@ -209,24 +251,28 @@ impl Transfers {
             side,
             request,
             progress,
+            cleanup,
         } = start;
         let refresh = PaneRefresh::after(side, &request);
         let done = self.done.clone();
         if side == Side::Remote {
-            let failed = JobError::Failed(REMOTE_NOT_YET.to_owned());
-            let report = match request {
-                JobRequest::Compress { .. } => ArchiveDone::Compressed {
-                    row,
-                    refresh,
-                    result: Err(failed),
-                },
-                JobRequest::Extract { .. } => ArchiveDone::Extracted {
-                    row,
-                    refresh,
-                    result: Err(failed),
-                },
+            let server = {
+                let pool = lock(&self.pool);
+                pool.connection
+                    .clone()
+                    .zip(pool.main.clone())
+                    .map(|(handle, sftp)| Server { handle, sftp })
             };
-            let _ = done.send(TransferDone::Archive(report));
+            let task = tokio::spawn(async move {
+                let report = match server {
+                    Some(server) => {
+                        run_remotely(row, &server, request, refresh, progress, cleanup, &done).await
+                    }
+                    None => not_connected(row, request, refresh),
+                };
+                let _ = done.send(TransferDone::Archive(report));
+            });
+            self.archive_tasks.insert(row, task);
             return;
         }
         let task = tokio::spawn(async move {
@@ -277,6 +323,18 @@ impl Transfers {
     pub(super) fn archive_finished(&mut self, report: ArchiveDone, now: Instant) {
         match report {
             ArchiveDone::Checked { row, result } => self.archives.checked(row, result, now),
+            ArchiveDone::Messages { lines } => {
+                self.logs
+                    .extend(lines.into_iter().map(|line| (LogLevel::Warning, line)));
+            }
+            ArchiveDone::Tools { generation, tools } => {
+                if lock(&self.pool).generation == generation {
+                    self.archive_tools = tools;
+                    if let Some(line) = remote::tools_line(tools) {
+                        self.logs.push((LogLevel::Info, line));
+                    }
+                }
+            }
             ArchiveDone::Compressed {
                 row,
                 refresh,
@@ -324,6 +382,97 @@ impl Transfers {
     pub(super) fn close_archives(&mut self) -> Vec<tokio::task::JoinHandle<()>> {
         self.archives.stop_all();
         self.archive_tasks.drain().map(|(_, task)| task).collect()
+    }
+}
+
+/// Runs a job on the server: deletes what an earlier try left, then the compress (Checking
+/// walks the selection over SFTP first) or the extract.
+///
+/// @param row the row.
+/// @param server the window's connection.
+/// @param request what to do.
+/// @param refresh the pane to list again when it ends.
+/// @param progress the try's counters and stop flag.
+/// @param cleanup a file an earlier try left cut.
+/// @param done where Checking and the tool's messages report.
+/// @return the report of how the job ended.
+async fn run_remotely(
+    row: RowId,
+    server: &Server,
+    request: JobRequest,
+    refresh: PaneRefresh,
+    progress: Arc<JobProgress>,
+    cleanup: Option<String>,
+    done: &tokio::sync::mpsc::UnboundedSender<TransferDone>,
+) -> ArchiveDone {
+    if let Some(path) = &cleanup {
+        remote::remove_leftover(&server.sftp, path).await;
+    }
+    match request {
+        JobRequest::Compress {
+            folder,
+            names,
+            archive,
+        } => {
+            let folder = folder.text();
+            let plan = remote::check_compress(&server.sftp, &folder, &names).await;
+            let _ = done.send(TransferDone::Archive(ArchiveDone::Checked {
+                row,
+                result: Ok((plan.files, plan.bytes, Vec::new())),
+            }));
+            let result = if progress.stopped() {
+                Err(JobError::Stopped)
+            } else {
+                remote::compress(server, &folder, &names, &archive, &plan, &progress)
+                    .await
+                    .map(|(compressed, messages)| {
+                        if !messages.is_empty() {
+                            let _ = done.send(TransferDone::Archive(ArchiveDone::Messages {
+                                lines: messages,
+                            }));
+                        }
+                        compressed
+                    })
+            };
+            ArchiveDone::Compressed {
+                row,
+                refresh,
+                result,
+            }
+        }
+        JobRequest::Extract {
+            folder,
+            archive,
+            into,
+            ..
+        } => ArchiveDone::Extracted {
+            row,
+            refresh,
+            result: remote::extract(server, &folder.path_of(&archive), &into.text(), &progress)
+                .await,
+        },
+    }
+}
+
+/// The report of a remote job that found no connection (it waits for one, so this is rare).
+///
+/// @param row the row.
+/// @param request what it was to do.
+/// @param refresh the pane to list again.
+/// @return a failed report.
+fn not_connected(row: RowId, request: JobRequest, refresh: PaneRefresh) -> ArchiveDone {
+    let failed = JobError::Failed(remote::CONNECTION_LOST.to_owned());
+    match request {
+        JobRequest::Compress { .. } => ArchiveDone::Compressed {
+            row,
+            refresh,
+            result: Err(failed),
+        },
+        JobRequest::Extract { .. } => ArchiveDone::Extracted {
+            row,
+            refresh,
+            result: Err(failed),
+        },
     }
 }
 

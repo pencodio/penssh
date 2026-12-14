@@ -2,7 +2,7 @@
 //! probe" and "Menu lines"), and the texts the menus and the Compress dialog show for them: the
 //! tooltips of lines that are off and the format hints.
 //!
-//! The probe itself runs after each connection (step 4); until it answered the tools are
+//! The probe itself runs after each connection (`remote::probe`); until it answered the tools are
 //! [`ArchiveTools::Unknown`].
 
 use super::ArchiveKind;
