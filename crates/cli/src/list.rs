@@ -49,8 +49,6 @@ struct KeyJson {
     type_label: Option<String>,
     /// `SHA256:...`; null when the public part is unknown.
     fingerprint: Option<String>,
-    /// True for a key kept in PenSSH's key store (always false until the key store exists).
-    stored: bool,
 }
 
 /// Prints the profiles as a table or as JSON.
@@ -108,7 +106,6 @@ fn profile_json(context: &Context, profile: &Profile, alias: String) -> ProfileJ
             name: crate::profiles::key_name(&file),
             type_label: info.as_ref().and_then(|info| info.type_label()),
             fingerprint: info.as_ref().and_then(|info| info.fingerprint()),
-            stored: false,
         }
     });
     ProfileJson {
@@ -233,7 +230,6 @@ mod tests {
                 .unwrap()
                 .starts_with("SHA256:")
         );
-        assert_eq!(first["key"]["stored"], false);
         // A key file that cannot be read keeps its name; type and fingerprint are null.
         assert_eq!(profiles[1]["key"]["name"], "missing_key");
         assert!(profiles[1]["key"]["type"].is_null());
