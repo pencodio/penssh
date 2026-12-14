@@ -30,6 +30,7 @@ use crate::ssh::plan::Plan;
 use crate::ssh::{Answers, Event, LogLevel, PromptAnswer, Settings, SharedAnswers, Talk};
 use crate::transfer::journal::{self, Instances, Taken};
 
+mod archives;
 mod chmod;
 mod connection;
 mod listing;
@@ -276,6 +277,7 @@ pub(crate) async fn run(
             // Transfers finish often (many small files): the timer publishes their changes.
             Some(result) = transfer_receiver.recv() => {
                 core.transfers.finished(result);
+                core.refresh_after_jobs();
                 false
             }
             _ = ticks.tick() => core.tick(),
@@ -336,9 +338,9 @@ impl Core {
                 kind,
             } => {
                 if local {
-                    self.list_local(folder, kind);
+                    self.list_local(folder, kind, None);
                 } else if self.sftp().is_some() {
-                    self.list_remote(folder, kind);
+                    self.list_remote(folder, kind, None);
                 }
             }
             SftpCommand::ListFolders { local, folder } => self.list_folder_names(local, folder),
@@ -491,6 +493,18 @@ impl Core {
                 self.transfers.answer_edit(serial, answer);
             }
             SftpCommand::Bookmark { local, path, add } => self.bookmark(local, path, add),
+            SftpCommand::Compress {
+                side,
+                folder,
+                names,
+                archive,
+            } => self.compress(side, folder, names, archive),
+            SftpCommand::Extract {
+                side,
+                folder,
+                names,
+                into,
+            } => self.extract(side, &folder, names, into.as_ref()),
         }
     }
 

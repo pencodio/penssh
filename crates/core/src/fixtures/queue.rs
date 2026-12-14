@@ -1,5 +1,6 @@
-//! The fixture rows of the Queue tab (screens 2.1b, 2.1f, 2.1g, 2.1h).
+//! The fixture rows of the Queue tab (screens 2.1b, 2.1f, 2.1g, 2.1h, 2.19).
 
+use crate::archive::jobs::{ON_THE_SERVER, archive_buttons_for};
 use crate::transfer::queue::{self, QueueRow, QueueSummary, RowIcon, RowState};
 
 /// The state of a fixture transfer.
@@ -134,6 +135,7 @@ fn queue_row(
         files_total: 1,
         files_known: true,
         waiting_for_connection: false,
+        hatched: false,
     }
 }
 
@@ -378,4 +380,127 @@ pub fn queue_2_1h() -> (Vec<QueueRow>, QueueSummary) {
         rate: "24 %".to_owned(),
     };
     (vec![video, folder, backup], summary)
+}
+
+/// Builds one fixture archive row (screen 2.19): a queue row with the archive icon and the
+/// buttons of archive rows.
+///
+/// @param id the row id.
+/// @param name the name.
+/// @param state the state.
+/// @param bytes (done, total).
+/// @param status the status text.
+/// @return the row.
+fn archive_row(id: u64, name: &str, state: RowState, bytes: (u64, u64), status: &str) -> QueueRow {
+    let mut row = queue_row(id, RowIcon::Archive, name, state, bytes, 0, status);
+    row.buttons = archive_buttons_for(state);
+    row.files_done = 0;
+    row.files_total = 0;
+    row.files_known = false;
+    row
+}
+
+/// The Queue tab of screen 2.19: a local compress with its time left, an extract on the server
+/// whose end is not known (hatched bar), a done extract that kept existing files, a failed
+/// compress on the server, and an upload.
+///
+/// @return the rows and the summary as the mockup shows them.
+pub fn queue_2_19() -> (Vec<QueueRow>, QueueSummary) {
+    let mut compress = archive_row(
+        1,
+        "Compress to Holiday.zip (37 of 128 files)",
+        RowState::Running,
+        (198_935_839, 641_728_512),
+        "10 s",
+    );
+    compress.speed_bytes = 44_040_192;
+    // The mockup writes the speed with its tenth.
+    "42.0 MB/s".clone_into(&mut compress.speed);
+    compress.files_done = 37;
+    compress.files_total = 128;
+    compress.files_known = true;
+    let mut extracting = archive_row(
+        2,
+        "Extract backup-2026-12-08.tar.gz (1 204 files)",
+        RowState::Running,
+        (0, 50_541_363),
+        "Extracting…",
+    );
+    ON_THE_SERVER.clone_into(&mut extracting.note);
+    extracting.hatched = true;
+    extracting.files_done = 1204;
+    let mut extracted = archive_row(
+        3,
+        "Extract site.zip (86 files)",
+        RowState::Done,
+        (3_565_158, 3_565_158),
+        "Done",
+    );
+    "kept 3 files that already existed".clone_into(&mut extracted.note);
+    extracted.files_done = 86;
+    extracted.files_total = 86;
+    extracted.files_known = true;
+    let mut failed = archive_row(
+        4,
+        "Compress to logs.tar.gz",
+        RowState::Failed,
+        (472_446_402, 1_181_116_006),
+        "Failed",
+    );
+    failed.note = format!("{ON_THE_SERVER} · No space left on device");
+    let upload = queue_row(
+        5,
+        RowIcon::Upload,
+        "IMG_20261124_181611.jpg",
+        RowState::Running,
+        (3_288_335, 5_138_022),
+        3_355_443,
+        "1 s",
+    );
+    let summary = QueueSummary {
+        counts: "1 of 5 done · 1 failed".to_owned(),
+        progress: 0.64,
+        rate: "64 % · 3.2 MB/s · 1 s left".to_owned(),
+    };
+    (
+        vec![compress, extracting, extracted, failed, upload],
+        summary,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::queue_2_19;
+    use crate::transfer::queue::{RowButton, RowIcon, RowState};
+
+    #[test]
+    fn the_rows_of_screen_2_19() {
+        let (rows, summary) = queue_2_19();
+        let icons: Vec<RowIcon> = rows.iter().map(|row| row.icon).collect();
+        assert_eq!(
+            icons,
+            [
+                RowIcon::Archive,
+                RowIcon::Archive,
+                RowIcon::Archive,
+                RowIcon::Archive,
+                RowIcon::Upload
+            ]
+        );
+        let hatched: Vec<bool> = rows.iter().map(|row| row.hatched).collect();
+        assert_eq!(hatched, [false, true, false, false, false]);
+        assert_eq!(rows[0].buttons, vec![RowButton::Cancel]);
+        assert_eq!(rows[1].buttons, vec![RowButton::Cancel]);
+        assert!(rows[2].buttons.is_empty());
+        assert_eq!(rows[3].buttons, vec![RowButton::Retry]);
+        assert_eq!(rows[4].buttons, vec![RowButton::Pause, RowButton::Cancel]);
+        assert_eq!(rows[1].note, "on the server");
+        assert_eq!(rows[3].note, "on the server · No space left on device");
+        assert_eq!(rows[3].state, RowState::Failed);
+        assert_eq!(rows[1].size, "48.2 MB");
+        assert_eq!(rows[3].size, "1.1 GB");
+        assert_eq!(rows[1].speed, "");
+        assert_eq!(summary.counts, "1 of 5 done · 1 failed");
+        assert_eq!(summary.rate, "64 % · 3.2 MB/s · 1 s left");
+    }
 }

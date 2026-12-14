@@ -206,6 +206,7 @@ impl Fake {
             files_total: 0,
             files_known: true,
             waiting_for_connection: false,
+            hatched: false,
         });
         set_rows(snapshot, rows);
     }
@@ -269,6 +270,7 @@ impl Fake {
                 files_total: if folder { 0 } else { 1 },
                 files_known: !folder,
                 waiting_for_connection: false,
+                hatched: false,
             });
         }
         let what = match names {
@@ -285,7 +287,7 @@ impl Fake {
 ///
 /// @param snapshot the window's snapshot.
 /// @param rows the rows.
-fn set_rows(snapshot: &mut SftpSnapshot, rows: Vec<QueueRow>) {
+pub(super) fn set_rows(snapshot: &mut SftpSnapshot, rows: Vec<QueueRow>) {
     let paused = !matches!(snapshot.connection, ConnectionState::Connected);
     snapshot.queue_summary = queue::summarize(&rows, paused);
     snapshot.busy = queue::busy_counts(&rows);
@@ -302,7 +304,11 @@ fn back_to_waiting(row: &mut QueueRow) {
     row.state = RowState::Waiting;
     "Waiting".clone_into(&mut row.status);
     row.note.clear();
-    row.buttons = queue::buttons_for(RowState::Waiting);
+    row.buttons = if row.icon == RowIcon::Archive {
+        crate::archive::jobs::archive_buttons_for(RowState::Waiting)
+    } else {
+        queue::buttons_for(RowState::Waiting)
+    };
 }
 
 /// Counts the rows taken back from an earlier run that still wait for Resume: the Paused ones

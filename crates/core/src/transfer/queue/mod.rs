@@ -40,7 +40,7 @@ pub use view::*;
 mod types;
 
 /// The speed is the average over this long.
-const SPEED_WINDOW: Duration = Duration::from_secs(3);
+pub(crate) const SPEED_WINDOW: Duration = Duration::from_secs(3);
 
 /// Where a row is before its files go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -19,6 +19,8 @@
 //!   on a slot session, then unpacked on an exec channel. A batch stopped during its upload
 //!   deletes its archive; when tar fails, the batch deletes its half copies itself, or the queue
 //!   has them deleted after the reconnect.
+//! - **Archive jobs** (Milestone 12, `archives.rs`): compress and extract rows run outside the
+//!   slots, one local and one remote at a time.
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -41,6 +43,7 @@ use crate::transfer::queue::{
 };
 use crate::transfer::tar_stream::{self, SentFile, StreamEnd, StreamFile};
 
+mod archives;
 mod checking;
 mod editing;
 mod finishing;
@@ -56,6 +59,7 @@ use runners::{delete_half_copies, run_batch, run_file};
 
 pub(super) use journaling::Keeping;
 
+pub(super) use archives::{ArchiveDone, PaneRefresh, extract_destination, selection_text};
 pub(super) use editing::EditDone;
 
 /// A slot session without work for this long is closed.
@@ -127,6 +131,8 @@ pub(super) enum TransferDone {
     },
     /// Work of a file opened for editing ended.
     Edit(EditDone),
+    /// A compress or extract job moved on or ended.
+    Archive(ArchiveDone),
 }
 
 /// The result of a row's Checking.
@@ -217,6 +223,12 @@ pub(super) struct Transfers {
     journal: Option<Keeping>,
     /// Error banners to show: (title, reason).
     banners: Vec<(String, String)>,
+    /// The compress and extract rows.
+    archives: crate::archive::jobs::ArchiveJobs,
+    /// The tasks of the running archive jobs.
+    archive_tasks: std::collections::HashMap<RowId, JoinHandle<()>>,
+    /// Panes to list again after archive jobs ended.
+    refreshes: Vec<PaneRefresh>,
 }
 
 impl Transfers {
@@ -257,6 +269,9 @@ impl Transfers {
             server_ready: false,
             journal: None,
             banners: Vec::new(),
+            archives: crate::archive::jobs::ArchiveJobs::new(),
+            archive_tasks: std::collections::HashMap::new(),
+            refreshes: Vec::new(),
         }
     }
 
@@ -366,6 +381,7 @@ impl Transfers {
             let _ = stop.send(Stop::Discard);
             task
         }));
+        tasks.extend(self.close_archives());
         tasks
     }
 
@@ -510,6 +526,9 @@ impl Transfers {
     ///
     /// @param row the row.
     pub(super) fn cancel(&mut self, row: RowId) {
+        if self.cancel_archive(row) {
+            return;
+        }
         if let Some((jobs, stop_check)) = self.queue.cancel(row) {
             self.stop_jobs(&jobs, stop_check, Stop::Discard);
         }
@@ -524,6 +543,7 @@ impl Transfers {
     /// @param row the row.
     pub(super) fn retry(&mut self, row: RowId) {
         self.queue.retry(row);
+        self.archives.retry(row);
         self.dirty = true;
         self.pump();
     }
@@ -531,6 +551,7 @@ impl Transfers {
     /// Retry failed in the header.
     pub(super) fn retry_failed(&mut self) {
         self.queue.retry_failed();
+        self.archives.retry_failed();
         self.dirty = true;
         self.pump();
     }
@@ -538,6 +559,7 @@ impl Transfers {
     /// Clear finished in the header.
     pub(super) fn clear_finished(&mut self) {
         self.queue.clear_finished();
+        self.archives.clear_finished();
         self.dirty = true;
     }
 
@@ -559,6 +581,7 @@ impl Transfers {
     /// @return true when the rows changed or move and the last publish is 100 ms old.
     pub(super) fn tick(&mut self, now: Instant) -> bool {
         self.queue.sample(now);
+        self.archives.sample(now);
         let expired: Vec<Arc<SftpSession>> = {
             let mut pool = lock(&self.pool);
             let (expired, kept): (Vec<_>, Vec<_>) = pool
@@ -578,7 +601,8 @@ impl Transfers {
         }
         self.edits_tick(now);
         self.keep_journal(now, false);
-        let moving = self.queue.running_jobs() > 0 || !self.edit_jobs.is_empty();
+        let moving =
+            self.queue.running_jobs() > 0 || !self.edit_jobs.is_empty() || self.archives.running();
         (self.dirty || moving) && now.saturating_duration_since(self.last_publish) >= PUBLISH_EVERY
     }
 
@@ -602,13 +626,18 @@ impl Transfers {
         for (level, line) in self.queue.take_logs() {
             snapshot.add_log(level, &line);
         }
+        for (level, line) in self.archives.take_logs() {
+            snapshot.add_log(level, &line);
+        }
         for (title, reason) in self.banners.drain(..) {
             snapshot.show_error(&title, &reason);
         }
         let mut rows = self.queue.rows(now);
-        if !self.edits.rows().is_empty() {
+        if !self.edits.rows().is_empty() || !self.archives.rows().is_empty() {
             rows.extend(self.edits.views(connected));
-            // Queue rows and opened files take their ids from one counter: the order picked.
+            rows.extend(self.archives.views(now));
+            // Queue rows, opened files and archive rows take their ids from one counter: the
+            // order picked.
             rows.sort_by_key(|row| row.id);
         }
         snapshot.queue_summary = queue::summarize(&rows, !connected && self.queue.active());

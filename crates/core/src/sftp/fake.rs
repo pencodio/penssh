@@ -29,6 +29,8 @@ pub(super) struct Fake {
     serial: u64,
     /// The remote paths of the files opened for editing, by row.
     opened: HashMap<RowId, String>,
+    /// The compress and extract rows that run, by row; they end at the next command.
+    archives: HashMap<RowId, archives::FakeJob>,
 }
 
 /// A snapshot with nothing listed.
@@ -55,6 +57,7 @@ pub(super) fn empty_snapshot(title: &str, address: &str) -> SftpSnapshot {
         busy: crate::transfer::queue::BusyCounts::default(),
         restored: 0,
         permissions: None,
+        archive_tools: crate::archive::ArchiveTools::Unknown,
     }
 }
 
@@ -68,6 +71,7 @@ impl Fake {
             changed: HashMap::new(),
             serial: 0,
             opened: HashMap::new(),
+            archives: HashMap::new(),
         }
     }
 
@@ -80,6 +84,7 @@ impl Fake {
             changed: HashMap::new(),
             serial: 0,
             opened: HashMap::new(),
+            archives: HashMap::new(),
         }
     }
 
@@ -97,6 +102,8 @@ impl Fake {
     pub(super) fn start_snapshot(&mut self, title: &str) -> SftpSnapshot {
         let mut snapshot = empty_snapshot(title, fixtures::REMOTE_ADDRESS);
         snapshot.connection = ConnectionState::Connected;
+        snapshot.archive_tools =
+            crate::archive::ArchiveTools::Found(crate::archive::ToolSet::all());
         snapshot.local.home = Some(Folder::local("C:", owned(&["Users", "Public"])));
         snapshot.remote.home = Some(Folder::from_remote_path("/home/deploy"));
         snapshot.drives = fixtures::DRIVES
@@ -132,6 +139,7 @@ impl Fake {
     /// @param snapshot the window's snapshot.
     /// @param command the command.
     pub(super) fn handle(&mut self, snapshot: &mut SftpSnapshot, command: SftpCommand) {
+        self.finish_archives(snapshot, &command);
         match command {
             SftpCommand::List {
                 local,
@@ -263,6 +271,9 @@ impl Fake {
             | SftpCommand::AnswerEditChanged { .. }) => self.handle_queue(snapshot, command),
             #[cfg(feature = "test-hooks")]
             SftpCommand::DropConnectionForTests => {}
+            command @ (SftpCommand::Compress { .. } | SftpCommand::Extract { .. }) => {
+                self.start_archives(snapshot, command);
+            }
             // The handle saves bookmarks itself (`SftpHandle::fake_bookmark`).
             SftpCommand::Bookmark { .. } => {}
             // A real-disk fake reads on a thread of the handle (`real_disk_folder_names`).
@@ -552,6 +563,7 @@ fn owned(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|part| (*part).to_owned()).collect()
 }
 
+mod archives;
 mod queue;
 
 #[cfg(test)]

@@ -304,6 +304,7 @@ impl EditRow {
             files_total: 0,
             files_known: true,
             waiting_for_connection: false,
+            hatched: false,
         }
     }
 }

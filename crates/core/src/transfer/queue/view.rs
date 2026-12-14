@@ -112,11 +112,13 @@ impl Queue {
             files_total: if files_known { files_total } else { 0 },
             files_known,
             waiting_for_connection: state == RowState::Paused && !row.user_paused,
+            hatched: false,
         }
     }
 }
 
-/// The buttons of a row in a state (screen 2.1g).
+/// The buttons of a transfer row in a state (screen 2.1g); archive rows have their own
+/// (`archive::jobs::archive_buttons_for`).
 ///
 /// @param state the state.
 /// @return the buttons in order; none for Done.
@@ -179,7 +181,7 @@ pub(super) fn failure_note(row: &Row) -> Option<String> {
 ///
 /// @param text the sentence.
 /// @return the text without its final full stop.
-pub(super) fn without_full_stop(text: &str) -> String {
+pub fn without_full_stop(text: &str) -> String {
     text.strip_suffix('.').unwrap_or(text).to_owned()
 }
 
@@ -203,7 +205,7 @@ pub fn group_thousands(value: usize) -> String {
 ///
 /// @param count the count.
 /// @return the text.
-pub(super) fn files_text_grouped(count: usize) -> String {
+pub fn files_text_grouped(count: usize) -> String {
     if count == 1 {
         "1 file".to_owned()
     } else {
@@ -373,9 +375,15 @@ pub fn summarize(rows: &[QueueRow], paused: bool) -> Option<QueueSummary> {
         .count();
     let editing = rows.len() - transfers.len();
     let mut counts = format!("{done} of {} done", transfers.len());
-    let files_done: usize = transfers.iter().map(|row| row.files_done).sum();
-    let files_total: usize = transfers.iter().map(|row| row.files_total).sum();
-    let uncounted = transfers.iter().any(|row| !row.files_known);
+    // Archive rows count as done or failed; their files, bytes and speed stay out.
+    let moving: Vec<&QueueRow> = transfers
+        .iter()
+        .copied()
+        .filter(|row| row.icon != RowIcon::Archive)
+        .collect();
+    let files_done: usize = moving.iter().map(|row| row.files_done).sum();
+    let files_total: usize = moving.iter().map(|row| row.files_total).sum();
+    let uncounted = moving.iter().any(|row| !row.files_known);
     if files_total > 0 || uncounted {
         counts.push_str(&format!(
             " · {} of {}{} {}",
@@ -392,7 +400,7 @@ pub fn summarize(rows: &[QueueRow], paused: bool) -> Option<QueueSummary> {
     if failed > 0 {
         counts.push_str(&format!(" · {failed} failed"));
     }
-    let paused_rows = transfers
+    let paused_rows = moving
         .iter()
         .filter(|row| row.state == RowState::Paused)
         .count();
@@ -403,8 +411,8 @@ pub fn summarize(rows: &[QueueRow], paused: bool) -> Option<QueueSummary> {
     if editing > 0 {
         counts.push_str(&format!(" · {editing} open for editing"));
     }
-    let bytes_done = saturating_sum(transfers.iter().map(|row| row.bytes_done));
-    let bytes_total = saturating_sum(transfers.iter().map(|row| row.bytes_total));
+    let bytes_done = saturating_sum(moving.iter().map(|row| row.bytes_done));
+    let bytes_total = saturating_sum(moving.iter().map(|row| row.bytes_total));
     let all_done = !transfers.is_empty() && done == transfers.len();
     let percent = match (u128::from(bytes_done.min(bytes_total)) * 100)
         .checked_div(u128::from(bytes_total))
@@ -413,9 +421,9 @@ pub fn summarize(rows: &[QueueRow], paused: bool) -> Option<QueueSummary> {
         None if all_done => 100,
         None => 0,
     };
-    let speed = saturating_sum(transfers.iter().map(|row| row.speed_bytes));
+    let speed = saturating_sum(moving.iter().map(|row| row.speed_bytes));
     let remaining = saturating_sum(
-        transfers
+        moving
             .iter()
             .filter(|row| !matches!(row.state, RowState::Done | RowState::Failed))
             .map(|row| row.bytes_total.saturating_sub(row.bytes_done)),
@@ -461,6 +469,12 @@ pub(super) fn saturating_sum(values: impl Iterator<Item = u64>) -> u64 {
 pub fn busy_counts(rows: &[QueueRow]) -> BusyCounts {
     let mut counts = BusyCounts::default();
     for row in rows {
+        if row.icon == RowIcon::Archive {
+            if !matches!(row.state, RowState::Done | RowState::Failed) {
+                counts.archives += 1;
+            }
+            continue;
+        }
         match row.state {
             RowState::Running => counts.running += 1,
             RowState::Checking | RowState::Waiting | RowState::Asking | RowState::Paused => {

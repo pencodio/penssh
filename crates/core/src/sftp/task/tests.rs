@@ -305,6 +305,7 @@ fn held(path: &str, request: u64) -> HeldList {
         folder: Folder::from_remote_path(path),
         kind: ListKind::Refresh,
         request,
+        select: None,
     }
 }
 

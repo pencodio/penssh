@@ -136,7 +136,7 @@ impl Core {
         if self.link.is_connected()
             && let Some(folder) = self.remote_folder.clone()
         {
-            self.list_remote(folder, ListKind::Refresh);
+            self.list_remote(folder, ListKind::Refresh, None);
         }
     }
 }

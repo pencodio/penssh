@@ -37,6 +37,8 @@ pub enum RowIcon {
     Download,
     /// An opened file (the eye).
     Edit,
+    /// A compress or extract job (Milestone 12).
+    Archive,
 }
 
 /// A button at the end of a queue row (screen 2.1g).
@@ -46,7 +48,7 @@ pub enum RowButton {
     Pause,
     /// Paused (tooltip "Resume").
     Resume,
-    /// Checking, Waiting, Asking, Running, Paused.
+    /// Checking, Waiting, Asking, Running, Paused (archive rows: Checking, Waiting, Running).
     Cancel,
     /// Failed.
     Retry,
@@ -98,6 +100,8 @@ pub struct QueueRow {
     /// Paused because the connection is lost, not by the user: Resume is off ("Waiting for the
     /// connection") until it comes back.
     pub waiting_for_connection: bool,
+    /// The bar has no known end (an extract on the server while it runs): it is drawn hatched.
+    pub hatched: bool,
 }
 
 /// The summary next to the Queue tab: "1 of 5 done · 1 failed", a bar, "38 % · 14.6 MB/s · about
@@ -122,14 +126,16 @@ pub struct BusyCounts {
     pub waiting: usize,
     /// The names of the files open for editing.
     pub editing: Vec<String>,
+    /// Compress and extract jobs that are not Done or Failed.
+    pub archives: usize,
 }
 
 impl BusyCounts {
     /// Tells whether closing the window must ask first.
     ///
-    /// @return true with any transfer or opened file.
+    /// @return true with any transfer, opened file or archive job.
     pub fn any(&self) -> bool {
-        self.running + self.waiting > 0 || !self.editing.is_empty()
+        self.running + self.waiting + self.archives > 0 || !self.editing.is_empty()
     }
 
     /// The number of transfers (running and waiting).

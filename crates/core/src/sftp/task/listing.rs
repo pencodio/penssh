@@ -82,7 +82,8 @@ impl Core {
     ///
     /// @param folder the folder.
     /// @param kind why.
-    pub(super) fn list_remote(&mut self, folder: Folder, kind: ListKind) {
+    /// @param select an entry to select (a new archive), or None.
+    pub(super) fn list_remote(&mut self, folder: Folder, kind: ListKind, select: Option<String>) {
         if self.lister().is_none() {
             return;
         }
@@ -91,6 +92,7 @@ impl Core {
             folder,
             kind,
             request,
+            select,
         }) {
             self.start_remote_list(listing);
         }
@@ -104,6 +106,7 @@ impl Core {
             folder,
             kind,
             request,
+            select,
         } = listing;
         let Some(lister) = self.lister() else {
             if request == self.latest_remote {
@@ -123,7 +126,7 @@ impl Core {
                 failed: None,
                 listing,
                 kind,
-                select: None,
+                select,
                 ends_busy: false,
                 ends_operation: false,
             });
@@ -175,7 +178,8 @@ impl Core {
     ///
     /// @param folder the folder, as typed or clicked.
     /// @param kind why.
-    pub(super) fn list_local(&mut self, folder: Folder, kind: ListKind) {
+    /// @param select an entry to select (a new archive), or None.
+    pub(super) fn list_local(&mut self, folder: Folder, kind: ListKind, select: Option<String>) {
         let request = self.request(true);
         let done = self.done.clone();
         tokio::spawn(async move {
@@ -188,7 +192,7 @@ impl Core {
                 failed: None,
                 listing,
                 kind,
-                select: None,
+                select,
                 ends_busy: false,
                 ends_operation: false,
             });
@@ -253,6 +257,8 @@ pub(super) struct HeldList {
     pub(super) folder: Folder,
     pub(super) kind: ListKind,
     pub(super) request: u64,
+    /// An entry to select when it arrives.
+    pub(super) select: Option<String>,
 }
 
 /// Holds remote listings back while a remote New folder, Rename or Delete runs. The listing

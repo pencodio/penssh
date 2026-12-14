@@ -11,6 +11,8 @@ impl Transfers {
     /// are deleted.
     pub(super) fn pump(&mut self) {
         self.drop_parts();
+        // Archive jobs run outside the slots and without the connection's readiness.
+        self.archives_pump();
         if self.cleaning {
             return;
         }

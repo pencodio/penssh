@@ -3789,6 +3789,30 @@ server's locale, because unzip writes non-ASCII names as `#U…` in the C locale
   - `JobError::Stopped` (Cancel; the part file is gone) or `JobError::Failed(sentence)`.
 - `SftpHandle::fixtures` (`crates/core/src/sftp/mod.rs:285`) answers the two commands in memory
   (a row that goes Running, then Done), and `fixtures::queue_2_19()` gives the rows of 2.19.
+- As built in step 2:
+  - The pane is a `sftp::Side { Local, Remote }` (`Side::is_local()`), not a `local: bool`
+    (owner rule for new code; M13 and M14 use it too): `SftpCommand::Compress { side, folder,
+    names, archive }` and `SftpCommand::Extract { side, folder, names, into: Option<Folder> }`.
+  - `archive::ArchiveTools::{Unknown, NoCommands, Found(ToolSet { tar, gzip, zip, unzip })}`
+    (`crates/core/src/archive/tools.rs`); a real window keeps `Unknown` until step 4's probe,
+    the fixture window has `Found(ToolSet::all())`. Text helpers: `compress_off_reason()` and
+    `extract_off_reason(names)` (the menu tooltips, None when on), `format_off(side, format)`
+    and `format_hint(side, chosen)` (2.17, 2.17b); `ToolSet::can_make(format)`.
+  - `QueueRow` gains `hatched: bool` (draw the bar hatched: a remote extract while Running);
+    `RowIcon::Archive`; `BusyCounts::archives` (and `BusyCounts::any()` counts them).
+    `archive::jobs::archive_buttons_for(state)` gives Cancel or Retry; `archive::jobs::ON_THE_SERVER`
+    is the note part "on the server".
+  - The rows live in `archive::jobs::ArchiveJobs` (plain state, like `Edits`); the task glue
+    in `crates/core/src/sftp/transfers/archives.rs` starts what it hands out and asks the task
+    to list a pane again (`PaneRefresh`). Until step 4, a remote row fails at once with
+    "Compress and extract on the server are not available in this version." (the menu lines
+    are off anyway while the tools are `Unknown`).
+  - A compress row waits for its side first and then goes Checking (the walk), so the walk
+    counts as the side's job.
+  - The fixture window's archive row ends Done at the next command it gets (any command but
+    Cancel on that row); a compress then adds the archive to the fixture folder and selects
+    it, an extract into a new folder of the pane's folder makes that folder. The real-disk
+    fake of a window that could not start ignores both commands.
 
 ### Secrets
 

@@ -3,11 +3,12 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::archive::{ArchiveTools, ToolSet};
 use crate::fixtures;
-use crate::sftp::{Folder, SftpCommand, SftpHandle};
+use crate::sftp::{Folder, SftpCommand, SftpHandle, Side};
 use crate::transfer::Direction;
 use crate::transfer::conflict::ClashAnswer;
-use crate::transfer::queue::{RowIcon, RowState};
+use crate::transfer::queue::{RowButton, RowIcon, RowState};
 
 #[test]
 fn a_failed_window_saves_local_bookmarks_on_a_thread_of_its_own() {
@@ -370,4 +371,117 @@ fn the_fixture_window_opens_and_stops_remote_files_in_memory() {
         path: PathBuf::from(r"D:\Photos\2026\IMG_1.jpg"),
     });
     assert!(handle.snapshot().error.is_none());
+}
+
+#[test]
+fn the_fixture_window_compresses_and_extracts_in_memory() {
+    let mut handle = SftpHandle::fixtures("web-01");
+    assert_eq!(
+        handle.snapshot().archive_tools,
+        ArchiveTools::Found(ToolSet::all()),
+        "the fixture server has every tool"
+    );
+    let photos = Folder::local("D:", vec!["Photos".to_owned(), "2026".to_owned()]);
+    handle.send(SftpCommand::Compress {
+        side: Side::Local,
+        folder: photos,
+        names: vec!["Holiday".to_owned()],
+        archive: "Holiday.zip".to_owned(),
+    });
+    let snapshot = handle.snapshot();
+    let row = snapshot.queue.last().cloned().unwrap();
+    assert_eq!(row.icon, RowIcon::Archive);
+    assert_eq!(row.state, RowState::Running);
+    assert_eq!(row.name, "Compress to Holiday.zip");
+    assert_eq!(row.status, "Compressing…");
+    assert_eq!(row.buttons, vec![RowButton::Cancel]);
+    assert_eq!(snapshot.busy.archives, 1);
+    assert_eq!(
+        snapshot.log.last().map(|line| line.text.as_str()),
+        Some(r"Compress Holiday/ in D:\Photos\2026 to Holiday.zip")
+    );
+    // The next command ends it Done, with the archive selected.
+    handle.send(SftpCommand::Drives);
+    let snapshot = handle.snapshot();
+    let row = snapshot.queue.last().cloned().unwrap();
+    assert_eq!(row.state, RowState::Done);
+    assert_eq!(row.name, "Compress to Holiday.zip (1 file)");
+    assert!(row.buttons.is_empty());
+    assert_eq!(snapshot.busy.archives, 0);
+    let listing = snapshot.local.listing.clone().unwrap();
+    assert_eq!(listing.select.as_deref(), Some("Holiday.zip"));
+    assert!(
+        listing
+            .entries
+            .iter()
+            .any(|entry| entry.name == "Holiday.zip")
+    );
+    assert!(
+        snapshot
+            .log
+            .iter()
+            .any(|line| line.text.starts_with("Done Holiday.zip in 1 s (1 file, "))
+    );
+
+    // Extract to… a new folder on the server: a hatched row that ends Done and makes the folder.
+    let shop = Folder::from_remote_path("/var/www/shop");
+    handle.send(SftpCommand::Extract {
+        side: Side::Remote,
+        folder: shop.clone(),
+        names: vec!["site.zip".to_owned()],
+        into: Some(Folder::from_remote_path("/var/www/shop/site")),
+    });
+    let snapshot = handle.snapshot();
+    let row = snapshot.queue.last().cloned().unwrap();
+    assert_eq!(row.name, "Extract site.zip");
+    assert_eq!(row.note, "on the server");
+    assert!(row.hatched);
+    assert_eq!(row.status, "Extracting…");
+    assert_eq!(
+        snapshot.log.last().map(|line| line.text.as_str()),
+        Some("Extract site.zip to /var/www/shop/site")
+    );
+    // Cancel on the running row removes it instead of ending it.
+    handle.send(SftpCommand::CancelRow { row: row.id });
+    let snapshot = handle.snapshot();
+    assert!(
+        snapshot
+            .queue
+            .iter()
+            .all(|candidate| candidate.id != row.id)
+    );
+    handle.send(SftpCommand::Extract {
+        side: Side::Remote,
+        folder: shop,
+        names: vec!["site.zip".to_owned()],
+        into: Some(Folder::from_remote_path("/var/www/shop/site")),
+    });
+    handle.send(SftpCommand::ClearLog);
+    let snapshot = handle.snapshot();
+    let row = snapshot.queue.last().cloned().unwrap();
+    assert_eq!(row.state, RowState::Done);
+    assert!(!row.hatched);
+    let listing = snapshot.remote.listing.unwrap();
+    assert!(
+        listing
+            .entries
+            .iter()
+            .any(|entry| entry.name == "site" && entry.opens_as_folder())
+    );
+    // Retry of a failed archive row puts it back with Cancel only.
+    handle.edit_fixed(|snapshot| {
+        let (rows, summary) = fixtures::queue_2_19();
+        snapshot.queue = Arc::new(rows);
+        snapshot.queue_summary = Some(summary);
+    });
+    // Pause all leaves the archive rows alone and pauses the upload.
+    handle.send(SftpCommand::PauseAll);
+    let snapshot = handle.snapshot();
+    assert_eq!(snapshot.queue[0].state, RowState::Running);
+    assert_eq!(snapshot.queue[1].state, RowState::Running);
+    assert_eq!(snapshot.queue[4].state, RowState::Paused);
+    handle.send(SftpCommand::RetryRow { row: 4 });
+    let snapshot = handle.snapshot();
+    assert_eq!(snapshot.queue[3].state, RowState::Waiting);
+    assert_eq!(snapshot.queue[3].buttons, vec![RowButton::Cancel]);
 }

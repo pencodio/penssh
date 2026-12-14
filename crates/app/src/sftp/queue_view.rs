@@ -240,6 +240,8 @@ fn direction_icon(icon: RowIcon) -> Icon {
         RowIcon::Upload => Icon::Upload,
         RowIcon::Download => Icon::Download,
         RowIcon::Edit => Icon::Eye,
+        // The archive icon comes with the archive rows' drawing (milestone 12 step 3).
+        RowIcon::Archive => Icon::File,
     }
 }
 

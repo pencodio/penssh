@@ -8,7 +8,9 @@
 //! archive or a half file under its real name: they write part files and rename them when whole.
 //!
 //! `names.rs` holds the pure name rules the dialogs use too; `destination.rs` puts extracted
-//! members on the disk; `local_zip.rs` and `local_tar.rs` read and write the two formats.
+//! members on the disk; `local_zip.rs` and `local_tar.rs` read and write the two formats;
+//! `jobs.rs` keeps a window's archive rows of the Queue tab; `tools.rs` the server's tools and
+//! the texts the menus and dialogs show for them.
 
 use std::fs::File;
 use std::io::{self, Read, Seek};
@@ -23,9 +25,13 @@ use crate::transfer::queue::files_text;
 use crate::transfer::walk::{WalkEntry, WalkKind, walk_local};
 
 mod destination;
+pub mod jobs;
 mod local_tar;
 mod local_zip;
 pub mod names;
+pub mod tools;
+
+pub use tools::{ArchiveTools, ToolSet};
 
 /// The size of every read and write buffer of a local job, so a big archive uses no more
 /// memory than a small one.

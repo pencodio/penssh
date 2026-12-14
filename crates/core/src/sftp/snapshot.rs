@@ -6,6 +6,23 @@ use super::{
     EditChangedQuestion, Entry, FileExistsQuestion, LogLevel, MAX_LOG_LINES, ModeChange, PathBuf,
     Plan, Prompt, PromptAnswer, QueueRow, QueueSummary, RowId, Scope,
 };
+use crate::archive::ArchiveTools;
+
+/// One of the two panes of an SFTP window: this PC on the left, the server on the right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Side {
+    Local,
+    Remote,
+}
+
+impl Side {
+    /// Tells whether this is the local pane.
+    ///
+    /// @return true for [`Side::Local`].
+    pub fn is_local(self) -> bool {
+        self == Side::Local
+    }
+}
 
 /// A folder of one of the panes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -254,6 +271,9 @@ pub struct SftpSnapshot {
     /// The permissions change that runs (screen 2.12c); None when none does. While one runs,
     /// "Permissions…" is off.
     pub permissions: Option<ChmodProgress>,
+    /// The server's tools for compress and extract (Milestone 12); [`ArchiveTools::Unknown`]
+    /// until the probe answered.
+    pub archive_tools: ArchiveTools,
 }
 
 impl SftpSnapshot {
@@ -283,6 +303,7 @@ impl SftpSnapshot {
             busy: BusyCounts::default(),
             restored: 0,
             permissions: None,
+            archive_tools: ArchiveTools::Unknown,
         }
     }
 
@@ -449,5 +470,26 @@ pub enum SftpCommand {
         path: String,
         /// True to add, false to remove.
         add: bool,
+    },
+    /// Pack the selected entries of a pane's folder into a new archive in that folder
+    /// (screen 2.17): a queue row with the archive icon. The format comes from the archive's
+    /// ending (`.zip` or `.tar.gz`).
+    Compress {
+        side: Side,
+        folder: Folder,
+        names: Vec<String>,
+        /// The new archive's file name.
+        archive: String,
+    },
+    /// Unpack selected archives of a pane's folder (Extract here, or screen 2.18): one queue
+    /// row per archive. Files that exist are kept, never replaced.
+    Extract {
+        side: Side,
+        folder: Folder,
+        /// The selected archives.
+        names: Vec<String>,
+        /// None: into the pane's folder (Extract here). Some: into this folder for one archive,
+        /// or into `<into>/<stem>` for each of several.
+        into: Option<Folder>,
     },
 }
