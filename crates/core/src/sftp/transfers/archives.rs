@@ -48,8 +48,8 @@ pub(in crate::sftp) enum ArchiveDone {
         refresh: PaneRefresh,
         result: Result<ExtractDone, JobError>,
     },
-    /// A tool's messages for the Log (tar's "file changed as we read it" of a compress that
-    /// ended well).
+    /// A tool's messages for the Log as warnings (tar's "Removing leading" notices, and its
+    /// "file changed as we read it" of a compress that ended well).
     Messages { lines: Vec<String> },
     /// The tools probe of a connection answered.
     Tools {
@@ -423,16 +423,10 @@ async fn run_remotely(
             let result = if progress.stopped() {
                 Err(JobError::Stopped)
             } else {
-                remote::compress(server, &folder, &names, &archive, &plan, &progress)
-                    .await
-                    .map(|(compressed, messages)| {
-                        if !messages.is_empty() {
-                            let _ = done.send(TransferDone::Archive(ArchiveDone::Messages {
-                                lines: messages,
-                            }));
-                        }
-                        compressed
-                    })
+                let (result, messages) =
+                    remote::compress(server, &folder, &names, &archive, &plan, &progress).await;
+                send_messages(done, messages);
+                result
             };
             ArchiveDone::Compressed {
                 row,
@@ -445,12 +439,28 @@ async fn run_remotely(
             archive,
             into,
             ..
-        } => ArchiveDone::Extracted {
-            row,
-            refresh,
-            result: remote::extract(server, &folder.path_of(&archive), &into.text(), &progress)
-                .await,
-        },
+        } => {
+            let (result, messages) =
+                remote::extract(server, &folder.path_of(&archive), &into.text(), &progress).await;
+            send_messages(done, messages);
+            ArchiveDone::Extracted {
+                row,
+                refresh,
+                result,
+            }
+        }
+    }
+}
+
+/// Hands a tool's messages to the window's task for the Log.
+///
+/// @param done where they go.
+/// @param messages the lines; nothing is sent without any.
+fn send_messages(done: &tokio::sync::mpsc::UnboundedSender<TransferDone>, messages: Vec<String>) {
+    if !messages.is_empty() {
+        let _ = done.send(TransferDone::Archive(ArchiveDone::Messages {
+            lines: messages,
+        }));
     }
 }
 

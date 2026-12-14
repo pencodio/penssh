@@ -196,11 +196,32 @@ pub fn extract_command(kind: ArchiveKind, into: &str, archive: &str) -> String {
         ArchiveKind::Tar => "exec env LC_ALL=C tar -xvokf \"$2\" -C \"$1\"",
         ArchiveKind::TarGz => "exec env LC_ALL=C tar -xzvokf \"$2\" -C \"$1\"",
     };
+    // unzip reads its archive name as a pattern: `backup*.zip` would also open backup1.zip.
+    let archive = if kind == ArchiveKind::Zip {
+        without_wildcards(archive)
+    } else {
+        archive.to_owned()
+    };
     format!(
         "sh -c 'mkdir -p -- \"$1\" && echo \"penssh-pid $$\" && {tool}' sh {} {}",
         quote(into),
-        quote(archive)
+        quote(&archive)
     )
+}
+
+/// Escapes the characters unzip reads as a pattern (`*`, `?`, `[` and `\`) with `\`.
+///
+/// @param path the archive's path.
+/// @return the path unzip reads as itself.
+fn without_wildcards(path: &str) -> String {
+    let mut escaped = String::with_capacity(path.len());
+    for character in path.chars() {
+        if matches!(character, '*' | '?' | '[' | '\\') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
 }
 
 /// The standard input of a compress: each selected name as `./<name>` on a line of its own
@@ -303,7 +324,8 @@ pub struct Server {
 /// @param plan what Checking found.
 /// @param progress the try's counters and stop flag; its leftover is the part file while the
 ///   part may be on the server.
-/// @return what was packed and the tool's messages for the Log (tar exit 1), or why not.
+/// @return what was packed or why not, and the tool's messages for the Log as warnings (tar's
+///   notices, and its message of a compress that ended with 1).
 pub async fn compress(
     server: &Server,
     folder: &str,
@@ -311,12 +333,13 @@ pub async fn compress(
     archive: &str,
     plan: &RemotePlan,
     progress: &JobProgress,
-) -> Result<(CompressDone, Vec<String>), JobError> {
-    let format = archive_kind(archive)
-        .filter(|kind| kind.can_compress())
-        .ok_or_else(|| JobError::Failed("The name must end in .zip or .tar.gz.".to_owned()))?;
+) -> (Result<CompressDone, JobError>, Vec<String>) {
+    let Some(format) = archive_kind(archive).filter(|kind| kind.can_compress()) else {
+        let reason = "The name must end in .zip or .tar.gz.".to_owned();
+        return (Err(JobError::Failed(reason)), Vec::new());
+    };
     if let Some(problem) = line_break_problem(names) {
-        return Err(JobError::Failed(problem));
+        return (Err(JobError::Failed(problem)), Vec::new());
     }
     let part = join(folder, &upload_part_name(archive));
     let target = join(folder, archive);
@@ -342,31 +365,40 @@ pub async fn compress(
         },
     )
     .await;
+    let mut messages = output.notices().to_vec();
     let ended = match ran {
-        Ok(Ran::Ended(ended)) => output.end(ended),
+        // A Cancel after the tool ended still leaves no archive.
         Ok(Ran::Stopped) => {
             delete_part(server, &part, progress).await;
-            return Err(JobError::Stopped);
+            return (Err(JobError::Stopped), messages);
         }
+        Ok(Ran::Ended(_)) if progress.stopped() => {
+            delete_part(server, &part, progress).await;
+            return (Err(JobError::Stopped), messages);
+        }
+        // The connection broke: the part stays remembered for a Retry.
+        Ok(Ran::Ended(Ended::Closed)) => {
+            return (Err(JobError::Failed(CONNECTION_LOST.to_owned())), messages);
+        }
+        Ok(Ran::Ended(ended)) => output.end(ended),
         Err(reason) => Err(reason),
     };
     if let Err(reason) = ended {
         delete_part(server, &part, progress).await;
-        return Err(JobError::Failed(reason));
+        return (Err(JobError::Failed(reason)), messages);
     }
     if let Err(reason) = rename_part(&server.sftp, &part, &target).await {
         delete_part(server, &part, progress).await;
-        return Err(JobError::Failed(reason));
+        return (Err(JobError::Failed(reason)), messages);
     }
     progress.set_leftover(None);
-    Ok((
-        CompressDone {
-            archive: target.into(),
-            files: plan.files,
-            bytes: plan.bytes,
-        },
-        output.error_lines().to_vec(),
-    ))
+    messages.extend_from_slice(output.error_lines());
+    let done = CompressDone {
+        archive: target.into(),
+        files: plan.files,
+        bytes: plan.bytes,
+    };
+    (Ok(done), messages)
 }
 
 /// Extracts an archive on the server into a folder, which is made when it does not exist.
@@ -377,17 +409,19 @@ pub async fn compress(
 /// @param into the destination folder.
 /// @param progress the try's counters and stop flag; its leftover is the file the tool named
 ///   last while the tool may still write it.
-/// @return what was extracted, or why the job failed or stopped (files written before stay).
+/// @return what was extracted, or why the job failed or stopped (files written before stay);
+///   and tar's notices for the Log as warnings.
 pub async fn extract(
     server: &Server,
     archive: &str,
     into: &str,
     progress: &JobProgress,
-) -> Result<ExtractDone, JobError> {
+) -> (Result<ExtractDone, JobError>, Vec<String>) {
     let name = archive.rsplit('/').next().unwrap_or(archive);
-    let kind = archive_kind(name).ok_or_else(|| {
-        JobError::Failed(format!("{name} is not a .zip, .tar, .tar.gz or .tgz file."))
-    })?;
+    let Some(kind) = archive_kind(name) else {
+        let reason = format!("{name} is not a .zip, .tar, .tar.gz or .tgz file.");
+        return (Err(JobError::Failed(reason)), Vec::new());
+    };
     let tool = Tool::extract(kind);
     let command = extract_command(kind, into, archive);
     let mut output = Output::new(tool);
@@ -411,7 +445,7 @@ pub async fn extract(
         },
     )
     .await;
-    match ran {
+    let result = match ran {
         Ok(Ran::Stopped) => {
             if let Some(cut) = progress.leftover() {
                 delete_part(server, &cut, progress).await;
@@ -424,16 +458,19 @@ pub async fn extract(
             if ended != Ended::Closed {
                 progress.set_leftover(None);
             }
-            output.end(ended).map_err(JobError::Failed)?;
-            Ok(ExtractDone {
-                written: output.files().saturating_sub(output.kept()),
-                kept: output.kept(),
-                skipped: Vec::new(),
-                failures: Vec::new(),
-            })
+            output
+                .end(ended)
+                .map(|()| ExtractDone {
+                    written: output.files().saturating_sub(output.kept()),
+                    kept: output.kept(),
+                    skipped: Vec::new(),
+                    failures: Vec::new(),
+                })
+                .map_err(JobError::Failed)
         }
         Err(reason) => Err(JobError::Failed(reason)),
-    }
+    };
+    (result, output.notices().to_vec())
 }
 
 /// Deletes what a try on the server left (a Retry after a lost connection), before it runs
@@ -618,7 +655,9 @@ async fn run(
         }
     };
     let _ = tokio::time::timeout(CLOSE_WAIT, writing.close()).await;
-    if progress.stopped() {
+    // A tool that sent its exit status before it was killed ended by itself: what it wrote is
+    // whole (a compress still drops its archive after a Cancel).
+    if progress.stopped() && (killed || status.is_none()) {
         return Ok(Ran::Stopped);
     }
     Ok(Ran::Ended(ended))

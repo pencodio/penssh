@@ -4,9 +4,9 @@
 use std::sync::Arc;
 
 use super::{
-    ArchiveTools, Ended, Line, Output, ProbeAnswer, TOOLS_COMMAND, Tool, ToolSet, check_compress,
-    command_stopped, compress_command, extract_command, leftover_path, names_input, tools_from,
-    tools_line,
+    ArchiveTools, CONNECTION_LOST, Ended, Line, Output, ProbeAnswer, TOOLS_COMMAND, Tool, ToolSet,
+    check_compress, command_stopped, compress_command, extract_command, leftover_path, names_input,
+    tools_from, tools_line,
 };
 use crate::archive::ArchiveKind;
 use crate::sftp::fake_fs::FakeFs;
@@ -115,6 +115,64 @@ fn the_commands_take_their_paths_as_quoted_arguments() {
         extract_command(ArchiveKind::Zip, "/srv/Ảnh", "/srv/Ảnh.zip"),
         r#"sh -c 'mkdir -p -- "$1" && echo "penssh-pid $$" && exec unzip -n "$2" -d "$1"' sh '/srv/Ảnh' '/srv/Ảnh.zip'"#
     );
+    // unzip reads its archive name as a pattern: its wildcards go escaped (tar's do not).
+    assert_eq!(
+        extract_command(ArchiveKind::Zip, "/srv/out", r"/srv/b[1]*?\.zip"),
+        r#"sh -c 'mkdir -p -- "$1" && echo "penssh-pid $$" && exec unzip -n "$2" -d "$1"' sh '/srv/out' '/srv/b\[1]\*\?\\.zip'"#
+    );
+    assert!(
+        extract_command(ArchiveKind::Tar, "/srv/out", "/srv/b*.tar").ends_with("'/srv/b*.tar'")
+    );
+}
+
+#[test]
+fn a_file_tar_refused_before_it_named_it_is_never_left_cut() {
+    // Block-buffered -v output: the "File exists" line comes before the name line.
+    let mut output = Output::new(Tool::TarExtract);
+    output.hear_output(b"penssh-pid 9\nnew.txt\n");
+    output.hear_errors(b"tar: old.txt: Cannot open: File exists\n");
+    assert_eq!(output.last_new(), Some("new.txt"));
+    output.hear_output(b"old.txt\n");
+    assert_eq!(
+        output.last_new(),
+        None,
+        "old.txt was the user's file, and new.txt was whole once tar went on"
+    );
+    assert_eq!(output.kept(), 1);
+    assert_eq!(output.files(), 2);
+    output.hear_output(b"next.txt\n");
+    assert_eq!(output.last_new(), Some("next.txt"));
+}
+
+#[test]
+fn tar_notices_go_to_the_log_and_never_give_the_reason() {
+    // GNU tar 1.35 on a `../escape.txt` member.
+    let mut refused = Output::new(Tool::TarExtract);
+    refused.hear_errors(
+        b"tar: Removing leading `../' from member names\ntar: ../escape.txt: Member name contains '..'\ntar: Exiting with failure status due to previous errors\n",
+    );
+    assert_eq!(
+        refused.notices(),
+        ["tar: Removing leading `../' from member names".to_owned()]
+    );
+    assert_eq!(
+        refused.end(Ended::Exited(2)),
+        Err("tar: ../escape.txt: Member name contains '..'".to_owned())
+    );
+    // Only notices and kept files: exit 2 is Done.
+    let mut kept = Output::new(Tool::TarExtract);
+    kept.hear_errors(
+        b"tar: Removing leading '/' from member names\ntar: a: Cannot open: File exists\ntar: Exiting with failure status due to previous errors\n",
+    );
+    assert_eq!(kept.end(Ended::Exited(2)), Ok(()));
+    // A notice and no real error: the exit status gives the reason.
+    let mut bare = Output::new(Tool::TarCompress);
+    bare.hear_errors(b"tar: Removing leading `/' from member names\n");
+    assert_eq!(
+        bare.end(Ended::Exited(2)),
+        Err("The command stopped: tar ended with exit status 2.".to_owned())
+    );
+    assert!(bare.error_lines().is_empty(), "a notice is no error line");
 }
 
 #[test]
@@ -277,7 +335,8 @@ fn the_exit_status_rules() {
     // No exit status, or a refused exec.
     assert_eq!(
         zip.end(Ended::Closed),
-        Err("The command stopped: the server closed the channel.".to_owned())
+        Err(CONNECTION_LOST.to_owned()),
+        "no exit status: the connection broke"
     );
     assert_eq!(
         Output::new(Tool::UnzipExtract).end(Ended::Refused),

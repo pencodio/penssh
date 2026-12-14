@@ -3,6 +3,9 @@
 //! they go, tar's "File exists" lines (files and links `-k` kept), and how the exit status
 //! ends the row.
 
+use std::collections::HashSet;
+
+use super::CONNECTION_LOST;
 use crate::archive::ArchiveKind;
 use crate::transfer::tar_stream::{not_opened_name, unescape};
 
@@ -17,6 +20,8 @@ const EXISTS_END: &str = ": File exists";
 const LINK_EXISTS: [&str; 2] = [": Cannot create symlink to ", ": Cannot hard link to "];
 /// The last line tar prints after errors.
 const TAR_EXITING: &str = "tar: Exiting with failure status";
+/// The start of tar's notice for members it strips (any quote style): a warning, no error.
+const TAR_REMOVING: &str = "tar: Removing leading";
 /// At most this many error lines are kept (the first one is the row's reason).
 const ERROR_LINES: usize = 100;
 /// A line longer than this is cut (a name is never this long).
@@ -117,7 +122,11 @@ pub struct Output {
     kept: u64,
     /// Files the tool named.
     files: u64,
-    /// The file the tool named last, unless it then refused it: the one a stop may leave cut.
+    /// tar's notices ("Removing leading `/' from member names"), for the Log.
+    notices: Vec<String>,
+    /// The names tar kept because they existed: never a file a stop leaves cut.
+    kept_names: HashSet<String>,
+    /// The file the tool named last, unless it refused it: the one a stop may leave cut.
     last_new: Option<String>,
 }
 
@@ -136,6 +145,8 @@ impl Output {
             kept: 0,
             files: 0,
             last_new: None,
+            notices: Vec::new(),
+            kept_names: HashSet::new(),
         }
     }
 
@@ -214,7 +225,12 @@ impl Output {
         };
         if let Line::File(name) = &read {
             self.files += 1;
-            self.last_new = Some(name.clone());
+            // A name tar already refused (its error line may come first) was the user's file.
+            self.last_new = if self.kept_names.contains(name) {
+                None
+            } else {
+                Some(name.clone())
+            };
         }
         read
     }
@@ -230,24 +246,38 @@ impl Output {
             if self.last_new.as_deref() == Some(name.as_str()) {
                 self.last_new = None;
             }
+            self.kept_names.insert(name);
             return;
         }
         let text = String::from_utf8_lossy(line).trim().to_owned();
         if text.is_empty() || self.error_lines.len() >= ERROR_LINES {
             return;
         }
-        let text = if self.tool.is_tar() {
-            readable(&text)
+        if !self.tool.is_tar() {
+            self.error_lines.push(text);
+            return;
+        }
+        let text = readable(&text);
+        if text.starts_with(TAR_REMOVING) {
+            self.notices.push(text);
         } else {
-            text
-        };
-        self.error_lines.push(text);
+            self.error_lines.push(text);
+        }
+    }
+
+    /// tar's notices, for the Log as warnings.
+    ///
+    /// @return the lines ("tar: Removing leading `../' from member names").
+    pub fn notices(&self) -> &[String] {
+        &self.notices
     }
 
     /// Decides how the command ended (docs/spec.md, "Progress and the end"): tar extract exit 0,
-    /// or 2 when every error line was a kept file, is Done; unzip 0 or 1 (warnings); a tar
-    /// compress 0 or 1 ("file changed as we read it"); zip 0. Anything else fails with the first
-    /// error line, or "The command stopped: <reason>".
+    /// or 2 when every error line was a kept file (tar's "Removing leading" notices aside), is
+    /// Done; unzip 0 or 1 (warnings); a tar compress 0 or 1 ("file changed as we read it"); zip
+    /// 0. Anything else fails with the first real error line (not a notice, not "Exiting with
+    /// failure status"), or "The command stopped: <reason>". A channel that closed without an
+    /// exit status lost its connection: "Connection lost. The command may still be running…".
     ///
     /// @param ended how the channel ended.
     /// @return Ok when the job is Done, otherwise the row's reason.
@@ -260,7 +290,7 @@ impl Output {
                     self.tool.program()
                 )));
             }
-            Ended::Closed => return Err(command_stopped("the server closed the channel")),
+            Ended::Closed => return Err(CONNECTION_LOST.to_owned()),
         };
         let done = match self.tool {
             Tool::TarCompress => status <= 1,
@@ -278,7 +308,11 @@ impl Output {
         if done {
             return Ok(());
         }
-        match self.error_lines.first() {
+        match self
+            .error_lines
+            .iter()
+            .find(|line| !line.starts_with(TAR_EXITING))
+        {
             Some(line) => Err(line.clone()),
             None => Err(command_stopped(&format!(
                 "{} ended with exit status {status}",
