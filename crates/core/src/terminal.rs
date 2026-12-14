@@ -539,12 +539,26 @@ fn wt_escape(text: &str) -> String {
     text.replace(';', "\\;")
 }
 
+/// The characters PowerShell reads as a single quote: `'` and the typographic quotes
+/// U+2018, U+2019, U+201A and U+201B.
+const POWERSHELL_SINGLE_QUOTES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'];
+
 /// Quotes a value as a PowerShell single-quoted string, where nothing is expanded.
 ///
 /// @param text the value.
-/// @return `'text'` with each `'` doubled.
+/// @return `'text'` with each character PowerShell reads as a single quote doubled, so none of
+///   them ends the string.
 fn powershell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('\'');
+    for character in text.chars() {
+        if POWERSHELL_SINGLE_QUOTES.contains(&character) {
+            quoted.push(character);
+        }
+        quoted.push(character);
+    }
+    quoted.push('\'');
+    quoted
 }
 
 #[cfg(test)]

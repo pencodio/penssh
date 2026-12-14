@@ -568,3 +568,37 @@ fn a_missing_terminal_names_where_to_pick_another() {
         "PowerShell 7 (pwsh) (pwsh.exe) was not found. Pick another terminal in Settings."
     );
 }
+
+#[test]
+fn powershell_doubles_every_kind_of_single_quote() {
+    for quote in ['\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'] {
+        let folder = format!("/srv/x{quote}; calc; {quote}");
+        let args = ssh_args_for_config_host("web-01", None, Some(&command_in(&folder)));
+        for kind in [TerminalKind::Pwsh, TerminalKind::Powershell] {
+            let built = command(kind, "web-01", "ssh", &args);
+            let doubled = format!("{quote}{quote}");
+            // The folder's quote is doubled, so `; calc;` stays inside the PowerShell string.
+            assert!(
+                built.args[3].contains(&format!("/srv/x{doubled}; calc; {doubled}")),
+                "{quote}: {}",
+                built.args[3]
+            );
+        }
+    }
+    let typographic = Folder::local("D:", vec!["Bob\u{2019}s".to_owned()]);
+    let built = local_command(TerminalKind::Powershell, "Bob\u{2019}s", &typographic);
+    assert_eq!(
+        built.args[3],
+        "$Host.UI.RawUI.WindowTitle = 'Bob\u{2019}\u{2019}s'; Set-Location -LiteralPath 'D:\\Bob\u{2019}\u{2019}s'"
+    );
+    for quote in ['\u{2018}', '\u{201A}', '\u{201B}'] {
+        let folder = Folder::local("D:", vec![format!("a{quote}b")]);
+        let built = local_command(TerminalKind::Pwsh, "t", &folder);
+        assert_eq!(
+            built.args[3],
+            format!(
+                "$Host.UI.RawUI.WindowTitle = 't'; Set-Location -LiteralPath 'D:\\a{quote}{quote}b'"
+            )
+        );
+    }
+}
