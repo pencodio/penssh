@@ -51,7 +51,7 @@ The files in `screens/` are built by `build-screens.js`. Change the script, then
 
 | Screen | Title | File | Drawn by |
 |---|---|---|---|
-| 2.1 | Connected, three local files selected, empty queue; the toolbar holds only the status and each pane has Open terminal here (milestone 14) | [`screens/2.1-sftp.html`](screens/2.1-sftp.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/sftp/pane_view.rs` |
+| 2.1 | Connected, three local files selected, empty queue; the status sits in the bottom status bar and each pane has Open terminal here (milestone 14) | [`screens/2.1-sftp.html`](screens/2.1-sftp.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/sftp/pane_view.rs` |
 | 2.1b | Queue tab: running, done, failed and waiting transfers | [`screens/2.1b-sftp-queue.html`](screens/2.1b-sftp-queue.html) | `crates/app/src/sftp/queue_view.rs`, `crates/app/src/sftp/window.rs` |
 | 2.1c | Log tab | [`screens/2.1c-sftp-log.html`](screens/2.1c-sftp-log.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/sftp/pane_view.rs` |
 | 2.1d | First connection failed: banner with the reason and Retry, remote pane empty | [`screens/2.1d-connect-failed.html`](screens/2.1d-connect-failed.html) | `crates/app/src/sftp/window.rs`, `crates/app/src/sftp/pane_view.rs` |

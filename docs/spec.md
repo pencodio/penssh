@@ -4194,6 +4194,12 @@ for all of "Questions for the owner", accepted the same day.
 
 - **Toolbar** (owner, 2026-12-13): the window's Open terminal button goes; the status stays at
   the right, and the toolbar keeps its height (2.1), so the panes do not move.
+- **Status bar instead of the toolbar** (owner, 2026-12-14, after milestone 14): the toolbar goes.
+  The connection status (dot, text and address, as `SftpWindow::status` draws it today) sits at
+  the right of a 28 px status bar at the bottom of the window, below the bottom panel: white,
+  1 px line on top, 12 px padding at the sides, like the main window's status bar. Banners stay
+  above the panes. The panes gain 25 px. Every SFTP screen (2.1 to 2.21) is drawn this way.
+  The status is not put in the Queue/Log tab row, which has no room while transfers run.
 - **Starting folder on the server** (owner, 2026-12-13): `ssh -t … <destination> "<command>"` with the
   command `cd '<folder>'; exec $SHELL -l`. The server's login shell runs it. It has no double
   quote, no `--` and no `&&`, and the folder's quoting keeps `\` outside single quotes ("Remote

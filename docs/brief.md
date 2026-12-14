@@ -56,7 +56,7 @@ Follow the approach of `E:\pendevo` (read its `CLAUDE.md`, `Cargo.toml`, `design
    after the user confirms, milestone 11), with per-host actions "New terminal" and "New SFTP". No Keys
    screen (milestone 10): a key is unlocked the first time a profile uses it, and the status bar
    shows the unlocked keys and Lock all (see "Profiles, secrets and keys").
-2. **SFTP window** (its own OS window, one per server): toolbar (the connection
+2. **SFTP window** (its own OS window, one per server): status bar at the bottom (the connection
    status), local pane left with an Upload button and remote pane right with a Download button,
    both with New folder, Delete, Refresh and Open terminal here buttons and address bars,
    sortable Name/Size/Modified columns, multi-select, drag-and-drop; bottom panel with tabs

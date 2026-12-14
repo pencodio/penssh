@@ -165,7 +165,7 @@ function page(screen) {
 
 var SFTP_CSS = [
   ".window{position:relative;width:1100px;height:640px;display:flex;flex-direction:column}",
-  ".toolbar{display:flex;align-items:center;gap:6px;padding:10px 12px;flex:none;background:#FFFFFF;border-bottom:1px solid #E7E6E0}",
+  ".statusbar{height:28px;flex:none;display:flex;align-items:center;gap:8px;padding:0 12px;background:#FFFFFF;border-top:1px solid #E7E6E0}",
   ".status{display:flex;align-items:center;gap:6px;font-size:12px;color:#6B6B66;white-space:nowrap}",
   ".banner{display:flex;align-items:center;gap:10px;margin:12px 12px 0;padding:8px 8px 8px 12px;border-radius:8px;font-size:13px}",
   ".panes{flex:1;min-height:0;display:flex;gap:12px;padding:12px 12px 0}",
@@ -322,9 +322,9 @@ function sftpWindow(o) {
     statusHtml = '<span class="dot" style="background:#C2372B"></span><span style="color:#A3301F">Disconnected</span> ·<span class="mono">deploy@web-01.example.com:22</span>';
   }
 
-  // Milestone 14: the toolbar keeps only the status (same height); each pane has its own
-  // terminal button instead of the window's Open terminal.
-  var toolbar = '<div class="toolbar" style="min-height:32px">' +
+  // The connection status sits at the right of a thin status bar at the bottom of the window
+  // (owner, 2026-12-14; the window had a toolbar holding only the status before).
+  var statusBar = '<div class="statusbar">' +
     '<span style="flex:1"></span><span class="status">' + statusHtml + '</span></div>';
 
   // New folder, Delete, Refresh and Open terminal here act on the pane they sit in.
@@ -409,8 +409,8 @@ function sftpWindow(o) {
       '<div class="empty hatch"><span>No transfers. Drag files between the panes, or use Upload and Download.</span></div></div>';
   }
 
-  return '<div class="window">' + toolbar + (o.banner || '') + '<div class="panes">' + localPane + remotePane + '</div>' +
-    bottom + (o.overlay || '') + '</div>';
+  return '<div class="window">' + (o.banner || '') + '<div class="panes">' + localPane + remotePane + '</div>' +
+    bottom + statusBar + (o.overlay || '') + '</div>';
 }
 
 /**
@@ -1067,7 +1067,7 @@ screens.push({
 
 screens.push({
   number: '2.1', file: '2.1-sftp.html', title: 'SFTP', size: [1100, 640],
-  description: 'SFTP window, connected, three local files selected, empty queue. Since milestone 14 the toolbar holds only the status, and each pane has an Open terminal here button after Refresh.',
+  description: 'SFTP window, connected, three local files selected, empty queue. The connection status sits in the status bar at the bottom (no toolbar since 2026-12-14), and each pane has an Open terminal here button after Refresh.',
   css: SFTP_CSS, body: sftpWindow({ status: 'connected', bottom: 'empty' })
 });
 
@@ -1296,7 +1296,7 @@ var rowMenu = menu([
   ['Copy path', '', '', ''],
   'sep',
   ['Delete', 'Del', 'danger', 'trash']
-], 236, 196, 236);
+], 236, 143, 236);
 
 screens.push({
   number: '2.6', file: '2.6-row-menu.html', title: 'SFTP · Right-click on files', size: [1100, 640],
@@ -1321,7 +1321,7 @@ var remoteRowMenu = menu([
   ['Copy path', '', '', ''],
   'sep',
   ['Delete', 'Del', 'danger', 'trash']
-], 760, 152, 236);
+], 760, 99, 236);
 
 var remoteSelectedRows = REMOTE_ROWS.map(function (row, index) {
   return index === 5 ? row.slice(0, 4).concat(['sel']) : row;
@@ -1350,7 +1350,7 @@ var emptyMenu = menu([
   ['Up', 'Backspace', '', 'up'],
   'sep',
   ['Show hidden files', '', '', '', true]
-], 760, 334);
+], 760, 281);
 
 screens.push({
   number: '2.6b', file: '2.6b-empty-menu.html', title: 'SFTP · Right-click on empty space', size: [1100, 640],
@@ -1362,7 +1362,7 @@ var driveMenu = menu([
   ['C:  Windows', '', '', 'server'],
   ['D:  Data', '', 'hov', 'server', true],
   ['E:  USB drive', '', '', 'server']
-], 122, 102, 180);
+], 122, 49, 180);
 
 screens.push({
   number: '2.6c', file: '2.6c-drive-list.html', title: 'SFTP · Drive list', size: [1100, 640],
@@ -1406,9 +1406,9 @@ screens.push({
 });
 
 var dragOverlay =
-  '<div style="position:absolute;left:556px;top:65px;width:532px;height:379px;border:2px solid #2E54B8;border-radius:10px;background:rgba(232,238,251,.55);box-sizing:border-box;display:flex;align-items:center;justify-content:center;z-index:3">' +
+  '<div style="position:absolute;left:556px;top:12px;width:532px;height:404px;border:2px solid #2E54B8;border-radius:10px;background:rgba(232,238,251,.55);box-sizing:border-box;display:flex;align-items:center;justify-content:center;z-index:3">' +
   '<span style="background:#FFFFFF;border-radius:8px;padding:8px 14px;color:#1E3A7B;font-weight:600;box-shadow:0 6px 18px rgba(43,43,40,.12);display:flex;align-items:center;gap:8px">' + icon('upload', 16, '#2E54B8') + 'Drop to upload 3 files to /var/www/shop</span></div>' +
-  '<div style="position:absolute;left:760px;top:312px;z-index:4;display:flex;align-items:center;gap:6px;background:#2E54B8;color:#FFFFFF;border-radius:6px;padding:4px 9px;font-size:12px;box-shadow:0 6px 16px rgba(43,43,40,.2)">' + icon('file', 14, '#FFFFFF') + '3 files</div>';
+  '<div style="position:absolute;left:760px;top:259px;z-index:4;display:flex;align-items:center;gap:6px;background:#2E54B8;color:#FFFFFF;border-radius:6px;padding:4px 9px;font-size:12px;box-shadow:0 6px 16px rgba(43,43,40,.2)">' + icon('file', 14, '#FFFFFF') + '3 files</div>';
 
 screens.push({
   number: '2.9', file: '2.9-drag.html', title: 'SFTP · Dragging files', size: [1100, 640],
@@ -1447,7 +1447,7 @@ var rightsMenu = menu([
   ['Copy path', '', '', 'copy'],
   'sep',
   ['Delete', 'Del', 'danger', 'trash']
-], 760, 344, 236);
+], 760, 291, 236);
 
 var rightsSelectedRows = REMOTE_ROWS.map(function (row, index) {
   return index === 6 ? row.slice(0, 4).concat(['sel']) : row;
@@ -1576,7 +1576,7 @@ var bookmarksMenu = menu([
   ['/srv/storage/photos/2026/holiday', '', '', 'folder'],
   'sep',
   ['Remove this bookmark', 'Ctrl+D', '', 'x']
-], 632, 104, 320);
+], 632, 51, 320);
 
 screens.push({
   number: '2.13', file: '2.13-bookmarks.html', title: 'SFTP · Bookmarks', size: [1100, 640],
@@ -2056,7 +2056,7 @@ var archiveMenu = menu([
   ['Copy path', '', '', 'copy'],
   'sep',
   ['Delete', 'Del', 'danger', 'trash']
-], 760, 232, 236);
+], 760, 179, 236);
 
 screens.push({
   number: '2.16', file: '2.16-archive-menu.html', title: 'SFTP · Right-click on an archive', size: [1100, 640],
