@@ -414,8 +414,7 @@ pub fn queue_2_19() -> (Vec<QueueRow>, QueueSummary) {
         "10 s",
     );
     compress.speed_bytes = 44_040_192;
-    // The mockup writes the speed with its tenth.
-    "42.0 MB/s".clone_into(&mut compress.speed);
+    compress.speed = queue::format_speed(compress.speed_bytes);
     compress.files_done = 37;
     compress.files_total = 128;
     compress.files_known = true;
@@ -457,15 +456,13 @@ pub fn queue_2_19() -> (Vec<QueueRow>, QueueSummary) {
         3_355_443,
         "1 s",
     );
-    let summary = QueueSummary {
-        counts: "1 of 5 done · 1 failed".to_owned(),
-        progress: 0.64,
-        rate: "64 % · 3.2 MB/s · 1 s left".to_owned(),
-    };
-    (
-        vec![compress, extracting, extracted, failed, upload],
-        summary,
-    )
+    let rows = vec![compress, extracting, extracted, failed, upload];
+    let summary = queue::summarize(&rows, false).unwrap_or(QueueSummary {
+        counts: String::new(),
+        progress: 0.0,
+        rate: String::new(),
+    });
+    (rows, summary)
 }
 
 #[cfg(test)]
@@ -500,7 +497,8 @@ mod tests {
         assert_eq!(rows[1].size, "48.2 MB");
         assert_eq!(rows[3].size, "1.1 GB");
         assert_eq!(rows[1].speed, "");
-        assert_eq!(summary.counts, "1 of 5 done · 1 failed");
+        assert_eq!(summary.counts, "1 of 5 done · 0 of 1 file · 1 failed");
+        assert_eq!(rows[0].speed, "42 MB/s");
         assert_eq!(summary.rate, "64 % · 3.2 MB/s · 1 s left");
     }
 }

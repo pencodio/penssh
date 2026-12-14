@@ -2144,13 +2144,13 @@ var cancelOnly = '<span class="btn btn-t btn-i" style="width:24px" aria-label="C
 
 var archiveQueue = {
   jobs: [
-    ['run', 'Compress to Holiday.zip (37 of 128 files)', 0.31, '612 MB', '42.0 MB/s', '10 s', cancelOnly, '', 'archive'],
+    ['run', 'Compress to Holiday.zip (37 of 128 files)', 0.31, '612 MB', '42 MB/s', '10 s', cancelOnly, '', 'archive'],
     ['run', 'Extract backup-2026-12-08.tar.gz (1 204 files)', null, '48.2 MB', '', 'Extracting…', cancelOnly, 'on the server', 'archive'],
     ['ok', 'Extract site.zip (86 files)', 1.0, '3.4 MB', '', 'Done', '', 'kept 3 files that already existed', 'archive'],
     ['err', 'Compress to logs.tar.gz', 0.4, '1.1 GB', '', 'Failed', 'Retry', 'on the server · No space left on device', 'archive'],
     ['run', 'IMG_20261124_181611.jpg', 0.64, '4.9 MB', '3.2 MB/s', '1 s', pauseCancel(false)]
   ],
-  summary: '1 of 5 done · 1 failed · <span style="display:inline-block;width:90px" class="bar"><i style="width:64%"></i></span> 64 % · 3.2 MB/s · 1 s left',
+  summary: '1 of 5 done · 0 of 1 file · 1 failed · <span style="display:inline-block;width:90px" class="bar"><i style="width:64%"></i></span> 64 % · 3.2 MB/s · 1 s left',
   buttons: '<span class="btn btn-s">' + icon('pause', 14) + 'Pause all</span><span class="btn btn-s">Retry failed</span><span class="btn btn-s">Clear finished</span>'
 };
 
@@ -2199,7 +2199,7 @@ var pasteCancel = '<span class="btn btn-t btn-i" style="width:24px" aria-label="
 var pasteQueue = {
   jobs: [
     ['run', 'Copy 3 items to /var/www/backup (1 of 3 items)', 0.33, '2.6 KB', '', 'Copying…', pasteCancel, 'on the server', 'copy'],
-    ['run', 'Move Holiday/ to E:\\Backup (37 of 128 files)', 0.29, '612 MB', '88.0 MB/s', '5 s', pasteCancel, '', 'arrowRight'],
+    ['run', 'Move Holiday/ to E:\\Backup (37 of 128 files)', 0.29, '612 MB', '88 MB/s', '5 s', pasteCancel, '', 'arrowRight'],
     ['ok', 'Copy IMG_20261124_181530.jpg to D:\\Photos\\2026', 1.0, '5.1 MB', '', 'Done', '', 'pasted as IMG_20261124_181530 (1).jpg', 'copy'],
     ['err', 'Move logs/ to /srv/archive', 0.0, '', '', 'Failed', 'Retry', 'on the server · Permission denied · logs/ was not removed', 'arrowRight'],
     ['run', 'IMG_20261124_181744.jpg', 0.64, '5.3 MB', '3.2 MB/s', '1 s', pauseCancel(false), 'moved: removed from this PC when done']
