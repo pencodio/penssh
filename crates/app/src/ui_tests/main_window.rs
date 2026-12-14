@@ -1266,4 +1266,15 @@ fn the_name_hint_follows_the_typed_name_and_is_left_out_while_it_is_empty() {
     "WEB-02!".clone_into(&mut harness.state_mut().profile.fields.name);
     harness.run_steps(STEPS);
     assert!(harness.query_by_label("web-02-2").is_some());
+    // A very long name shortens the alias, never the "Other programs: ssh" text before it.
+    "long-name-"
+        .repeat(12)
+        .clone_into(&mut harness.state_mut().profile.fields.name);
+    harness.run_steps(STEPS);
+    let prefix = harness.get_by_label_contains("Other programs: ssh").rect();
+    assert!(
+        prefix.width() > 100.0,
+        "the prefix was cut to {}",
+        prefix.width()
+    );
 }

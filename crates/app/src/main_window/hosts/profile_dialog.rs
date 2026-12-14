@@ -452,15 +452,24 @@ fn field_with_hint(ui: &mut Ui, label: &str, alias: Option<&str>, control: impl 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         // Right to left: the alias is added first, so it sits at the far right.
-                        for (text, font) in [
-                            (alias, theme.mono(12.0)),
-                            ("Other programs: ssh ", theme.body(12.0)),
-                        ] {
-                            let response = pen::text(ui, text, font, theme.muted);
+                        // The prefix keeps its whole width; a long alias is cut at its end.
+                        let prefix = "Other programs: ssh ";
+                        let prefix_font = theme.body(12.0);
+                        let prefix_width = pen::elided(ui, prefix, prefix_font.clone(), f32::MAX)
+                            .size()
+                            .x;
+                        let alias_room = ui.available_width() - prefix_width;
+                        ui.scope(|ui| {
+                            ui.set_max_width(alias_room);
+                            let response = pen::text(ui, alias, theme.mono(12.0), theme.muted);
                             response.widget_info(|| {
-                                egui::WidgetInfo::labeled(egui::Role::Label, true, text)
+                                egui::WidgetInfo::labeled(egui::Role::Label, true, alias)
                             });
-                        }
+                        });
+                        let response = pen::text(ui, prefix, prefix_font, theme.muted);
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Label, true, prefix)
+                        });
                     });
                 }
             },
