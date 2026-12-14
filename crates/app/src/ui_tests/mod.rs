@@ -36,6 +36,7 @@ use crate::sftp::transfer_dialogs::{
 };
 use crate::sftp::window::{BottomTab, SftpDialog, SftpWindow};
 
+mod archives;
 mod bookmarks;
 mod dialogs;
 mod drag_out;

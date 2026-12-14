@@ -1,13 +1,23 @@
 // Design screens: 2.1, 2.1b, 2.1c, 2.1d, 2.1e, 2.1f, 2.2, 2.2b, 2.3, 2.3b, 2.4, 2.5, 2.5b, 2.6,
-// 2.6b, 2.6c, 2.6d, 2.7, 2.8, 2.9, 2.10, 2.11, 2.12, 2.12b, 2.12c, 2.13, 2.14.
+// 2.6b, 2.6c, 2.6d, 2.7, 2.8, 2.9, 2.10, 2.11, 2.12, 2.12b, 2.12c, 2.13, 2.14, 2.16, 2.17,
+// 2.17b, 2.18, 2.19.
 
 //! The design-preview and test side of the SFTP window: fixture rows and screens for
 //! `show_screen` and the accessors the tests read.
+
+use penssh_core::archive::{ArchiveTools, ToolSet};
+use penssh_core::entry::{Entry, EntryKind, sort_by_name};
+use penssh_core::time::unix_time;
 
 use super::{
     Arc, ChmodProgress, ConnectionState, Direction, Instant, OpenPrompt, PathBuf, Pos2, Prompt,
     QueueRow, QueueSummary, SftpCommand, SftpSnapshot, SftpWindow, egui, fixtures, queue,
 };
+use crate::sftp::archive_dialogs::ArchiveDialog;
+
+/// The archive on the server in screens 2.16, 2.17b and 2.18.
+#[cfg(any(test, feature = "design-preview"))]
+pub(super) const REMOTE_ARCHIVE: &str = "backup-2026-12-08.tar.gz";
 
 use super::BottomTab;
 #[cfg(test)]
@@ -38,6 +48,33 @@ impl SftpWindow {
             self.remote.press(Some(*row), position > 0, false);
             self.remote.release(Some(*row), false);
         }
+    }
+
+    /// Adds the archive of screens 2.16, 2.17b and 2.18 to the server's listing, which the
+    /// fixture folder does not hold, and selects it (design preview and tests).
+    #[cfg(any(test, feature = "design-preview"))]
+    pub(super) fn show_remote_archive(&mut self) {
+        self.edit_snapshot(|snapshot| {
+            let Some(listing) = snapshot.remote.listing.as_mut() else {
+                return;
+            };
+            let mut entry = Entry::new(
+                REMOTE_ARCHIVE,
+                EntryKind::File,
+                50_541_363,
+                Some(unix_time(2026, 12, 8, 3, 10, 0)),
+            );
+            entry.permissions = Some(0o644);
+            entry.owner = Some("deploy".to_owned());
+            entry.group = Some("www-data".to_owned());
+            let mut entries = listing.entries.as_ref().clone();
+            entries.push(entry);
+            sort_by_name(&mut entries);
+            listing.entries = Arc::new(entries);
+            listing.serial += 1;
+        });
+        self.remote.select_name(REMOTE_ARCHIVE);
+        self.active_local = false;
     }
 
     /// Changes the fixture snapshot and takes it over at once (design preview and tests).
@@ -210,6 +247,37 @@ impl SftpWindow {
                 self.active_local = false;
             }
             "2.6d" => self.open_context_menu(ctx, false, Some(5), Pos2::new(760.0, 364.0)),
+            // A server archive: the menu with Extract here and Extract to… (milestone 12).
+            "2.16" => {
+                self.show_remote_archive();
+                let row = self.remote.cursor;
+                self.open_context_menu(ctx, false, row, Pos2::new(760.0, 232.0));
+            }
+            "2.17" => self.show_compress(true),
+            // The server has no zip, and the typed name is taken.
+            "2.17b" => {
+                self.show_remote_archive();
+                self.edit_snapshot(|snapshot| {
+                    snapshot.archive_tools = ArchiveTools::Found(ToolSet {
+                        zip: false,
+                        ..ToolSet::all()
+                    });
+                });
+                self.select_remote_rows(&[0]);
+                self.active_local = false;
+                self.show_compress(false);
+                if let Some(ArchiveDialog::Compress(dialog)) = self.archive.as_mut() {
+                    dialog.type_name(REMOTE_ARCHIVE);
+                }
+            }
+            "2.18" => {
+                self.show_remote_archive();
+                self.show_extract_to(false);
+            }
+            "2.19" => {
+                let (rows, summary) = fixtures::queue_2_19();
+                self.show_fixture_queue(rows, summary);
+            }
             "2.7" => self.show_delete(true),
             "2.11" => {
                 self.select_remote_rows(&[6]);
@@ -266,6 +334,14 @@ impl SftpWindow {
     #[cfg(test)]
     pub fn dialog(&self) -> Option<SftpDialog> {
         self.dialog
+    }
+
+    /// Gives the open Compress or Extract to… dialog (tests).
+    ///
+    /// @return the dialog, or None.
+    #[cfg(test)]
+    pub fn archive_state(&self) -> Option<&ArchiveDialog> {
+        self.archive.as_ref()
     }
 
     /// Gives the file-exists dialog's choice and the "same for the others" box (tests).

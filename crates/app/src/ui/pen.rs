@@ -170,9 +170,18 @@ pub fn icon(ui: &mut Ui, icon: Icon, size: f32, color: Color32) -> Response {
 /// @param painter the painter.
 /// @param rect the area to fill.
 pub fn hatch(painter: &egui::Painter, rect: Rect) {
+    hatch_with(painter, rect, Stroke::new(1.0, theme().hatch));
+}
+
+/// Draws the hatching with a stroke of its own, at the same 45° and spacing as [`hatch`]: the
+/// bar of a job whose end is not known (`.bar.hatch`) uses darker, 2-point lines.
+///
+/// @param painter the painter.
+/// @param rect the area to fill.
+/// @param stroke the colour and width of the lines.
+pub fn hatch_with(painter: &egui::Painter, rect: Rect, stroke: Stroke) {
     let theme = theme();
     let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-    let stroke = Stroke::new(1.0, theme.hatch);
     let mut offset = -rect.height();
     while offset < rect.width() {
         let start = Pos2::new(rect.left() + offset, rect.bottom());

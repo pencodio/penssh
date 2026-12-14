@@ -1,4 +1,4 @@
-// Design screens: 2.1b, 2.1f, 2.1g, 2.1h, 2.5, 2.5b (the Queue tab, its summary line, the
+// Design screens: 2.1b, 2.1f, 2.1g, 2.1h, 2.5, 2.5b, 2.19 (the Queue tab, its summary line, the
 // Pause and Resume buttons of the rows and the Pause all / Resume all button of the header).
 
 //! The Queue tab of the SFTP window: the summary next to the tabs, the Pause all / Resume all,
@@ -7,7 +7,7 @@
 //! The rows and the summary texts come from core (the window's snapshot). The functions here
 //! only draw them and turn a click into the command to send; only the visible rows are drawn.
 
-use eframe::egui::{self, Color32, Pos2, Rect, ScrollArea, Sense, Ui, Vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, Vec2};
 use penssh_core::sftp::SftpCommand;
 use penssh_core::transfer::queue::{
     AllButton, QueueRow, QueueSummary, RowButton, RowIcon, RowId, RowState, all_button,
@@ -231,7 +231,19 @@ fn progress_bar(ui: &Ui, rect: Rect, progress: f32, color: Color32) {
     }
 }
 
-/// The icon at the start of a row: upload, download or the eye of an opened file.
+/// Draws the bar of a row whose end is not known (a remote extract): the track with hatching
+/// over it, in place of a done part.
+///
+/// @param ui where to draw.
+/// @param rect the bar.
+fn hatched_bar(ui: &Ui, rect: Rect) {
+    let theme = theme();
+    ui.painter().rect_filled(rect, 3.0, theme.divider);
+    pen::hatch_with(ui.painter(), rect, Stroke::new(2.0, theme.control));
+}
+
+/// The icon at the start of a row: upload, download, the eye of an opened file or the box of an
+/// archive job.
 ///
 /// @param icon the row's icon from core.
 /// @return the drawing icon.
@@ -240,8 +252,7 @@ fn direction_icon(icon: RowIcon) -> Icon {
         RowIcon::Upload => Icon::Upload,
         RowIcon::Download => Icon::Download,
         RowIcon::Edit => Icon::Eye,
-        // The archive icon comes with the archive rows' drawing (milestone 12 step 3).
-        RowIcon::Archive => Icon::File,
+        RowIcon::Archive => Icon::Archive,
     }
 }
 
@@ -369,12 +380,12 @@ fn queue_row(ui: &mut Ui, line: Rect, row: &QueueRow, index: usize) -> Option<Ro
         RowState::Failed => theme.error_dot,
         _ => theme.primary,
     };
-    progress_bar(
-        ui,
-        Rect::from_min_size(Pos2::new(bar_x, y - 3.0), Vec2::new(150.0, 6.0)),
-        row.progress,
-        bar_color,
-    );
+    let bar = Rect::from_min_size(Pos2::new(bar_x, y - 3.0), Vec2::new(150.0, 6.0));
+    if row.hatched {
+        hatched_bar(ui, bar);
+    } else {
+        progress_bar(ui, bar, row.progress, bar_color);
+    }
     pen::paint_text(
         ui,
         Pos2::new(size_x, y),
@@ -440,7 +451,16 @@ fn queue_row(ui: &mut Ui, line: Rect, row: &QueueRow, index: usize) -> Option<Ro
 mod tests {
     use penssh_core::sftp::SftpCommand;
 
-    use super::{QueueTool, RowAction};
+    use penssh_core::transfer::queue::RowIcon;
+
+    use super::{QueueTool, RowAction, direction_icon};
+    use crate::ui::icons::Icon;
+
+    #[test]
+    fn archive_rows_are_drawn_with_the_archive_icon() {
+        assert_eq!(direction_icon(RowIcon::Archive), Icon::Archive);
+        assert_ne!(direction_icon(RowIcon::Upload), Icon::Archive);
+    }
 
     #[test]
     fn header_buttons_send_their_commands() {

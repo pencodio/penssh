@@ -186,6 +186,7 @@ impl SftpWindow {
             SftpDialog::Delete => self.delete_dialog(ctx, id),
             SftpDialog::Name => self.name_dialog(ctx, id),
             SftpDialog::Permissions => self.permissions_dialog(ctx, id),
+            SftpDialog::Archive => self.archive_dialog(ctx, id),
             SftpDialog::FileExists => self.file_exists_dialog(ctx, id),
             SftpDialog::EditChanged => self.edit_changed_dialog(ctx, id),
             SftpDialog::CloseBusy => self.close_busy_dialog(ctx, id),
@@ -198,6 +199,7 @@ impl SftpWindow {
             self.dialog = None;
             self.name = None;
             self.permissions = None;
+            self.archive = None;
             self.wipe_password();
             if open == SftpDialog::CloseBusy {
                 // Cancel: a prompt the close dialog covered comes back.
@@ -542,6 +544,7 @@ impl SftpWindow {
             title: self.snapshot.title.clone(),
             running: busy.running,
             waiting: busy.waiting,
+            archives: busy.archives,
             editing: busy.editing.clone(),
         };
         self.menu = None;
@@ -571,6 +574,7 @@ impl SftpWindow {
         Some(BusyWindow {
             title: self.snapshot.title.clone(),
             transfers: busy.transfers(),
+            archives: busy.archives,
             editing: busy.editing.len(),
         })
     }

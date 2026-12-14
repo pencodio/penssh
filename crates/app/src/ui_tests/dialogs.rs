@@ -370,6 +370,7 @@ pub(super) fn busy_info() -> CloseBusyInfo {
         running: 2,
         waiting: 1,
         editing: vec!["config.php".to_owned()],
+        archives: 0,
     }
 }
 
@@ -407,6 +408,7 @@ fn the_close_dialog_draws_with_only_waiting_transfers_and_no_open_files() {
         running: 0,
         waiting: 1,
         editing: Vec::new(),
+        archives: 0,
     };
     let harness = close_busy_harness(info);
     assert!(harness.query_by_label("Close window").is_some());
@@ -421,11 +423,13 @@ pub(super) fn quit_harness() -> Harness<'static, Asking<Vec<BusyWindow>, (), Qui
             title: "web-01".to_owned(),
             transfers: 3,
             editing: 1,
+            archives: 0,
         },
         BusyWindow {
             title: "storage".to_owned(),
             transfers: 1,
             editing: 0,
+            archives: 0,
         },
     ];
     let state = Asking {
@@ -634,11 +638,13 @@ pub(super) fn busy_windows() -> Vec<BusyWindow> {
             title: "web-01".to_owned(),
             transfers: 2,
             editing: 1,
+            archives: 0,
         },
         BusyWindow {
             title: "storage".to_owned(),
             transfers: 1,
             editing: 0,
+            archives: 0,
         },
     ]
 }

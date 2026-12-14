@@ -240,11 +240,13 @@ impl MainWindow {
                         title: "web-01".to_owned(),
                         transfers: 3,
                         editing: 1,
+                        archives: 0,
                     },
                     BusyWindow {
                         title: "storage".to_owned(),
                         transfers: 1,
                         editing: 0,
+                        archives: 0,
                     },
                 ]);
             }

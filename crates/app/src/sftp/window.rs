@@ -1,5 +1,6 @@
 // Design screens: 2.1, 2.1b, 2.1c, 2.1d, 2.1e, 2.1f, 2.2, 2.2b, 2.3, 2.3b, 2.4, 2.5, 2.5b, 2.6,
-// 2.6b, 2.6c, 2.6d, 2.7, 2.8, 2.9, 2.10, 2.11, 2.12, 2.12b, 2.12c, 2.13, 2.14.
+// 2.6b, 2.6c, 2.6d, 2.7, 2.8, 2.9, 2.10, 2.11, 2.12, 2.12b, 2.12c, 2.13, 2.14, 2.16, 2.17,
+// 2.17b, 2.18, 2.19.
 
 //! The SFTP window: the toolbar and connection status, the banners (connect failed, lost
 //! connection, a failed operation), the local and remote panes, the Queue and Log tabs, the
@@ -38,6 +39,7 @@ use penssh_core::transfer::conflict::ClashAnswer;
 use penssh_core::transfer::queue::{self, QueueRow, QueueSummary};
 
 use crate::main_window::quit::BusyWindow;
+use crate::sftp::archive_dialogs::ArchiveDialog;
 use crate::sftp::explorer_drag::{DragOutcome, Shell};
 use crate::sftp::explorer_drop;
 use crate::sftp::loading_cover::{cover, cover_due_in};
@@ -56,6 +58,7 @@ use crate::ui::pen::{self, Button, ButtonKind, ButtonSize, InputStyle, Segment};
 use crate::ui::theme::theme;
 use crate::win::drag_out::WindowsShell;
 
+mod archive;
 mod connect_dialogs;
 mod describe;
 mod dialogs;
@@ -91,6 +94,8 @@ pub enum SftpDialog {
     Name,
     /// Screens 2.12 and 2.12b: the Permissions dialog.
     Permissions,
+    /// Screens 2.17, 2.17b and 2.18: the Compress and Extract to… dialogs.
+    Archive,
 }
 
 /// What the window asks the app to do.
@@ -155,6 +160,12 @@ enum MenuAction {
     Refresh,
     Up,
     ToggleHidden,
+    /// Compress… (screens 2.6, 2.6d and 2.16).
+    Compress,
+    /// Extract here (screen 2.16).
+    ExtractHere,
+    /// Extract to… (screen 2.16).
+    ExtractTo,
     Drive(String),
     /// A bookmark: open its folder.
     OpenBookmark(String),
@@ -228,6 +239,8 @@ pub struct SftpWindow {
     name: Option<NameDialog>,
     /// The open Permissions dialog.
     permissions: Option<PermissionsDialog>,
+    /// The open Compress or Extract to… dialog.
+    archive: Option<ArchiveDialog>,
     /// The tab shown in the bottom panel.
     pub bottom_tab: BottomTab,
     drag: Option<Drag>,
@@ -316,6 +329,7 @@ impl SftpWindow {
             delete: DeleteInfo::default(),
             name: None,
             permissions: None,
+            archive: None,
             bottom_tab: BottomTab::Queue,
             drag: None,
             explorer: None,

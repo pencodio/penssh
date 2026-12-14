@@ -1,4 +1,4 @@
-// Design screens: 2.6, 2.6b, 2.6c, 2.11, 2.13 (the row, drive and bookmark menus).
+// Design screens: 2.6, 2.6b, 2.6c, 2.6d, 2.11, 2.13, 2.16 (the row, drive and bookmark menus).
 
 //! The menus of the SFTP window: opening the context, drive and bookmarks menus and running the
 //! chosen item.
@@ -55,6 +55,12 @@ impl SftpWindow {
                 );
                 actions.push(MenuAction::DownloadTo);
             }
+            // Compress… and, on archives, Extract here and Extract to… (screens 2.6, 2.16).
+            let (archive_items, archive_actions) = self.archive_menu_lines(local);
+            items.push(MenuItem::separator());
+            actions.push(MenuAction::None);
+            items.extend(archive_items);
+            actions.extend(archive_actions);
             items.extend([
                 MenuItem::separator(),
                 MenuItem::new("Rename", "F2", None).off_when(off, ""),
@@ -318,6 +324,9 @@ impl SftpWindow {
             MenuAction::Transfer => self.start_transfer(local, None),
             MenuAction::DownloadTo => self.pick_download_folder(),
             MenuAction::Rename => self.show_rename(local),
+            MenuAction::Compress => self.show_compress(local),
+            MenuAction::ExtractHere => self.extract_here(local),
+            MenuAction::ExtractTo => self.show_extract_to(local),
             MenuAction::Permissions => self.show_permissions(),
             MenuAction::CopyPath => self.copy_paths(ctx, local),
             MenuAction::Delete => self.show_delete(local),

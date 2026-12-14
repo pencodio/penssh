@@ -19,6 +19,8 @@ pub struct BusyWindow {
     pub title: String,
     /// Transfers that have not finished (running, waiting, checking, asking or paused).
     pub transfers: usize,
+    /// Compress and extract jobs that have not finished.
+    pub archives: usize,
     /// Files open for editing.
     pub editing: usize,
 }
@@ -91,8 +93,8 @@ pub fn quit_busy_dialog(
     answer
 }
 
-/// Writes the line of one window: "web-01: 3 transfers, 1 file open for editing". A part with
-/// 0 is left out.
+/// Writes the line of one window: "web-01: 3 transfers, 2 archive jobs, 1 file open for
+/// editing". A part with 0 is left out.
 ///
 /// @param window the window and what it has left.
 /// @return the line, or None when the window has nothing left.
@@ -102,6 +104,11 @@ pub fn busy_line(window: &BusyWindow) -> Option<String> {
         0 => {}
         1 => parts.push("1 transfer".to_owned()),
         count => parts.push(format!("{} transfers", group_thousands(count))),
+    }
+    match window.archives {
+        0 => {}
+        1 => parts.push("1 archive job".to_owned()),
+        count => parts.push(format!("{} archive jobs", group_thousands(count))),
     }
     match window.editing {
         0 => {}
@@ -127,6 +134,7 @@ mod tests {
         BusyWindow {
             title: "web-01".to_owned(),
             transfers,
+            archives: 0,
             editing,
         }
     }
@@ -155,5 +163,18 @@ mod tests {
             Some("web-01: 2 files open for editing")
         );
         assert_eq!(busy_line(&window(0, 0)), None);
+    }
+
+    #[test]
+    fn archive_jobs_are_a_part_of_the_line_and_alone_they_still_ask() {
+        let mut busy = window(3, 1);
+        busy.archives = 2;
+        assert_eq!(
+            busy_line(&busy).as_deref(),
+            Some("web-01: 3 transfers, 2 archive jobs, 1 file open for editing")
+        );
+        let mut only = window(0, 0);
+        only.archives = 1;
+        assert_eq!(busy_line(&only).as_deref(), Some("web-01: 1 archive job"));
     }
 }

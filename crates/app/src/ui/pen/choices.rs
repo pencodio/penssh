@@ -205,6 +205,27 @@ pub fn segmented(
     height: f32,
     width: Option<f32>,
 ) -> Option<usize> {
+    segmented_with_off(ui, segments, selected, height, width, &[])
+}
+
+/// Draws a segmented control as [`segmented`] does, with some parts off: grey on the hover
+/// fill, and a click on them does nothing (`.seg .off`).
+///
+/// @param ui where to draw.
+/// @param segments the parts.
+/// @param selected the index of the chosen part.
+/// @param height 28 or 32 points.
+/// @param width a fixed total width shared by the parts, or None to fit the labels.
+/// @param off the indexes of the parts that cannot be chosen.
+/// @return the index of a clicked part that is not off.
+pub fn segmented_with_off(
+    ui: &mut Ui,
+    segments: &[Segment<'_>],
+    selected: usize,
+    height: f32,
+    width: Option<f32>,
+    off: &[usize],
+) -> Option<usize> {
     let theme = theme();
     let font = theme.body(13.0);
     let galleys: Vec<(Arc<Galley>, Option<Arc<Galley>>)> = segments
@@ -256,12 +277,13 @@ pub fn segmented(
         );
         let response = ui.interact(part, ui.scope_id().with(("segment", index)), Sense::click());
         let on = index == selected;
+        let is_off = off.contains(&index);
         let name = segments.get(index).map_or("", |segment| segment.label);
         response
-            .widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, name));
+            .widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, !is_off, on, name));
         if on {
             clip.rect_filled(part, CornerRadius::ZERO, theme.primary);
-        } else if response.hovered() {
+        } else if is_off || response.hovered() {
             clip.rect_filled(part, CornerRadius::ZERO, theme.hover);
         }
         if index > 0 && !on && index != selected + 1 {
@@ -270,7 +292,13 @@ pub fn segmented(
                 theme.line_stroke(),
             );
         }
-        let color = if on { theme.on_primary } else { theme.ink };
+        let color = if on {
+            theme.on_primary
+        } else if is_off {
+            theme.disabled
+        } else {
+            theme.ink
+        };
         let count_width = count.as_ref().map_or(0.0, |count| count.size().x + 6.0);
         let content = label.size().x + count_width;
         let left = part.center().x - content / 2.0;
@@ -292,7 +320,7 @@ pub fn segmented(
                 count_color,
             );
         }
-        if response.clicked() {
+        if response.clicked() && !is_off {
             clicked = Some(index);
         }
         x += part_width;

@@ -379,6 +379,8 @@ pub struct CloseBusyInfo {
     pub running: usize,
     /// Transfers that are checking, waiting, asking or paused.
     pub waiting: usize,
+    /// Compress and extract jobs that are not Done or Failed.
+    pub archives: usize,
     /// The names of the files open for editing.
     pub editing: Vec<String>,
 }
@@ -413,6 +415,7 @@ pub fn close_busy_dialog(
         subtitle: &[],
     };
     let transfers = transfers_text(info.running, info.waiting, &info.title);
+    let archives = archives_text(info.archives);
     let editing = editing_text(&info.editing);
     let escape = dialog::show(
         ctx,
@@ -421,6 +424,9 @@ pub fn close_busy_dialog(
         &head,
         |ui| {
             if let Some(text) = &transfers {
+                pen::wrapped(ui, text, theme.body(13.0), theme.ink);
+            }
+            if let Some(text) = &archives {
                 pen::wrapped(ui, text, theme.body(13.0), theme.ink);
             }
             if let Some(text) = &editing {
@@ -506,6 +512,22 @@ pub fn transfers_text(running: usize, waiting: usize, title: &str) -> Option<Str
     ))
 }
 
+/// Writes the sentence about compress and extract jobs in the close dialog (screen 2.10):
+/// closing the window stops them.
+///
+/// @param count the jobs that are not finished.
+/// @return the paragraph, or None when no job is left.
+pub fn archives_text(count: usize) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some("Closing stops 1 compress or extract job.".to_owned()),
+        _ => Some(format!(
+            "Closing stops {} compress or extract jobs.",
+            group_thousands(count)
+        )),
+    }
+}
+
 /// Writes the warning about files open for editing in the close dialog.
 ///
 /// @param names the names of the files.
@@ -524,7 +546,7 @@ pub fn editing_text(names: &[String]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{editing_text, transfers_text};
+    use super::{archives_text, editing_text, transfers_text};
 
     const THEM: &str = " Closing pauses them: the next time you open web-01 you can resume them where they stopped.";
     const IT: &str =
@@ -568,6 +590,19 @@ mod tests {
         let text = transfers_text(2, 1, "web-01").unwrap_or_default();
         assert!(!text.contains("removed"), "{text}");
         assert!(!text.contains("stops"), "{text}");
+    }
+
+    #[test]
+    fn archives_text_counts_the_jobs_and_leaves_out_zero() {
+        assert_eq!(archives_text(0), None);
+        assert_eq!(
+            archives_text(1).as_deref(),
+            Some("Closing stops 1 compress or extract job.")
+        );
+        assert_eq!(
+            archives_text(2).as_deref(),
+            Some("Closing stops 2 compress or extract jobs.")
+        );
     }
 
     #[test]
