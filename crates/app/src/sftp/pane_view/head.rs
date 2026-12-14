@@ -31,100 +31,7 @@ pub(super) fn draw_head(
     );
     pen::place(ui, tools, pen::row(), ("pane-tools", pane.local), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        if Button::new("")
-            .icon(Icon::Back)
-            .size(ButtonSize::Small)
-            .show(ui)
-            .on_hover_text("Back")
-            .clicked()
-        {
-            events.push(PaneEvent::Back);
-        }
-        if Button::new("")
-            .icon(Icon::Up)
-            .size(ButtonSize::Small)
-            .show(ui)
-            .on_hover_text("Up")
-            .clicked()
-        {
-            events.push(PaneEvent::Up);
-        }
-        let kind = if look.bookmarks_open {
-            ButtonKind::On
-        } else {
-            ButtonKind::Secondary
-        };
-        let response = Button::new("")
-            .icon(Icon::Bookmark)
-            .name("Bookmarks")
-            .kind(kind)
-            .size(ButtonSize::Small)
-            .enabled(look.bookmarks_off.is_none())
-            .show(ui)
-            .on_hover_text(look.bookmarks_off.unwrap_or("Bookmarks"));
-        if response.clicked() {
-            events.push(PaneEvent::BookmarksMenu(Pos2::new(
-                response.rect.left(),
-                response.rect.bottom() + 4.0,
-            )));
-        }
-        if pane.local {
-            let drive = pane.drive.clone();
-            let response = dropdown_box(ui, drive_box_width(ui, &drive), 28.0, &drive, true);
-            if response.clicked() {
-                events.push(PaneEvent::DriveMenu(Pos2::new(
-                    response.rect.left(),
-                    response.rect.bottom() + 4.0,
-                )));
-            }
-        } else {
-            let (kind, tip) = if look.show_hidden {
-                (ButtonKind::On, "Hidden files shown")
-            } else {
-                (ButtonKind::Secondary, "Hidden files not shown")
-            };
-            if Button::new("")
-                .icon(Icon::Eye)
-                .kind(kind)
-                .size(ButtonSize::Small)
-                .show(ui)
-                .on_hover_text(tip)
-                .clicked()
-            {
-                events.push(PaneEvent::ToggleHidden);
-            }
-        }
-        separator(ui);
-        transfer_button(ui, pane.local, look.transfer_off, events);
-        let actions = [
-            (Icon::NewFolder, "New folder", PaneEvent::NewFolder),
-            (Icon::Trash, "Delete", PaneEvent::Delete),
-            (Icon::Refresh, "Refresh", PaneEvent::Refresh),
-        ];
-        for (icon, name, event) in actions {
-            if Button::new("")
-                .icon(icon)
-                .name(name)
-                .size(ButtonSize::Small)
-                .show(ui)
-                .on_hover_text(name)
-                .clicked()
-            {
-                events.push(event);
-            }
-        }
-        let terminal_tip = look.terminal_off.unwrap_or(look.terminal_tip.as_str());
-        if Button::new("")
-            .icon(Icon::Terminal)
-            .name("Open terminal here")
-            .size(ButtonSize::Small)
-            .enabled(look.terminal_off.is_none())
-            .show(ui)
-            .on_hover_text(terminal_tip)
-            .clicked()
-        {
-            events.push(PaneEvent::Terminal);
-        }
+        draw_tool_buttons(ui, pane, look, events);
         ui.with_layout(pen::row_from_right(), |ui| {
             let mut filter = pane.filter.clone();
             let style = InputStyle {
@@ -172,6 +79,110 @@ pub(super) fn draw_head(
         Vec2::new(tools.width(), 28.0),
     );
     draw_path(ui, path, pane, view, events);
+}
+
+/// Draws the buttons of the pane head, left of the filter: Back, Up, Bookmarks, the drive box or
+/// eye button, the transfer button, New folder, Delete, Refresh and the terminal button.
+///
+/// @param ui the pane tools row.
+/// @param pane the pane state.
+/// @param look how to draw it.
+/// @param events where to put what the user did.
+fn draw_tool_buttons(ui: &mut Ui, pane: &Pane, look: &PaneLook, events: &mut Vec<PaneEvent>) {
+    if Button::new("")
+        .icon(Icon::Back)
+        .size(ButtonSize::Small)
+        .show(ui)
+        .on_hover_text("Back")
+        .clicked()
+    {
+        events.push(PaneEvent::Back);
+    }
+    if Button::new("")
+        .icon(Icon::Up)
+        .size(ButtonSize::Small)
+        .show(ui)
+        .on_hover_text("Up")
+        .clicked()
+    {
+        events.push(PaneEvent::Up);
+    }
+    let kind = if look.bookmarks_open {
+        ButtonKind::On
+    } else {
+        ButtonKind::Secondary
+    };
+    let response = Button::new("")
+        .icon(Icon::Bookmark)
+        .name("Bookmarks")
+        .kind(kind)
+        .size(ButtonSize::Small)
+        .enabled(look.bookmarks_off.is_none())
+        .show(ui)
+        .on_hover_text(look.bookmarks_off.unwrap_or("Bookmarks"));
+    if response.clicked() {
+        events.push(PaneEvent::BookmarksMenu(Pos2::new(
+            response.rect.left(),
+            response.rect.bottom() + 4.0,
+        )));
+    }
+    if pane.local {
+        let drive = pane.drive.clone();
+        let response = dropdown_box(ui, drive_box_width(ui, &drive), 28.0, &drive, true);
+        if response.clicked() {
+            events.push(PaneEvent::DriveMenu(Pos2::new(
+                response.rect.left(),
+                response.rect.bottom() + 4.0,
+            )));
+        }
+    } else {
+        let (kind, tip) = if look.show_hidden {
+            (ButtonKind::On, "Hidden files shown")
+        } else {
+            (ButtonKind::Secondary, "Hidden files not shown")
+        };
+        if Button::new("")
+            .icon(Icon::Eye)
+            .kind(kind)
+            .size(ButtonSize::Small)
+            .show(ui)
+            .on_hover_text(tip)
+            .clicked()
+        {
+            events.push(PaneEvent::ToggleHidden);
+        }
+    }
+    separator(ui);
+    transfer_button(ui, pane.local, look.transfer_off, events);
+    let actions = [
+        (Icon::NewFolder, "New folder", PaneEvent::NewFolder),
+        (Icon::Trash, "Delete", PaneEvent::Delete),
+        (Icon::Refresh, "Refresh", PaneEvent::Refresh),
+    ];
+    for (icon, name, event) in actions {
+        if Button::new("")
+            .icon(icon)
+            .name(name)
+            .size(ButtonSize::Small)
+            .show(ui)
+            .on_hover_text(name)
+            .clicked()
+        {
+            events.push(event);
+        }
+    }
+    let terminal_tip = look.terminal_off.unwrap_or(look.terminal_tip.as_str());
+    if Button::new("")
+        .icon(Icon::Terminal)
+        .name("Open terminal here")
+        .size(ButtonSize::Small)
+        .enabled(look.terminal_off.is_none())
+        .show(ui)
+        .on_hover_text(terminal_tip)
+        .clicked()
+    {
+        events.push(PaneEvent::Terminal);
+    }
 }
 
 /// The width of the drive box for a drive name.
