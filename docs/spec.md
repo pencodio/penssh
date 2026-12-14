@@ -4320,6 +4320,9 @@ All in `crates/core/src/terminal.rs`:
   with `spawn`; no `ssh.exe` look-up.
 - `TerminalCommand` has `side: Side` (`Remote` from `command`, `Local` from `local_command`),
   and `TerminalError::NotFound` has `side`, which picks "Edit profile" or "Settings" in its text.
+- `SftpCommand::AddLog { level, text }` (`crates/core/src/sftp/snapshot.rs`, added in step 2):
+  adds one line to the SFTP window's Log tab. The app uses it only for the terminal Log lines
+  ("Log" below), since the Log belongs to core. The text must never carry a secret.
 
 ### Log
 
