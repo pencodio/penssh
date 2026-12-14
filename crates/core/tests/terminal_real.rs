@@ -93,13 +93,15 @@ fn the_shell_starts_in_the_folder_or_in_home_when_it_is_gone() {
 
     let quoted_name = test.folder.path_of("a'b c");
     let non_ascii = test.folder.path_of("thư mục ảnh 2026");
-    let made = ssh(&[
-        HOST,
-        &format!("mkdir -p -- {} {}", quote(&quoted_name), quote(&non_ascii)),
-    ]);
+    // Backslashes, also before a quote and at the end, which fish would read as escapes.
+    let backslash_quote = test.folder.path_of(r"x\'y; echo no");
+    let trailing_backslash = test.folder.path_of(r"ends\");
+    let paths = [quoted_name, non_ascii, backslash_quote, trailing_backslash];
+    let quoted: Vec<String> = paths.iter().map(|path| quote(path)).collect();
+    let made = ssh(&[HOST, &format!("mkdir -p -- {}", quoted.join(" "))]);
     assert!(made.status.success(), "{}", text(&made.stderr));
 
-    for path in [quoted_name, non_ascii] {
+    for path in paths {
         let output = start_in(&Folder::from_remote_path(&path), &home);
         assert!(output.status.success(), "{}", text(&output.stderr));
         assert_eq!(text(&output.stdout), path);

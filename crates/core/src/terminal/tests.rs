@@ -602,3 +602,26 @@ fn powershell_doubles_every_kind_of_single_quote() {
         );
     }
 }
+
+#[test]
+fn the_remote_command_keeps_backslashes_out_of_single_quotes() {
+    // fish reads `\'` and `\\` inside single quotes as escapes: each `\` is written outside them.
+    assert_eq!(
+        command_in(r"/tmp/x\'; rm -rf ~; #"),
+        r"cd '/tmp/x'\\''\''; rm -rf ~; #'; exec $SHELL -l"
+    );
+    assert_eq!(command_in(r"/tmp/x\"), r"cd '/tmp/x'\\''; exec $SHELL -l");
+    assert_eq!(
+        command_in(r"/tmp/a\\b"),
+        r"cd '/tmp/a'\\''\\'b'; exec $SHELL -l"
+    );
+    let args = ssh_args_for_config_host("web-01", None, Some(&command_in(r"/tmp/x\")));
+    let wt = command(TerminalKind::WindowsTerminal, "web-01", "ssh", &args);
+    assert_eq!(wt.args[6], r"cd '/tmp/x'\\''\; exec $SHELL -l");
+    let pwsh = command(TerminalKind::Pwsh, "web-01", "ssh", &args);
+    assert!(
+        pwsh.args[3].ends_with(r"'web-01' 'cd ''/tmp/x''\\''''; exec $SHELL -l'"),
+        "{}",
+        pwsh.args[3]
+    );
+}

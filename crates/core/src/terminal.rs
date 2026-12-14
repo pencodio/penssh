@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::profiles::{Login, Profile};
 use crate::sftp::{Folder, Side};
-use crate::transfer::tar_stream::quote;
 
 /// A terminal program PenSSH can open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,10 +149,11 @@ fn push_destination(args: &mut Vec<String>, destination: String, remote_command:
     }
 }
 
-/// What the server runs to start its login shell in a folder: `cd '<folder>'; exec $SHELL -l`.
-/// It has no double quote, no `--` and no `&&`, so every login shell (sh, bash, zsh, ksh, fish,
-/// csh) reads it the same way, and Windows PowerShell 5.1 passes it on whole. When `cd` fails
-/// the shell prints its error and starts in the home folder.
+/// What the server runs to start its login shell in a folder: `cd '<folder>'; exec $SHELL -l`,
+/// the folder quoted with [`login_shell_quote`]. It has no double quote, no `--` and no `&&`, so
+/// every login shell (sh, bash, zsh, ksh, fish, csh) reads it the same way, and Windows
+/// PowerShell 5.1 passes it on whole. When `cd` fails the shell prints its error and starts in
+/// the home folder.
 ///
 /// @param folder the remote folder the terminal starts in.
 /// @param login_folder the folder the server logs in to (`PaneSnapshot::home`), if known.
@@ -163,7 +163,31 @@ pub fn remote_command(folder: &Folder, login_folder: Option<&Folder>) -> Option<
     if login_folder == Some(folder) {
         return None;
     }
-    Some(format!("cd {}; exec $SHELL -l", quote(&folder.text())))
+    Some(format!(
+        "cd {}; exec $SHELL -l",
+        login_shell_quote(&folder.text())
+    ))
+}
+
+/// Puts a path in single quotes for any login shell: sh, bash, zsh, ksh, fish and csh. A `'`
+/// becomes `'\''` and a `\` becomes `'\\'`: each closes the quote, writes the character escaped
+/// and opens the quote again. fish reads `\'` and `\\` inside single quotes as escapes, so no
+/// backslash may stay inside them. (`tar_stream::quote` runs under `sh -c` only and keeps `\`.)
+///
+/// @param text the path.
+/// @return the quoted path.
+fn login_shell_quote(text: &str) -> String {
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('\'');
+    for character in text.chars() {
+        match character {
+            '\'' => quoted.push_str(r"'\''"),
+            '\\' => quoted.push_str(r"'\\'"),
+            other => quoted.push(other),
+        }
+    }
+    quoted.push('\'');
+    quoted
 }
 
 /// The options of [`ssh_args_for_profile`] without the destination at its end, so a caller can
