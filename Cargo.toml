@@ -69,6 +69,16 @@ tokio = { version = "1.53", features = ["rt", "net", "io-util", "sync", "time", 
 # The tar stream of many small files (docs/spec.md, Milestone 7, "Tar stream"). No `xattr`: it is
 # for Unix only.
 tar = { version = "0.4.46", default-features = false }
+# Compress and extract on this PC (docs/spec.md, Milestone 12): .zip with Stored and Deflate
+# (reading and writing, through flate2's zlib-rs) and Deflate64 (reading only; Windows Explorer
+# writes it for big files). No encryption, bzip2, zstd, lzma, xz or ppmd.
+zip = { version = "9.9.0", default-features = false, features = [
+    "deflate-flate2-zlib-rs",
+    "deflate64",
+] }
+# The gzip part of .tar.gz on this PC (Milestone 12): the flate2 that russh's `flate2` feature
+# already builds, with its zlib-rs back end.
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 # Passphrases are wiped from memory after use.
 zeroize = "1.9"
 # The Browse… file picker of Edit profile.

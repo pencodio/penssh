@@ -3766,6 +3766,27 @@ server's locale, because unzip writes non-ASCII names as `#U…` in the C locale
   for the tooltips and hints above.
 - Pure helpers the dialogs call (`archive::names`): the archive kind of a name, its stem, the
   default archive name, the name checks.
+  - As built in step 1: `archive_kind(name) -> Option<ArchiveKind>` (`Zip`, `Tar`, `TarGz`;
+    `ArchiveKind::extension()` gives ".zip", ".tar", ".tar.gz"), `stem(name)`,
+    `default_archive_name(Selection::{OneFolder(name), OneFile(name), Several},
+    pane_folder_name: Option<&str>, format)` (None at a drive root or `/`),
+    `free_archive_name(name, taken)` (the number goes before the whole ending:
+    `2026 (1).tar.gz`), `archive_name_problem(name, format, taken)` (the ending and "already
+    exists" checks; the dialog runs the 2.8 checks first), `line_break_problem(names)` (remote
+    only) and `member_path(member) -> MemberPath::{Inside(parts), Leaves, NotAllowed(sentence)}`.
+- Local jobs (step 1, `crates/core/src/archive/mod.rs`), all blocking, for `spawn_blocking`:
+  - `JobProgress` (keep it in an `Arc`): `stop()` for Cancel and a closing window,
+    `counts() -> ProgressCounts { bytes_done, bytes_total, files_done, files_total:
+    Option<u64> }` for the row (files_total is None for a tar extract).
+  - Compress: `check_compress(folder, names) -> Result<CompressPlan, String>` is the row's
+    Checking (the plan has the walk's `skipped` Log lines, `files` and `bytes`; Err is the row's
+    reason), then `compress(&plan, folder, archive_name, &progress) -> Result<CompressDone,
+    JobError>`.
+  - Extract: `extract(archive_path, into_folder, &progress) -> Result<ExtractDone, JobError>`,
+    one call per archive (the task works out `into/<stem>` for several). `ExtractDone` has
+    `written`, `kept`, `skipped` (Log lines) and `failures` (`MemberFailure::log_line()`), and
+    `failure_note()` gives "<f> of <n> files failed: <first reason>" for a Failed row.
+  - `JobError::Stopped` (Cancel; the part file is gone) or `JobError::Failed(sentence)`.
 - `SftpHandle::fixtures` (`crates/core/src/sftp/mod.rs:285`) answers the two commands in memory
   (a row that goes Running, then Done), and `fixtures::queue_2_19()` gives the rows of 2.19.
 

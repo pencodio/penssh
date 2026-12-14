@@ -5,7 +5,9 @@
 
 use windows_sys::Win32::Foundation::SYSTEMTIME;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
-use windows_sys::Win32::System::Time::SystemTimeToTzSpecificLocalTime;
+use windows_sys::Win32::System::Time::{
+    SystemTimeToTzSpecificLocalTime, TzSpecificLocalTimeToSystemTime,
+};
 
 /// Seconds in one day.
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -146,6 +148,72 @@ fn local_system_time(unix: i64) -> Option<SYSTEMTIME> {
         SystemTimeToTzSpecificLocalTime(std::ptr::null(), &raw const utc, &raw mut local)
     };
     (converted != 0).then_some(local)
+}
+
+/// A date and time on a calendar, without a time zone (the DOS time of a zip entry).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CalendarTime {
+    pub year: u16,
+    /// 1 to 12.
+    pub month: u16,
+    /// 1 to 31.
+    pub day: u16,
+    /// 0 to 23.
+    pub hour: u16,
+    /// 0 to 59.
+    pub minute: u16,
+    /// 0 to 59.
+    pub second: u16,
+}
+
+/// A moment in the local time of Windows, as a calendar date and time.
+///
+/// @param unix seconds since 1970-01-01 UTC.
+/// @return the local date and time, or None when Windows cannot convert it.
+pub fn local_calendar(unix: i64) -> Option<CalendarTime> {
+    let local = local_system_time(unix)?;
+    Some(CalendarTime {
+        year: local.wYear,
+        month: local.wMonth,
+        day: local.wDay,
+        hour: local.wHour,
+        minute: local.wMinute,
+        second: local.wSecond,
+    })
+}
+
+/// Reads a calendar date and time as the local time of Windows (with the daylight saving rule
+/// of that date).
+///
+/// @param local the local date and time.
+/// @return seconds since 1970-01-01 UTC, or None when it is not a valid date.
+pub fn unix_from_local(local: CalendarTime) -> Option<i64> {
+    let local_time = SYSTEMTIME {
+        wYear: local.year,
+        wMonth: local.month,
+        wDayOfWeek: 0,
+        wDay: local.day,
+        wHour: local.hour,
+        wMinute: local.minute,
+        wSecond: local.second,
+        wMilliseconds: 0,
+    };
+    let mut utc = empty_system_time();
+    // SAFETY: both pointers point to SYSTEMTIME values that live for the whole call; a null time
+    // zone means the current time zone of Windows.
+    let converted = unsafe {
+        TzSpecificLocalTimeToSystemTime(std::ptr::null(), &raw const local_time, &raw mut utc)
+    };
+    (converted != 0).then(|| {
+        unix_time(
+            i64::from(utc.wYear),
+            i64::from(utc.wMonth),
+            i64::from(utc.wDay),
+            i64::from(utc.wHour),
+            i64::from(utc.wMinute),
+            i64::from(utc.wSecond),
+        )
+    })
 }
 
 /// The current time in seconds since 1970.

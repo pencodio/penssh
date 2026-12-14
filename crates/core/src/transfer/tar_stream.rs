@@ -70,9 +70,9 @@ const NOT_OPENED: &[u8] = b": Cannot open: ";
 /// Closing the channel may take this long.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
 /// The mode of new files in a plain batch (the server's umask applies).
-const FILE_MODE: u32 = 0o644;
+pub(crate) const FILE_MODE: u32 = 0o644;
 /// The mode of folders in the archive (the server's umask applies).
-const FOLDER_MODE: u32 = 0o755;
+pub(crate) const FOLDER_MODE: u32 = 0o755;
 /// The mode of the server temp folder.
 const TEMP_FOLDER_MODE: u32 = 0o700;
 

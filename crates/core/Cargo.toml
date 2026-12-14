@@ -16,6 +16,8 @@ russh.workspace = true
 russh-sftp.workspace = true
 tokio.workspace = true
 tar.workspace = true
+zip.workspace = true
+flate2.workspace = true
 zeroize.workspace = true
 # Credential Manager, the pipe's security descriptor, the key file ACL check, the local drives and
 # folders, the Recycle Bin (IFileOperation), local times, and opening files with their app
