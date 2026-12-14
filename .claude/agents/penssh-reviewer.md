@@ -32,7 +32,10 @@ How:
      size written into the code instead is a finding.
   6. Tests: each test the spec asks for exists and checks the behaviour the spec describes, so
      it would fail without the change. A test that asserts nothing real, only checks the
-     fixture against itself, or skips the case the spec names is a finding.
+     fixture against itself, or skips the case the spec names is a finding. Do not ask for
+     more tests than the spec names, nor for UI tests of texts or layout (the preview covers
+     them); a behaviour tested only in a UI test that a core unit test could hold is a minor
+     finding.
   7. Scope: the diff stays inside the step it was given. Changes to unrelated files, and quiet
      edits to docs/spec.md, docs/brief.md or design files to fit the code, are findings.
   8. Dependencies: a new crate or crate feature in a Cargo file must be allowed by the spec or

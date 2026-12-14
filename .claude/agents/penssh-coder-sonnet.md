@@ -38,9 +38,21 @@ Rules:
   function reads better, a docblock with every param and the return value.
 - UI colours, sizes and spacing come from `design/tokens.json` through the app's theme; never
   write them into the code.
-- Every case the spec names gets a test, and each test checks the behaviour so it would fail
-  without the change. Never silence a check to pass: no `#[allow(...)]` for clippy, no
-  `#[ignore]`, no deleting or weakening a failing test.
+- Every behaviour the spec names gets a test, and each test checks it so it would fail without
+  the change. Never silence a check to pass: no `#[allow(...)]` for clippy, no `#[ignore]`, no
+  deleting or weakening a failing test.
+- Keep tests cheap (they cost tokens to write, run and keep up):
+  - Test each behaviour at the lowest level that holds it: a core or plain-function unit test
+    first; a UI test (`egui_kittest`, `crates/app/src/ui_tests/`) only for what lives in the
+    window: input, keys, a button or menu line turned off, a dialog flow, what the window sends.
+  - No UI test for texts, layout, colours or sizes: the preview against the mockup covers them.
+    One UI test per behaviour, not one per spec sentence; several checks may share one setup.
+  - Reuse the helpers and fixtures already in `ui_tests/` and `fixtures/`; add a helper rather
+    than copy a setup.
+  - While working, run only the tests you touch (`build.ps1 test -p <crate> <name filter>`); the
+    full suite and clippy once at the end. Read the failing lines, not the whole output.
+  - If a UI test still fails twice only because a widget cannot be found (label, role, frames),
+    stop: test the same behaviour one level down (window state or core) and say so in the report.
 - Never edit docs/spec.md, docs/brief.md or design files to fit the code. If the spec, brief
   or a mockup is wrong or cannot be built, stop and report it.
 - Add a crate or crate feature only when the spec or brief allows it, and run

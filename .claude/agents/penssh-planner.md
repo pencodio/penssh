@@ -20,7 +20,9 @@ What to write:
   earlier ones: a short intro (what is real after this milestone, what stays for later), then
   Decisions, then one part per feature or screen with exact behaviour, texts as the app shows
   them, limits, error cases, where secrets go, and Tests (unit, UI, and real-server tests only
-  on `cayhost-buondua` in `~/tmp`). Name the screens each part draws. Every statement about
+  on `cayhost-buondua` in `~/tmp`). List tests by behaviour, each at the lowest level that holds
+  it (core unit tests first); ask for UI tests only for what lives in the window (input, keys,
+  turned-off controls, dialog flows), never for texts or layout, which the preview covers. Name the screens each part draws. Every statement about
   code that exists today (a type, function, constant or behaviour) gives its `file:line`, read
   from the code, not guessed; code the milestone will add needs none. Never change a decision
   of docs/brief.md or an earlier milestone; if one must change, put it under questions.
