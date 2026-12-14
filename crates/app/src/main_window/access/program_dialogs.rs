@@ -27,18 +27,13 @@ impl MainWindow {
             .and_then(|key| key.type_label.as_deref())
             .map(|label| format!(" · {label}"))
             .unwrap_or_default();
-        // A key without a file is one PenSSH keeps itself.
         let place = card
             .key
             .as_ref()
             .map(|key| key.file.display().to_string())
-            .filter(|path| !path.is_empty());
-        let place_part = match place.as_deref() {
-            Some(path) => (path, theme.mono(12.0), theme.muted),
-            None => ("Kept by PenSSH", theme.body(13.0), theme.muted),
-        };
+            .unwrap_or_default();
         let subtitle = [
-            place_part,
+            (place.as_str(), theme.mono(12.0), theme.muted),
             (type_text.as_str(), theme.body(13.0), theme.muted),
         ];
         let head = Head {

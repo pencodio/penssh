@@ -882,17 +882,14 @@ pub fn access_card_storage(id: u64) -> AccessCard {
     }
 }
 
-/// Claude Code is allowed already, but the key of web-01 is locked (screen 1.8d). The key is
-/// shown as one PenSSH keeps itself: a key without a file.
+/// Claude Code is allowed already, but the key of web-01 is locked (screen 1.8d).
 ///
 /// @param id the card id.
 /// @return the card.
 pub fn unlock_card_web_01(id: u64) -> AccessCard {
-    let mut key = fixture_card_key();
-    key.file = std::path::PathBuf::new();
     AccessCard {
         kind: CardKind::Unlock,
-        key: Some(key),
+        key: Some(fixture_card_key()),
         needs_passphrase: false,
         ..access_card_web_01(id)
     }
