@@ -3575,7 +3575,8 @@ The owner agreed to these on 2026-12-13 (question 8); step 5 writes them into th
   not found." or ".tar.gz needs tar and gzip on the server, which were not found." (2.17b).
 - **Name checks** while typing (red hint under the field, Compress off): the checks of 2.8
   (M6 "File operations"), plus: the name must end in the chosen extension ("The name must end in
-  .zip."); "<name> already exists in this folder." (any letter case, from the listing). Remote
+  .zip."); a name that is only the extension: "Type a name before .zip." (or .tar.gz);
+  "<name> already exists in this folder." (any letter case, from the listing). Remote
   only: a selected name with a line break gives "<name> has a line break in its name, which the
   server's tools cannot take." under the format, Compress off.
 - Buttons Cancel and **Compress** (default, Enter). Escape is Cancel. Compress sends
@@ -3683,7 +3684,8 @@ uses no more memory than a small one.
   Folders get theirs at the end, deepest first (`set_folder_time`,
   `crates/core/src/local.rs:232`). A missing or invalid time leaves the extract time.
 - Whole-archive errors fail the row: "<name> is not a valid zip file.", "<name> is not a valid
-  .tar.gz file." (a bad gzip or tar header, or a cut file), "<name> is encrypted. PenSSH cannot
+  .tar.gz file." (a bad gzip or tar header, or a cut file; "<name> is not a valid .tar file." for
+  a plain `.tar`), "<name> is encrypted. PenSSH cannot
   extract encrypted zip files." A member with another compression method fails that file:
   "<member> uses a compression method PenSSH cannot read (<method>)." Disk full and other write
   errors fail the file with the M6 sentence; its part is deleted.
@@ -3721,7 +3723,8 @@ server's locale, because unzip writes non-ASCII names as `#U…` in the C locale
   -xvokf "$2" -C "$1"' sh '<dest>' '<archive>'`; `.tar.gz` and `.tgz` use `-xzvokf`. `-k` keeps
   existing files and `-o` is as in the tar batches.
 - Extract `.zip`: the same shape with `exec unzip -n "$2" -d "$1"` (`-n`: never overwrite,
-  never ask).
+  never ask); `*`, `?`, `[` and `\` in the archive path are escaped with `\`, because unzip reads
+  them as wildcards.
 - No option that turns off the tools' own checks is passed: GNU tar and Info-ZIP unzip refuse
   members with `..` and strip a leading `/` by themselves.
 - PenSSH never reads or writes the archive's bytes; only the tool on the server does.
