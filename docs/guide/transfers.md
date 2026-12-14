@@ -63,7 +63,8 @@ window, PenSSH crashes), the part file stays, so the transfer can go on from whe
 
 ## The Queue tab
 
-Every transfer is a row in the **Queue** tab. A row is one file, one folder, or, when you upload 50
+Every transfer is a row in the **Queue** tab. Compress and extract jobs are rows too; see
+[Compress and extract](archives.md). A transfer row is one file, one folder, or, when you upload 50
 or more plain files from one folder, one row for all of them ("412 files"). The number on the tab
 is the number of rows.
 

@@ -14,6 +14,10 @@ An SSH profile manager and two-pane SFTP client for Windows, written in Rust wit
   resumed, and unfinished ones come back after a restart.
 - The server pane shows permissions and owners and changes permissions (one item, several, or a
   whole folder tree). Each host remembers its last folders, and each pane has bookmarks.
+- Compress files and folders to `.zip` or `.tar.gz`, and extract `.zip`, `.tar`, `.tar.gz` and
+  `.tgz`, in both panes. On the server PenSSH runs the server's own `tar`, `gzip`, `zip` and
+  `unzip`, so nothing is downloaded. Each job is a row in the queue; extracting never replaces a
+  file.
 
 ## Download
 
@@ -49,6 +53,7 @@ with `penssh/`.
 
 - [Keys: import, passphrases and the built-in agent](docs/guide/keys.md)
 - [Uploads, downloads and opening files](docs/guide/transfers.md)
+- [Compress and extract](docs/guide/archives.md)
 - [Permissions and owners on the server](docs/guide/permissions.md)
 - [Last folders and bookmarks](docs/guide/places.md)
 - [Terminal window position](docs/guide/terminals.md)

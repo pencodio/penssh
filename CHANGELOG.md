@@ -22,6 +22,10 @@ First release.
   paused when you open the host again, with Resume all and Discard.
 - See the permissions and owner of each file in the server pane, and change permissions with
   Permissions… for one item, several, or a whole folder tree (files only, folders only, or both).
+- Compress files and folders to `.zip` or `.tar.gz` with Compress…, and unpack `.zip`, `.tar`,
+  `.tar.gz` and `.tgz` with Extract here or Extract to…, in both panes. On the server PenSSH runs
+  its `tar`, `gzip`, `zip` and `unzip`, so nothing is downloaded. Each job is a Queue row with
+  Cancel and Retry; extracting keeps files that already exist and never replaces them.
 - Each host remembers the last folder of both panes. Bookmark folders in either pane with the
   Bookmarks button or Ctrl+D (up to 50 per list).
 - Browse a server in a two-pane SFTP window: connect with host key checks, password or key login,

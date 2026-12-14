@@ -195,12 +195,13 @@ big).
 - Not taken: RDP, VNC, built-in terminal and PTY, tunnels, X11, scripts, recording, updater,
   `age` secrets, command palette, e-sh's egui fonts, theme and widgets, and crates penssh does not
   need (egui_dock, alacritty_terminal, portable-pty, des, image, age, nucleo-matcher, reqwest,
-  semver, zip, flate2, arboard).
+  semver, arboard).
 - External programs the app runs (not ours): `ssh.exe` (Windows OpenSSH), `wt.exe` / `pwsh` /
-  `powershell`; on the server, the `sftp` subsystem and `tar`/`mkdir` for the tar stream. No PuTTY
-  or Pageant.
+  `powershell`; on the server, the `sftp` subsystem, `tar`/`mkdir` for the tar stream and, for compress
+  and extract (milestone 12), `sh`, `tar`, `gzip`, `zip`, `unzip` and `kill`. No PuTTY or
+  Pageant.
 - Libraries compiled in (not ours): egui, eframe and egui_extras (MIT or Apache-2.0), russh, russh-sftp, ssh-key and the
-  RustCrypto crates under them, tokio, tar, rfd (folder picker), windows-sys, serde/toml,
+  RustCrypto crates under them, tokio, tar, zip, flate2, rfd (folder picker), windows-sys, serde/toml,
   directories, anyhow/thiserror, tracing, uuid, zeroize. Their licences ship with the app.
 
 ## Licence and credit (decided)
