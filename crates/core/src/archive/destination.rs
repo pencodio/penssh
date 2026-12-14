@@ -27,6 +27,8 @@ enum Blocked {
 /// The destination of one extract and what happened in it so far.
 pub(super) struct Destination {
     root: PathBuf,
+    /// True once the destination folder is known to exist.
+    root_made: bool,
     /// Folders below the root (as parts) known to be real folders, made or found.
     known_folders: HashSet<Vec<String>>,
     /// Folders this extract made, which get the time of their entry at the end.
@@ -55,27 +57,46 @@ pub(super) struct NewFile {
 }
 
 impl Destination {
-    /// Makes the destination folder when it does not exist.
+    /// A destination folder, not made yet: [`Destination::make_root`] makes it once the archive
+    /// has been found readable, so a refused archive leaves no empty folder.
     ///
     /// @param root the destination folder.
-    /// @return the destination, or why it cannot be used.
+    /// @return the destination, or why it cannot be used (it is a file).
     pub(super) fn new(root: &Path) -> Result<Destination, JobError> {
-        let shown = root.display();
-        match std::fs::metadata(root) {
-            Ok(metadata) if metadata.is_dir() => {}
-            Ok(_) => return Err(JobError::Failed(format!("{shown}: {FILE_EXISTS}"))),
-            Err(_) => std::fs::create_dir_all(root).map_err(|error| {
-                JobError::Failed(format!("{shown}: {}", errors::io_text(&error)))
-            })?,
+        if std::fs::metadata(root).is_ok_and(|metadata| !metadata.is_dir()) {
+            return Err(JobError::Failed(format!(
+                "{}: {FILE_EXISTS}",
+                root.display()
+            )));
         }
         Ok(Destination {
             root: root.to_path_buf(),
+            root_made: false,
             known_folders: HashSet::new(),
             made_folders: HashSet::new(),
             folder_times: Vec::new(),
             buffer: vec![0_u8; BUFFER],
             done: ExtractDone::default(),
         })
+    }
+
+    /// Makes the destination folder when it does not exist yet. Call it before the first member
+    /// is handled and once the archive was read to its end; it does nothing the second time.
+    ///
+    /// @return Ok, or why the extract cannot go on.
+    pub(super) fn make_root(&mut self) -> Result<(), JobError> {
+        if self.root_made {
+            return Ok(());
+        }
+        std::fs::create_dir_all(&self.root).map_err(|error| {
+            JobError::Failed(format!(
+                "{}: {}",
+                self.root.display(),
+                errors::io_text(&error)
+            ))
+        })?;
+        self.root_made = true;
+        Ok(())
     }
 
     /// Checks a member's path: a path that leaves the destination is skipped with its Log
@@ -224,10 +245,15 @@ impl Destination {
                 self.done.written += 1;
                 Ok(())
             }
+            Err(Written::NotMade(reason)) => {
+                // The part file is someone else's (or nothing was made): it stays as it is.
+                self.fail(&file.member, reason);
+                Ok(())
+            }
             Err(written) => {
                 let _ = std::fs::remove_file(&part);
                 match written {
-                    Written::Failed(reason) => {
+                    Written::Failed(reason) | Written::NotMade(reason) => {
                         self.fail(&file.member, reason);
                         Ok(())
                     }
@@ -298,6 +324,9 @@ impl Destination {
 
 /// How writing one file went wrong.
 enum Written {
+    /// The part file could not be made (a file or link of that name is there, perhaps a running
+    /// download's part): this file fails with the sentence and nothing is deleted.
+    NotMade(String),
     /// This file fails with the sentence; the extract goes on.
     Failed(String),
     /// The whole extract ends.
@@ -320,7 +349,18 @@ fn write_part(
     progress: &JobProgress,
 ) -> Result<(), Written> {
     let write_failed = |error: io::Error| Written::Failed(errors::io_text(&error));
-    let mut file = File::create(part).map_err(write_failed)?;
+    // Never over an existing file, and never through a link of that name.
+    let mut file = File::options()
+        .write(true)
+        .create_new(true)
+        .open(part)
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                Written::NotMade(FILE_EXISTS.to_owned())
+            } else {
+                Written::NotMade(errors::io_text(&error))
+            }
+        })?;
     let mut copied: u64 = 0;
     loop {
         if progress.stopped() {

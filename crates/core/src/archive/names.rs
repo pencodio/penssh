@@ -133,6 +133,9 @@ pub fn archive_name_problem(
     if !name.to_ascii_lowercase().ends_with(extension) {
         return Some(format!("The name must end in {extension}."));
     }
+    if name.len() == extension.len() {
+        return Some(format!("Type a name before {extension}."));
+    }
     if taken(name) {
         return Some(format!("{name} already exists in this folder."));
     }
@@ -328,6 +331,14 @@ mod tests {
         assert_eq!(
             archive_name_problem("2026.ZIP", ArchiveKind::Zip, &taken),
             Some("2026.ZIP already exists in this folder.".to_owned())
+        );
+        assert_eq!(
+            archive_name_problem(".zip", ArchiveKind::Zip, &taken),
+            Some("Type a name before .zip.".to_owned())
+        );
+        assert_eq!(
+            archive_name_problem(".TAR.GZ", ArchiveKind::TarGz, &taken),
+            Some("Type a name before .tar.gz.".to_owned())
         );
         assert_eq!(
             archive_name_problem("2027.zip", ArchiveKind::Zip, &taken),

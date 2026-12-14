@@ -12,7 +12,7 @@ use zip::extra_fields::ExtraField;
 use zip::read::{ZipFile, ZipFileEntry};
 use zip::result::ZipError;
 use zip::write::FullFileOptions;
-use zip::{CompressionMethod, DateTime, ZIP64_BYTES_THR, ZipArchive, ZipWriter};
+use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter};
 
 use super::destination::{Content, Destination};
 use super::names::{MemberPath, member_path};
@@ -33,6 +33,13 @@ const TYPE_FOLDER: u32 = 0o040_000;
 const TYPE_FILE: u32 = 0o100_000;
 /// The type bits of a symbolic link.
 const TYPE_LINK: u32 = 0o120_000;
+
+/// The read buffer of a zip: small, because the zip crate reaches every member with a seek,
+/// which empties the buffer.
+const ZIP_BUFFER: usize = 8 * 1024;
+/// Files from this size on get ZIP64 sizes: well below 4 GiB, so a file that does not shrink
+/// (or grows a little under Deflate) still fits.
+const LARGE_FILE: u64 = 2 * 1024 * 1024 * 1024;
 
 /// The compression methods PenSSH reads.
 const READABLE: [CompressionMethod; 3] = [
@@ -125,7 +132,7 @@ fn copy<W: Write + Seek>(
 }
 
 /// The options of one entry: its method, the DOS time (local time) and the extended timestamp
-/// (UTC seconds) of the source's time, and ZIP64 for a file of 4 GiB or more.
+/// (UTC seconds) of the source's time, and ZIP64 for a big file ([`LARGE_FILE`]).
 ///
 /// @param modified the source's time in seconds since 1970.
 /// @param method the compression method.
@@ -138,7 +145,7 @@ fn entry_options(
 ) -> Result<FullFileOptions<'static, 'static>, ZipError> {
     let options = FullFileOptions::default()
         .compression_method(method)
-        .large_file(size >= ZIP64_BYTES_THR)
+        .large_file(size >= LARGE_FILE)
         .last_modified_time(dos_time(modified));
     match modified.and_then(|seconds| u32::try_from(seconds).ok()) {
         Some(seconds) => options.with_extended_timestamp(Some(seconds), None, None),
@@ -259,7 +266,7 @@ pub(super) fn extract(
 ) -> Result<(), JobError> {
     let invalid = ArchiveKind::Zip.invalid_text(name);
     let not_valid = |_: ZipError| JobError::Failed(invalid.clone());
-    let reader = open_archive(archive, name, progress)?;
+    let reader = open_archive(archive, name, ZIP_BUFFER, progress)?;
     let mut zip = ZipArchive::new(reader).map_err(not_valid)?;
     // Before anything is written: an encrypted member refuses the archive, and the files are
     // counted for the row.
@@ -276,6 +283,9 @@ pub(super) fn extract(
         }
     }
     progress.set_files_total(files);
+    destination.make_root()?;
+    // Opening read the central directory at the end; the bar starts again at the first member.
+    progress.set_bytes_done(0);
     for index in 0..zip.len() {
         if progress.stopped() {
             return Err(JobError::Stopped);
@@ -298,6 +308,7 @@ pub(super) fn extract(
             }
         }
     }
+    progress.set_bytes_done(progress.counts().bytes_total);
     Ok(())
 }
 

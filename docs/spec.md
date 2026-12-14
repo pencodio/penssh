@@ -3771,7 +3771,7 @@ server's locale, because unzip writes non-ASCII names as `#U…` in the C locale
     `default_archive_name(Selection::{OneFolder(name), OneFile(name), Several},
     pane_folder_name: Option<&str>, format)` (None at a drive root or `/`),
     `free_archive_name(name, taken)` (the number goes before the whole ending:
-    `2026 (1).tar.gz`), `archive_name_problem(name, format, taken)` (the ending and "already
+    `2026 (1).tar.gz`; owner, 2026-12-14), `archive_name_problem(name, format, taken)` (the ending and "already
     exists" checks; the dialog runs the 2.8 checks first), `line_break_problem(names)` (remote
     only) and `member_path(member) -> MemberPath::{Inside(parts), Leaves, NotAllowed(sentence)}`.
 - Local jobs (step 1, `crates/core/src/archive/mod.rs`), all blocking, for `spawn_blocking`:

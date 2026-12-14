@@ -116,11 +116,11 @@ impl JobProgress {
 
     /// The counters now.
     ///
-    /// @return the counts; the bytes done never pass the total.
+    /// @return the counts.
     pub fn counts(&self) -> ProgressCounts {
         let bytes_total = self.bytes_total.load(Ordering::Relaxed);
         ProgressCounts {
-            bytes_done: self.bytes_done.load(Ordering::Relaxed).min(bytes_total),
+            bytes_done: self.bytes_done.load(Ordering::Relaxed),
             bytes_total,
             files_done: self.files_done.load(Ordering::Relaxed),
             files_total: self
@@ -143,6 +143,13 @@ impl JobProgress {
     fn set_files_total(&self, files: u64) {
         self.files_total.store(files, Ordering::Relaxed);
         self.files_total_known.store(true, Ordering::Relaxed);
+    }
+
+    /// Sets the bytes done (an extract: where in the archive the reading is).
+    ///
+    /// @param bytes the bytes done.
+    fn set_bytes_done(&self, bytes: u64) {
+        self.bytes_done.store(bytes, Ordering::Relaxed);
     }
 
     /// Counts bytes done.
@@ -458,23 +465,31 @@ fn write_error(error: &io::Error, archive: &str) -> JobError {
     }
 }
 
-/// Reads an archive file, counting the bytes read for the bar of an extract.
-struct CountingReader<'job> {
+/// Reads an archive file and shows where in it the reading is as the bar of an extract: the
+/// read position, not the bytes read, so a zip whose members are found by seeking never counts
+/// a byte twice.
+struct ArchiveReader<'job> {
     file: File,
+    position: u64,
     progress: &'job JobProgress,
 }
 
-impl Read for CountingReader<'_> {
+impl Read for ArchiveReader<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let read = self.file.read(buffer)?;
-        self.progress.add_bytes(u64::try_from(read).unwrap_or(0));
+        self.position = self
+            .position
+            .saturating_add(u64::try_from(read).unwrap_or(0));
+        self.progress.set_bytes_done(self.position);
         Ok(read)
     }
 }
 
-impl Seek for CountingReader<'_> {
+impl Seek for ArchiveReader<'_> {
     fn seek(&mut self, position: io::SeekFrom) -> io::Result<u64> {
-        self.file.seek(position)
+        self.position = self.file.seek(position)?;
+        self.progress.set_bytes_done(self.position);
+        Ok(self.position)
     }
 }
 
@@ -482,20 +497,27 @@ impl Seek for CountingReader<'_> {
 ///
 /// @param archive the archive file.
 /// @param name its file name.
+/// @param buffer the read buffer's size: [`BUFFER`] for a tar, read from start to end; a small
+///   one for a zip, whose every member is reached by a seek that empties the buffer.
 /// @param progress the job's counters.
-/// @return a buffered reader that counts the bytes read, or the row's reason.
+/// @return a buffered reader that shows its position on the bar, or the row's reason.
 fn open_archive<'job>(
     archive: &Path,
     name: &str,
+    buffer: usize,
     progress: &'job JobProgress,
-) -> Result<io::BufReader<CountingReader<'job>>, JobError> {
+) -> Result<io::BufReader<ArchiveReader<'job>>, JobError> {
     let failed =
         |error: io::Error| JobError::Failed(format!("{name}: {}", errors::io_text(&error)));
     let file = File::open(archive).map_err(failed)?;
     progress.set_bytes_total(file.metadata().map_err(failed)?.len());
     Ok(io::BufReader::with_capacity(
-        BUFFER,
-        CountingReader { file, progress },
+        buffer,
+        ArchiveReader {
+            file,
+            position: 0,
+            progress,
+        },
     ))
 }
 

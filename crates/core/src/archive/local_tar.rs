@@ -117,7 +117,7 @@ pub(super) fn extract(
 ) -> Result<(), JobError> {
     let invalid = kind.invalid_text(name);
     let not_valid = |_: io::Error| JobError::Failed(invalid.clone());
-    let reader = open_archive(archive, name, progress)?;
+    let reader = open_archive(archive, name, BUFFER, progress)?;
     let stream: Box<dyn Read + '_> = if kind == ArchiveKind::TarGz {
         Box::new(MultiGzDecoder::new(reader))
     } else {
@@ -129,6 +129,7 @@ pub(super) fn extract(
             return Err(JobError::Stopped);
         }
         let mut entry = entry.map_err(not_valid)?;
+        destination.make_root()?;
         let member = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
         let entry_type = entry.header().entry_type();
         let modified = entry
@@ -170,5 +171,6 @@ pub(super) fn extract(
     }
     // The rest of the stream: a cut .tar.gz shows only at the gzip end and its checksum.
     io::copy(&mut tar.into_inner(), &mut io::sink()).map_err(not_valid)?;
-    Ok(())
+    // An archive without members still makes its folder.
+    destination.make_root()
 }

@@ -15,10 +15,11 @@ use super::{
 use crate::time::{CalendarTime, unix_from_local};
 use crate::transfer::walk::unix_seconds;
 
-/// The time the test sources get: 2021-06-15 10:20:30 UTC.
-const SOURCE_TIME: i64 = 1_623_752_430;
-/// The time the test folders get: 2020-01-02 03:04:06 UTC.
-const FOLDER_TIME: i64 = 1_577_934_246;
+/// The time the test sources get: 2021-06-15 10:20:31 UTC. An odd second, which a DOS time
+/// cannot hold, so a zip round trip proves the extended timestamp was written and read.
+const SOURCE_TIME: i64 = 1_623_752_431;
+/// The time the test folders get: 2020-01-02 03:04:07 UTC (odd, as above).
+const FOLDER_TIME: i64 = 1_577_934_247;
 /// The non-ASCII file of the test sources.
 const NON_ASCII: &str = "Ảnh ngày 1.txt";
 /// The bytes of the test sources: 5000 in the sub folder's file and "xin chào" (9 in UTF-8).
@@ -307,12 +308,15 @@ fn a_zip_that_is_not_a_zip_is_refused() {
     let temp = temp_folder();
     let archive = temp.0.join("notes.ZIP");
     std::fs::write(&archive, b"just some text, not an archive").unwrap();
+    let out = temp.0.join("out");
     assert_eq!(
-        extract_into(&archive, &temp.0.join("out")),
+        extract_into(&archive, &out),
         Err(JobError::Failed(
             "notes.ZIP is not a valid zip file.".to_owned()
         ))
     );
+    // A refused archive makes no folder.
+    assert!(!out.exists());
 }
 
 /// A Stored zip of some small files.
@@ -367,7 +371,7 @@ fn an_encrypted_zip_is_refused_before_anything_is_written() {
             "secret.zip is encrypted. PenSSH cannot extract encrypted zip files.".to_owned()
         ))
     );
-    assert!(all_names(&out).is_empty());
+    assert!(!out.exists());
 }
 
 #[test]
@@ -564,4 +568,69 @@ fn a_file_onto_a_folder_fails_that_file() {
         Some("1 of 2 files failed: A folder with this name exists".to_owned())
     );
     assert!(out.join("a").is_dir());
+}
+
+#[test]
+fn an_existing_part_file_is_never_written_over() {
+    let temp = temp_folder();
+    let out = temp.0.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    // A running download's part file in the destination.
+    std::fs::write(out.join("a.txt.penssh-part"), b"someone's download").unwrap();
+    // A member named like the part file of the member after it.
+    let bytes = stored_zip(&[
+        ("a.txt", b"aaa"),
+        ("b.txt.penssh-part", b"a member"),
+        ("b.txt", b"bbb"),
+    ]);
+    let archive = temp.0.join("parts.zip");
+    std::fs::write(&archive, bytes).unwrap();
+
+    let done = extract_into(&archive, &out).unwrap();
+    assert_eq!(done.written, 1);
+    let exists = "A file with this name exists.".to_owned();
+    assert_eq!(
+        done.failures,
+        vec![
+            MemberFailure {
+                member: "a.txt".to_owned(),
+                reason: exists.clone(),
+            },
+            MemberFailure {
+                member: "b.txt".to_owned(),
+                reason: exists,
+            },
+        ]
+    );
+    assert_eq!(
+        std::fs::read(out.join("a.txt.penssh-part")).unwrap(),
+        b"someone's download"
+    );
+    assert_eq!(
+        std::fs::read(out.join("b.txt.penssh-part")).unwrap(),
+        b"a member"
+    );
+    assert!(!out.join("a.txt").exists());
+    assert!(!out.join("b.txt").exists());
+}
+
+#[test]
+fn the_bar_of_a_zip_extract_follows_the_archive_not_the_bytes_read() {
+    let temp = temp_folder();
+    let names: Vec<String> = (0..2000).map(|index| format!("f{index:04}.txt")).collect();
+    let files: Vec<(&str, &[u8])> = names
+        .iter()
+        .map(|name| (name.as_str(), &b"tiny"[..]))
+        .collect();
+    let archive = temp.0.join("many.zip");
+    std::fs::write(&archive, stored_zip(&files)).unwrap();
+    let size = std::fs::metadata(&archive).unwrap().len();
+
+    let progress = JobProgress::default();
+    let done = extract(&archive, &temp.0.join("out"), &progress).unwrap();
+    assert_eq!(done.written, 2000);
+    let counts = progress.counts();
+    assert_eq!(counts.bytes_total, size);
+    // Counting every byte read would pass the archive's size many times over.
+    assert_eq!(counts.bytes_done, size);
 }
