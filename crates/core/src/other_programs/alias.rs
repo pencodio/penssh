@@ -40,9 +40,45 @@ pub fn base_alias(name: &str) -> String {
 /// @param profiles the profiles in their saved order.
 /// @return one alias per profile, in the same order.
 pub fn aliases(profiles: &[Profile]) -> Vec<String> {
-    let mut taken: Vec<String> = Vec::with_capacity(profiles.len());
-    for profile in profiles {
-        let base = base_alias(&profile.name);
+    aliases_of_names(profiles.iter().map(|profile| profile.name.as_str()))
+}
+
+/// The alias a name has, or will have once saved, among the saved profiles: the Name hint of the
+/// profile dialog. A profile being edited keeps its place in the list; a new one goes last.
+///
+/// @param profiles the saved profiles in their order.
+/// @param editing the id of the profile being edited, or None for a new profile.
+/// @param name the name as typed so far.
+/// @return the alias, with `-2`, `-3`… when an earlier profile has the same one.
+pub fn alias_for_name(profiles: &[Profile], editing: Option<&str>, name: &str) -> String {
+    let mut names: Vec<&str> = profiles
+        .iter()
+        .map(|profile| profile.name.as_str())
+        .collect();
+    let place = match editing.and_then(|id| profiles.iter().position(|profile| profile.id == id)) {
+        Some(place) => {
+            names[place] = name;
+            place
+        }
+        None => {
+            names.push(name);
+            names.len() - 1
+        }
+    };
+    aliases_of_names(names.into_iter())
+        .into_iter()
+        .nth(place)
+        .unwrap_or_else(|| base_alias(name))
+}
+
+/// The aliases of a list of names, clashes counted in list order.
+///
+/// @param names the names in order.
+/// @return one alias per name.
+fn aliases_of_names<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut taken: Vec<String> = Vec::new();
+    for name in names {
+        let base = base_alias(name);
         let mut alias = base.clone();
         let mut number = 2;
         while taken.contains(&alias) {
@@ -75,7 +111,7 @@ pub fn find_profile(profiles: &[Profile], host: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{aliases, base_alias, find_profile};
+    use super::{alias_for_name, aliases, base_alias, find_profile};
     use crate::profiles::{Login, Profile};
 
     /// A profile with only a name.
@@ -133,6 +169,18 @@ mod tests {
             aliases(&profiles),
             ["web", "web-2", "web-3", "web-2-2", "profile", "profile-2"]
         );
+    }
+
+    #[test]
+    fn the_name_hint_alias_counts_clashes_with_other_profiles_only() {
+        let profiles = [named("Web"), named("db"), named("Other")];
+        // A new profile goes last: it clashes with "Web".
+        assert_eq!(alias_for_name(&profiles, None, "web!"), "web-2");
+        // Editing "Other" into "web" clashes with the earlier "Web"...
+        assert_eq!(alias_for_name(&profiles, Some("id-Other"), "web"), "web-2");
+        // ...but editing "Web" itself keeps its own alias, and a later profile does not matter.
+        assert_eq!(alias_for_name(&profiles, Some("id-Web"), "db"), "db");
+        assert_eq!(alias_for_name(&profiles, Some("id-Web"), "Other"), "other");
     }
 
     #[test]

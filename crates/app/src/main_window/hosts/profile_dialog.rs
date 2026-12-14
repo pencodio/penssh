@@ -1,6 +1,10 @@
-// Design screens: 1.2, 1.2b, 1.2d, 1.2e, 1.2f (profile dialog), 1.2c (Delete profile).
+// Design screens: 1.2, 1.2b, 1.2d, 1.2e, 1.2f (profile dialog, with the Name hint), 1.2c (Delete
+// profile).
 
 //! The New / Edit profile dialog and the Delete profile dialog of the Hosts page.
+
+use penssh_core::other_programs::alias::alias_for_name;
+use penssh_core::profiles::Profile;
 
 use super::{
     Badge, Button, ButtonKind, Head, Icon, InputStyle, Key, KeyFieldView, Login, MainDialog,
@@ -30,6 +34,7 @@ impl MainWindow {
         let key_info = self.key_box.info.clone();
         let key_message = self.key_box.message.clone();
         let key_unlocked = self.dialog_key_unlocked();
+        let saved_profiles = self.store.profiles();
         let dialog_state = &mut self.profile;
         let subtitle = [(
             r"Saved in %APPDATA%\penssh\profiles.toml, with no passwords.",
@@ -65,7 +70,11 @@ impl MainWindow {
                         error: error.is_some(),
                         ..style
                     };
-                    field(ui, "Name", |ui| {
+                    // The form's rows are 10 px apart (the dialog body has 12 px).
+                    ui.spacing_mut().item_spacing.y = 10.0;
+                    let hint =
+                        name_hint(saved_profiles, dialog_state.editing.as_deref(), &form.name);
+                    field_with_hint(ui, "Name", hint.as_deref(), |ui| {
                         let response = pen::text_input(
                             ui,
                             "name",
@@ -411,4 +420,57 @@ pub(super) fn login_from_index(index: usize) -> Login {
         1 => Login::Password,
         _ => Login::Key,
     }
+}
+
+/// The Name hint's alias: what other programs call the profile (`ssh <alias>`), or None while the
+/// name is empty.
+///
+/// @param profiles the saved profiles.
+/// @param editing the id of the profile being edited, or None for a new one.
+/// @param name the name as typed.
+/// @return the alias to show.
+fn name_hint(profiles: &[Profile], editing: Option<&str>, name: &str) -> Option<String> {
+    if name.trim().is_empty() {
+        return None;
+    }
+    Some(alias_for_name(profiles, editing, name))
+}
+
+/// Draws a labelled field whose label line also carries "Other programs: ssh <alias>" at the right
+/// (muted 12 px, the alias in mono).
+///
+/// @param ui the dialog body.
+/// @param label the label.
+/// @param alias the alias for the hint, or None for no hint.
+/// @param control the control.
+fn field_with_hint(ui: &mut Ui, label: &str, alias: Option<&str>, control: impl FnOnce(&mut Ui)) {
+    let theme = theme();
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 5.0;
+        let width = ui.available_width();
+        ui.allocate_ui_with_layout(
+            Vec2::new(width, 0.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_width(width);
+                pen::field_label(ui, label);
+                if let Some(alias) = alias {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        // Right to left: the alias is added first, so it sits at the far right.
+                        for (text, font) in [
+                            (alias, theme.mono(12.0)),
+                            ("Other programs: ssh ", theme.body(12.0)),
+                        ] {
+                            let response = pen::text(ui, text, font, theme.muted);
+                            response.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::Role::Label, true, text)
+                            });
+                        }
+                    });
+                }
+            },
+        );
+        control(ui);
+    });
 }

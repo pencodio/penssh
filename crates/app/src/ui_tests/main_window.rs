@@ -1242,3 +1242,28 @@ fn while_a_save_runs_the_dialog_cannot_be_closed_deleted_or_raced_by_an_import()
     assert!(!is_main_off(&harness, "Cancel"));
     assert!(!is_main_off(&harness, "Save"));
 }
+
+#[test]
+fn the_name_hint_follows_the_typed_name_and_is_left_out_while_it_is_empty() {
+    let mut harness = main_window();
+    harness.state_mut().show_screen("1.2b");
+    harness.state_mut().profile.fields.name.clear();
+    harness.run_steps(STEPS);
+    assert!(
+        harness
+            .query_by_label_contains("Other programs: ssh")
+            .is_none()
+    );
+    "Zeta box".clone_into(&mut harness.state_mut().profile.fields.name);
+    harness.run_steps(STEPS);
+    assert!(
+        harness
+            .query_by_label_contains("Other programs: ssh")
+            .is_some()
+    );
+    assert!(harness.query_by_label("zeta-box").is_some());
+    // An earlier profile has the alias already: the hint shows the number ssh will get.
+    "WEB-02!".clone_into(&mut harness.state_mut().profile.fields.name);
+    harness.run_steps(STEPS);
+    assert!(harness.query_by_label("web-02-2").is_some());
+}
