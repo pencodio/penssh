@@ -67,7 +67,7 @@ impl Core {
     /// @return the entry, or None.
     fn listed_entry(&self, side: Side, folder: &Folder, name: &str) -> Option<&Entry> {
         self.snapshot
-            .pane(side.is_local())
+            .pane(side)
             .listing
             .as_ref()
             .filter(|listing| listing.folder == *folder)
@@ -81,7 +81,7 @@ impl Core {
             let side = refresh.side;
             let Some(shown) = self
                 .snapshot
-                .pane(side.is_local())
+                .pane(side)
                 .listing
                 .as_ref()
                 .map(|listing| listing.folder.clone())

@@ -3,7 +3,7 @@
 
 use super::{
     Arc, Core, Done, Duration, Entry, ErrorBanner, Folder, ListKind, ListResult, Lister, Listing,
-    LogLevel, PaneSnapshot, local, mpsc,
+    LogLevel, PaneSnapshot, Side, local, mpsc,
 };
 
 impl Core {
@@ -28,7 +28,7 @@ impl Core {
             if let Some(folder) = remote_folder_while_connecting(last.as_deref(), &profile_setting)
             {
                 let _ = done.send(Done::Opening {
-                    local: false,
+                    side: Side::Remote,
                     request,
                     folder,
                 });
@@ -39,7 +39,7 @@ impl Core {
     /// Lists the local start folder: the host's last local folder when it opens, otherwise the
     /// Windows user folder. Also logs a places file that could not be read.
     pub(super) fn list_local_start(&mut self) {
-        let request = self.request(true);
+        let request = self.request(Side::Local);
         let done = self.done.clone();
         let places = self.places.clone();
         tokio::spawn(async move {
@@ -70,9 +70,9 @@ impl Core {
                 tries.push(StartTry::last(last));
             }
             tries.push(StartTry::open(home));
-            let trying = opening_sender(&done, true, request);
+            let trying = opening_sender(&done, Side::Local, request);
             let outcome = first_that_lists(tries, local_list, trying).await;
-            outcome.send(&done, true, request);
+            outcome.send(&done, Side::Local, request);
         });
     }
 
@@ -87,7 +87,7 @@ impl Core {
         if self.lister().is_none() {
             return;
         }
-        let request = self.request(false);
+        let request = self.request(Side::Remote);
         if let Some(listing) = self.gate.ask(HeldList {
             folder,
             kind,
@@ -121,7 +121,7 @@ impl Core {
                 .await
                 .map_err(|reason| open_error(&folder, reason));
             let _ = done.send(Done::Pane {
-                local: false,
+                side: Side::Remote,
                 request,
                 failed: None,
                 listing,
@@ -138,11 +138,11 @@ impl Core {
     /// gate. The pane's folder, history, loading state and banner do not change. While not
     /// connected there is no answer (the bar asks again once connected).
     ///
-    /// @param local the pane.
+    /// @param side the pane.
     /// @param folder the folder.
-    pub(super) fn list_folder_names(&mut self, local: bool, folder: Folder) {
+    pub(super) fn list_folder_names(&mut self, side: Side, folder: Folder) {
         let done = self.done.clone();
-        if local {
+        if side.is_local() {
             tokio::spawn(async move {
                 let asked = folder.clone();
                 let result =
@@ -150,7 +150,7 @@ impl Core {
                         .await
                         .unwrap_or_else(|_| Err("The folder could not be read.".to_owned()));
                 let _ = done.send(Done::FolderNames {
-                    local: true,
+                    side: Side::Local,
                     folder,
                     result,
                 });
@@ -167,7 +167,7 @@ impl Core {
                 .await
                 .map(|entries| super::super::completion::folder_names(&entries));
             let _ = done.send(Done::FolderNames {
-                local: false,
+                side: Side::Remote,
                 folder,
                 result,
             });
@@ -180,14 +180,14 @@ impl Core {
     /// @param kind why.
     /// @param select an entry to select (a new archive), or None.
     pub(super) fn list_local(&mut self, folder: Folder, kind: ListKind, select: Option<String>) {
-        let request = self.request(true);
+        let request = self.request(Side::Local);
         let done = self.done.clone();
         tokio::spawn(async move {
             let listing = local_list(folder.clone())
                 .await
                 .map_err(|reason| open_error(&folder, reason));
             let _ = done.send(Done::Pane {
-                local: true,
+                side: Side::Local,
                 request,
                 failed: None,
                 listing,
@@ -224,24 +224,24 @@ impl Core {
 
     /// Hands a listing to the window.
     ///
-    /// @param local the pane.
+    /// @param side the pane.
     /// @param folder the folder.
     /// @param entries its entries.
     /// @param kind why it was listed.
     /// @param select an entry to select.
     pub(super) fn show_listing(
         &mut self,
-        local: bool,
+        side: Side,
         folder: Folder,
         entries: Vec<Entry>,
         kind: ListKind,
         select: Option<String>,
     ) {
-        if !local {
+        if side == Side::Remote {
             self.remote_folder = Some(folder.clone());
         }
         self.serial += 1;
-        self.snapshot.pane_mut(local).listing = Some(Listing {
+        self.snapshot.pane_mut(side).listing = Some(Listing {
             serial: self.serial,
             folder,
             entries: Arc::new(entries),
@@ -492,14 +492,14 @@ impl StartOutcome {
     /// Hands the outcome to the task: the Log lines, then the listing.
     ///
     /// @param done the task's channel.
-    /// @param local the pane.
+    /// @param side the pane.
     /// @param request the listing's request number.
-    pub(super) fn send(self, done: &mpsc::UnboundedSender<Done>, local: bool, request: u64) {
+    pub(super) fn send(self, done: &mpsc::UnboundedSender<Done>, side: Side, request: u64) {
         for line in self.logs {
             let _ = done.send(Done::Log(LogLevel::Warning, line));
         }
         let _ = done.send(Done::Pane {
-            local,
+            side,
             request,
             failed: self.banner,
             listing: self.listing,
@@ -544,18 +544,18 @@ pub(super) fn show_opening(pane: &mut PaneSnapshot, request: u64, latest: u64, f
 /// Makes the callback that tells the task which start folder a pane tries now.
 ///
 /// @param done the task's channel.
-/// @param local the pane.
+/// @param side the pane.
 /// @param request the request number of the start listing.
 /// @return the callback for `first_that_lists`.
 pub(super) fn opening_sender(
     done: &mpsc::UnboundedSender<Done>,
-    local: bool,
+    side: Side,
     request: u64,
 ) -> impl FnMut(&Folder) + use<> {
     let done = done.clone();
     move |folder: &Folder| {
         let _ = done.send(Done::Opening {
-            local,
+            side,
             request,
             folder: folder.clone(),
         });

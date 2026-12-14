@@ -3,7 +3,7 @@
 
 use super::{
     Answers, Attempt, CLOSE_JOBS_WAIT, Core, Done, Event, Folder, GOODBYE_WAIT, Instant, Lister,
-    Live, LogLevel, OpenPrompt, Talk, connect, first_that_lists, opening_sender, remote_list,
+    Live, LogLevel, OpenPrompt, Side, Talk, connect, first_that_lists, opening_sender, remote_list,
     remote_start_tries, start_folder,
 };
 
@@ -168,7 +168,7 @@ impl Core {
         let start = start_folder(&self.setup.plan.remote_folder, &home);
         let previous = self.remote_folder.clone();
         let places = self.places.clone();
-        let request = self.request(false);
+        let request = self.request(Side::Remote);
         let done = self.done.clone();
         tokio::spawn(async move {
             // After a reconnect the folder of before opens; the last folder only when the
@@ -187,7 +187,7 @@ impl Core {
                 None
             };
             let tries = remote_start_tries(previous, last.as_deref(), start, home);
-            let trying = opening_sender(&done, false, request);
+            let trying = opening_sender(&done, Side::Remote, request);
             let outcome = first_that_lists(
                 tries,
                 |folder| {
@@ -197,7 +197,7 @@ impl Core {
                 trying,
             )
             .await;
-            outcome.send(&done, false, request);
+            outcome.send(&done, Side::Remote, request);
         });
     }
 }

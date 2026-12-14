@@ -157,9 +157,9 @@ impl Fake {
     /// @param snapshot the window's snapshot.
     /// @param job the job.
     fn end_job(&mut self, snapshot: &mut SftpSnapshot, job: &FakeJob) {
-        let local = job.side.is_local();
+        let side = job.side;
         let shown = snapshot
-            .pane(local)
+            .pane(side)
             .listing
             .as_ref()
             .map(|listing| listing.folder.clone());
@@ -168,7 +168,7 @@ impl Fake {
                 let now = crate::time::now_unix();
                 let archive = job.archive.clone();
                 let bytes = job.bytes;
-                let _ = self.change(local, &job.folder, |entries| {
+                let _ = self.change(side, &job.folder, |entries| {
                     if !entries.iter().any(|entry| entry.name == archive) {
                         entries.push(Entry::new(&archive, EntryKind::File, bytes, Some(now)));
                     }
@@ -191,7 +191,7 @@ impl Fake {
                     && parent == job.folder
                 {
                     let now = crate::time::now_unix();
-                    let _ = self.change(local, &job.folder, |entries| {
+                    let _ = self.change(side, &job.folder, |entries| {
                         if !entries.iter().any(|entry| entry.name == name) {
                             entries.push(Entry::new(&name, EntryKind::Folder, 0, Some(now)));
                         }
@@ -206,7 +206,7 @@ impl Fake {
             }
         };
         if shown.as_ref() == Some(&job.folder) {
-            self.list(snapshot, local, &job.folder, ListKind::Refresh, select);
+            self.list(snapshot, side, &job.folder, ListKind::Refresh, select);
         }
     }
 
@@ -216,7 +216,7 @@ impl Fake {
     /// @param folder the folder.
     /// @return its entries, empty when it does not exist.
     fn listed(&self, side: Side, folder: &Folder) -> Vec<Entry> {
-        self.read(side.is_local(), folder)
+        self.read(side, folder)
             .map(|(_, entries)| entries)
             .unwrap_or_default()
     }

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use super::permissions::{ChmodOutcome, ModeChange, Scope};
 use super::{
     ConnectionState, Folder, ListKind, Listing, LogEntry, PaneSnapshot, SftpCommand, SftpSnapshot,
+    Side,
 };
 use crate::entry::{Entry, EntryKind, sort_by_name};
 use crate::fixtures;
@@ -129,8 +130,8 @@ impl Fake {
         );
         let local = Folder::local("D:", owned(&fixtures::LOCAL_PATH));
         let remote = Folder::remote(owned(&fixtures::REMOTE_PATH));
-        self.list(&mut snapshot, true, &local, ListKind::Open, None);
-        self.list(&mut snapshot, false, &remote, ListKind::Open, None);
+        self.list(&mut snapshot, Side::Local, &local, ListKind::Open, None);
+        self.list(&mut snapshot, Side::Remote, &remote, ListKind::Open, None);
         snapshot
     }
 
@@ -141,30 +142,22 @@ impl Fake {
     pub(super) fn handle(&mut self, snapshot: &mut SftpSnapshot, command: SftpCommand) {
         self.finish_archives(snapshot, &command);
         match command {
-            SftpCommand::List {
-                local,
-                folder,
-                kind,
-            } => {
+            SftpCommand::List { side, folder, kind } => {
                 // As in the task: the user's folder replaces a start folder being tried.
-                snapshot.pane_mut(local).opening = None;
-                if !self.list(snapshot, local, &folder, kind, None) {
-                    snapshot.pane_mut(local).failed_lists += 1;
+                snapshot.pane_mut(side).opening = None;
+                if !self.list(snapshot, side, &folder, kind, None) {
+                    snapshot.pane_mut(side).failed_lists += 1;
                     snapshot.show_error(
                         &format!("Could not open {}.", folder.text()),
                         crate::errors::NOT_FOUND,
                     );
                 }
             }
-            SftpCommand::NewFolder {
-                local,
-                folder,
-                name,
-            } => {
-                let result = self.create_folder(local, &folder, &name);
+            SftpCommand::NewFolder { side, folder, name } => {
+                let result = self.create_folder(side, &folder, &name);
                 self.after(
                     snapshot,
-                    local,
+                    side,
                     &folder,
                     result,
                     &format!("Could not create {name}."),
@@ -172,15 +165,15 @@ impl Fake {
                 );
             }
             SftpCommand::Rename {
-                local,
+                side,
                 folder,
                 from,
                 to,
             } => {
-                let result = self.rename(local, &folder, &from, &to);
+                let result = self.rename(side, &folder, &from, &to);
                 self.after(
                     snapshot,
-                    local,
+                    side,
                     &folder,
                     result,
                     &format!("Could not rename {from}."),
@@ -188,7 +181,7 @@ impl Fake {
                 );
             }
             SftpCommand::Delete {
-                local,
+                side,
                 folder,
                 names,
             } => {
@@ -196,8 +189,8 @@ impl Fake {
                     [one] => format!("Could not delete {one}."),
                     _ => format!("Could not delete {} items.", names.len()),
                 };
-                let result = self.delete(local, &folder, &names);
-                self.after(snapshot, local, &folder, result, &title, None);
+                let result = self.delete(side, &folder, &names);
+                self.after(snapshot, side, &folder, result, &title, None);
             }
             SftpCommand::ChangePermissions {
                 folder,
@@ -278,12 +271,12 @@ impl Fake {
             // The handle saves bookmarks itself (`SftpHandle::fake_bookmark`).
             SftpCommand::Bookmark { .. } => {}
             // A real-disk fake reads on a thread of the handle (`real_disk_folder_names`).
-            SftpCommand::ListFolders { local, folder } => {
+            SftpCommand::ListFolders { side, folder } => {
                 let result = self
-                    .read(local, &folder)
+                    .read(side, &folder)
                     .map(|(_, entries)| super::completion::folder_names(&entries))
                     .ok_or_else(|| crate::errors::NOT_FOUND.to_owned());
-                super::report_folder_names(snapshot, local, folder, result);
+                super::report_folder_names(snapshot, side, folder, result);
             }
         }
     }
@@ -310,7 +303,7 @@ impl Fake {
         }
         let mut outcome = ChmodOutcome::default();
         let mut inside: Vec<Folder> = Vec::new();
-        let _ = self.change(false, folder, |entries| {
+        let _ = self.change(Side::Remote, folder, |entries| {
             for entry in entries
                 .iter_mut()
                 .filter(|entry| names.contains(&entry.name))
@@ -332,7 +325,7 @@ impl Fake {
         });
         let scope = recursive.unwrap_or_default();
         while let Some(next) = inside.pop() {
-            let _ = self.change(false, &next, |entries| {
+            let _ = self.change(Side::Remote, &next, |entries| {
                 for entry in entries.iter_mut() {
                     if entry.kind == EntryKind::Folder {
                         let mut child = next.clone();
@@ -350,13 +343,13 @@ impl Fake {
         for line in &messages.info {
             snapshot.add_log(LogLevel::Info, line);
         }
-        self.list(snapshot, false, folder, ListKind::Refresh, None);
+        self.list(snapshot, Side::Remote, folder, ListKind::Refresh, None);
     }
 
     /// Lists a folder again after an operation, showing the error banner when it failed.
     ///
     /// @param snapshot the window's snapshot.
-    /// @param local the pane.
+    /// @param side the pane.
     /// @param folder the folder.
     /// @param result the operation's result.
     /// @param title the banner title for a failure.
@@ -364,7 +357,7 @@ impl Fake {
     fn after(
         &mut self,
         snapshot: &mut SftpSnapshot,
-        local: bool,
+        side: Side,
         folder: &Folder,
         result: Result<(), String>,
         title: &str,
@@ -377,13 +370,13 @@ impl Fake {
                 None
             }
         };
-        self.list(snapshot, local, folder, ListKind::Refresh, select);
+        self.list(snapshot, side, folder, ListKind::Refresh, select);
     }
 
     /// Puts a listing in a pane.
     ///
     /// @param snapshot the window's snapshot.
-    /// @param local the pane.
+    /// @param side the pane.
     /// @param folder the folder.
     /// @param kind why.
     /// @param select an entry to select.
@@ -391,16 +384,16 @@ impl Fake {
     fn list(
         &mut self,
         snapshot: &mut SftpSnapshot,
-        local: bool,
+        side: Side,
         folder: &Folder,
         kind: ListKind,
         select: Option<String>,
     ) -> bool {
-        let Some((folder, entries)) = self.read(local, folder) else {
+        let Some((folder, entries)) = self.read(side, folder) else {
             return false;
         };
         self.serial += 1;
-        let pane = snapshot.pane_mut(local);
+        let pane = snapshot.pane_mut(side);
         pane.loading = false;
         pane.listing = Some(Listing {
             serial: self.serial,
@@ -414,12 +407,12 @@ impl Fake {
 
     /// Reads a folder, matching the names of a typed path in any letter case on the local side.
     ///
-    /// @param local the pane.
+    /// @param side the pane.
     /// @param folder the folder.
     /// @return the folder with its real names and the entries, or None.
-    fn read(&self, local: bool, folder: &Folder) -> Option<(Folder, Vec<Entry>)> {
+    fn read(&self, side: Side, folder: &Folder) -> Option<(Folder, Vec<Entry>)> {
         if self.source == Source::RealDisk {
-            if !local {
+            if side == Side::Remote {
                 return None;
             }
             let entries = local::list(&folder.local_path()).ok()?;
@@ -430,10 +423,10 @@ impl Fake {
             parts: Vec::new(),
         };
         for part in &folder.parts {
-            let entries = self.fixture(local, &real)?;
+            let entries = self.fixture(side, &real)?;
             let found = entries.into_iter().find(|entry| {
                 entry.kind != EntryKind::File
-                    && if local {
+                    && if side.is_local() {
                         entry.name.eq_ignore_ascii_case(part)
                     } else {
                         entry.name == *part
@@ -441,21 +434,21 @@ impl Fake {
             })?;
             real.parts.push(found.name);
         }
-        let entries = self.fixture(local, &real)?;
+        let entries = self.fixture(side, &real)?;
         Some((real, entries))
     }
 
     /// A fixture folder with the changes made to it.
     ///
-    /// @param local the pane.
+    /// @param side the pane.
     /// @param folder the folder with its real names.
     /// @return the entries, or None when it does not exist.
-    fn fixture(&self, local: bool, folder: &Folder) -> Option<Vec<Entry>> {
+    fn fixture(&self, side: Side, folder: &Folder) -> Option<Vec<Entry>> {
         if let Some(changed) = self.changed.get(folder) {
             return Some(changed.clone());
         }
         let parts: Vec<&str> = folder.parts.iter().map(String::as_str).collect();
-        if local {
+        if side.is_local() {
             fixtures::local_folder(&folder.drive, &parts)
         } else {
             fixtures::remote_folder(&parts)
@@ -464,17 +457,17 @@ impl Fake {
 
     /// Changes a fixture folder in memory.
     ///
-    /// @param local the pane.
+    /// @param side the pane.
     /// @param folder the folder.
     /// @param change what to do with its entries.
     /// @return the change's result.
     fn change(
         &mut self,
-        local: bool,
+        side: Side,
         folder: &Folder,
         change: impl FnOnce(&mut Vec<Entry>) -> Result<(), String>,
     ) -> Result<(), String> {
-        let Some((real, mut entries)) = self.read(local, folder) else {
+        let Some((real, mut entries)) = self.read(side, folder) else {
             return Err(crate::errors::NOT_FOUND.to_owned());
         };
         change(&mut entries)?;
@@ -485,16 +478,16 @@ impl Fake {
 
     /// New folder.
     ///
-    /// @param local the pane.
+    /// @param side the pane.
     /// @param folder the folder.
     /// @param name the new name.
     /// @return the reason when it failed.
-    fn create_folder(&mut self, local: bool, folder: &Folder, name: &str) -> Result<(), String> {
+    fn create_folder(&mut self, side: Side, folder: &Folder, name: &str) -> Result<(), String> {
         if self.source == Source::RealDisk {
             return local::create_folder(&folder.local_path().join(name));
         }
         let now = crate::time::now_unix();
-        self.change(local, folder, |entries| {
+        self.change(side, folder, |entries| {
             entries.push(Entry::new(name, EntryKind::Folder, 0, Some(now)));
             Ok(())
         })
@@ -502,17 +495,17 @@ impl Fake {
 
     /// Rename.
     ///
-    /// @param local the pane.
+    /// @param side the pane.
     /// @param folder the folder.
     /// @param from the current name.
     /// @param to the new name.
     /// @return the reason when it failed.
-    fn rename(&mut self, local: bool, folder: &Folder, from: &str, to: &str) -> Result<(), String> {
+    fn rename(&mut self, side: Side, folder: &Folder, from: &str, to: &str) -> Result<(), String> {
         if self.source == Source::RealDisk {
             let path = folder.local_path();
             return local::rename(&path.join(from), &path.join(to));
         }
-        self.change(local, folder, |entries| {
+        self.change(side, folder, |entries| {
             match entries.iter_mut().find(|entry| entry.name == from) {
                 Some(entry) => {
                     to.clone_into(&mut entry.name);
@@ -525,17 +518,17 @@ impl Fake {
 
     /// Delete.
     ///
-    /// @param local the pane.
+    /// @param side the pane.
     /// @param folder the folder.
     /// @param names the entries.
     /// @return the reason when it failed.
-    fn delete(&mut self, local: bool, folder: &Folder, names: &[String]) -> Result<(), String> {
+    fn delete(&mut self, side: Side, folder: &Folder, names: &[String]) -> Result<(), String> {
         if self.source == Source::RealDisk {
             let path = folder.local_path();
             let paths: Vec<_> = names.iter().map(|name| path.join(name)).collect();
             return local::recycle(&paths);
         }
-        self.change(local, folder, |entries| {
+        self.change(side, folder, |entries| {
             entries.retain(|entry| !names.contains(&entry.name));
             Ok(())
         })

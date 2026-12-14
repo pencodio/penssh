@@ -3,8 +3,8 @@
 
 use super::listing::{local_list, open_error, remote_list};
 use super::{
-    Core, Done, ErrorBanner, Folder, ListKind, Lister, LogLevel, SftpCommand, SftpSession, local,
-    remote,
+    Core, Done, ErrorBanner, Folder, ListKind, Lister, LogLevel, SftpCommand, SftpSession, Side,
+    local, remote,
 };
 
 impl Core {
@@ -13,16 +13,12 @@ impl Core {
     /// @param command the command; others are ignored.
     pub(super) fn file_command(&mut self, command: SftpCommand) {
         match command {
-            SftpCommand::NewFolder {
-                local,
-                folder,
-                name,
-            } => {
+            SftpCommand::NewFolder { side, folder, name } => {
                 let title = format!("Could not create the folder {name}.");
                 let path = folder.path_of(&name);
                 self.log(LogLevel::Info, &format!("New folder {path}"));
                 self.operation(
-                    local,
+                    side,
                     folder,
                     title,
                     Some(name),
@@ -31,7 +27,7 @@ impl Core {
                 );
             }
             SftpCommand::Rename {
-                local,
+                side,
                 folder,
                 from,
                 to,
@@ -41,7 +37,7 @@ impl Core {
                 let to_path = folder.path_of(&to);
                 self.log(LogLevel::Info, &format!("Rename {from_path} to {to}"));
                 self.operation(
-                    local,
+                    side,
                     folder,
                     title,
                     Some(to),
@@ -50,7 +46,7 @@ impl Core {
                 );
             }
             SftpCommand::Delete {
-                local,
+                side,
                 folder,
                 names,
             } => {
@@ -59,14 +55,14 @@ impl Core {
                     _ => format!("Could not delete {} items.", names.len()),
                 };
                 let paths: Vec<String> = names.iter().map(|name| folder.path_of(name)).collect();
-                let action = if local {
+                let action = if side.is_local() {
                     "Moved to the Recycle Bin"
                 } else {
                     "Delete"
                 };
                 self.log(LogLevel::Info, &format!("{action}: {}", paths.join(", ")));
-                self.snapshot.pane_mut(local).busy = true;
-                self.operation(local, folder, title, None, true, Operation::Delete(paths));
+                self.snapshot.pane_mut(side).busy = true;
+                self.operation(side, folder, title, None, true, Operation::Delete(paths));
             }
             _ => {}
         }
@@ -74,7 +70,7 @@ impl Core {
 
     /// Runs a file operation, then lists the folder again.
     ///
-    /// @param local the pane.
+    /// @param side the pane.
     /// @param folder the folder.
     /// @param title the banner title when it fails.
     /// @param select the entry to select after.
@@ -82,34 +78,34 @@ impl Core {
     /// @param operation what to do.
     pub(super) fn operation(
         &mut self,
-        local: bool,
+        side: Side,
         folder: Folder,
         title: String,
         select: Option<String>,
         busy: bool,
         operation: Operation,
     ) {
-        let sftp = if local {
+        let sftp = if side.is_local() {
             None
         } else {
             match self.sftp() {
                 Some(sftp) => Some(sftp),
                 None => {
-                    self.snapshot.pane_mut(local).busy = false;
+                    self.snapshot.pane_mut(side).busy = false;
                     return;
                 }
             }
         };
-        let lister = if local {
+        let lister = if side.is_local() {
             None
         } else {
             self.lister()
                 .or_else(|| sftp.clone().map(|first| Lister::new(None, None, first)))
         };
-        if !local {
+        if side == Side::Remote {
             self.gate.begin_operation();
         }
-        let request = self.request(local);
+        let request = self.request(side);
         let done = self.done.clone();
         tokio::spawn(async move {
             let result = match sftp.as_ref() {
@@ -126,14 +122,14 @@ impl Core {
                 Err(reason) => (Some(ErrorBanner { title, reason }), None),
             };
             let _ = done.send(Done::Pane {
-                local,
+                side,
                 request,
                 failed,
                 listing,
                 kind: ListKind::Refresh,
                 select,
                 ends_busy: busy,
-                ends_operation: !local,
+                ends_operation: side == Side::Remote,
             });
         });
     }

@@ -25,10 +25,10 @@ fn a_failed_window_saves_local_bookmarks_on_a_thread_of_its_own() {
     });
     let mut handle = SftpHandle::failed("web-01", "No such host.", Some(places), Some(notify));
     // A window without a plan has no remote list.
-    assert_eq!(handle.bookmarks(false), None);
-    assert_eq!(handle.bookmarks(true), Some(Vec::new()));
+    assert_eq!(handle.bookmarks(Side::Remote), None);
+    assert_eq!(handle.bookmarks(Side::Local), Some(Vec::new()));
     handle.send(SftpCommand::Bookmark {
-        local: true,
+        side: Side::Local,
         path: r"D:\Photos".to_owned(),
         add: true,
     });
@@ -40,7 +40,10 @@ fn a_failed_window_saves_local_bookmarks_on_a_thread_of_its_own() {
         log.last().map(|line| line.text.as_str()),
         Some(r"Bookmarked D:\Photos")
     );
-    assert_eq!(handle.bookmarks(true), Some(vec![r"D:\Photos".to_owned()]));
+    assert_eq!(
+        handle.bookmarks(Side::Local),
+        Some(vec![r"D:\Photos".to_owned()])
+    );
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.contains(r"D:\Photos"), "{text}");
     let _ = std::fs::remove_dir_all(&folder);
@@ -80,11 +83,11 @@ fn the_fixture_window_answers_folder_names_without_changing_the_pane() {
     let mut handle = SftpHandle::fixtures("web-01");
     let before = handle.snapshot();
     handle.send(SftpCommand::ListFolders {
-        local: false,
+        side: Side::Remote,
         folder: Folder::from_remote_path("/var/www/shop"),
     });
     handle.send(SftpCommand::ListFolders {
-        local: false,
+        side: Side::Remote,
         folder: Folder::from_remote_path("/nowhere"),
     });
     let after = handle.snapshot();
@@ -149,7 +152,7 @@ fn a_failed_window_reads_local_folder_names_on_a_thread_of_its_own() {
     let mut handle = SftpHandle::failed("web-01", "No such host.", None, Some(notify));
     let asked = Folder::from_local_path(&folder).unwrap();
     handle.send(SftpCommand::ListFolders {
-        local: true,
+        side: Side::Local,
         folder: asked.clone(),
     });
     woken
@@ -164,7 +167,7 @@ fn a_failed_window_reads_local_folder_names_on_a_thread_of_its_own() {
     );
     // Its remote pane has no folders, at once.
     handle.send(SftpCommand::ListFolders {
-        local: false,
+        side: Side::Remote,
         folder: Folder::from_remote_path("/"),
     });
     assert_eq!(handle.snapshot().remote.folder_names[0].names, None);
@@ -305,7 +308,7 @@ fn the_fixture_window_changes_permissions_in_memory() {
         ]
     );
     handle.send(SftpCommand::List {
-        local: false,
+        side: Side::Remote,
         folder: Folder::from_remote_path("/var/www/shop/uploads"),
         kind: crate::sftp::ListKind::Open,
     });

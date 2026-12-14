@@ -27,6 +27,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 
 use crate::file_write::write_replacing;
+use crate::sftp::Side;
 use crate::ssh::plan::HostRef;
 
 /// The most bookmarks one list (the local list, or a host's) keeps.
@@ -158,22 +159,25 @@ impl BookmarkList {
     /// @param second another path.
     /// @return true for the same folder.
     pub fn same_path(&self, first: &str, second: &str) -> bool {
-        same_folder(matches!(self, BookmarkList::Local), first, second)
+        let side = match self {
+            BookmarkList::Local => Side::Local,
+            BookmarkList::Host(_) => Side::Remote,
+        };
+        same_folder(side, first, second)
     }
 }
 
 /// Tells whether two paths of a pane name the same folder: local paths ignore letter case
 /// (Windows), remote paths do not.
 ///
-/// @param local true for local paths.
+/// @param side the pane the paths belong to.
 /// @param first a path.
 /// @param second another path.
 /// @return true for the same folder.
-pub fn same_folder(local: bool, first: &str, second: &str) -> bool {
-    if local {
-        first.to_lowercase() == second.to_lowercase()
-    } else {
-        first == second
+pub fn same_folder(side: Side, first: &str, second: &str) -> bool {
+    match side {
+        Side::Local => first.to_lowercase() == second.to_lowercase(),
+        Side::Remote => first == second,
     }
 }
 

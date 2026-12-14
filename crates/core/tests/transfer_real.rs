@@ -27,7 +27,7 @@ use penssh_core::places::{Places, PlacesData};
 use penssh_core::sftp::permissions::boxes_of_mode;
 use penssh_core::sftp::remote;
 use penssh_core::sftp::{
-    Folder, ListKind, ModeChange, Scope, SftpCommand, SftpHandle, SftpSnapshot,
+    Folder, ListKind, ModeChange, Scope, SftpCommand, SftpHandle, SftpSnapshot, Side,
 };
 use penssh_core::ssh::connect::{self, Attempt, Live};
 use penssh_core::ssh::plan::{self, LoginPlan, Plan};
@@ -66,7 +66,7 @@ impl Drop for Window {
         let name = self.remote.parts.last().cloned().unwrap_or_default();
         if !name.is_empty() {
             self.handle.send(SftpCommand::Delete {
-                local: false,
+                side: Side::Remote,
                 folder: parent.clone(),
                 names: vec![name.clone()],
             });
@@ -284,7 +284,7 @@ fn open_window(settings_file: Option<PathBuf>, tar_stream: bool) -> Window {
     tmp.parts.push("tmp".to_owned());
     let name = format!("penssh-test-{id}");
     handle.send(SftpCommand::NewFolder {
-        local: false,
+        side: Side::Remote,
         folder: tmp.clone(),
         name: name.clone(),
     });
@@ -317,7 +317,7 @@ fn list_remote(window: &mut Window, folder: &Folder) -> Vec<Entry> {
         .listing
         .map_or(0, |listing| listing.serial);
     window.handle.send(SftpCommand::List {
-        local: false,
+        side: Side::Remote,
         folder: folder.clone(),
         kind: ListKind::Refresh,
     });
@@ -2287,7 +2287,7 @@ fn a_window_opens_at_the_last_folders_and_saves_them_when_it_closes() {
     send(
         &mut window,
         SftpCommand::NewFolder {
-            local: false,
+            side: Side::Remote,
             folder: remote.clone(),
             name: "sub".to_owned(),
         },
@@ -2321,13 +2321,13 @@ fn a_window_opens_at_the_last_folders_and_saves_them_when_it_closes() {
     let mut sub = remote.clone();
     sub.parts.push("sub".to_owned());
     second.send(SftpCommand::List {
-        local: false,
+        side: Side::Remote,
         folder: sub.clone(),
         kind: ListKind::Open,
     });
     let local_sub = Folder::from_local_path(&window.local.join("sub")).unwrap();
     second.send(SftpCommand::List {
-        local: true,
+        side: Side::Local,
         folder: local_sub.clone(),
         kind: ListKind::Open,
     });

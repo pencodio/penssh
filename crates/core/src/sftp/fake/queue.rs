@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::Fake;
 use crate::entry::Entry;
 use crate::fixtures;
-use crate::sftp::{ConnectionState, Folder, SftpCommand, SftpSnapshot};
+use crate::sftp::{ConnectionState, Folder, SftpCommand, SftpSnapshot, Side};
 use crate::ssh::LogLevel;
 use crate::transfer::queue::{self, QueueRow, RowButton, RowIcon, RowState};
 
@@ -178,7 +178,7 @@ impl Fake {
             return;
         }
         let size = self
-            .read(false, folder)
+            .read(Side::Remote, folder)
             .and_then(|(_, entries)| {
                 entries
                     .iter()
@@ -230,8 +230,9 @@ impl Fake {
         if names.is_empty() {
             return;
         }
+        let source = if upload { Side::Local } else { Side::Remote };
         let entries = from
-            .and_then(|folder| self.read(upload, folder))
+            .and_then(|folder| self.read(source, folder))
             .map(|(_, entries)| entries)
             .unwrap_or_default();
         let mut rows = (*snapshot.queue).clone();

@@ -309,21 +309,23 @@ impl SftpSnapshot {
 
     /// One of the panes.
     ///
-    /// @param local true for the local pane.
+    /// @param side which pane.
     /// @return the pane.
-    pub fn pane(&self, local: bool) -> &PaneSnapshot {
-        if local { &self.local } else { &self.remote }
+    pub fn pane(&self, side: Side) -> &PaneSnapshot {
+        match side {
+            Side::Local => &self.local,
+            Side::Remote => &self.remote,
+        }
     }
 
     /// One of the panes, to change.
     ///
-    /// @param local true for the local pane.
+    /// @param side which pane.
     /// @return the pane.
-    pub fn pane_mut(&mut self, local: bool) -> &mut PaneSnapshot {
-        if local {
-            &mut self.local
-        } else {
-            &mut self.remote
+    pub fn pane_mut(&mut self, side: Side) -> &mut PaneSnapshot {
+        match side {
+            Side::Local => &mut self.local,
+            Side::Remote => &mut self.remote,
         }
     }
 
@@ -363,30 +365,30 @@ impl SftpSnapshot {
 pub enum SftpCommand {
     /// List a folder of a pane.
     List {
-        local: bool,
+        side: Side,
         folder: Folder,
         kind: ListKind,
     },
     /// Read the folder names of a folder for the path suggestions (screen 2.14). The answer goes
     /// to [`PaneSnapshot::folder_names`]; the pane's folder, history, loading state and banner
     /// do not change.
-    ListFolders { local: bool, folder: Folder },
+    ListFolders { side: Side, folder: Folder },
     /// Make a folder, then list the folder again with it selected.
     NewFolder {
-        local: bool,
+        side: Side,
         folder: Folder,
         name: String,
     },
     /// Rename an entry (never over another), then list the folder again.
     Rename {
-        local: bool,
+        side: Side,
         folder: Folder,
         from: String,
         to: String,
     },
     /// Delete entries (local: to the Recycle Bin; remote: for good), then list again.
     Delete {
-        local: bool,
+        side: Side,
         folder: Folder,
         names: Vec<String>,
     },
@@ -468,7 +470,7 @@ pub enum SftpCommand {
     /// Bookmark a folder of a pane, or remove its bookmark (screen 2.13, Ctrl+D). The Log says
     /// "Bookmarked <path>" or "Removed the bookmark <path>"; a failure shows the error banner.
     Bookmark {
-        local: bool,
+        side: Side,
         /// The folder as the path box shows it.
         path: String,
         /// True to add, false to remove.

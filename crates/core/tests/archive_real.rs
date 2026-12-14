@@ -551,31 +551,27 @@ fn an_archive_with_an_escaping_member_writes_nothing_outside_the_destination() {
 /// Waits until a pane shows a folder whose names pass a check.
 ///
 /// @param window the window.
-/// @param local true for the local pane.
+/// @param side the pane.
 /// @param folder the folder.
 /// @param what what is waited for, for the failure message.
 /// @param check the check on the names of the listing.
 /// @return the snapshot that passed.
 fn wait_listed(
     window: &Window,
-    local: bool,
+    side: Side,
     folder: &Folder,
     what: &str,
     check: impl Fn(&[&str]) -> bool,
 ) -> SftpSnapshot {
     wait_for(&window.handle, 20, what, |snapshot| {
-        snapshot
-            .pane(local)
-            .listing
-            .as_ref()
-            .is_some_and(|listing| {
-                let names: Vec<&str> = listing
-                    .entries
-                    .iter()
-                    .map(|entry| entry.name.as_str())
-                    .collect();
-                listing.folder == *folder && check(&names)
-            })
+        snapshot.pane(side).listing.as_ref().is_some_and(|listing| {
+            let names: Vec<&str> = listing
+                .entries
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect();
+            listing.folder == *folder && check(&names)
+        })
     })
 }
 
@@ -596,18 +592,17 @@ fn check_refreshes(
     remove: &dyn Fn(&str),
     copy: &dyn Fn(&str, &str),
 ) {
-    let local = side == Side::Local;
     let below_shown = |name: &str| {
         let mut inner = folder.clone();
         inner.parts.push(name.to_owned());
         inner
     };
     window.handle.send(SftpCommand::List {
-        local,
+        side,
         folder: folder.clone(),
         kind: ListKind::Open,
     });
-    wait_listed(window, local, folder, "the test folder", |names| {
+    wait_listed(window, side, folder, "the test folder", |names| {
         names.contains(&"site") && names.contains(&"other")
     });
     for (name, archive) in [("site", "site.tar.gz"), ("other", "other.tar.gz")] {
@@ -621,10 +616,10 @@ fn check_refreshes(
             },
             60,
         );
-        let snapshot = wait_listed(window, local, folder, "the new archive", |names| {
+        let snapshot = wait_listed(window, side, folder, "the new archive", |names| {
             names.contains(&archive)
         });
-        let listing = snapshot.pane(local).listing.clone().unwrap();
+        let listing = snapshot.pane(side).listing.clone().unwrap();
         assert_eq!(
             listing.select.as_deref(),
             Some(archive),
@@ -635,11 +630,11 @@ fn check_refreshes(
     copy("site.tar.gz", "a.tar.gz");
     copy("site.tar.gz", "b.tar.gz");
     window.handle.send(SftpCommand::List {
-        local,
+        side,
         folder: folder.clone(),
         kind: ListKind::Refresh,
     });
-    wait_listed(window, local, folder, "the copies", |names| {
+    wait_listed(window, side, folder, "the copies", |names| {
         !names.contains(&"other") && names.contains(&"b.tar.gz")
     });
 
@@ -653,7 +648,7 @@ fn check_refreshes(
         },
         60,
     );
-    wait_listed(window, local, folder, "other after Extract here", |names| {
+    wait_listed(window, side, folder, "other after Extract here", |names| {
         names.contains(&"other")
     });
     // Extract to… a new subfolder, as the dialog starts for one archive.
@@ -667,7 +662,7 @@ fn check_refreshes(
         },
         60,
     );
-    wait_listed(window, local, folder, "one after Extract to…", |names| {
+    wait_listed(window, side, folder, "one after Extract to…", |names| {
         names.contains(&"one")
     });
     // Several archives into the pane's folder, as the dialog starts for them.
@@ -681,7 +676,7 @@ fn check_refreshes(
     window.handle.send(SftpCommand::ClearFinished);
     wait_listed(
         window,
-        local,
+        side,
         folder,
         "a and b after Extract to…",
         |names| names.contains(&"a") && names.contains(&"b"),
@@ -695,7 +690,7 @@ fn check_refreshes(
     });
     wait_finished(window, 60);
     window.handle.send(SftpCommand::ClearFinished);
-    wait_listed(window, local, folder, "many after Extract to…", |names| {
+    wait_listed(window, side, folder, "many after Extract to…", |names| {
         names.contains(&"many")
     });
 }

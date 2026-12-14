@@ -4,7 +4,7 @@
 
 use crate::entry::Entry;
 
-use super::Folder;
+use super::{Folder, Side};
 
 /// A typed path split for completion: the folder typed so far and the part being typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,19 +21,22 @@ pub struct TypedPath {
 
 /// The separator of a pane's paths.
 ///
-/// @param local true for the local pane.
+/// @param side the pane.
 /// @return `\` or `/`.
-pub fn separator(local: bool) -> char {
-    if local { '\\' } else { '/' }
+pub fn separator(side: Side) -> char {
+    match side {
+        Side::Local => '\\',
+        Side::Remote => '/',
+    }
 }
 
 /// Tells whether a character separates path parts in a pane.
 ///
-/// @param local true for the local pane (both `\` and `/`).
+/// @param side the pane (the local pane takes both `\` and `/`).
 /// @param character the character.
 /// @return true for a separator.
-fn is_separator(local: bool, character: char) -> bool {
-    character == '/' || (local && character == '\\')
+fn is_separator(side: Side, character: char) -> bool {
+    character == '/' || (side.is_local() && character == '\\')
 }
 
 /// Reads a path typed in the address bar. Local paths may use `\` or `/`, any letter case, and a
@@ -41,13 +44,13 @@ fn is_separator(local: bool, character: char) -> bool {
 /// start with `/`. `~` alone or before a separator is the home folder. `..` goes up.
 ///
 /// @param typed the text of the address bar.
-/// @param local true for the local pane.
+/// @param side the pane.
 /// @param current the pane's folder.
 /// @param home the home folder, or None when unknown.
 /// @return the folder, or None for an empty text or `~` with no home folder known.
 pub fn resolve_typed(
     typed: &str,
-    local: bool,
+    side: Side,
     current: &Folder,
     home: Option<&Folder>,
 ) -> Option<Folder> {
@@ -55,15 +58,15 @@ pub fn resolve_typed(
     if text.is_empty() {
         return None;
     }
-    let text = if local {
+    let text = if side.is_local() {
         text.replace('/', "\\")
     } else {
         text.to_owned()
     };
-    let separator = separator(local);
+    let separator = separator(side);
     let (mut folder, rest) = if let Some(rest) = home_rest(&text, separator) {
         (home?.clone(), rest)
-    } else if local {
+    } else if side.is_local() {
         let mut chars = text.chars();
         match (chars.next(), chars.next()) {
             (Some(letter), Some(':')) if letter.is_ascii_alphabetic() => (
@@ -114,37 +117,37 @@ fn apply_parts<'a>(path: &mut Vec<String>, parts: impl Iterator<Item = &'a str>)
 /// Splits a typed path into the folder typed so far and the part being typed.
 ///
 /// @param typed the text of the address bar.
-/// @param local true for the local pane.
+/// @param side the pane.
 /// @param current the pane's folder.
 /// @param home the home folder, or None when unknown.
 /// @return the split, or None when nothing can be offered (a local drive alone, `~` alone, or a
 ///   folder that cannot be read from the text).
 pub fn split_typed(
     typed: &str,
-    local: bool,
+    side: Side,
     current: &Folder,
     home: Option<&Folder>,
 ) -> Option<TypedPath> {
     let last = typed
         .char_indices()
-        .rfind(|(_, character)| is_separator(local, *character));
+        .rfind(|(_, character)| is_separator(side, *character));
     let Some((index, typed_separator)) = last else {
         let prefix = typed.trim_start().trim_start_matches('"');
-        if prefix == "~" || (local && is_drive_only(prefix)) {
+        if prefix == "~" || (side.is_local() && is_drive_only(prefix)) {
             return None;
         }
         return Some(TypedPath {
             folder: current.clone(),
             head: String::new(),
             prefix: prefix.to_owned(),
-            separator: separator(local),
+            separator: separator(side),
         });
     };
     let head = typed.get(..=index).unwrap_or(typed);
     let prefix = typed
         .get(index + typed_separator.len_utf8()..)
         .unwrap_or("");
-    let folder = resolve_typed(head, local, current, home)?;
+    let folder = resolve_typed(head, side, current, home)?;
     Some(TypedPath {
         folder,
         head: head.to_owned(),
@@ -260,7 +263,7 @@ mod tests {
         let current = Folder::local("D:", names(&["Photos", "2026"]));
         let home = Folder::local("C:", names(&["Users", "me"]));
         let resolve = |text: &str| {
-            resolve_typed(text, true, &current, Some(&home)).map(|folder| folder.text())
+            resolve_typed(text, Side::Local, &current, Some(&home)).map(|folder| folder.text())
         };
         assert_eq!(resolve("d:/photos").as_deref(), Some("D:\\photos"));
         assert_eq!(resolve("..\\2025").as_deref(), Some("D:\\Photos\\2025"));
@@ -271,12 +274,13 @@ mod tests {
         );
         assert_eq!(resolve("~x").as_deref(), Some("D:\\Photos\\2026\\~x"));
         assert_eq!(resolve("  "), None);
-        assert_eq!(resolve_typed("~", true, &current, None), None);
+        assert_eq!(resolve_typed("~", Side::Local, &current, None), None);
 
         let remote = Folder::from_remote_path("/var/www");
         let remote_home = Folder::from_remote_path("/home/deploy");
         let resolve = |text: &str| {
-            resolve_typed(text, false, &remote, Some(&remote_home)).map(|folder| folder.text())
+            resolve_typed(text, Side::Remote, &remote, Some(&remote_home))
+                .map(|folder| folder.text())
         };
         assert_eq!(resolve("shop/../log").as_deref(), Some("/var/www/log"));
         assert_eq!(resolve("/etc").as_deref(), Some("/etc"));
@@ -288,42 +292,42 @@ mod tests {
     fn the_last_part_is_typed_in_the_folder_before_it() {
         let current = Folder::from_remote_path("/var/www");
         let home = Folder::from_remote_path("/home/deploy");
-        let split = split_typed("/var/www/sh", false, &current, Some(&home)).unwrap();
+        let split = split_typed("/var/www/sh", Side::Remote, &current, Some(&home)).unwrap();
         assert_eq!(split.folder.text(), "/var/www");
         assert_eq!(split.head, "/var/www/");
         assert_eq!(split.prefix, "sh");
         assert_eq!(split.separator, '/');
 
-        let split = split_typed("/", false, &current, Some(&home)).unwrap();
+        let split = split_typed("/", Side::Remote, &current, Some(&home)).unwrap();
         assert_eq!(split.folder.text(), "/");
         assert_eq!(split.prefix, "");
 
-        let split = split_typed("sh", false, &current, Some(&home)).unwrap();
+        let split = split_typed("sh", Side::Remote, &current, Some(&home)).unwrap();
         assert_eq!(split.folder.text(), "/var/www");
         assert_eq!(split.head, "");
 
-        let split = split_typed("~/si", false, &current, Some(&home)).unwrap();
+        let split = split_typed("~/si", Side::Remote, &current, Some(&home)).unwrap();
         assert_eq!(split.folder.text(), "/home/deploy");
         assert_eq!(split.head, "~/");
-        assert_eq!(split_typed("~", false, &current, Some(&home)), None);
-        assert_eq!(split_typed("~/si", false, &current, None), None);
+        assert_eq!(split_typed("~", Side::Remote, &current, Some(&home)), None);
+        assert_eq!(split_typed("~/si", Side::Remote, &current, None), None);
     }
 
     #[test]
     fn local_text_splits_at_either_slash_and_keeps_the_typed_one() {
         let current = Folder::local("D:", names(&["Photos"]));
-        let split = split_typed("c:/Users/m", true, &current, None).unwrap();
+        let split = split_typed("c:/Users/m", Side::Local, &current, None).unwrap();
         assert_eq!(split.folder.text(), "C:\\Users");
         assert_eq!(split.head, "c:/Users/");
         assert_eq!(split.prefix, "m");
         assert_eq!(split.separator, '/');
 
-        let split = split_typed("D:\\", true, &current, None).unwrap();
+        let split = split_typed("D:\\", Side::Local, &current, None).unwrap();
         assert_eq!(split.folder.text(), "D:\\");
         assert_eq!(split.separator, '\\');
-        assert_eq!(split_typed("D:", true, &current, None), None);
+        assert_eq!(split_typed("D:", Side::Local, &current, None), None);
 
-        let split = split_typed("20", true, &current, None).unwrap();
+        let split = split_typed("20", Side::Local, &current, None).unwrap();
         assert_eq!(split.folder.text(), "D:\\Photos");
         assert_eq!(split.separator, '\\');
     }

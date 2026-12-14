@@ -19,7 +19,7 @@ use super::remote::{self, Lister};
 use super::transfers::{self, Transfers};
 use super::{
     ErrorBanner, Folder, ListKind, Listing, OpenPrompt, PaneSnapshot, SftpCommand, SftpSnapshot,
-    Shared,
+    Shared, Side,
 };
 use crate::agent::{AgentKeys, Notify};
 use crate::entry::Entry;
@@ -65,7 +65,7 @@ enum Done {
     },
     /// A pane's listing, after an operation or not.
     Pane {
-        local: bool,
+        side: Side,
         request: u64,
         /// The operation failed: the banner to show.
         failed: Option<ErrorBanner>,
@@ -93,7 +93,7 @@ enum Done {
     /// A start folder of a pane is being tried (the address bar shows it until a listing
     /// arrives).
     Opening {
-        local: bool,
+        side: Side,
         request: u64,
         folder: Folder,
     },
@@ -101,7 +101,7 @@ enum Done {
     Log(LogLevel, String),
     /// The folder names of a folder were read for the path suggestions, or not.
     FolderNames {
-        local: bool,
+        side: Side,
         folder: Folder,
         result: Result<Vec<String>, String>,
     },
@@ -331,18 +331,15 @@ impl Core {
     /// @param command the command.
     fn command(&mut self, command: SftpCommand) {
         match command {
-            SftpCommand::List {
-                local,
-                folder,
-                kind,
-            } => {
-                if local {
-                    self.list_local(folder, kind, None);
-                } else if self.sftp().is_some() {
-                    self.list_remote(folder, kind, None);
+            SftpCommand::List { side, folder, kind } => match side {
+                Side::Local => self.list_local(folder, kind, None),
+                Side::Remote => {
+                    if self.sftp().is_some() {
+                        self.list_remote(folder, kind, None);
+                    }
                 }
-            }
-            SftpCommand::ListFolders { local, folder } => self.list_folder_names(local, folder),
+            },
+            SftpCommand::ListFolders { side, folder } => self.list_folder_names(side, folder),
             SftpCommand::ChangePermissions {
                 folder,
                 names,
@@ -416,7 +413,7 @@ impl Core {
                 }
             }
             SftpCommand::OpenLocal { path } => self.open_local(path),
-            SftpCommand::Bookmark { local, path, add } => self.bookmark(local, path, add),
+            SftpCommand::Bookmark { side, path, add } => self.bookmark(side, path, add),
         }
     }
 
@@ -445,17 +442,27 @@ impl Core {
 
     /// Takes a new request number for a pane; older requests of that pane are then dropped.
     ///
-    /// @param local the pane.
+    /// @param side the pane.
     /// @return the number.
-    fn request(&mut self, local: bool) -> u64 {
+    fn request(&mut self, side: Side) -> u64 {
         self.requests += 1;
-        if local {
-            self.latest_local = self.requests;
-        } else {
-            self.latest_remote = self.requests;
+        match side {
+            Side::Local => self.latest_local = self.requests,
+            Side::Remote => self.latest_remote = self.requests,
         }
-        start_request(self.snapshot.pane_mut(local));
+        start_request(self.snapshot.pane_mut(side));
         self.requests
+    }
+
+    /// The number of the newest request of a pane.
+    ///
+    /// @param side the pane.
+    /// @return the number; a result with an older number is dropped.
+    fn latest_request(&self, side: Side) -> u64 {
+        match side {
+            Side::Local => self.latest_local,
+            Side::Remote => self.latest_remote,
+        }
     }
 
     /// Handles finished work.
@@ -491,7 +498,7 @@ impl Core {
                 }
             }
             Done::Pane {
-                local,
+                side,
                 request,
                 failed,
                 listing,
@@ -505,26 +512,23 @@ impl Core {
                 }
                 if ends_busy {
                     // A permissions change keeps the remote spinner going.
-                    self.snapshot.pane_mut(local).busy = !local && self.chmod.is_some();
+                    self.snapshot.pane_mut(side).busy =
+                        side == Side::Remote && self.chmod.is_some();
                 }
                 let waiting = if ends_operation {
                     self.gate.end_operation()
                 } else {
                     None
                 };
-                let latest = if local {
-                    self.latest_local
-                } else {
-                    self.latest_remote
-                };
+                let latest = self.latest_request(side);
                 if request == latest {
-                    finish_request(self.snapshot.pane_mut(local));
+                    finish_request(self.snapshot.pane_mut(side));
                     match listing {
                         Ok((folder, entries)) => {
-                            self.show_listing(local, folder, entries, kind, select)
+                            self.show_listing(side, folder, entries, kind, select)
                         }
                         Err(banner) => {
-                            self.snapshot.pane_mut(local).failed_lists += 1;
+                            self.snapshot.pane_mut(side).failed_lists += 1;
                             self.snapshot.show_error(&banner.title, &banner.reason);
                         }
                     }
@@ -536,23 +540,19 @@ impl Core {
             Done::Drives(drives) => self.snapshot.drives = drives,
             Done::Banner(banner) => self.snapshot.show_error(&banner.title, &banner.reason),
             Done::Opening {
-                local,
+                side,
                 request,
                 folder,
             } => {
-                let latest = if local {
-                    self.latest_local
-                } else {
-                    self.latest_remote
-                };
-                show_opening(self.snapshot.pane_mut(local), request, latest, folder);
+                let latest = self.latest_request(side);
+                show_opening(self.snapshot.pane_mut(side), request, latest, folder);
             }
             Done::Log(level, text) => self.log(level, &text),
             Done::FolderNames {
-                local,
+                side,
                 folder,
                 result,
-            } => super::report_folder_names(&mut self.snapshot, local, folder, result),
+            } => super::report_folder_names(&mut self.snapshot, side, folder, result),
             Done::Bookmark { path, add, result } => {
                 super::report_bookmark(&mut self.snapshot, &path, add, &result);
             }
@@ -583,16 +583,16 @@ impl Core {
     /// Saves a bookmark change off the async loop; the answer comes back as
     /// [`Done::Bookmark`].
     ///
-    /// @param local the pane.
+    /// @param side the pane.
     /// @param path the folder.
     /// @param add true to add, false to remove.
-    fn bookmark(&mut self, local: bool, path: String, add: bool) {
+    fn bookmark(&mut self, side: Side, path: String, add: bool) {
         let places = self.places.clone();
         let done = self.done.clone();
         tokio::spawn(async move {
             let answer_path = path.clone();
             let result =
-                tokio::task::spawn_blocking(move || places.change_bookmark(local, &path, add))
+                tokio::task::spawn_blocking(move || places.change_bookmark(side, &path, add))
                     .await
                     .unwrap_or_else(|_| {
                         Err(PlacesError::Write(

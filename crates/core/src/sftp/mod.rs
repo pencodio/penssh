@@ -53,24 +53,23 @@ pub(crate) struct WindowPlaces {
 impl WindowPlaces {
     /// The bookmark list of a pane.
     ///
-    /// @param local true for the local pane.
+    /// @param side which pane.
     /// @return the list, or None for the remote pane of a window without a host key.
-    pub fn list(&self, local: bool) -> Option<BookmarkList> {
-        if local {
-            Some(BookmarkList::Local)
-        } else {
-            self.host.clone().map(BookmarkList::Host)
+    pub fn list(&self, side: Side) -> Option<BookmarkList> {
+        match side {
+            Side::Local => Some(BookmarkList::Local),
+            Side::Remote => self.host.clone().map(BookmarkList::Host),
         }
     }
 
     /// Adds or removes a bookmark. Blocks when the store writes a file.
     ///
-    /// @param local the pane.
+    /// @param side the pane.
     /// @param path the folder.
     /// @param add true to add.
     /// @return true when the list changed; or why not.
-    pub fn change_bookmark(&self, local: bool, path: &str, add: bool) -> Result<bool, PlacesError> {
-        let Some(list) = self.list(local) else {
+    pub fn change_bookmark(&self, side: Side, path: &str, add: bool) -> Result<bool, PlacesError> {
+        let Some(list) = self.list(side) else {
             return Ok(false);
         };
         if add {
@@ -105,25 +104,25 @@ pub(crate) fn report_bookmark(
 /// read logs a line and offers nothing (no banner).
 ///
 /// @param snapshot the window's snapshot.
-/// @param local the pane.
+/// @param side the pane.
 /// @param folder the folder that was asked for.
 /// @param result its folder names, or why it could not be read.
 pub(crate) fn report_folder_names(
     snapshot: &mut SftpSnapshot,
-    local: bool,
+    side: Side,
     folder: Folder,
     result: Result<Vec<String>, String>,
 ) {
     match result {
         Ok(names) => snapshot
-            .pane_mut(local)
+            .pane_mut(side)
             .add_folder_names(folder, Some(names)),
         Err(reason) => {
             snapshot.add_log(
                 LogLevel::Info,
                 &format!("Could not read {} for suggestions: {reason}", folder.text()),
             );
-            snapshot.pane_mut(local).add_folder_names(folder, None);
+            snapshot.pane_mut(side).add_folder_names(folder, None);
         }
     }
 }
@@ -304,12 +303,12 @@ impl SftpHandle {
     /// The bookmarks of a pane, from memory (a change of another window of the host shows
     /// here at once).
     ///
-    /// @param local true for the local pane.
+    /// @param side which pane.
     /// @return the bookmarks in the order they were added, or None when the window keeps none
     ///   for that pane.
-    pub fn bookmarks(&self, local: bool) -> Option<Vec<String>> {
+    pub fn bookmarks(&self, side: Side) -> Option<Vec<String>> {
         let places = self.places.as_ref()?;
-        let list = places.list(local)?;
+        let list = places.list(side)?;
         Some(places.store.bookmarks(&list))
     }
 
@@ -323,15 +322,15 @@ impl SftpHandle {
     /// Saves a bookmark change of a window without a task (fixtures, a failed window): in
     /// memory at once, or on a thread of its own when the store writes a file.
     ///
-    /// @param local the pane.
+    /// @param side the pane.
     /// @param path the folder.
     /// @param add true to add.
-    fn fake_bookmark(&mut self, local: bool, path: String, add: bool) {
+    fn fake_bookmark(&mut self, side: Side, path: String, add: bool) {
         let Some(places) = self.places.clone() else {
             return;
         };
         if !places.store.writes_file() {
-            let result = places.change_bookmark(local, &path, add);
+            let result = places.change_bookmark(side, &path, add);
             let mut shared = self.lock();
             report_bookmark(&mut shared.snapshot, &path, add, &result);
             shared.version += 1;
@@ -342,7 +341,7 @@ impl SftpHandle {
         let _ = std::thread::Builder::new()
             .name(format!("{}-bookmark", crate::APP_NAME))
             .spawn(move || {
-                let result = places.change_bookmark(local, &path, add);
+                let result = places.change_bookmark(side, &path, add);
                 {
                     let mut shared = match shared.lock() {
                         Ok(guard) => guard,
@@ -360,10 +359,10 @@ impl SftpHandle {
     /// Reads folder names for the path suggestions of a window without a task that lists the
     /// real disk (a failed window), on a thread of its own. Its remote pane has no folders.
     ///
-    /// @param local the pane.
+    /// @param side the pane.
     /// @param folder the folder.
-    fn real_disk_folder_names(&mut self, local: bool, folder: Folder) {
-        if !local {
+    fn real_disk_folder_names(&mut self, side: Side, folder: Folder) {
+        if side == Side::Remote {
             let mut shared = self.lock();
             shared.snapshot.remote.add_folder_names(folder, None);
             shared.version += 1;
@@ -380,7 +379,7 @@ impl SftpHandle {
                         Ok(guard) => guard,
                         Err(poisoned) => poisoned.into_inner(),
                     };
-                    report_folder_names(&mut shared.snapshot, true, folder, result);
+                    report_folder_names(&mut shared.snapshot, Side::Local, folder, result);
                     shared.version += 1;
                 }
                 if let Some(notify) = notify {
@@ -424,15 +423,15 @@ impl SftpHandle {
     /// @param command what to do.
     pub fn send(&mut self, command: SftpCommand) {
         if self.fake.is_some()
-            && let SftpCommand::Bookmark { local, path, add } = command
+            && let SftpCommand::Bookmark { side, path, add } = command
         {
-            self.fake_bookmark(local, path, add);
+            self.fake_bookmark(side, path, add);
             return;
         }
         if self.fake.as_ref().is_some_and(fake::Fake::reads_real_disk)
-            && let SftpCommand::ListFolders { local, folder } = command
+            && let SftpCommand::ListFolders { side, folder } = command
         {
-            self.real_disk_folder_names(local, folder);
+            self.real_disk_folder_names(side, folder);
             return;
         }
         if let Some(fake) = self.fake.as_mut() {
