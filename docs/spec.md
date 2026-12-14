@@ -3738,6 +3738,10 @@ server's locale, because unzip writes non-ASCII names as `#U…` in the C locale
   a line, so a remote zip row has no kept count. tar compress exit 1 ("file changed as we read
   it") is Done with tar's message in the Log. Anything else fails the row with the first error
   line, or "The command stopped: <reason>" (like `stopped_text`, `tar_stream.rs:468`).
+- tar notice lines starting "tar: Removing leading" (any quote style) are not error lines
+  (owner, 2026-12-14): they go to the Log as warnings, do not count in the exit 2 rule and are
+  never a row's reason. "Exiting with failure status" lines are skipped too; with no real error
+  line left, the reason is tar's exit status.
 - A compress that ended well renames the part over SFTP to the archive name, never over an
   existing file (`remote::rename`, `crates/core/src/sftp/remote.rs:486`); a taken name fails the
   row as on this PC and the part is deleted. A failed compress deletes its part (`rm -f`).
