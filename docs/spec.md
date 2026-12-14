@@ -3766,7 +3766,8 @@ server's locale, because unzip writes non-ASCII names as `#U…` in the C locale
 - When the pane still shows the folder where the archive was made, it is listed again with the
   new archive selected (as New folder selects its folder, `Listing::select`,
   `crates/core/src/sftp/snapshot.rs:138`). After an extract, the pane is listed again when it
-  shows the destination folder or the folder that holds it, keeping the selection by name.
+  shows the destination folder or any folder above it (a new folder made by the job may be
+  several levels down), keeping the selection by name.
 
 ### Core API for the UI
 
