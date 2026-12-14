@@ -2,9 +2,76 @@
 //! by a listing of the folder.
 
 use super::listing::{local_list, open_error, remote_list};
-use super::{Core, Done, ErrorBanner, Folder, ListKind, Lister, SftpSession, local, remote};
+use super::{
+    Core, Done, ErrorBanner, Folder, ListKind, Lister, LogLevel, SftpCommand, SftpSession, local,
+    remote,
+};
 
 impl Core {
+    /// Handles New folder, Rename and Delete.
+    ///
+    /// @param command the command; others are ignored.
+    pub(super) fn file_command(&mut self, command: SftpCommand) {
+        match command {
+            SftpCommand::NewFolder {
+                local,
+                folder,
+                name,
+            } => {
+                let title = format!("Could not create the folder {name}.");
+                let path = folder.path_of(&name);
+                self.log(LogLevel::Info, &format!("New folder {path}"));
+                self.operation(
+                    local,
+                    folder,
+                    title,
+                    Some(name),
+                    false,
+                    Operation::NewFolder(path),
+                );
+            }
+            SftpCommand::Rename {
+                local,
+                folder,
+                from,
+                to,
+            } => {
+                let title = format!("Could not rename {from}.");
+                let from_path = folder.path_of(&from);
+                let to_path = folder.path_of(&to);
+                self.log(LogLevel::Info, &format!("Rename {from_path} to {to}"));
+                self.operation(
+                    local,
+                    folder,
+                    title,
+                    Some(to),
+                    false,
+                    Operation::Rename(from_path, to_path),
+                );
+            }
+            SftpCommand::Delete {
+                local,
+                folder,
+                names,
+            } => {
+                let title = match names.as_slice() {
+                    [one] => format!("Could not delete {one}."),
+                    _ => format!("Could not delete {} items.", names.len()),
+                };
+                let paths: Vec<String> = names.iter().map(|name| folder.path_of(name)).collect();
+                let action = if local {
+                    "Moved to the Recycle Bin"
+                } else {
+                    "Delete"
+                };
+                self.log(LogLevel::Info, &format!("{action}: {}", paths.join(", ")));
+                self.snapshot.pane_mut(local).busy = true;
+                self.operation(local, folder, title, None, true, Operation::Delete(paths));
+            }
+            _ => {}
+        }
+    }
+
     /// Runs a file operation, then lists the folder again.
     ///
     /// @param local the pane.

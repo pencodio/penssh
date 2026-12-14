@@ -35,11 +35,10 @@ mod chmod;
 mod connection;
 mod listing;
 mod operations;
+mod queue_commands;
 
 #[cfg(test)]
 use listing::{HeldList, StartOutcome, StartTry, remote_folder_while_connecting};
-
-use operations::Operation;
 
 use listing::{
     ListGate, finish_request, first_that_lists, opening_sender, remote_list, remote_start_tries,
@@ -350,61 +349,9 @@ impl Core {
                 change,
                 recursive,
             } => self.change_permissions(folder, names, change, recursive),
-            SftpCommand::NewFolder {
-                local,
-                folder,
-                name,
-            } => {
-                let title = format!("Could not create the folder {name}.");
-                let path = folder.path_of(&name);
-                self.log(LogLevel::Info, &format!("New folder {path}"));
-                self.operation(
-                    local,
-                    folder,
-                    title,
-                    Some(name),
-                    false,
-                    Operation::NewFolder(path),
-                );
-            }
-            SftpCommand::Rename {
-                local,
-                folder,
-                from,
-                to,
-            } => {
-                let title = format!("Could not rename {from}.");
-                let from_path = folder.path_of(&from);
-                let to_path = folder.path_of(&to);
-                self.log(LogLevel::Info, &format!("Rename {from_path} to {to}"));
-                self.operation(
-                    local,
-                    folder,
-                    title,
-                    Some(to),
-                    false,
-                    Operation::Rename(from_path, to_path),
-                );
-            }
-            SftpCommand::Delete {
-                local,
-                folder,
-                names,
-            } => {
-                let title = match names.as_slice() {
-                    [one] => format!("Could not delete {one}."),
-                    _ => format!("Could not delete {} items.", names.len()),
-                };
-                let paths: Vec<String> = names.iter().map(|name| folder.path_of(name)).collect();
-                let action = if local {
-                    "Moved to the Recycle Bin"
-                } else {
-                    "Delete"
-                };
-                self.log(LogLevel::Info, &format!("{action}: {}", paths.join(", ")));
-                self.snapshot.pane_mut(local).busy = true;
-                self.operation(local, folder, title, None, true, Operation::Delete(paths));
-            }
+            command @ (SftpCommand::NewFolder { .. }
+            | SftpCommand::Rename { .. }
+            | SftpCommand::Delete { .. }) => self.file_command(command),
             SftpCommand::Answer { serial, answer } => {
                 if serial == self.prompt_serial
                     && let Some(reply) = self.reply.take()
@@ -439,32 +386,23 @@ impl Core {
                     }
                 });
             }
-            SftpCommand::Upload { paths, to } => {
-                self.transfers.upload(paths, to);
-            }
-            SftpCommand::Download { from, names, to } => {
-                let listing = self.snapshot.remote.listing.as_ref();
-                let entries: Vec<(String, bool)> = names
-                    .into_iter()
-                    .map(|name| {
-                        let folder = listing
-                            .filter(|listing| listing.folder == from)
-                            .and_then(|listing| {
-                                listing.entries.iter().find(|entry| entry.name == name)
-                            })
-                            .is_some_and(Entry::opens_as_folder);
-                        (name, folder)
-                    })
-                    .collect();
-                self.transfers
-                    .download(&from, entries, &to, &mut self.snapshot);
-            }
-            SftpCommand::CancelRow { row } => self.transfers.cancel(row),
-            SftpCommand::PauseRow { row } => self.transfers.pause(row),
-            SftpCommand::ResumeRow { row } => self.transfers.resume(row),
-            SftpCommand::PauseAll => self.transfers.pause_all(),
-            SftpCommand::ResumeAll => self.transfers.resume_all(),
-            SftpCommand::DiscardRestored => self.transfers.discard_restored(),
+            command @ (SftpCommand::Upload { .. }
+            | SftpCommand::Download { .. }
+            | SftpCommand::CancelRow { .. }
+            | SftpCommand::PauseRow { .. }
+            | SftpCommand::ResumeRow { .. }
+            | SftpCommand::PauseAll
+            | SftpCommand::ResumeAll
+            | SftpCommand::DiscardRestored
+            | SftpCommand::RetryRow { .. }
+            | SftpCommand::RetryFailed
+            | SftpCommand::ClearFinished
+            | SftpCommand::AnswerFileExists { .. }
+            | SftpCommand::OpenRemote { .. }
+            | SftpCommand::StopEditing { .. }
+            | SftpCommand::AnswerEditChanged { .. }
+            | SftpCommand::Compress { .. }
+            | SftpCommand::Extract { .. }) => self.queue_command(command),
             #[cfg(feature = "test-hooks")]
             SftpCommand::DropConnectionForTests => {
                 if let Some(destination) = self.live.as_ref().and_then(|live| live.handles.last()) {
@@ -476,35 +414,8 @@ impl Core {
                     });
                 }
             }
-            SftpCommand::RetryRow { row } => self.transfers.retry(row),
-            SftpCommand::RetryFailed => self.transfers.retry_failed(),
-            SftpCommand::ClearFinished => self.transfers.clear_finished(),
-            SftpCommand::AnswerFileExists {
-                serial,
-                answer,
-                same_for_others,
-            } => self.transfers.answer(serial, answer, same_for_others),
             SftpCommand::OpenLocal { path } => self.open_local(path),
-            SftpCommand::OpenRemote { folder, name } => {
-                self.transfers.open_remote(&folder, &name);
-            }
-            SftpCommand::StopEditing { row } => self.transfers.stop_editing(row),
-            SftpCommand::AnswerEditChanged { serial, answer } => {
-                self.transfers.answer_edit(serial, answer);
-            }
             SftpCommand::Bookmark { local, path, add } => self.bookmark(local, path, add),
-            SftpCommand::Compress {
-                side,
-                folder,
-                names,
-                archive,
-            } => self.compress(side, folder, names, archive),
-            SftpCommand::Extract {
-                side,
-                folder,
-                names,
-                into,
-            } => self.extract(side, &folder, names, into.as_ref()),
         }
     }
 
