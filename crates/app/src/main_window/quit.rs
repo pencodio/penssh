@@ -34,9 +34,12 @@ pub enum QuitAnswer {
     Cancel,
 }
 
-/// The hint under the list of windows: quitting pauses the transfers, it does not end them.
-pub const QUIT_HINT: &str =
-    "Quitting pauses them. They can be resumed where they stopped the next time you open the host.";
+/// The sentence about transfers in the hint under the list of windows: quitting pauses them.
+pub const TRANSFERS_HINT: &str =
+    "Quitting pauses transfers, which can be resumed the next time you open the host.";
+
+/// The sentence about compress and extract jobs in the hint: they cannot be paused.
+pub const ARCHIVES_HINT: &str = "Compress and extract jobs stop.";
 
 /// Draws the "Quit PenSSH?" dialog (screen 1.5). Cancel is the default: Enter and Escape give it.
 ///
@@ -57,6 +60,7 @@ pub fn quit_busy_dialog(
         subtitle: &[],
     };
     let lines: Vec<String> = windows.iter().filter_map(busy_line).collect();
+    let hint = quit_hint(windows);
     let escape = dialog::show(
         ctx,
         id,
@@ -65,12 +69,14 @@ pub fn quit_busy_dialog(
         |ui| {
             pen::wrapped(
                 ui,
-                "Transfers in these SFTP windows have not finished:",
+                "Work in these SFTP windows has not finished:",
                 theme.body(13.0),
                 theme.ink,
             );
             pen::code_box(ui, &lines.join("\n"));
-            pen::wrapped(ui, QUIT_HINT, theme.body(12.0), theme.muted);
+            if let Some(text) = &hint {
+                pen::wrapped(ui, text, theme.body(12.0), theme.muted);
+            }
         },
         |ui| {
             if Button::new("Quit")
@@ -91,6 +97,26 @@ pub fn quit_busy_dialog(
         answer = Some(QuitAnswer::Cancel);
     }
     answer
+}
+
+/// Writes the hint under the list: one sentence for transfers when any window has some, one for
+/// compress and extract jobs when any window has some.
+///
+/// @param windows the SFTP windows with work left.
+/// @return the hint, or None when no window has transfers or archive jobs (only files open for
+/// editing).
+pub fn quit_hint(windows: &[BusyWindow]) -> Option<String> {
+    let mut sentences = Vec::new();
+    if windows.iter().any(|window| window.transfers > 0) {
+        sentences.push(TRANSFERS_HINT);
+    }
+    if windows.iter().any(|window| window.archives > 0) {
+        sentences.push(ARCHIVES_HINT);
+    }
+    if sentences.is_empty() {
+        return None;
+    }
+    Some(sentences.join(" "))
 }
 
 /// Writes the line of one window: "web-01: 3 transfers, 2 archive jobs, 1 file open for
@@ -123,7 +149,7 @@ pub fn busy_line(window: &BusyWindow) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BusyWindow, QUIT_HINT, busy_line};
+    use super::{ARCHIVES_HINT, BusyWindow, TRANSFERS_HINT, busy_line, quit_hint};
 
     /// A window with work left.
     ///
@@ -140,12 +166,26 @@ mod tests {
     }
 
     #[test]
-    fn the_hint_says_quitting_pauses_the_transfers() {
+    fn the_hint_has_a_sentence_for_each_kind_of_work_left() {
+        let mut with_archives = window(0, 0);
+        with_archives.archives = 1;
         assert_eq!(
-            QUIT_HINT,
-            "Quitting pauses them. They can be resumed where they stopped the next time you open the host."
+            TRANSFERS_HINT,
+            "Quitting pauses transfers, which can be resumed the next time you open the host."
         );
-        assert!(!QUIT_HINT.contains("removed"));
+        assert_eq!(ARCHIVES_HINT, "Compress and extract jobs stop.");
+        // Transfers in one window, archive jobs in another: both sentences.
+        assert_eq!(
+            quit_hint(&[window(3, 1), with_archives.clone()]).as_deref(),
+            Some(
+                "Quitting pauses transfers, which can be resumed the next time you open the host. Compress and extract jobs stop."
+            )
+        );
+        assert_eq!(quit_hint(&[window(1, 0)]).as_deref(), Some(TRANSFERS_HINT));
+        // Only archive jobs: only that sentence.
+        assert_eq!(quit_hint(&[with_archives]).as_deref(), Some(ARCHIVES_HINT));
+        // Only files open for editing: no hint.
+        assert_eq!(quit_hint(&[window(0, 2)]), None);
     }
 
     #[test]

@@ -770,7 +770,7 @@ Both approved by the owner on 2026-12-09.
   editing." for more than one). Buttons "Close window" (danger) and "Cancel" (the default,
   Escape).
 - **Quit (1.5)**: File > Quit or closing the main window while any SFTP window has such work
-  asks "Quit PenSSH?" with one line per busy window, "<title>: <n> transfers, <m> files open
+  asks "Quit PenSSH?" (intro and hint: see M12 "Queue rows") with one line per busy window, "<title>: <n> transfers, <m> files open
   for editing" (a part with 0 left out, singular for 1), the hint "Quitting stops them.
   Unfinished files are removed; finished files stay." and the buttons "Quit" (danger) and
   "Cancel" (the default, Escape).
@@ -1597,7 +1597,7 @@ again from byte 0. Closing the window stops every job and removes the local part
   them: jobs stop, part files stay (local ones too), the journal is written. The 2.10 body
   becomes "<r> transfers are running and <w> are waiting. Closing pauses them: the next time
   you open <title> you can resume them where they stopped." and the 1.5 hint "Quitting pauses
-  them. They can be resumed where they stopped the next time you open the host." Buttons,
+  transfers, which can be resumed the next time you open the host." (final text: see M12 "Queue rows"). Buttons,
   defaults and the note about opened files stay. Opened files (Editing) are not kept: their
   copies are deleted as in M7.
 - After a crash or a killed PenSSH the journal is as last written and the part files are where
@@ -3613,7 +3613,7 @@ The owner agreed to these on 2026-12-13 (question 8); step 5 writes them into th
 - Bar: a local compress counts the bytes of the files read; a local extract the bytes of the
   archive read (so a `.tar.gz` has a true bar); a remote compress the sizes (from Checking) of
   the files the tool has named. A remote extract has no known end: its bar is hatched
-  (`pen::hatch`, `crates/app/src/ui/pen.rs:172`) while Running. Size column: the sources' total
+  (`pen::hatch_with` with the `bar_hatching` token: 2 px `control` stripes on `divider`) while Running. Size column: the sources' total
   (compress) or the archive's size (extract). Speed: local rows and a remote compress; empty
   for a remote extract.
 - Buttons (`buttons_for`, `crates/core/src/transfer/queue/view.rs:123`): Cancel while
@@ -3625,6 +3625,12 @@ The owner agreed to these on 2026-12-13 (question 8); step 5 writes them into th
   adds "Closing stops <n> compress or extract jobs." ("1 compress or extract job") after the
   transfers text (`transfers_text`, `crates/app/src/sftp/transfer_dialogs.rs:486`); 1.5 adds
   the part "<n> archive jobs" to the window's line. A window with only archive jobs asks too.
+- Screen 1.5 text (owner, 2026-12-14): the intro is always "Work in these SFTP windows has not
+  finished:". The hint has up to two sentences: "Quitting pauses transfers, which can be resumed
+  the next time you open the host." when any listed window has transfers, then "Compress and
+  extract jobs stop." when any has archive jobs (only that sentence when there are only archive
+  jobs; no hint when there are only files open for editing). This replaces the 1.5 text of M7 and
+  M9 (lines 772 and 1599).
 - Clear finished removes Done archive rows; Retry failed retries Failed ones.
 
 ### Local jobs (this PC)

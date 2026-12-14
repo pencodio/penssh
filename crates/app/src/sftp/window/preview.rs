@@ -313,6 +313,8 @@ impl SftpWindow {
             "2.10" => {
                 let (rows, summary) = fixtures::queue_2_1f();
                 self.show_fixture_queue(rows, summary);
+                // The mockup adds two running compress or extract jobs to the close warning.
+                self.edit_snapshot(|snapshot| snapshot.busy.archives = 2);
                 self.allow_close(ctx);
             }
             _ => return false,

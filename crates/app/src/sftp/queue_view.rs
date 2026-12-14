@@ -239,7 +239,11 @@ fn progress_bar(ui: &Ui, rect: Rect, progress: f32, color: Color32) {
 fn hatched_bar(ui: &Ui, rect: Rect) {
     let theme = theme();
     ui.painter().rect_filled(rect, 3.0, theme.divider);
-    pen::hatch_with(ui.painter(), rect, Stroke::new(2.0, theme.control));
+    pen::hatch_with(
+        ui.painter(),
+        rect,
+        Stroke::new(theme.bar_hatch_width, theme.control),
+    );
 }
 
 /// The icon at the start of a row: upload, download, the eye of an opened file or the box of an

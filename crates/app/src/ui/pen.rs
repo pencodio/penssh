@@ -306,7 +306,7 @@ pub fn note(
     });
 }
 
-/// Draws a grey code box with lines of names (`.code`).
+/// Draws a grey code box with lines of names (`.code`); a line that is too long wraps.
 ///
 /// @param ui the dialog body.
 /// @param lines the lines, separated by newlines.
@@ -320,7 +320,7 @@ pub fn code_box(ui: &mut Ui, lines: &str) {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 2.0;
             for line in lines.lines() {
-                text(ui, line, theme.mono(12.0), theme.ink);
+                wrapped(ui, line, theme.mono(12.0), theme.ink);
             }
         });
 }
