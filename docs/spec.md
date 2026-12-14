@@ -4230,8 +4230,8 @@ These follow from the owner's request.
   `crates/core/src/terminal.rs:36`: "Open Windows Terminal in this folder"). Off before the
   pane's first listing: "The folder is still loading."
 - Remote: tooltip "Open an SSH terminal in this folder". Off before the remote pane's first
-  listing ("The server folder is still loading."), and in a window without a target (the
-  fixture window, `SftpWindow::target`, `crates/app/src/sftp/window.rs:208`, as today's button
+  listing ("The server folder is still loading."), and in a window without a target ("This
+  window has no server to open a terminal for."; the fixture window, `SftpWindow::target`, `crates/app/src/sftp/window.rs:208`, as today's button
   at `panels.rs:83`). On while disconnected or reconnecting once a folder was shown: the
   terminal makes its own connection with `ssh.exe` and uses the last folder the pane showed.
 - The folder is the one the pane shows (`Pane::path_text`,
