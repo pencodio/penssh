@@ -504,6 +504,68 @@ mod tests {
         assert!(app.places.take_save_error().is_none());
     }
 
+    /// A fixture app with one SFTP window per id.
+    ///
+    /// @param ids the viewports of the windows.
+    /// @return the app.
+    fn app_with_windows(ids: &[egui::ViewportId]) -> PensshApp {
+        let mut app = PensshApp::with_fixtures();
+        for id in ids {
+            let place = PlacedWindow::new(app.places.place_sftp(None));
+            app.sftp_windows.push(SftpViewport::new(
+                *id,
+                SftpWindow::with_fixtures("web-01"),
+                egui::ViewportBuilder::default(),
+                place,
+            ));
+        }
+        app
+    }
+
+    /// The text of the last Log line of an app's SFTP window.
+    ///
+    /// @param app the app.
+    /// @param id the window's viewport.
+    /// @return the text, or None without a line.
+    fn last_log_line(app: &PensshApp, id: egui::ViewportId) -> Option<String> {
+        let open = app.sftp_windows.iter().find(|open| open.id() == id)?;
+        open.with_window(|window| {
+            window.sync(0.0);
+            window.snapshot().log.last().map(|line| line.text.clone())
+        })
+        .flatten()
+    }
+
+    #[test]
+    fn a_terminal_report_reaches_only_the_window_that_asked_and_is_dropped_for_a_closed_one() {
+        use crate::main_window::folder_terminal::TerminalOrigin;
+        use penssh_core::sftp::{Folder, Side};
+
+        let asking = egui::ViewportId::from_hash_of("sftp-asking");
+        let other = egui::ViewportId::from_hash_of("sftp-other");
+        let closed = egui::ViewportId::from_hash_of("sftp-closed");
+        let mut app = app_with_windows(&[asking, other]);
+        let before = last_log_line(&app, other);
+        let origin = |window| TerminalOrigin {
+            window,
+            side: Side::Local,
+            folder: Folder::local("D:", vec!["Photos".to_owned()]),
+            remote_command: None,
+        };
+        app.main.local_terminal(origin(asking));
+        app.deliver_terminal_reports();
+        assert_eq!(
+            last_log_line(&app, asking).as_deref(),
+            Some("Opened a terminal in D:\\Photos")
+        );
+        assert_eq!(last_log_line(&app, other), before, "the other window");
+
+        // A window that closed meanwhile: its report is dropped, and nothing waits for it.
+        app.main.local_terminal(origin(closed));
+        app.deliver_terminal_reports();
+        assert!(app.main.take_terminal_reports().is_empty());
+        assert_eq!(last_log_line(&app, other), before);
+    }
     #[test]
     fn quitting_reads_what_a_window_without_frames_still_has_to_do() {
         let mut app = PensshApp::with_fixtures();
