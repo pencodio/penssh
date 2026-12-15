@@ -30,94 +30,11 @@ impl SftpWindow {
         // Remote lines are off while the connection is down.
         let off = !self.pane_ready(side);
         let (items, actions, width) = if on_rows {
-            let (label, icon) = if side.is_local() {
-                (
-                    format!("Upload to {}", self.remote.path_text()),
-                    Icon::Upload,
-                )
-            } else {
-                (
-                    format!("Download to {}", self.local.path_text()),
-                    Icon::Download,
-                )
-            };
-            // The transfer lines are off for the same reasons as the toolbar buttons.
-            let blocker = self.transfer_blocker(side);
-            let tooltip = blocker.unwrap_or("");
-            let (terminal_line, terminal_action) = self.terminal_menu_line(side);
-            let mut items = vec![
-                MenuItem::new("Open", "Enter", Some(Icon::File)).off_when(off, ""),
-                terminal_line,
-                MenuItem::new(label, "", Some(icon)).off_when(blocker.is_some(), tooltip),
-            ];
-            let mut actions = vec![MenuAction::Open, terminal_action, MenuAction::Transfer];
-            if side == Side::Remote {
-                items.push(
-                    MenuItem::new("Download to…", "", Some(Icon::Download))
-                        .off_when(blocker.is_some(), tooltip),
-                );
-                actions.push(MenuAction::DownloadTo);
-            }
-            // Compress… and, on archives, Extract here and Extract to… (screens 2.6, 2.16).
-            let (archive_items, archive_actions) = self.archive_menu_lines(side);
-            items.push(MenuItem::separator());
-            actions.push(MenuAction::None);
-            items.extend(archive_items);
-            actions.extend(archive_actions);
-            items.extend([
-                MenuItem::separator(),
-                MenuItem::new("Rename", "F2", None).off_when(off, ""),
-            ]);
-            actions.extend([MenuAction::None, MenuAction::Rename]);
-            if side == Side::Remote {
-                // One permissions change runs at a time (screen 2.11).
-                let running = self.snapshot.permissions.is_some();
-                let tooltip = if running {
-                    "A permissions change is running."
-                } else {
-                    ""
-                };
-                items.push(
-                    MenuItem::new("Permissions…", "", Some(Icon::Lock))
-                        .off_when(off || running, tooltip),
-                );
-                actions.push(MenuAction::Permissions);
-            }
-            items.extend([
-                MenuItem::new("Copy path", "", Some(Icon::Copy)),
-                MenuItem::separator(),
-                MenuItem {
-                    danger: true,
-                    ..MenuItem::new("Delete", "Del", Some(Icon::Trash))
-                }
-                .off_when(off, ""),
-            ]);
-            actions.extend([MenuAction::CopyPath, MenuAction::None, MenuAction::Delete]);
+            let (items, actions) = self.row_menu_lines(side, off);
             (items, actions, 236.0)
         } else {
-            let (terminal_line, terminal_action) = self.terminal_menu_line(side);
-            (
-                vec![
-                    MenuItem::new("New folder", "", Some(Icon::NewFolder)).off_when(off, ""),
-                    terminal_line,
-                    MenuItem::new("Refresh", "F5", Some(Icon::Refresh)).off_when(off, ""),
-                    MenuItem::new("Up", "Backspace", Some(Icon::Up)).off_when(off, ""),
-                    MenuItem::separator(),
-                    MenuItem {
-                        checked: self.show_hidden,
-                        ..MenuItem::new("Show hidden files", "", None)
-                    },
-                ],
-                vec![
-                    MenuAction::NewFolder,
-                    terminal_action,
-                    MenuAction::Refresh,
-                    MenuAction::Up,
-                    MenuAction::None,
-                    MenuAction::ToggleHidden,
-                ],
-                220.0,
-            )
+            let (items, actions) = self.empty_menu_lines(side, off);
+            (items, actions, 220.0)
         };
         self.menu = Some(OpenMenu {
             menu: Menu::new(ctx, pos, width, items),
@@ -125,6 +42,108 @@ impl SftpWindow {
             actions,
             bookmarks: false,
         });
+    }
+
+    /// The lines of the menu of rows: Open, the transfer, Compress…, Rename, Delete and the rest.
+    ///
+    /// @param side the pane.
+    /// @param off true while the lines that need the server are off.
+    /// @return the lines and what each does.
+    fn row_menu_lines(&self, side: Side, off: bool) -> (Vec<MenuItem>, Vec<MenuAction>) {
+        let (label, icon) = if side.is_local() {
+            (
+                format!("Upload to {}", self.remote.path_text()),
+                Icon::Upload,
+            )
+        } else {
+            (
+                format!("Download to {}", self.local.path_text()),
+                Icon::Download,
+            )
+        };
+        // The transfer lines are off for the same reasons as the toolbar buttons.
+        let blocker = self.transfer_blocker(side);
+        let tooltip = blocker.unwrap_or("");
+        let (terminal_line, terminal_action) = self.terminal_menu_line(side);
+        let mut items = vec![
+            MenuItem::new("Open", "Enter", Some(Icon::File)).off_when(off, ""),
+            terminal_line,
+            MenuItem::new(label, "", Some(icon)).off_when(blocker.is_some(), tooltip),
+        ];
+        let mut actions = vec![MenuAction::Open, terminal_action, MenuAction::Transfer];
+        if side == Side::Remote {
+            items.push(
+                MenuItem::new("Download to…", "", Some(Icon::Download))
+                    .off_when(blocker.is_some(), tooltip),
+            );
+            actions.push(MenuAction::DownloadTo);
+        }
+        // Compress… and, on archives, Extract here and Extract to… (screens 2.6, 2.16).
+        let (archive_items, archive_actions) = self.archive_menu_lines(side);
+        items.push(MenuItem::separator());
+        actions.push(MenuAction::None);
+        items.extend(archive_items);
+        actions.extend(archive_actions);
+        items.extend([
+            MenuItem::separator(),
+            MenuItem::new("Rename", "F2", None).off_when(off, ""),
+        ]);
+        actions.extend([MenuAction::None, MenuAction::Rename]);
+        if side == Side::Remote {
+            // One permissions change runs at a time (screen 2.11).
+            let running = self.snapshot.permissions.is_some();
+            let tooltip = if running {
+                "A permissions change is running."
+            } else {
+                ""
+            };
+            items.push(
+                MenuItem::new("Permissions…", "", Some(Icon::Lock))
+                    .off_when(off || running, tooltip),
+            );
+            actions.push(MenuAction::Permissions);
+        }
+        items.extend([
+            MenuItem::new("Copy path", "", Some(Icon::Copy)),
+            MenuItem::separator(),
+            MenuItem {
+                danger: true,
+                ..MenuItem::new("Delete", "Del", Some(Icon::Trash))
+            }
+            .off_when(off, ""),
+        ]);
+        actions.extend([MenuAction::CopyPath, MenuAction::None, MenuAction::Delete]);
+        (items, actions)
+    }
+
+    /// The lines of the menu of the free space: New folder, Refresh, Up and the rest.
+    ///
+    /// @param side the pane.
+    /// @param off true while the lines that need the server are off.
+    /// @return the lines and what each does.
+    fn empty_menu_lines(&self, side: Side, off: bool) -> (Vec<MenuItem>, Vec<MenuAction>) {
+        let (terminal_line, terminal_action) = self.terminal_menu_line(side);
+        (
+            vec![
+                MenuItem::new("New folder", "", Some(Icon::NewFolder)).off_when(off, ""),
+                terminal_line,
+                MenuItem::new("Refresh", "F5", Some(Icon::Refresh)).off_when(off, ""),
+                MenuItem::new("Up", "Backspace", Some(Icon::Up)).off_when(off, ""),
+                MenuItem::separator(),
+                MenuItem {
+                    checked: self.show_hidden,
+                    ..MenuItem::new("Show hidden files", "", None)
+                },
+            ],
+            vec![
+                MenuAction::NewFolder,
+                terminal_action,
+                MenuAction::Refresh,
+                MenuAction::Up,
+                MenuAction::None,
+                MenuAction::ToggleHidden,
+            ],
+        )
     }
 
     /// Opens the drive list of the local pane (screen 2.6c).

@@ -5,10 +5,42 @@
 
 use super::BottomTab;
 use super::{
-    Drag, DragOutcome, DropLookup, ExplorerHover, Folder, Icon, Marker, Path, PathBuf, Pos2, Rect,
-    SftpCommand, SftpWindow, Side, TryRecvError, Ui, Vec2, describe, describe_paths, drag_out,
-    egui, explorer_drop, pen, theme,
+    DragOutcome, Folder, Icon, Marker, Path, PathBuf, Pos2, Receiver, Rect, SftpCommand,
+    SftpWindow, Side, TryRecvError, Ui, Vec2, describe, describe_paths, drag_out, egui,
+    explorer_drop, pen, theme,
 };
+
+/// Rows being dragged from one pane to the other.
+#[derive(Debug, Clone)]
+pub(super) struct Drag {
+    pub(super) from_side: Side,
+    /// "3 files".
+    pub(super) label: String,
+    /// A fixed pointer position for the design preview; None follows the pointer.
+    pub(super) pos: Option<Pos2>,
+    /// False after a drag out to Explorer came back, until the pointer is seen inside the
+    /// window again; only then may leaving start a new drag out.
+    pub(super) may_leave: bool,
+}
+
+/// Files dragged in from Explorer that hover the window.
+#[derive(Debug, Clone)]
+pub(super) struct ExplorerHover {
+    pub(super) paths: Vec<PathBuf>,
+    /// "3 files", "1 folder" or "4 items".
+    pub(super) what: String,
+}
+
+/// Remote rows dropped on an Explorer folder view, waiting for core to find the folder.
+pub(super) struct DropLookup {
+    /// Where core sends the folder, or None when there is no folder there.
+    pub(super) answer: Receiver<Option<PathBuf>>,
+    /// The remote folder of the rows.
+    pub(super) from: Folder,
+    pub(super) names: Vec<String>,
+    /// "3 files".
+    pub(super) what: String,
+}
 
 impl SftpWindow {
     // ------------------------------------------------------------------ drag and drop
