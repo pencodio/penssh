@@ -1,7 +1,9 @@
-//! The commands of the queue in the SFTP task: transfers, row buttons, opened files and
-//! archive jobs, handed to the window's transfers.
+//! The commands of the queue in the SFTP task: transfers, row buttons, opened files, archive
+//! jobs and pastes, handed to the window's transfers.
 
-use super::{Core, Entry, SftpCommand};
+use super::{Core, Entry, Folder, SftpCommand, Side};
+use crate::paste::{PasteItems, PasteKind};
+use crate::ssh::LogLevel;
 
 impl Core {
     /// Handles a command of the queue, the transfers, the opened files or the archive jobs.
@@ -9,26 +11,40 @@ impl Core {
     /// @param command the command; others are ignored.
     pub(super) fn queue_command(&mut self, command: SftpCommand) {
         match command {
-            SftpCommand::Upload { paths, to } => {
-                self.transfers.upload(paths, to);
+            SftpCommand::Upload {
+                paths,
+                to,
+                remove_sources,
+            } => {
+                self.transfers.upload(paths, to, remove_sources);
             }
-            SftpCommand::Download { from, names, to } => {
-                let listing = self.snapshot.remote.listing.as_ref();
-                let entries: Vec<(String, bool)> = names
-                    .into_iter()
-                    .map(|name| {
-                        let folder = listing
-                            .filter(|listing| listing.folder == from)
-                            .and_then(|listing| {
-                                listing.entries.iter().find(|entry| entry.name == name)
-                            })
-                            .is_some_and(Entry::opens_as_folder);
-                        (name, folder)
-                    })
-                    .collect();
-                self.transfers
-                    .download(&from, entries, &to, &mut self.snapshot);
-            }
+            SftpCommand::Download {
+                from,
+                names,
+                to,
+                remove_sources,
+            } => self.download(&from, names, &to, remove_sources),
+            SftpCommand::Paste {
+                side,
+                to,
+                items,
+                cut,
+                clash,
+            } => match (side, items) {
+                (Side::Local, PasteItems::Local(paths)) => {
+                    self.transfers
+                        .paste_local(paths, to, PasteKind::of(cut), clash);
+                }
+                (Side::Remote, PasteItems::Local(paths)) => self.transfers.upload(paths, to, cut),
+                (Side::Local, PasteItems::Remote { folder, names }) => {
+                    self.download(&folder, names, &to, cut);
+                }
+                // The server's copy and move come with Milestone 13, step 5.
+                (Side::Remote, PasteItems::Remote { .. }) => self.log(
+                    LogLevel::Warning,
+                    "Pasting on the server is not available yet.",
+                ),
+            },
             SftpCommand::CancelRow { row } => self.transfers.cancel(row),
             SftpCommand::PauseRow { row } => self.transfers.pause(row),
             SftpCommand::ResumeRow { row } => self.transfers.resume(row),
@@ -64,5 +80,27 @@ impl Core {
             } => self.extract(side, &folder, names, into.as_ref()),
             _ => {}
         }
+    }
+
+    /// Download: one row per picked entry, a folder as the remote listing shows it.
+    ///
+    /// @param from the remote folder.
+    /// @param names the picked names.
+    /// @param to the local folder.
+    /// @param remove_sources a pasted cut: each row's sources are deleted once it arrived whole.
+    fn download(&mut self, from: &Folder, names: Vec<String>, to: &Folder, remove_sources: bool) {
+        let listing = self.snapshot.remote.listing.as_ref();
+        let entries: Vec<(String, bool)> = names
+            .into_iter()
+            .map(|name| {
+                let folder = listing
+                    .filter(|listing| listing.folder == *from)
+                    .and_then(|listing| listing.entries.iter().find(|entry| entry.name == name))
+                    .is_some_and(Entry::opens_as_folder);
+                (name, folder)
+            })
+            .collect();
+        self.transfers
+            .download(from, entries, to, remove_sources, &mut self.snapshot);
     }
 }

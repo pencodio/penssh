@@ -2,7 +2,7 @@
 
 use super::{
     AllButton, BusyCounts, Direction, Duration, Instant, ItemState, Phase, Queue, QueueRow,
-    QueueSummary, Row, RowButton, RowIcon, RowLabel, RowState,
+    QueueSummary, Row, RowButton, RowIcon, RowLabel, RowState, removal,
 };
 
 impl Queue {
@@ -30,6 +30,12 @@ impl Queue {
             format!("resumed at {}", format_size(resumed))
         } else {
             String::new()
+        };
+        let note = match removal::removal_note(row) {
+            Some(moved) if note.is_empty() => moved,
+            Some(moved) if row.finished() => format!("{note} · {moved}"),
+            Some(moved) => format!("{moved} · {note}"),
+            None => note,
         };
         let state = if row.finished() {
             if failure_note(row).is_some() {

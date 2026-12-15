@@ -27,6 +27,7 @@ fn request() -> RowRequest {
             name: "IMG_1.jpg".to_owned(),
             folder: false,
         },
+        remove_sources: false,
     }
 }
 
@@ -99,6 +100,7 @@ fn cancel_deletes_the_part_files_its_row_left() {
                 name: "IMG_1.jpg".to_owned(),
                 folder: false,
             },
+            remove_sources: false,
         });
         transfers.queue.set_online(true);
         transfers.queue.next_work(now);
@@ -163,8 +165,8 @@ fn fifty_plain_files_of_one_folder_are_one_row() {
         paths.push(path);
     }
     let to = Folder::remote(vec!["srv".to_owned()]);
-    let rows = upload_rows(&paths, &to);
-    let few = upload_rows(&paths[..40], &to);
+    let rows = upload_rows(&paths, &to, false);
+    let few = upload_rows(&paths[..40], &to, false);
     let _ = std::fs::remove_dir_all(&temp);
     assert_eq!(rows.len(), 2);
     assert_eq!(

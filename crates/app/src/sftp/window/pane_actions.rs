@@ -323,11 +323,20 @@ impl SftpWindow {
                 .map(|name| PathBuf::from(self.local.path_of(name)))
                 .collect();
             let to = self.remote.folder();
-            self.handle.send(SftpCommand::Upload { paths, to });
+            self.handle.send(SftpCommand::Upload {
+                paths,
+                to,
+                remove_sources: false,
+            });
         } else {
             let from = self.remote.folder();
             let to = folder.unwrap_or_else(|| self.local.folder());
-            self.handle.send(SftpCommand::Download { from, names, to });
+            self.handle.send(SftpCommand::Download {
+                from,
+                names,
+                to,
+                remove_sources: false,
+            });
         }
         self.bottom_tab = BottomTab::Queue;
     }

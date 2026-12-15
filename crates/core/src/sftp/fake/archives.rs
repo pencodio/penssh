@@ -215,7 +215,7 @@ impl Fake {
     /// @param side the pane.
     /// @param folder the folder.
     /// @return its entries, empty when it does not exist.
-    fn listed(&self, side: Side, folder: &Folder) -> Vec<Entry> {
+    pub(super) fn listed(&self, side: Side, folder: &Folder) -> Vec<Entry> {
         self.read(side, folder)
             .map(|(_, entries)| entries)
             .unwrap_or_default()

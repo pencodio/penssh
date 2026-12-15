@@ -329,6 +329,7 @@ mod tests {
             count: 0,
             paused: false,
             files: Vec::<JournalFile>::new(),
+            remove_sources: false,
         };
         let left = Journal {
             version: VERSION,

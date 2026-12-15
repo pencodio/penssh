@@ -19,8 +19,10 @@
 //!   on a slot session, then unpacked on an exec channel. A batch stopped during its upload
 //!   deletes its archive; when tar fails, the batch deletes its half copies itself, or the queue
 //!   has them deleted after the reconnect.
-//! - **Archive jobs** (Milestone 12, `jobs.rs`): compress and extract rows run outside the
-//!   slots, one local and one remote at a time.
+//! - **Jobs** (Milestones 12 and 13, `jobs.rs`): compress, extract, copy and move rows run
+//!   outside the slots, one local and one remote at a time.
+//! - **A pasted cut** across panes (Milestone 13, `removing.rs`): a row with `remove_sources`
+//!   removes its sources once it arrived whole.
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -49,6 +51,7 @@ mod finishing;
 mod jobs;
 mod journaling;
 mod pool;
+mod removing;
 mod runners;
 mod starting;
 
@@ -131,8 +134,13 @@ pub(super) enum TransferDone {
     },
     /// Work of a file opened for editing ended.
     Edit(EditDone),
-    /// A compress or extract job moved on or ended.
+    /// A compress, extract or paste job moved on or ended.
     Job(JobDone),
+    /// The sources of a pasted cut's row were removed, or not.
+    Removed {
+        removal: crate::transfer::queue::SourceRemoval,
+        result: Result<(), String>,
+    },
 }
 
 /// The result of a row's Checking.
@@ -479,7 +487,9 @@ impl Transfers {
     ///
     /// @param paths the local files, folders and links, in the order picked.
     /// @param to the remote folder.
-    pub(super) fn upload(&mut self, paths: Vec<PathBuf>, to: Folder) {
+    /// @param remove_sources a pasted cut: each row's sources go to the Recycle Bin once it
+    ///   arrived whole.
+    pub(super) fn upload(&mut self, paths: Vec<PathBuf>, to: Folder, remove_sources: bool) {
         if paths.is_empty() {
             return;
         }
@@ -488,7 +498,7 @@ impl Transfers {
             // Both look at the local paths, which can block (a mapped drive that is offline).
             let looked = tokio::task::spawn_blocking(move || {
                 let line = format!("Upload {} to {}", what_text(&paths), to.text());
-                (line, upload_rows(&paths, &to))
+                (line, upload_rows(&paths, &to, remove_sources))
             })
             .await;
             if let Ok((line, rows)) = looked {
@@ -502,12 +512,15 @@ impl Transfers {
     /// @param from the remote folder.
     /// @param entries the picked entries of the remote listing.
     /// @param to the local folder.
+    /// @param remove_sources a pasted cut: each row's sources are deleted on the server once it
+    ///   arrived whole.
     /// @param log the window's snapshot, for the Log line.
     pub(super) fn download(
         &mut self,
         from: &Folder,
         entries: Vec<(String, bool)>,
         to: &Folder,
+        remove_sources: bool,
         log: &mut SftpSnapshot,
     ) {
         if entries.is_empty() {
@@ -526,6 +539,7 @@ impl Transfers {
                 sources: vec![from.path_of(&name)],
                 destination: to.clone(),
                 label: RowLabel::One { name, folder },
+                remove_sources,
             });
         }
         self.dirty = true;
@@ -711,8 +725,9 @@ fn what_text(paths: &[PathBuf]) -> String {
 ///
 /// @param paths the picked paths, in order.
 /// @param to the remote folder.
+/// @param remove_sources a pasted cut.
 /// @return the rows in the order picked.
-fn upload_rows(paths: &[PathBuf], to: &Folder) -> Vec<RowRequest> {
+fn upload_rows(paths: &[PathBuf], to: &Folder, remove_sources: bool) -> Vec<RowRequest> {
     let plain: Vec<bool> = paths
         .iter()
         .map(|path| std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()))
@@ -747,6 +762,7 @@ fn upload_rows(paths: &[PathBuf], to: &Folder) -> Vec<RowRequest> {
                     .collect(),
                 destination: to.clone(),
                 label: RowLabel::Files(indexes.len()),
+                remove_sources,
             });
             continue;
         }
@@ -765,6 +781,7 @@ fn upload_rows(paths: &[PathBuf], to: &Folder) -> Vec<RowRequest> {
                 name,
                 folder: path.is_dir(),
             },
+            remove_sources,
         });
     }
     rows

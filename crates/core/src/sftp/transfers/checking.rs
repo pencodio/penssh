@@ -246,6 +246,7 @@ mod tests {
                 name: "Photos".to_owned(),
                 folder: true,
             },
+            remove_sources: false,
         };
         let entries = [
             walked_folder("Photos"),

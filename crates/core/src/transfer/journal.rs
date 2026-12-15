@@ -73,6 +73,9 @@ pub struct JournalRow {
     /// Paused by the user.
     #[serde(default)]
     pub paused: bool,
+    /// A pasted cut (Milestone 13): the sources are removed once the row arrived whole.
+    #[serde(default)]
+    pub remove_sources: bool,
     /// The files that left a part file, got an answer, or were skipped. Done files are not
     /// listed: the same-size-and-time rule finds them.
     #[serde(default)]

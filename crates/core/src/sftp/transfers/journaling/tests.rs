@@ -29,6 +29,7 @@ fn kept_row() -> JournalRow {
             answer: None,
             skipped: false,
         }],
+        remove_sources: false,
     }
 }
 

@@ -82,6 +82,7 @@ fn editing_rows_sit_between_transfers_in_the_order_picked() {
             name: name.to_owned(),
             folder: false,
         },
+        remove_sources: false,
     };
     transfers.queue.add(request("a.zip"));
     let id = transfers.queue.new_row_id();

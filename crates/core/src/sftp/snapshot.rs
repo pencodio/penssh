@@ -7,6 +7,7 @@ use super::{
     Plan, Prompt, PromptAnswer, QueueRow, QueueSummary, RowId, Scope,
 };
 use crate::archive::ArchiveTools;
+use crate::paste::{ClashChoice, PasteItems};
 
 /// One of the two panes of an SFTP window: this PC on the left, the server on the right.
 /// The default is the local pane, the one active when a window opens.
@@ -421,13 +422,40 @@ pub enum SftpCommand {
     /// Read the drive list again.
     Drives,
     /// Upload local files, folders and links (the local selection, rows dragged onto the
-    /// remote pane, or files dropped from Explorer) to a remote folder.
-    Upload { paths: Vec<PathBuf>, to: Folder },
+    /// remote pane, files dropped from Explorer, or local items pasted into the remote pane) to
+    /// a remote folder.
+    Upload {
+        paths: Vec<PathBuf>,
+        to: Folder,
+        /// A pasted cut: each row's sources go to the Recycle Bin once it ended Done with no
+        /// file failed or skipped.
+        remove_sources: bool,
+    },
     /// Download entries of a remote folder to a local folder.
     Download {
         from: Folder,
         names: Vec<String>,
         to: Folder,
+        /// A pasted cut: each row's sources are deleted on the server once it ended Done with
+        /// no file failed or skipped.
+        remove_sources: bool,
+    },
+    /// Paste cut or copied items into a folder of their own pane (Milestone 13; build it with
+    /// `paste::paste_command`, which turns a paste into the other pane into an Upload or a
+    /// Download). A copy takes free names where names exist; a cut is a rename per item when it
+    /// can be, otherwise a move job. Jobs are Queue rows with the copy or move icon. Items of
+    /// the other pane are uploaded or downloaded as by `paste::paste_command`.
+    Paste {
+        /// The pane pasted into.
+        side: Side,
+        /// The folder the pane shows.
+        to: Folder,
+        items: PasteItems,
+        /// The items were cut: their sources are removed once they arrived.
+        cut: bool,
+        /// What to do with names that exist in `to` (screen 2.20); items from `to` itself
+        /// always take free names.
+        clash: ClashChoice,
     },
     /// Cancel a queue row (also Cancel upload / Cancel download in the file-exists dialog):
     /// its work stops and its part files are deleted.

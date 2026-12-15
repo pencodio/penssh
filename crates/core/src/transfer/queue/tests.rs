@@ -29,6 +29,7 @@ fn request(name: &str, folder: bool) -> RowRequest {
             name: name.to_owned(),
             folder,
         },
+        remove_sources: false,
     }
 }
 

@@ -209,6 +209,7 @@ fn run(files: usize, clash: bool) -> Spent {
                 name: "Photos".to_owned(),
                 folder: true,
             },
+            remove_sources: false,
         });
         let mut now = Instant::now();
         let row = transfers

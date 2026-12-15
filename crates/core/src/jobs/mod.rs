@@ -1,12 +1,13 @@
-//! The job list of one SFTP window (compress and extract; copy and move join it in Milestone
-//! 13): its queue rows (docs/spec.md, Milestone 12, "Queue rows" and "When a job ends"): what
+//! The job list of one SFTP window (compress and extract, Milestone 12; copy and move of a
+//! paste, Milestone 13): its queue rows (docs/spec.md, Milestone 12, "Queue rows" and "When a
+//! job ends"; Milestone 13, "Local copy and move"): what
 //! each row asked for, its state, its counters and its Log lines (`row.rs`: how the Queue tab
 //! shows a row, screen 2.19).
 //!
 //! Like the transfer queue, this is plain state without I/O: the window's task
 //! (`sftp/transfers/jobs.rs`) starts what [`JobList::start`] hands out and tells the
 //! list how each job ended. At most one local and one remote job run at a time; the others wait.
-//! Archive rows are never paused, journaled or resumed after a restart.
+//! Job rows are never paused, journaled or resumed after a restart.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -14,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use crate::archive::remote::CONNECTION_LOST;
 use crate::archive::{CompressDone, ExtractDone, JobProgress};
+use crate::paste::{PasteDone, PasteEntry, PasteKind, not_removed_line};
 use crate::sftp::{Folder, Side};
 use crate::ssh::LogLevel;
 use crate::transfer::queue::{self, QueueRow, RowId, SPEED_WINDOW, files_text};
@@ -27,7 +29,7 @@ pub use row::{JobRow, job_buttons_for};
 /// The note part of a row that runs on the server.
 pub const ON_THE_SERVER: &str = "on the server";
 
-/// What one archive row does.
+/// What one job row does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobRequest {
     /// Pack entries of a folder into a new archive in that folder.
@@ -50,15 +52,28 @@ pub enum JobRequest {
         /// The archive's size from the listing, for the Size column before the job reads it.
         size: Option<u64>,
     },
+    /// Copy or move items into a folder of their own pane (a paste).
+    Paste {
+        kind: PasteKind,
+        /// The items with the names they get.
+        entries: Vec<PasteEntry>,
+        /// The destination folder.
+        to: Folder,
+        /// The items as the row names them: "Holiday/", "IMG_1.jpg", "3 files", "4 items".
+        what: String,
+        /// The names were checked when the job first started; a Retry keeps them.
+        named: bool,
+    },
 }
 
 impl JobRequest {
-    /// The archive's file name.
+    /// The archive's file name (a paste: the text of its items).
     ///
     /// @return the name.
     pub fn archive(&self) -> &str {
         match self {
             JobRequest::Compress { archive, .. } | JobRequest::Extract { archive, .. } => archive,
+            JobRequest::Paste { what, .. } => what,
         }
     }
 
@@ -147,6 +162,7 @@ impl JobList {
             done_files: 0,
             kept: 0,
             skipped: 0,
+            not_removed: Vec::new(),
             reason: None,
             started: None,
             samples: VecDeque::new(),
@@ -187,6 +203,7 @@ impl JobList {
             row.reason = None;
             row.kept = 0;
             row.skipped = 0;
+            row.not_removed.clear();
             row.started = Some(now);
             row.samples.clear();
             started.push(JobStart {
@@ -367,6 +384,80 @@ impl JobList {
         self.logs.extend(lines);
     }
 
+    /// A paste job checked its names when it first started: a Retry keeps them.
+    ///
+    /// @param row the row.
+    /// @param settled the items with their names.
+    pub fn named(&mut self, row: RowId, settled: Vec<PasteEntry>) {
+        if let Some(found) = self.row_mut(row)
+            && let JobRequest::Paste { entries, named, .. } = &mut found.request
+        {
+            *entries = settled;
+            *named = true;
+        }
+    }
+
+    /// A paste job ended: Done, or Failed when files failed. Failed files and moved items whose
+    /// source stayed get their Log lines.
+    ///
+    /// @param row the row.
+    /// @param done what was copied.
+    /// @param now the time.
+    pub fn pasted(&mut self, row: RowId, done: &PasteDone, now: Instant) {
+        self.release(row);
+        let note = done.failure_note();
+        let phase = if note.is_some() {
+            Phase::Failed
+        } else {
+            Phase::Done
+        };
+        let Some((found, took)) = self.end(row, phase, now) else {
+            return;
+        };
+        found.done_files = done.files;
+        found.reason.clone_from(&note);
+        found.not_removed = done
+            .not_removed
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect();
+        let name = found.name();
+        // "Copied Holiday/ to E:\Backup"; only paste rows end here.
+        let what = match &found.request {
+            JobRequest::Paste { kind, what, to, .. } => {
+                let verb = match kind {
+                    PasteKind::Copy => "Copied",
+                    PasteKind::Move => "Moved",
+                };
+                format!("{verb} {what} to {}", to.text())
+            }
+            other => other.archive().to_owned(),
+        };
+        let mut lines: Vec<(LogLevel, String)> = done
+            .failures
+            .iter()
+            .map(|(path, reason)| (LogLevel::Error, format!("{path}: {reason}")))
+            .collect();
+        match note {
+            Some(note) => lines.push((LogLevel::Warning, format!("Failed {name}: {note}"))),
+            None => lines.push((
+                LogLevel::Info,
+                format!(
+                    "{what} in {} ({}, {})",
+                    queue::format_duration(took),
+                    files_text(usize::try_from(done.files).unwrap_or(usize::MAX)),
+                    queue::format_size(done.bytes)
+                ),
+            )),
+        }
+        lines.extend(
+            done.not_removed
+                .iter()
+                .map(|(name, why)| (LogLevel::Warning, not_removed_line(name, why))),
+        );
+        self.logs.extend(lines);
+    }
+
     /// A job failed as a whole: the row is Failed with the reason.
     ///
     /// @param row the row.
@@ -436,6 +527,7 @@ impl JobList {
             found.reason = None;
             found.kept = 0;
             found.skipped = 0;
+            found.not_removed.clear();
             found.last = None;
             found.checked = None;
             found.progress = Arc::new(JobProgress::default());
@@ -498,5 +590,7 @@ impl JobList {
     }
 }
 
+#[cfg(test)]
+mod paste_tests;
 #[cfg(test)]
 mod tests;

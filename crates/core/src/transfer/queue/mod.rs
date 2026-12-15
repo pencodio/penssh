@@ -29,6 +29,7 @@ mod clash;
 mod finish;
 mod item;
 mod journal_side;
+mod removal;
 mod row;
 mod start;
 mod tally;
@@ -92,6 +93,18 @@ enum Cleanup {
     Running(JobId, Vec<SentFile>),
 }
 
+/// What became of the sources of a pasted cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Removal {
+    /// Not asked yet (the row runs, or it is no cut).
+    NotAsked,
+    /// The window removes them.
+    Asked,
+    Removed,
+    /// They stay (files failed or were skipped, or the removal failed).
+    Kept,
+}
+
 /// A row of the queue.
 #[derive(Debug, Clone)]
 struct Row {
@@ -148,6 +161,10 @@ struct Row {
     /// Counts the changes of its files that the journal keeps (see
     /// [`Queue::journal_version`]).
     journal_changes: u64,
+    /// Its last Checking skipped links inside a folder.
+    links_skipped: bool,
+    /// What became of the sources of a pasted cut.
+    removal: Removal,
 }
 
 /// The transfer queue of one window.
@@ -182,6 +199,8 @@ pub struct Queue {
     /// Counts the queue's changes the journal keeps, besides its rows' own (see
     /// [`Queue::journal_version`]).
     journal_base: u64,
+    /// Sources of pasted cuts that arrived, for the window to remove.
+    removals: Vec<SourceRemoval>,
 }
 
 impl Queue {
@@ -207,6 +226,7 @@ impl Queue {
             ready: true,
             file_jobs: HashMap::new(),
             journal_base: 0,
+            removals: Vec::new(),
         }
     }
 
@@ -333,6 +353,8 @@ impl Queue {
             first_waiting: 0,
             kept_view: std::cell::OnceCell::new(),
             journal_changes: 0,
+            links_skipped: false,
+            removal: Removal::NotAsked,
         });
         self.journal_base += 1;
         id
@@ -561,6 +583,7 @@ impl Queue {
         }
         row.phase = Phase::NeedsCheck;
         row.ended = false;
+        row.removal = Removal::NotAsked;
         row.kept_view.take();
         self.journal_base += 1;
         row.same_answer = None;
@@ -694,6 +717,8 @@ fn folder_order(items: &[Item]) -> Vec<usize> {
     order
 }
 
+#[cfg(test)]
+mod removal_tests;
 #[cfg(test)]
 mod tally_tests;
 #[cfg(test)]

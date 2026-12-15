@@ -1,5 +1,6 @@
-//! Compress and extract jobs in a window's task (docs/spec.md, Milestone 12, "Local jobs" and
-//! "When a job ends"). The rows are kept by `jobs::JobList`, next to the transfer
+//! Compress, extract and paste jobs in a window's task (docs/spec.md, Milestone 12, "Local jobs"
+//! and "When a job ends"; Milestone 13, `pasting.rs`). The rows are kept by `jobs::JobList`,
+//! next to the transfer
 //! queue and the opened files; this file starts the jobs it hands out (at most one local and one
 //! remote at a time, outside the transfer slots), takes how they ended, and tells the window
 //! which pane to list again.
@@ -21,15 +22,18 @@ use super::{TransferDone, Transfers, lock};
 use crate::archive::remote::{self, Server};
 use crate::archive::{self, ArchiveTools, CompressDone, ExtractDone, JobError, JobProgress, names};
 use crate::jobs::{JobRequest, JobStart};
+use crate::paste::{self, PasteDone, PasteEntry, PasteKind};
 use crate::sftp::{Folder, Side};
 use crate::ssh::LogLevel;
 use crate::ssh::connect::Client;
 use crate::transfer::queue::RowId;
 
+mod pasting;
+
 /// Why a job ended when its blocking thread did not answer (a panic).
 const STOPPED_UNEXPECTEDLY: &str = "The job stopped unexpectedly.";
 
-/// What an archive job reports back to the window's task.
+/// What a compress, extract or paste job reports back to the window's task.
 pub(in crate::sftp) enum JobDone {
     /// A compress's Checking ended: (files, bytes, the walk's Log lines), or the reason.
     Checked {
@@ -51,6 +55,23 @@ pub(in crate::sftp) enum JobDone {
     /// A tool's messages for the Log as warnings (tar's "Removing leading" notices, and its
     /// "file changed as we read it" of a compress that ended well).
     Messages { lines: Vec<String> },
+    /// A paste into the local pane was prepared: its renames were done and its job planned.
+    PasteReady {
+        to: Folder,
+        kind: PasteKind,
+        prepared: Result<paste::local::Prepared, String>,
+    },
+    /// A paste job checked its names when it first started.
+    Named {
+        row: RowId,
+        entries: Vec<PasteEntry>,
+    },
+    /// A paste job ended.
+    Pasted {
+        row: RowId,
+        refresh: PaneRefresh,
+        result: Result<PasteDone, JobError>,
+    },
     /// The tools probe of a connection answered.
     Tools {
         /// The connection it ran on; an older one's answer is ignored.
@@ -99,6 +120,9 @@ impl PaneRefresh {
                     select: None,
                 }
             }
+            JobRequest::Paste {
+                kind, entries, to, ..
+            } => pasting::refresh_after(side, *kind, entries, to),
         }
     }
 }
@@ -308,6 +332,22 @@ impl Transfers {
                         result,
                     }
                 }
+                JobRequest::Paste {
+                    kind,
+                    entries,
+                    to,
+                    named,
+                    ..
+                } => {
+                    let result =
+                        pasting::paste_locally(row, kind, entries, &to, named, progress, &done)
+                            .await;
+                    JobDone::Pasted {
+                        row,
+                        refresh,
+                        result,
+                    }
+                }
             };
             let _ = done.send(TransferDone::Job(report));
         });
@@ -324,6 +364,22 @@ impl Transfers {
             JobDone::Messages { lines } => {
                 self.logs
                     .extend(lines.into_iter().map(|line| (LogLevel::Warning, line)));
+            }
+            JobDone::PasteReady { to, kind, prepared } => self.paste_ready(&to, kind, prepared),
+            JobDone::Named { row, entries } => self.job_list.named(row, entries),
+            JobDone::Pasted {
+                row,
+                refresh,
+                result,
+            } => {
+                self.archive_tasks.remove(&row);
+                match result {
+                    Ok(done) => self.job_list.pasted(row, &done, now),
+                    // Files copied before a stop stay: the pane shows them.
+                    Err(JobError::Stopped) => self.job_list.stopped(row),
+                    Err(JobError::Failed(reason)) => self.job_list.failed(row, &reason, now),
+                }
+                self.refreshes.push(refresh);
             }
             JobDone::Tools { generation, tools } => {
                 if lock(&self.pool).generation == generation {
@@ -447,6 +503,13 @@ async fn run_remotely(
                 result,
             }
         }
+        // No remote paste row is made yet: the server's copy and move come with Milestone 13,
+        // step 5.
+        JobRequest::Paste { .. } => JobDone::Pasted {
+            row,
+            refresh,
+            result: Err(JobError::Failed(pasting::NOT_ON_THE_SERVER_YET.to_owned())),
+        },
     }
 }
 
@@ -475,6 +538,11 @@ fn not_connected(row: RowId, request: JobRequest, refresh: PaneRefresh) -> JobDo
             result: Err(failed),
         },
         JobRequest::Extract { .. } => JobDone::Extracted {
+            row,
+            refresh,
+            result: Err(failed),
+        },
+        JobRequest::Paste { .. } => JobDone::Pasted {
             row,
             refresh,
             result: Err(failed),

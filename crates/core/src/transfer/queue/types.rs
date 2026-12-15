@@ -178,6 +178,20 @@ pub struct RowRequest {
     /// The folder the row's files go to.
     pub destination: Folder,
     pub label: RowLabel,
+    /// A pasted cut (Milestone 13): the sources are removed once the row ended Done with no
+    /// file failed or skipped ([`Queue::take_removals`](super::Queue::take_removals)).
+    pub remove_sources: bool,
+}
+
+/// The sources of a pasted cut whose row arrived whole: the window removes them (uploads: to
+/// the Recycle Bin; downloads: deleted on the server) and reports with
+/// [`Queue::sources_removed`](super::Queue::sources_removed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceRemoval {
+    pub row: RowId,
+    pub direction: Direction,
+    /// The row's full source paths.
+    pub sources: Vec<String>,
 }
 
 /// One file up or down, as the window's task runs it.

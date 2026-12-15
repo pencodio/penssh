@@ -400,7 +400,8 @@ impl Core {
             | SftpCommand::StopEditing { .. }
             | SftpCommand::AnswerEditChanged { .. }
             | SftpCommand::Compress { .. }
-            | SftpCommand::Extract { .. }) => self.queue_command(command),
+            | SftpCommand::Extract { .. }
+            | SftpCommand::Paste { .. }) => self.queue_command(command),
             #[cfg(feature = "test-hooks")]
             SftpCommand::DropConnectionForTests => {
                 if let Some(destination) = self.live.as_ref().and_then(|live| live.handles.last()) {

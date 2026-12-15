@@ -185,6 +185,7 @@ fn the_fixture_window_answers_the_queue_commands_in_memory() {
             PathBuf::from(r"D:\Photos\2026\IMG_20261124_181502.jpg"),
         ],
         to: Folder::from_remote_path("/var/www/shop"),
+        remove_sources: false,
     });
     let snapshot = handle.snapshot();
     let names: Vec<&str> = snapshot.queue.iter().map(|row| row.name.as_str()).collect();
@@ -246,6 +247,7 @@ fn the_fixture_window_answers_the_queue_commands_in_memory() {
         from: Folder::from_remote_path("/var/www/shop"),
         names: vec!["config.php".to_owned()],
         to: Folder::local("D:", vec!["Photos".to_owned(), "2026".to_owned()]),
+        remove_sources: false,
     });
     let snapshot = handle.snapshot();
     let last = snapshot
@@ -505,4 +507,69 @@ fn add_log_puts_a_line_in_the_log_with_its_level() {
         line.text,
         "Could not open a terminal: Windows Terminal was not found."
     );
+}
+
+#[test]
+fn the_fixture_window_answers_a_paste_in_memory() {
+    use crate::paste::{ClashChoice, PasteItems};
+    let mut handle = SftpHandle::fixtures("web-01");
+    let photos = Folder::local("D:", vec!["Photos".to_owned(), "2026".to_owned()]);
+    // A copy into its own folder takes a free name and leaves a Done copy row.
+    handle.send(SftpCommand::Paste {
+        side: Side::Local,
+        to: photos.clone(),
+        items: PasteItems::Local(vec![PathBuf::from(
+            r"D:\Photos\2026\IMG_20261124_181502.jpg",
+        )]),
+        cut: false,
+        clash: ClashChoice::KeepBoth,
+    });
+    let snapshot = handle.snapshot();
+    let listing = snapshot.local.listing.as_ref().expect("listed again");
+    assert!(
+        listing
+            .entries
+            .iter()
+            .any(|entry| entry.name == "IMG_20261124_181502 (1).jpg")
+    );
+    let row = snapshot.queue.last().expect("a copy row");
+    assert_eq!(row.icon, RowIcon::Copy);
+    assert_eq!(row.state, RowState::Done);
+    assert_eq!(row.note, "pasted as IMG_20261124_181502 (1).jpg");
+    // A cut of a server item into another folder moves it at once, with no row.
+    let shop = Folder::from_remote_path("/var/www/shop");
+    handle.send(SftpCommand::Paste {
+        side: Side::Remote,
+        to: Folder::from_remote_path("/var/www/shop/uploads"),
+        items: PasteItems::Remote {
+            folder: shop.clone(),
+            names: vec!["index.php".to_owned()],
+        },
+        cut: true,
+        clash: ClashChoice::KeepBoth,
+    });
+    let snapshot = handle.snapshot();
+    let remote = snapshot.remote.listing.as_ref().expect("the shop listing");
+    assert_eq!(remote.folder, shop);
+    assert!(!remote.entries.iter().any(|entry| entry.name == "index.php"));
+    assert_eq!(snapshot.queue.len(), 1);
+    assert_eq!(
+        snapshot.log.last().map(|line| line.text.as_str()),
+        Some("Moved index.php to /var/www/shop/uploads")
+    );
+    // A cut pasted into the other pane is a download whose sources go when done.
+    handle.send(SftpCommand::Paste {
+        side: Side::Local,
+        to: photos,
+        items: PasteItems::Remote {
+            folder: shop,
+            names: vec!["robots.txt".to_owned()],
+        },
+        cut: true,
+        clash: ClashChoice::KeepBoth,
+    });
+    let snapshot = handle.snapshot();
+    let row = snapshot.queue.last().expect("a download row");
+    assert_eq!(row.icon, RowIcon::Download);
+    assert_eq!(row.note, "moved: removed from the server when done");
 }

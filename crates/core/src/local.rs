@@ -170,6 +170,16 @@ pub fn create_folder(path: &Path) -> Result<(), String> {
 /// @param to the new path, in the same folder.
 /// @return the reason as a sentence when it failed.
 pub fn rename(from: &Path, to: &Path) -> Result<(), String> {
+    move_entry(from, to).map_err(|error| move_error_text(&error, to))
+}
+
+/// Moves a file or folder to another path on the same drive (`MoveFileExW` without
+/// replace or copy), never over an existing one.
+///
+/// @param from the current path.
+/// @param to the new path.
+/// @return the OS error when it failed: `ERROR_NOT_SAME_DEVICE` when `to` is on another drive.
+pub fn move_entry(from: &Path, to: &Path) -> io::Result<()> {
     let from_wide = wide_path(from);
     let to_wide = wide_path(to);
     // SAFETY: both paths are NUL-terminated wide strings that live for the whole call. Flags 0:
@@ -178,10 +188,18 @@ pub fn rename(from: &Path, to: &Path) -> Result<(), String> {
     if moved != 0 {
         return Ok(());
     }
-    let error = io::Error::last_os_error();
+    Err(io::Error::last_os_error())
+}
+
+/// The sentence of a rename or move that failed.
+///
+/// @param error the OS error of [`move_entry`].
+/// @param to the new path.
+/// @return the sentence.
+pub fn move_error_text(error: &io::Error, to: &Path) -> String {
     match error.kind() {
-        io::ErrorKind::AlreadyExists => Err(already_exists(to)),
-        _ => Err(errors::io_text(&error)),
+        io::ErrorKind::AlreadyExists => already_exists(to),
+        _ => errors::io_text(error),
     }
 }
 
@@ -265,7 +283,7 @@ const LONG_PATH: usize = 240;
 ///
 /// @param path the path.
 /// @return the wide string.
-fn wide_path(path: &Path) -> Vec<u16> {
+pub(crate) fn wide_path(path: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     let text = path.as_os_str();
     let plain: Vec<u16> = text.encode_wide().collect();

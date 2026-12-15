@@ -85,7 +85,9 @@ impl Transfers {
             }
             TransferDone::Edit(done) => self.edit_finished(done, now),
             TransferDone::Job(report) => self.job_finished(report, now),
+            TransferDone::Removed { removal, result } => self.sources_removed(&removal, result),
         }
+        self.remove_arrived_sources();
         self.dirty = true;
         self.pump();
     }

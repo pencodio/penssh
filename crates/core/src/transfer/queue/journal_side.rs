@@ -148,6 +148,7 @@ pub(super) fn journal_row(row: &Row) -> JournalRow {
         name,
         count,
         paused: row.user_paused,
+        remove_sources: row.request.remove_sources,
         files,
     }
 }
@@ -249,6 +250,7 @@ pub(super) fn request_of(kept: &JournalRow) -> Option<RowRequest> {
             parts: kept.folder.clone(),
         },
         label,
+        remove_sources: kept.remove_sources,
     })
 }
 

@@ -27,6 +27,7 @@ impl Queue {
         if let Some(note) = failure_note(row) {
             self.logs
                 .push((LogLevel::Warning, format!("Failed {name}: {note}")));
+            self.ask_removal(index);
             return;
         }
         let elapsed = row.started.map_or(Duration::ZERO, |started| {
@@ -52,6 +53,7 @@ impl Queue {
                 format_speed(speed)
             ),
         ));
+        self.ask_removal(index);
     }
 
     /// The Checking of a row ended.
@@ -72,6 +74,7 @@ impl Queue {
         if self.checking == Some(row) {
             self.checking = None;
         }
+        let links_skipped = !skipped.is_empty();
         for line in skipped {
             self.logs.push((LogLevel::Info, line));
         }
@@ -84,6 +87,7 @@ impl Queue {
         if row.phase != Phase::Checking {
             return;
         }
+        row.links_skipped = links_skipped;
         if let (Some(is_folder), RowLabel::One { folder, .. }) = (folder, &mut row.request.label) {
             *folder = is_folder;
         }

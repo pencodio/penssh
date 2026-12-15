@@ -149,6 +149,7 @@ fn same_row_but_bytes(first: &JournalRow, second: &JournalRow) -> bool {
         name,
         count,
         paused,
+        remove_sources,
         files,
     } = first;
     *upload == second.upload
@@ -159,6 +160,7 @@ fn same_row_but_bytes(first: &JournalRow, second: &JournalRow) -> bool {
         && *name == second.name
         && *count == second.count
         && *paused == second.paused
+        && *remove_sources == second.remove_sources
         && files.len() == second.files.len()
         && files
             .iter()

@@ -270,6 +270,7 @@ fn one_job_per_side_and_pause_all_leaves_archive_rows_alone() {
                 name: "IMG_1.jpg".to_owned(),
                 folder: false,
             },
+            remove_sources: false,
         });
         let rows = published(&mut transfers).0;
         assert_eq!(rows[0].state, RowState::Checking);
@@ -382,4 +383,75 @@ fn the_log_names_a_selection_like_a_transfer() {
     assert_eq!(selection_text(&one_folder), "Holiday/");
     assert_eq!(selection_text(&files), "2 files");
     assert_eq!(selection_text(&mixed), "2 items");
+}
+
+#[test]
+fn a_local_paste_copies_in_a_job_row_and_a_cut_on_one_drive_is_renamed_at_once() {
+    use crate::paste::{ClashChoice, PasteKind};
+    let (temp, folder) = pane_with_holiday();
+    runtime().block_on(async {
+        let (done, mut reports) = mpsc::unbounded_channel();
+        let mut transfers = Transfers::new(4, true, done);
+        let holiday = temp.0.join("Holiday");
+        transfers.paste_local(
+            vec![holiday.clone()],
+            folder.clone(),
+            PasteKind::Copy,
+            ClashChoice::KeepBoth,
+        );
+        let prepared = reports.recv().await.unwrap();
+        transfers.finished(prepared);
+        run_jobs(&mut transfers, &mut reports).await;
+        assert!(temp.0.join("Holiday (1)").join("a.txt").is_file());
+        let (rows, lines, _) = published(&mut transfers);
+        assert_eq!(rows[0].icon, RowIcon::Copy);
+        assert_eq!(rows[0].state, RowState::Done);
+        let to = folder.text();
+        assert_eq!(rows[0].name, format!("Copy Holiday/ to {to} (2 files)"));
+        assert_eq!(rows[0].note, "pasted as Holiday (1)");
+        assert_eq!(lines[0], format!("Copy Holiday/ to {to}"));
+        assert!(
+            lines[1].starts_with(&format!("Copied Holiday/ to {to} in ")),
+            "{lines:?}"
+        );
+        assert_eq!(
+            transfers.take_refreshes(),
+            vec![PaneRefresh {
+                side: Side::Local,
+                folders: vec![folder.clone()],
+                select: Some("Holiday (1)".to_owned()),
+            }]
+        );
+
+        let mut sub = folder.clone();
+        sub.parts.push("Holiday (1)".to_owned());
+        transfers.paste_local(
+            vec![holiday.clone()],
+            sub.clone(),
+            PasteKind::Move,
+            ClashChoice::KeepBoth,
+        );
+        let prepared = reports.recv().await.unwrap();
+        transfers.finished(prepared);
+        assert!(!transfers.job_list.running());
+        assert!(!holiday.exists());
+        assert!(
+            temp.0
+                .join("Holiday (1)")
+                .join("Holiday")
+                .join("b.txt")
+                .is_file()
+        );
+        let (rows, lines, _) = published(&mut transfers);
+        assert_eq!(rows.len(), 1, "a rename has no row");
+        assert_eq!(lines, vec![format!("Moved Holiday/ to {}", sub.text())]);
+        assert_eq!(
+            transfers.take_refreshes(),
+            vec![PaneRefresh {
+                side: Side::Local,
+                folders: vec![sub, folder],
+                select: Some("Holiday".to_owned()),
+            }]
+        );
+    });
 }

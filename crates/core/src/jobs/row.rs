@@ -1,4 +1,5 @@
-//! One job row of the Queue tab: its phase, counters, name, note and how the tab shows it.
+//! One job row of the Queue tab (compress, extract, copy, move): its phase, counters, name,
+//! note and how the tab shows it.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -6,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use super::{JobRequest, ON_THE_SERVER};
 use crate::archive::{JobProgress, ProgressCounts};
+use crate::paste::{PasteKind, not_removed_note, renamed_note};
 use crate::sftp::Side;
 use crate::transfer::queue::{
     self, QueueRow, RowButton, RowIcon, RowId, RowState, files_text_grouped, group_thousands,
@@ -40,6 +42,8 @@ pub struct JobRow {
     pub(super) kept: u64,
     /// Members an extract skipped.
     pub(super) skipped: usize,
+    /// The shown names of a move's items whose sources stayed.
+    pub(super) not_removed: Vec<String>,
     /// Why a Failed row failed, without its full stop.
     pub(super) reason: Option<String>,
     /// When the try started.
@@ -95,7 +99,9 @@ impl JobRow {
     /// @return the bytes, 0 while unknown.
     pub(super) fn bytes_total(&self, counts: &ProgressCounts) -> u64 {
         let known = match &self.request {
-            JobRequest::Compress { .. } => self.checked.map_or(0, |(_, bytes)| bytes),
+            JobRequest::Compress { .. } | JobRequest::Paste { .. } => {
+                self.checked.map_or(0, |(_, bytes)| bytes)
+            }
             JobRequest::Extract { size, .. } => size.unwrap_or(0),
         };
         counts.bytes_total.max(known)
@@ -109,7 +115,9 @@ impl JobRow {
     }
 
     /// The row's name: "Compress to Holiday.zip (37 of 128 files)", "Extract site.zip (86
-    /// files)", "Extract backup.tar.gz (1 204 files)" while the total is not known.
+    /// files)", "Extract backup.tar.gz (1 204 files)" while the total is not known, "Copy
+    /// Holiday/ to E:\Backup (37 of 128 files)", "Move IMG_1.jpg to D:\Photos" (one file has no
+    /// count).
     ///
     /// @return the name.
     pub fn name(&self) -> String {
@@ -117,7 +125,15 @@ impl JobRow {
         let base = match &self.request {
             JobRequest::Compress { archive, .. } => format!("Compress to {archive}"),
             JobRequest::Extract { archive, .. } => format!("Extract {archive}"),
+            JobRequest::Paste { kind, what, to, .. } => {
+                format!("{} {what} to {}", kind.verb(), to.text())
+            }
         };
+        let one_file = matches!(&self.request, JobRequest::Paste { entries, .. }
+            if entries.len() == 1 && entries.iter().all(|entry| !entry.folder));
+        if one_file {
+            return base;
+        }
         let files_done = usize::try_from(counts.files_done).unwrap_or(usize::MAX);
         let suffix = match self.phase {
             Phase::Running => match self.files_total(&counts) {
@@ -138,14 +154,18 @@ impl JobRow {
         format!("{base}{suffix}")
     }
 
-    /// The note after the name: "on the server", "kept 3 files that already existed", "skipped
-    /// 2 entries" and a Failed row's reason, joined with " · ".
+    /// The note after the name: "on the server", "pasted as index (1).php", "kept 3 files that
+    /// already existed", "skipped 2 entries", a Failed row's reason and "logs/ was not removed",
+    /// joined with " · ".
     ///
     /// @return the note.
     pub(super) fn note(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
         if self.side == Side::Remote {
             parts.push(ON_THE_SERVER.to_owned());
+        }
+        if let JobRequest::Paste { entries, .. } = &self.request {
+            parts.extend(renamed_note(entries));
         }
         if self.kept > 0 {
             parts.push(if self.kept == 1 {
@@ -167,6 +187,7 @@ impl JobRow {
         if let Some(reason) = &self.reason {
             parts.push(reason.clone());
         }
+        parts.extend(not_removed_note(&self.not_removed));
         parts.join(" · ")
     }
 
@@ -213,10 +234,17 @@ impl JobRow {
         } else {
             0
         };
-        let working = if self.request.is_extract() {
-            "Extracting…"
-        } else {
-            "Compressing…"
+        let (icon, working) = match &self.request {
+            JobRequest::Compress { .. } => (RowIcon::Archive, "Compressing…"),
+            JobRequest::Extract { .. } => (RowIcon::Archive, "Extracting…"),
+            JobRequest::Paste {
+                kind: PasteKind::Copy,
+                ..
+            } => (RowIcon::Copy, "Copying…"),
+            JobRequest::Paste {
+                kind: PasteKind::Move,
+                ..
+            } => (RowIcon::Move, "Moving…"),
         };
         let status = match state {
             RowState::Checking => "Checking…".to_owned(),
@@ -234,7 +262,7 @@ impl JobRow {
         let files_total = self.files_total(&counts);
         QueueRow {
             id: self.id,
-            icon: RowIcon::Archive,
+            icon,
             name: self.name(),
             note: self.note(),
             state,
@@ -267,8 +295,8 @@ impl JobRow {
     }
 }
 
-/// The buttons of an archive row: Cancel while it waits or runs, Retry when it failed, none
-/// when done. Archive rows have no Pause or Resume.
+/// The buttons of a job row: Cancel while it waits or runs, Retry when it failed, none when
+/// done. Job rows have no Pause or Resume.
 ///
 /// @param state the state.
 /// @return the buttons in order.

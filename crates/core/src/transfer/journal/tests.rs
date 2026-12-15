@@ -119,6 +119,7 @@ fn journal(host: &str, written: u64) -> Journal {
                 }),
                 skipped: false,
             }],
+            remove_sources: false,
         }],
     }
 }

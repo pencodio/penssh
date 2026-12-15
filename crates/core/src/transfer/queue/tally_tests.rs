@@ -113,6 +113,7 @@ fn folder_row(name: &str, direction: Direction) -> RowRequest {
             name: name.to_owned(),
             folder: true,
         },
+        remove_sources: false,
     }
 }
 

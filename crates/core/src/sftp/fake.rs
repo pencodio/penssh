@@ -268,6 +268,13 @@ impl Fake {
             command @ (SftpCommand::Compress { .. } | SftpCommand::Extract { .. }) => {
                 self.start_archives(snapshot, command);
             }
+            SftpCommand::Paste {
+                side,
+                to,
+                items,
+                cut,
+                clash,
+            } => self.paste(snapshot, side, to, items, cut, clash),
             // The handle saves bookmarks itself (`SftpHandle::fake_bookmark`).
             SftpCommand::Bookmark { .. } => {}
             // A real-disk fake reads on a thread of the handle (`real_disk_folder_names`).
@@ -558,6 +565,7 @@ fn owned(parts: &[&str]) -> Vec<String> {
 }
 
 mod archives;
+mod paste;
 mod queue;
 
 #[cfg(test)]

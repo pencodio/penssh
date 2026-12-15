@@ -4120,6 +4120,21 @@ for all of "Questions for the owner" that day.
 - Pure helpers in `paste::` for the dialog: the clashing names, the free names, the "into itself"
   check. `SftpHandle::fixtures` (`crates/core/src/sftp/mod.rs:285`) answers `Paste` in memory, and
   `fixtures::queue_2_21()` gives the rows of 2.21.
+- Built in step 2 (`crates/core/src/paste/mod.rs`):
+  - `PasteItems::{Local(Vec<PathBuf>), Remote { folder, names }}` with `side()`, `names()`,
+    `is_empty()`; `ClashChoice::{KeepBoth (default), Skip}`.
+  - `paste_command(into: Side, to: Folder, items, cut, clash) -> SftpCommand`: the command a
+    paste becomes (the table above); the UI sends what it returns. Core also takes a `Paste`
+    whose items belong to the other pane and turns it into the Upload or Download.
+  - `clashing_names(side, names, existing) -> Vec<String>` (2.20's names; letter case ignored
+    on this PC), `free_names(side, names, existing) -> Vec<(name, pasted as)>` (2.20's "paste
+    them as …"), `pasted_into_itself(&items, &to) -> bool`, `comes_from(&items, &to) -> bool`
+    (all items are in `to`: a copy takes free names without 2.20, a cut does nothing),
+    `same_folder(side, a, b)`, and `INTO_ITSELF` ("A folder cannot be pasted into itself.").
+  - Core applies Keep both or Skip to the names that exist when it gets the `Paste`; a name
+    taken after that, before the job starts, gets the next free name whatever the choice.
+  - Until step 5, a `Paste` of server items into the remote pane only logs "Pasting on the server
+    is not available yet." (the fixture window already answers it in memory).
 
 ### Secrets
 

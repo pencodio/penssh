@@ -17,7 +17,11 @@ impl Fake {
     /// @param command the command; others are ignored.
     pub(super) fn handle_queue(&mut self, snapshot: &mut SftpSnapshot, command: SftpCommand) {
         match command {
-            SftpCommand::Upload { paths, to } => {
+            SftpCommand::Upload {
+                paths,
+                to,
+                remove_sources,
+            } => {
                 let names: Vec<String> = paths
                     .iter()
                     .map(|path| {
@@ -30,10 +34,15 @@ impl Fake {
                     .first()
                     .and_then(|path| path.parent())
                     .and_then(Folder::from_local_path);
-                self.add_rows(snapshot, true, from.as_ref(), &names, &to);
+                self.add_rows(snapshot, true, from.as_ref(), &names, &to, remove_sources);
             }
-            SftpCommand::Download { from, names, to } => {
-                self.add_rows(snapshot, false, Some(&from), &names, &to);
+            SftpCommand::Download {
+                from,
+                names,
+                to,
+                remove_sources,
+            } => {
+                self.add_rows(snapshot, false, Some(&from), &names, &to, remove_sources);
             }
             SftpCommand::CancelRow { row } => {
                 let mut rows = (*snapshot.queue).clone();
@@ -219,6 +228,7 @@ impl Fake {
     /// @param from the source folder, when known.
     /// @param names the picked names.
     /// @param to the destination folder.
+    /// @param remove_sources a pasted cut: the rows say their sources go when done.
     fn add_rows(
         &mut self,
         snapshot: &mut SftpSnapshot,
@@ -226,6 +236,7 @@ impl Fake {
         from: Option<&Folder>,
         names: &[String],
         to: &Folder,
+        remove_sources: bool,
     ) {
         if names.is_empty() {
             return;
@@ -253,7 +264,11 @@ impl Fake {
                 } else {
                     name.clone()
                 },
-                note: String::new(),
+                note: match (remove_sources, upload) {
+                    (false, _) => String::new(),
+                    (true, true) => "moved: removed from this PC when done".to_owned(),
+                    (true, false) => "moved: removed from the server when done".to_owned(),
+                },
                 state: RowState::Waiting,
                 status: "Waiting".to_owned(),
                 progress: 0.0,

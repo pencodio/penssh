@@ -469,7 +469,7 @@ fn remove_if_there(path: &Path) -> Result<(), String> {
 ///
 /// @param seconds the seconds (negative before 1970).
 /// @return the time, or None when it does not fit.
-fn system_time(seconds: i64) -> Option<SystemTime> {
+pub(crate) fn system_time(seconds: i64) -> Option<SystemTime> {
     match u64::try_from(seconds) {
         Ok(after) => UNIX_EPOCH.checked_add(Duration::from_secs(after)),
         Err(_) => UNIX_EPOCH.checked_sub(Duration::from_secs(seconds.unsigned_abs())),

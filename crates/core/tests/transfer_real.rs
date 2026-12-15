@@ -442,6 +442,7 @@ fn uploads_and_downloads_keep_sizes_and_times() {
         SftpCommand::Upload {
             paths: vec![file, folder],
             to: remote.clone(),
+            remove_sources: false,
         },
     );
     let done = wait_done(&window, 120);
@@ -483,6 +484,7 @@ fn uploads_and_downloads_keep_sizes_and_times() {
             from: remote.clone(),
             names: vec!["one.bin".to_owned(), "Ảnh chụp".to_owned()],
             to,
+            remove_sources: false,
         },
     );
     wait_done(&window, 120);
@@ -531,6 +533,7 @@ fn upload_and_answer(window: &mut Window, file: &Path, answer: ClashAnswer) {
         SftpCommand::Upload {
             paths: vec![file.to_path_buf()],
             to: remote,
+            remove_sources: false,
         },
     );
     let asked = wait_for(&window.handle, 60, "the file-exists question", |snapshot| {
@@ -564,6 +567,7 @@ fn a_clash_is_answered_with_each_choice() {
         SftpCommand::Upload {
             paths: vec![file.clone()],
             to: remote.clone(),
+            remove_sources: false,
         },
     );
     wait_done(&window, 60);
@@ -631,6 +635,7 @@ fn a_cancelled_upload_leaves_no_part_file() {
         SftpCommand::Upload {
             paths: vec![big],
             to: remote.clone(),
+            remove_sources: false,
         },
     );
     let running = wait_for(&window.handle, 60, "the upload to move", |snapshot| {
@@ -711,6 +716,7 @@ fn prints_the_speed_of_64_mib_next_to_scp() {
         SftpCommand::Upload {
             paths: vec![big.clone()],
             to: remote.clone(),
+            remove_sources: false,
         },
     );
     wait_done(&window, 600);
@@ -726,6 +732,7 @@ fn prints_the_speed_of_64_mib_next_to_scp() {
             from: remote.clone(),
             names: vec!["big.bin".to_owned()],
             to: Folder::from_local_path(&down_folder).unwrap(),
+            remove_sources: false,
         },
     );
     wait_done(&window, 600);
@@ -794,6 +801,7 @@ fn upload_folder_seconds(window: &mut Window, folder: &Path) -> f64 {
         SftpCommand::Upload {
             paths: vec![folder.to_path_buf()],
             to: remote,
+            remove_sources: false,
         },
     );
     wait_done(window, 3_600);
@@ -893,6 +901,7 @@ fn tar_keeps_a_file_that_is_already_there() {
         SftpCommand::Upload {
             paths: vec![old],
             to: remote.clone(),
+            remove_sources: false,
         },
     );
     wait_done(&window, 60);
@@ -1145,6 +1154,7 @@ fn cancel_during_a_batch_upload_leaves_the_destination_unchanged() {
         SftpCommand::Upload {
             paths: vec![folder],
             to: remote.clone(),
+            remove_sources: false,
         },
     );
     let running = wait_for(&window.handle, 120, "the batch to move", |snapshot| {
@@ -1181,6 +1191,7 @@ fn overwrite_for_all_sends_an_overwrite_batch_that_keeps_permission_bits() {
         SftpCommand::Upload {
             paths: vec![folder.clone()],
             to: remote.clone(),
+            remove_sources: false,
         },
     );
     wait_done(&window, 120);
@@ -1201,6 +1212,7 @@ fn overwrite_for_all_sends_an_overwrite_batch_that_keeps_permission_bits() {
         SftpCommand::Upload {
             paths: vec![folder],
             to: remote.clone(),
+            remove_sources: false,
         },
     );
     let asked = wait_for(&window.handle, 60, "the file-exists question", |snapshot| {
@@ -1260,6 +1272,7 @@ fn connecting_removes_temp_entries_older_than_an_hour_and_part_files_older_than_
         SftpCommand::Upload {
             paths: vec![file],
             to: remote,
+            remove_sources: false,
         },
     );
     wait_done(&window, 60);
@@ -1292,6 +1305,7 @@ fn quitting_during_transfers_pauses_and_keeps_the_part_files() {
         SftpCommand::Upload {
             paths: vec![big],
             to: remote.clone(),
+            remove_sources: false,
         },
     );
     wait_done(&window, 600);
@@ -1311,11 +1325,13 @@ fn quitting_during_transfers_pauses_and_keeps_the_part_files() {
     handle.send(SftpCommand::Upload {
         paths: vec![second],
         to: remote.clone(),
+        remove_sources: false,
     });
     handle.send(SftpCommand::Download {
         from: remote.clone(),
         names: vec!["big.bin".to_owned()],
         to: Folder::from_local_path(&down).unwrap(),
+        remove_sources: false,
     });
     wait_for(
         &handle,
@@ -1560,6 +1576,7 @@ fn a_dropped_connection_goes_on_from_the_part_files() {
         SftpCommand::Upload {
             paths: vec![big.clone()],
             to: remote.clone(),
+            remove_sources: false,
         },
     );
     wait_running_past(&window, BIG as u64 / 3);
@@ -1610,6 +1627,7 @@ fn a_dropped_connection_goes_on_from_the_part_files() {
             from: remote.clone(),
             names: vec!["big.bin".to_owned()],
             to: Folder::from_local_path(&down).unwrap(),
+            remove_sources: false,
         },
     );
     wait_running_past(&window, BIG as u64 / 3);
@@ -1654,6 +1672,7 @@ fn pause_resume_a_changed_part_and_cancel_of_a_paused_row() {
         SftpCommand::Upload {
             paths: vec![big.clone()],
             to: remote.clone(),
+            remove_sources: false,
         },
     );
     let running = wait_running_past(&window, BIG as u64 / 3);
@@ -1705,6 +1724,7 @@ fn pause_resume_a_changed_part_and_cancel_of_a_paused_row() {
             from: remote.clone(),
             names: vec!["big.bin".to_owned()],
             to: Folder::from_local_path(&down).unwrap(),
+            remove_sources: false,
         },
     );
     wait_done(&window, 600);
@@ -1722,6 +1742,7 @@ fn pause_resume_a_changed_part_and_cancel_of_a_paused_row() {
         SftpCommand::Upload {
             paths: vec![second],
             to: remote.clone(),
+            remove_sources: false,
         },
     );
     let running = wait_running_past(&window, BIG as u64 / 4);
@@ -1759,6 +1780,7 @@ fn an_overwrite_of_a_read_only_file_goes_on_after_a_pause() {
         SftpCommand::Upload {
             paths: vec![big.clone()],
             to: remote.clone(),
+            remove_sources: false,
         },
     );
     wait_done(&window, 600);
@@ -1772,6 +1794,7 @@ fn an_overwrite_of_a_read_only_file_goes_on_after_a_pause() {
         SftpCommand::Upload {
             paths: vec![big],
             to: remote.clone(),
+            remove_sources: false,
         },
     );
     let asked = wait_for(&window.handle, 60, "the file-exists question", |snapshot| {
@@ -1829,6 +1852,7 @@ fn a_restart_takes_the_journal_back_and_goes_on_from_the_part_files() {
         SftpCommand::Upload {
             paths: vec![seed.clone()],
             to: remote.clone(),
+            remove_sources: false,
         },
     );
     wait_done(&window, 600);
@@ -1854,11 +1878,13 @@ fn a_restart_takes_the_journal_back_and_goes_on_from_the_part_files() {
     first.send(SftpCommand::Upload {
         paths: vec![big.clone()],
         to: remote.clone(),
+        remove_sources: false,
     });
     first.send(SftpCommand::Download {
         from: remote.clone(),
         names: vec!["seed.bin".to_owned()],
         to: Folder::from_local_path(&down).unwrap(),
+        remove_sources: false,
     });
     wait_for(&first, 120, "both rows to move", |snapshot| {
         snapshot.queue.len() == 2
@@ -1949,6 +1975,7 @@ fn a_restart_takes_the_journal_back_and_goes_on_from_the_part_files() {
             from: remote,
             names: vec!["big.bin".to_owned()],
             to: Folder::from_local_path(&back).unwrap(),
+            remove_sources: false,
         },
     );
     wait_done(&window, 600);
@@ -1968,6 +1995,7 @@ fn a_read_only_part_goes_on_and_keeps_its_mode() {
         SftpCommand::Upload {
             paths: vec![big],
             to: remote.clone(),
+            remove_sources: false,
         },
     );
     let running = wait_running_past(&window, BIG as u64 / 3);
@@ -2013,6 +2041,7 @@ fn a_window_idle_longer_than_the_keepalive_still_transfers() {
         SftpCommand::Upload {
             paths: vec![first],
             to: remote.clone(),
+            remove_sources: false,
         },
     );
     wait_done(&window, 120);
@@ -2029,6 +2058,7 @@ fn a_window_idle_longer_than_the_keepalive_still_transfers() {
         SftpCommand::Upload {
             paths: vec![second.clone()],
             to: remote.clone(),
+            remove_sources: false,
         },
     );
     let back = window.local.join("back");
@@ -2041,6 +2071,7 @@ fn a_window_idle_longer_than_the_keepalive_still_transfers() {
             from: remote,
             names: vec!["first.bin".to_owned(), "second.bin".to_owned()],
             to: Folder::from_local_path(&back).unwrap(),
+            remove_sources: false,
         },
     );
     wait_done(&window, 120);

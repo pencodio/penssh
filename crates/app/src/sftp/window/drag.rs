@@ -193,7 +193,11 @@ impl SftpWindow {
             return;
         }
         let to = self.remote.folder();
-        self.handle.send(SftpCommand::Upload { paths, to });
+        self.handle.send(SftpCommand::Upload {
+            paths,
+            to,
+            remove_sources: false,
+        });
         self.bottom_tab = BottomTab::Queue;
     }
 
@@ -313,7 +317,12 @@ impl SftpWindow {
             });
             return;
         }
-        self.handle.send(SftpCommand::Download { from, names, to });
+        self.handle.send(SftpCommand::Download {
+            from,
+            names,
+            to,
+            remove_sources: false,
+        });
         self.bottom_tab = BottomTab::Queue;
     }
 }

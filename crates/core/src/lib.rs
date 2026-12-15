@@ -16,6 +16,7 @@ pub mod jobs;
 pub mod local;
 pub mod openssh;
 pub mod other_programs;
+pub mod paste;
 pub mod paths;
 pub mod pipe_names;
 pub mod places;

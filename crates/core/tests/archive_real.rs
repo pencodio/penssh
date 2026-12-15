@@ -505,6 +505,7 @@ fn an_archive_with_an_escaping_member_writes_nothing_outside_the_destination() {
     window.handle.send(SftpCommand::Upload {
         paths: vec![zip_path],
         to: remote.clone(),
+        remove_sources: false,
     });
     wait_finished(&window, 60);
     window.handle.send(SftpCommand::ClearFinished);
