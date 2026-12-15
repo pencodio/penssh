@@ -4082,9 +4082,30 @@ for all of "Questions for the owner" that day.
 - Cancel and closing the window send `kill -TERM <pid>` as M12 does. So that the running `cp`
   or `mv` stops too, the script runs it in the background and waits for it, with a trap that
   passes the signal on (`trap 'kill "$c" 2>/dev/null; exit 143' TERM`, then `cp … & c=$!; wait
-  "$c"`); the coder writes the final script from this shape. The item being copied is then
-  removed (`rm -rf -- "$d"`, only a target the script created this run). A lost connection fails
-  the row with M12's sentence; Retry removes that item first.
+  "$c"`); the coder writes the final script from this shape. A lost connection fails the row
+  with M12's sentence.
+- What stays on the server (owner, 2026-12-15):
+  - A move's target is never removed, on Cancel or Retry: `mv` across file systems may already
+    be deleting the source, so the target may be the only full copy.
+  - A copy item that failed keeps its half copy; the row is Failed with the reason. A copy's
+    half copy is removed only on Cancel (the item being copied, by the trap once `cp` ended;
+    `rm -rf -- "$d"`, only a target the script created this run) or on Retry (the item being
+    copied when the connection broke, and the items that failed), and only after the old
+    process has really ended.
+  - The server does not stop a command whose connection broke, so the script of a try that
+    broke may still run. PenSSH sends the next item's paths only after the last item ended, so
+    that script does at most the item it is on. Before a Retry removes anything, PenSSH stops
+    that script over a new exec (`kill -TERM <pid>`, `kill -KILL` after 5 s) and waits until it
+    ended; a process id whose command line is not a PenSSH script is left alone. If its end
+    cannot be confirmed, the row stays Failed with "The earlier try may still be running on the
+    server. Try again later."
+- Log after the tools check, only when `cp` or `mv` is missing: "Copy tools on the server: cp
+  (mv not found)", "Copy tools on the server: none (cp and mv not found)".
+- Limit: another program may create the same name between the script's exists check and `cp`
+  or `mv`. `cp -n` and `mv -n` are not used: what they do when they skip (exit status, message)
+  differs between servers, so a skipped item could count as done. A file made in that moment can
+  be overwritten, and a folder made in that moment gets the item inside it. PenSSH removes
+  nothing in that case.
 
 ### Windows clipboard
 
