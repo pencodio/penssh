@@ -199,10 +199,11 @@ runs again. Jobs on your PC are not affected by a lost connection.
 ## Closing the window or quitting
 
 Archive jobs cannot be paused, so closing stops them. The close dialog of the SFTP window says
-"Closing stops 2 compress, extract, copy or move jobs." When you quit PenSSH with SFTP windows that have work
-left, the **Quit PenSSH?** dialog lists them and says "Compress, extract, copy and move jobs stop." after the
+"Closing stops 2 compress, extract, copy, move or delete jobs." When you quit PenSSH with SFTP windows that have work
+left, the **Quit PenSSH?** dialog lists them and says "Compress, extract, copy, move and delete jobs stop." after the
 sentence about transfers, when both kinds of work exist.
 
 ## See also
 
 - [Cut, copy and paste](copy-paste.md) uses the same job rows.
+- [Deleting on the server](delete.md) has job rows too.

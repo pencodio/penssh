@@ -70,7 +70,8 @@ window, PenSSH crashes), the part file stays, so the transfer can go on from whe
 ## The Queue tab
 
 Every transfer is a row in the **Queue** tab. Compress and extract jobs are rows too; see
-[Compress and extract](archives.md). A transfer row is one file, one folder, or, when you upload 50
+[Compress and extract](archives.md). So are big deletes on the server; see
+[Deleting on the server](delete.md). A transfer row is one file, one folder, or, when you upload 50
 or more plain files from one folder, one row for all of them ("412 files"). The number on the tab
 is the number of rows.
 
@@ -346,7 +347,7 @@ SFTP window has such work. It lists each busy window, for example "web-01: 3 tra
 open for editing". The dialog says "Quitting pauses transfers, which can be resumed the next time you open the host."
 **Quit** pauses them in the same way. Compress and extract jobs cannot be paused: when a window
 has some, the line adds them ("web-01: 3 transfers, 2 archive jobs, 1 file open for editing") and
-the dialog adds "Compress, extract, copy and move jobs stop." **Cancel** keeps PenSSH running. Without such
+the dialog adds "Compress, extract, copy, move and delete jobs stop." **Cancel** keeps PenSSH running. Without such
 work, windows and PenSSH close at once.
 
 See also [Permissions and owners on the server](permissions.md) and

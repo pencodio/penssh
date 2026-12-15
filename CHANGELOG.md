@@ -56,6 +56,11 @@ First release.
   The listings are quiet: no Loading cover, the selection stays and the list does not scroll.
   A deleted folder moves the pane to the nearest folder above, with a Log line. USB, SD and CD
   drives, a network drive that went away and network servers that send no changes still need F5.
+- Delete folders and many items on the server fast: PenSSH runs the server's own `rm -rf` in one
+  script, or SFTP with many requests at once when the server has no `rm`. A big delete is a Queue
+  row with a count and Cancel (no Retry; what was deleted stays deleted). PenSSH never deletes `/`,
+  your home folder or an item right under `/`, and the Delete dialog says when folders go with
+  everything in them.
 - Each host remembers the last folder of both panes. Bookmark folders in either pane with the
   Bookmarks button or Ctrl+D (up to 50 per list).
 - Browse a server in a two-pane SFTP window: connect with host key checks, password or key login,

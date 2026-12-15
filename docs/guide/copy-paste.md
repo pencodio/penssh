@@ -71,7 +71,9 @@ file. While the row runs, its note says "moved: removed from this PC when done" 
 from the server when done". Then:
 
 - Sources on your PC go to the Recycle Bin, as **Delete** does.
-- Sources on the server are deleted for good.
+- Sources on the server are deleted for good, with the safety rules of
+  [Deleting on the server](delete.md): PenSSH never deletes `/`, your home folder or an item
+  right under `/`.
 
 If a source stays, the row says "<name> was not removed" and the Log says "<name> was not
 removed: <reason>".
