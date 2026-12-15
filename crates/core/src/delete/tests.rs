@@ -1,11 +1,13 @@
 //! Unit tests of the safety rules of a delete on the server, the quick-or-job choice and the
 //! texts.
 
+use super::remote::checked_delete;
 use super::{
-    NOT_CONNECTED, ROOT_FOLDER, check_paths, check_real_paths, check_targets, connection_lost,
-    needs_job, under_item_folder,
+    NOT_CONNECTED, ROOT_FOLDER, check_named_path, check_paths, check_real_paths, check_targets,
+    connection_lost, needs_job, under_item_folder,
 };
 use crate::entry::{Entry, EntryKind};
+use crate::jobs::progress::JobProgress;
 use crate::sftp::Folder;
 use crate::sftp::fake_fs::{FakeFs, REFUSED};
 
@@ -398,4 +400,77 @@ fn full_paths_of_cut_sources_and_half_copies_meet_the_same_rules() {
     );
     // One refused path refuses them all.
     assert!(check_paths(&names(&["/srv/a", "/home/me"]), Some(&home)).is_err());
+}
+
+#[test]
+fn a_named_path_needs_a_plain_name_that_is_its_last_part() {
+    assert_eq!(check_named_path("/srv/www/logs", "logs"), Ok(()));
+    assert_eq!(
+        check_named_path("/srv/www/a/b", "a/b"),
+        Err("a/b is not a name PenSSH can delete.".to_owned())
+    );
+    assert_eq!(
+        check_named_path("/srv/www/..", ".."),
+        Err(".. is not a name PenSSH can delete.".to_owned())
+    );
+    assert_eq!(
+        check_named_path("/srv/www/other", "logs"),
+        Err("logs is not a name PenSSH can delete.".to_owned())
+    );
+}
+
+/// Runs the delete of `delete_paths` on a tree in memory: the safety rules, then the SFTP
+/// delete when they pass.
+///
+/// @param tree the tree.
+/// @param paths the full paths.
+/// @param home the login folder.
+/// @return the result, and whether the delete ran.
+fn delete_on_tree(
+    tree: &FakeFs,
+    paths: &[&str],
+    home: Option<&Folder>,
+) -> (Result<(), String>, bool) {
+    let progress = JobProgress::default();
+    let ran = std::cell::Cell::new(false);
+    let result = runtime().block_on(checked_delete(tree, &names(paths), home, |checked| {
+        ran.set(true);
+        let progress = &progress;
+        async move { super::sftp::delete(tree, &checked, progress).await }
+    }));
+    (result, ran.get())
+}
+
+#[test]
+fn cut_sources_and_half_copies_are_refused_by_the_rules_and_nothing_is_deleted() {
+    let home = home();
+    // A path that is home by its real path, beside one that may go: neither goes.
+    let tree = linked_home();
+    let (result, ran) = delete_on_tree(&tree, &["/srv/www/old", "/data/me"], Some(&home));
+    assert_eq!(
+        result,
+        Err("me is your home folder on the server. PenSSH does not delete it.".to_owned())
+    );
+    assert!(!ran);
+    assert!(tree.has("/home/me/site") && tree.has("/srv/www/old"));
+    // The root folder and a top-level item.
+    let (result, ran) = delete_on_tree(&tree, &["/"], Some(&home));
+    assert_eq!((result, ran), (Err(ROOT_FOLDER.to_owned()), false));
+    let (result, ran) = delete_on_tree(&tree, &["/srv/www/old", "/usr"], Some(&home));
+    assert_eq!(
+        (result, ran),
+        (
+            Err("usr is a top-level item of the server. PenSSH does not delete it.".to_owned()),
+            false
+        )
+    );
+    // Without a known home folder.
+    let (result, ran) = delete_on_tree(&tree, &["/srv/www/old"], None);
+    assert_eq!((result, ran), (Err(NOT_CONNECTED.to_owned()), false));
+    assert!(tree.has("/usr") && tree.has("/srv/www/old"));
+    // A path that may go goes.
+    let (result, ran) = delete_on_tree(&tree, &["/srv/www/old"], Some(&home));
+    assert_eq!((result, ran), (Ok(()), true));
+    assert!(!tree.has("/srv/www/old"));
+    assert!(tree.has("/home/me/site"));
 }

@@ -597,8 +597,13 @@ fn heard_line(
             token: token.to_owned(),
         })),
         // Only a target the copy made itself is ever removed; a move never makes one, so its
-        // target is never deleted (owner, 2026-12-15).
-        ScriptLine::Made(index) => progress.set_leftover(target(index)),
+        // target is never deleted (owner, 2026-12-15). A target whose name is not plain (rule
+        // 1 of a delete on the server) is never noted.
+        ScriptLine::Made(index) => progress.set_leftover(target(index).filter(|made| {
+            entries
+                .get(*index)
+                .is_some_and(|entry| crate::delete::check_named_path(made, &entry.name).is_ok())
+        })),
         ScriptLine::Done(index) => {
             progress.add_file();
             progress.add_bytes(sizes.get(*index).copied().unwrap_or(0));

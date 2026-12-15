@@ -9,6 +9,8 @@ use super::{DeleteDone, check_paths, check_real_paths, connection_lost, not_a_na
 use crate::archive::remote::{CommandOutput, Ended, Ran, Server, run};
 use crate::archive::{ArchiveTools, ToolSet};
 use crate::jobs::progress::{DeleteWay, JobError, JobProgress};
+use crate::sftp::Folder;
+use crate::sftp::remote::RemoteFs;
 
 /// Deletes checked items on the server: with `rm` when the probe found it, else over SFTP; an
 /// item whose path has a line break always over SFTP (no script ever sees it). Each deleted
@@ -69,12 +71,37 @@ pub async fn delete_paths(
     progress: &JobProgress,
 ) -> Result<(), String> {
     let home = server.home.as_ref();
+    checked_delete(server.sftp.as_ref(), paths, home, |checked| async move {
+        delete(server, &checked, server.tools, progress).await
+    })
+    .await
+}
+
+/// The safety rules and the result of [`delete_paths`], with the delete itself given, so the
+/// rules can be tested on a tree in memory.
+///
+/// @param sftp the window's first session.
+/// @param paths the full paths.
+/// @param home the login folder, or None when it is not known (every path is refused).
+/// @param run deletes the checked paths; it is not called when a path is refused.
+/// @return the first refusal's or failure's sentence.
+pub(crate) async fn checked_delete<S, R, F>(
+    sftp: &S,
+    paths: &[String],
+    home: Option<&Folder>,
+    run: R,
+) -> Result<(), String>
+where
+    S: RemoteFs,
+    R: FnOnce(Vec<String>) -> F,
+    F: Future<Output = Result<DeleteDone, JobError>>,
+{
     let first = |refused: Vec<(String, String)>| refused.into_iter().next().map(|(_, why)| why);
     let checked = check_paths(paths, home).map_err(|refused| first(refused).unwrap_or_default())?;
-    if let Some(reason) = first(check_real_paths(server.sftp.as_ref(), &checked, home).await) {
+    if let Some(reason) = first(check_real_paths(sftp, &checked, home).await) {
         return Err(reason);
     }
-    match delete(server, &checked, server.tools, progress).await {
+    match run(checked).await {
         Ok(done) => first(done.failures).map_or(Ok(()), Err),
         Err(JobError::Stopped) => Err("The delete was stopped.".to_owned()),
         Err(JobError::Failed(reason)) => Err(reason),

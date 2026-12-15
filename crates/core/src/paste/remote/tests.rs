@@ -310,3 +310,19 @@ fn only_a_target_the_copy_made_is_noted_as_a_half_copy() {
         })
     );
 }
+
+#[test]
+fn a_made_target_whose_name_is_not_plain_is_never_noted_for_a_delete() {
+    // A server listed the name `x/y`: its target path reads as `/srv/b/x/y`.
+    let entries = vec![entry("x/y")];
+    let pairs = pairs(&["x/y"]);
+    let progress = JobProgress::default();
+    let hear_line = |line: ScriptLine| heard_line(&line, "t", &entries, &pairs, &[1], &progress);
+    hear_line(ScriptLine::Started(0));
+    hear_line(ScriptLine::Made(0));
+    assert_eq!(progress.leftover(), None);
+    hear_line(ScriptLine::Failed(0));
+    let earlier = progress.earlier_try();
+    assert!(earlier.half_copies.is_empty());
+    assert_eq!(earlier.cut, None);
+}

@@ -32,8 +32,9 @@ impl Transfers {
                             .await
                             .unwrap_or_else(|_| Err("The removal stopped unexpectedly.".to_owned()))
                     }
-                    Direction::Download => match server {
-                        Some(server) => {
+                    Direction::Download => match (server, named_sources(&removal)) {
+                        (_, Err(reason)) => Err(reason),
+                        (Some(server), Ok(())) => {
                             let progress = JobProgress::default();
                             crate::delete::remote::delete_paths(
                                 &server,
@@ -42,7 +43,7 @@ impl Transfers {
                             )
                             .await
                         }
-                        None => Err(NOT_CONNECTED.to_owned()),
+                        (None, Ok(())) => Err(NOT_CONNECTED.to_owned()),
                     },
                 };
                 let _ = done.send(TransferDone::Removed { removal, result });
@@ -97,6 +98,21 @@ impl Transfers {
     }
 }
 
+/// Rule 1 of a delete on the server for the sources of a row of one item: its picked name is
+/// plain and is the last part of each source path.
+///
+/// @param removal the row's sources.
+/// @return Ok, or the refusal.
+fn named_sources(removal: &SourceRemoval) -> Result<(), String> {
+    match &removal.name {
+        Some(name) => removal
+            .sources
+            .iter()
+            .try_for_each(|source| crate::delete::check_named_path(source, name)),
+        None => Ok(()),
+    }
+}
+
 /// The folder a path of a pane is in.
 ///
 /// @param side the pane.
@@ -109,5 +125,34 @@ pub(super) fn parent_folder(side: Side, path: &str) -> Option<Folder> {
             let mut folder = Folder::from_remote_path(path);
             folder.parts.pop().map(|_| folder)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::named_sources;
+    use crate::transfer::Direction;
+    use crate::transfer::queue::SourceRemoval;
+
+    fn removal(source: &str, name: Option<&str>) -> SourceRemoval {
+        SourceRemoval {
+            row: 1,
+            direction: Direction::Download,
+            sources: vec![source.to_owned()],
+            name: name.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_cut_source_whose_listed_name_is_not_plain_is_refused() {
+        assert_eq!(
+            named_sources(&removal("/srv/www/logs", Some("logs"))),
+            Ok(())
+        );
+        assert_eq!(
+            named_sources(&removal("/srv/www/a/b", Some("a/b"))),
+            Err("a/b is not a name PenSSH can delete.".to_owned())
+        );
+        assert_eq!(named_sources(&removal("/srv/www/a/b", None)), Ok(()));
     }
 }

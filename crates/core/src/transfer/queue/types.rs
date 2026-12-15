@@ -208,6 +208,8 @@ pub struct SourceRemoval {
     pub direction: Direction,
     /// The row's full source paths.
     pub sources: Vec<String>,
+    /// The picked item's name, for a row of one item (a delete on the server checks it).
+    pub name: Option<String>,
 }
 
 /// One file up or down, as the window's task runs it.

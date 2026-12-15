@@ -2,7 +2,7 @@
 //! `remove_sources` asks the window to remove its sources once it ended Done with no file
 //! failed or skipped; otherwise they stay, with a Log line and a row note.
 
-use super::{Direction, ItemState, LogLevel, Queue, Removal, Row, RowId, SourceRemoval};
+use super::{Direction, ItemState, LogLevel, Queue, Removal, Row, RowId, RowLabel, SourceRemoval};
 use crate::paste::{kept_reason, not_removed_line, not_removed_note};
 
 impl Queue {
@@ -39,6 +39,10 @@ impl Queue {
                     row: row.id,
                     direction: row.request.direction,
                     sources: row.request.sources.clone(),
+                    name: match &row.request.label {
+                        RowLabel::One { name, .. } => Some(name.clone()),
+                        RowLabel::Files(_) => None,
+                    },
                 });
             }
         }

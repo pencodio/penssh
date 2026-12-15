@@ -108,6 +108,23 @@ pub fn check_paths(
     }
 }
 
+/// Rule 1 for a full path whose item's own name is known (the source of a pasted cut, with
+/// the name its row was picked by): the name must be plain and be the path's last part, so a
+/// server name like `a/b` does not pass as the path `<folder>/a/b`.
+///
+/// @param path the full path.
+/// @param name the item's name as the server listed it.
+/// @return Ok, or the refusal.
+pub fn check_named_path(path: &str, name: &str) -> Result<(), String> {
+    let plain = !(name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']));
+    let last = path.rsplit('/').next().unwrap_or_default();
+    if plain && last == name {
+        Ok(())
+    } else {
+        Err(not_a_name(name))
+    }
+}
+
 /// Checks one item of [`check_targets`].
 ///
 /// @param folder the pane's folder.
