@@ -306,7 +306,7 @@ fn back_to_waiting(row: &mut QueueRow) {
     "Waiting".clone_into(&mut row.status);
     row.note.clear();
     row.buttons = if row.icon.is_job() {
-        crate::archive::jobs::job_buttons_for(RowState::Waiting)
+        crate::jobs::job_buttons_for(RowState::Waiting)
     } else {
         queue::buttons_for(RowState::Waiting)
     };

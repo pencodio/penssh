@@ -1,0 +1,281 @@
+//! One job row of the Queue tab: its phase, counters, name, note and how the tab shows it.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use super::{JobRequest, ON_THE_SERVER};
+use crate::archive::{JobProgress, ProgressCounts};
+use crate::sftp::Side;
+use crate::transfer::queue::{
+    self, QueueRow, RowButton, RowIcon, RowId, RowState, files_text_grouped, group_thousands,
+};
+
+/// Where a row is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Phase {
+    /// Waiting for its side to be free.
+    Waiting,
+    /// A compress walks its sources.
+    Checking,
+    Running,
+    Done,
+    Failed,
+}
+
+/// One job row (compress or extract; step 2 of Milestone 13 adds copy and move).
+#[derive(Debug)]
+pub struct JobRow {
+    pub id: RowId,
+    pub side: Side,
+    pub request: JobRequest,
+    pub(super) phase: Phase,
+    /// The counters and stop flag of the try that runs (a new one for each try).
+    pub(super) progress: Arc<JobProgress>,
+    /// The files and bytes Checking found (a compress).
+    pub(super) checked: Option<(u64, u64)>,
+    /// The files of a Done row.
+    pub(super) done_files: u64,
+    /// Files an extract kept because they existed.
+    pub(super) kept: u64,
+    /// Members an extract skipped.
+    pub(super) skipped: usize,
+    /// Why a Failed row failed, without its full stop.
+    pub(super) reason: Option<String>,
+    /// When the try started.
+    pub(super) started: Option<Instant>,
+    /// (time, bytes done) over the last 3 s while Running, for the speed.
+    pub(super) samples: VecDeque<(Instant, u64)>,
+    /// The counters when the try ended (a Done or Failed row keeps its bar).
+    pub(super) last: Option<ProgressCounts>,
+    /// A job on the server whose try was cut (a lost connection): its part file or the file
+    /// the tool named last, which the next try deletes first.
+    pub(super) leftover: Option<String>,
+}
+
+impl JobRow {
+    /// Tells whether the row's job is Checking or Running.
+    ///
+    /// @return true while it holds its side.
+    pub(super) fn busy(&self) -> bool {
+        matches!(self.phase, Phase::Checking | Phase::Running)
+    }
+
+    /// Tells whether the row ended.
+    ///
+    /// @return true when Done or Failed.
+    pub(super) fn finished(&self) -> bool {
+        matches!(self.phase, Phase::Done | Phase::Failed)
+    }
+
+    /// The counters to show: the running try's, or the last ones of an ended try.
+    ///
+    /// @return the counts.
+    pub(super) fn counts(&self) -> ProgressCounts {
+        match self.last {
+            Some(last) if !self.busy() => last,
+            _ => self.progress.counts(),
+        }
+    }
+
+    /// The number of files of the row, once known: the job's own count, else Checking's.
+    ///
+    /// @param counts the counters.
+    /// @return the count, or None while it is not known (a tar extract).
+    pub(super) fn files_total(&self, counts: &ProgressCounts) -> Option<u64> {
+        counts
+            .files_total
+            .or_else(|| self.checked.map(|(files, _)| files))
+    }
+
+    /// The bytes of the row in all: the sources' total (a compress) or the archive's size (an
+    /// extract).
+    ///
+    /// @param counts the counters.
+    /// @return the bytes, 0 while unknown.
+    pub(super) fn bytes_total(&self, counts: &ProgressCounts) -> u64 {
+        let known = match &self.request {
+            JobRequest::Compress { .. } => self.checked.map_or(0, |(_, bytes)| bytes),
+            JobRequest::Extract { size, .. } => size.unwrap_or(0),
+        };
+        counts.bytes_total.max(known)
+    }
+
+    /// The bar has no known end: an extract on the server while it runs.
+    ///
+    /// @return true when the bar is drawn hatched.
+    pub(super) fn hatched(&self) -> bool {
+        self.side == Side::Remote && self.request.is_extract() && self.phase == Phase::Running
+    }
+
+    /// The row's name: "Compress to Holiday.zip (37 of 128 files)", "Extract site.zip (86
+    /// files)", "Extract backup.tar.gz (1 204 files)" while the total is not known.
+    ///
+    /// @return the name.
+    pub fn name(&self) -> String {
+        let counts = self.counts();
+        let base = match &self.request {
+            JobRequest::Compress { archive, .. } => format!("Compress to {archive}"),
+            JobRequest::Extract { archive, .. } => format!("Extract {archive}"),
+        };
+        let files_done = usize::try_from(counts.files_done).unwrap_or(usize::MAX);
+        let suffix = match self.phase {
+            Phase::Running => match self.files_total(&counts) {
+                Some(total) => format!(
+                    " ({} of {})",
+                    group_thousands(files_done),
+                    files_text_grouped(usize::try_from(total).unwrap_or(usize::MAX))
+                ),
+                None if files_done > 0 => format!(" ({})", files_text_grouped(files_done)),
+                None => String::new(),
+            },
+            Phase::Done => format!(
+                " ({})",
+                files_text_grouped(usize::try_from(self.done_files).unwrap_or(usize::MAX))
+            ),
+            Phase::Waiting | Phase::Checking | Phase::Failed => String::new(),
+        };
+        format!("{base}{suffix}")
+    }
+
+    /// The note after the name: "on the server", "kept 3 files that already existed", "skipped
+    /// 2 entries" and a Failed row's reason, joined with " · ".
+    ///
+    /// @return the note.
+    pub(super) fn note(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if self.side == Side::Remote {
+            parts.push(ON_THE_SERVER.to_owned());
+        }
+        if self.kept > 0 {
+            parts.push(if self.kept == 1 {
+                "kept 1 file that already existed".to_owned()
+            } else {
+                format!(
+                    "kept {} files that already existed",
+                    group_thousands(usize::try_from(self.kept).unwrap_or(usize::MAX))
+                )
+            });
+        }
+        if self.skipped > 0 {
+            parts.push(if self.skipped == 1 {
+                "skipped 1 entry".to_owned()
+            } else {
+                format!("skipped {} entries", group_thousands(self.skipped))
+            });
+        }
+        if let Some(reason) = &self.reason {
+            parts.push(reason.clone());
+        }
+        parts.join(" · ")
+    }
+
+    /// Bytes per second over the last 3 s while Running.
+    ///
+    /// @param now the time.
+    /// @return the speed, 0 without enough samples.
+    pub(super) fn speed(&self, now: Instant) -> u64 {
+        let Some(&(since, done_then)) = self.samples.front() else {
+            return 0;
+        };
+        let span = now.saturating_duration_since(since);
+        if span < Duration::from_millis(200) {
+            return 0;
+        }
+        let moved = self.progress.counts().bytes_done.saturating_sub(done_then);
+        let millis = u64::try_from(span.as_millis()).unwrap_or(u64::MAX).max(1);
+        moved.saturating_mul(1000) / millis
+    }
+
+    /// The row as the Queue tab shows it.
+    ///
+    /// @param now the time.
+    /// @return the row.
+    pub(super) fn view(&self, now: Instant) -> QueueRow {
+        let counts = self.counts();
+        let state = match self.phase {
+            Phase::Waiting => RowState::Waiting,
+            Phase::Checking => RowState::Checking,
+            Phase::Running => RowState::Running,
+            Phase::Done => RowState::Done,
+            Phase::Failed => RowState::Failed,
+        };
+        let hatched = self.hatched();
+        let bytes_total = self.bytes_total(&counts);
+        // A Done row shows a full bar.
+        let bytes_done = if state == RowState::Done {
+            bytes_total
+        } else {
+            counts.bytes_done.min(bytes_total)
+        };
+        let speed_bytes = if state == RowState::Running && !hatched {
+            self.speed(now)
+        } else {
+            0
+        };
+        let working = if self.request.is_extract() {
+            "Extracting…"
+        } else {
+            "Compressing…"
+        };
+        let status = match state {
+            RowState::Checking => "Checking…".to_owned(),
+            RowState::Running if hatched => working.to_owned(),
+            RowState::Running => {
+                match queue::seconds_left(bytes_total.saturating_sub(bytes_done), speed_bytes) {
+                    Some(seconds) => queue::format_time_left(seconds),
+                    None => working.to_owned(),
+                }
+            }
+            RowState::Done => "Done".to_owned(),
+            RowState::Failed => "Failed".to_owned(),
+            _ => "Waiting".to_owned(),
+        };
+        let files_total = self.files_total(&counts);
+        QueueRow {
+            id: self.id,
+            icon: RowIcon::Archive,
+            name: self.name(),
+            note: self.note(),
+            state,
+            status,
+            progress: if hatched {
+                0.0
+            } else {
+                queue::fraction(bytes_done, bytes_total, state == RowState::Done)
+            },
+            size: if bytes_total > 0 || state == RowState::Done {
+                queue::format_size(bytes_total)
+            } else {
+                String::new()
+            },
+            speed: if speed_bytes > 0 {
+                queue::format_speed(speed_bytes)
+            } else {
+                String::new()
+            },
+            buttons: job_buttons_for(state),
+            bytes_done,
+            bytes_total,
+            speed_bytes,
+            files_done: usize::try_from(counts.files_done).unwrap_or(usize::MAX),
+            files_total: files_total.map_or(0, |total| usize::try_from(total).unwrap_or(0)),
+            files_known: files_total.is_some(),
+            waiting_for_connection: false,
+            hatched,
+        }
+    }
+}
+
+/// The buttons of an archive row: Cancel while it waits or runs, Retry when it failed, none
+/// when done. Archive rows have no Pause or Resume.
+///
+/// @param state the state.
+/// @return the buttons in order.
+pub fn job_buttons_for(state: RowState) -> Vec<RowButton> {
+    match state {
+        RowState::Checking | RowState::Waiting | RowState::Running => vec![RowButton::Cancel],
+        RowState::Failed => vec![RowButton::Retry],
+        _ => Vec::new(),
+    }
+}

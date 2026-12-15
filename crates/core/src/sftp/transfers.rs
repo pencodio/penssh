@@ -224,7 +224,7 @@ pub(super) struct Transfers {
     /// Error banners to show: (title, reason).
     banners: Vec<(String, String)>,
     /// The compress and extract rows.
-    job_list: crate::archive::jobs::JobList,
+    job_list: crate::jobs::JobList,
     /// The tasks of the running archive jobs.
     archive_tasks: std::collections::HashMap<RowId, JoinHandle<()>>,
     /// Panes to list again after archive jobs ended.
@@ -273,7 +273,7 @@ impl Transfers {
             banners: Vec::new(),
             job_list: {
                 // Remote rows wait until the window is connected.
-                let mut jobs = crate::archive::jobs::JobList::new();
+                let mut jobs = crate::jobs::JobList::new();
                 jobs.set_server_online(false);
                 jobs
             },

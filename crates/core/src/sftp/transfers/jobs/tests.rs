@@ -191,7 +191,7 @@ fn an_extract_lists_again_every_folder_above_its_destination() {
     let deep = Folder::from_remote_path("/srv/www/new/site");
     let refresh = PaneRefresh::after(
         Side::Remote,
-        &crate::archive::jobs::JobRequest::Extract {
+        &crate::jobs::JobRequest::Extract {
             folder: Folder::from_remote_path("/srv/www"),
             archive: "site.tar.gz".to_owned(),
             into: deep.clone(),

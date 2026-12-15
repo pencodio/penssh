@@ -1,6 +1,6 @@
 //! The fixture rows of the Queue tab (screens 2.1b, 2.1f, 2.1g, 2.1h, 2.19, 2.21).
 
-use crate::archive::jobs::{ON_THE_SERVER, job_buttons_for};
+use crate::jobs::{ON_THE_SERVER, job_buttons_for};
 use crate::transfer::queue::{self, QueueRow, QueueSummary, RowIcon, RowState};
 
 /// The state of a fixture transfer.

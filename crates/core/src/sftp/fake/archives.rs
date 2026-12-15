@@ -6,8 +6,8 @@
 
 use super::queue::set_rows;
 use super::{Fake, Source};
-use crate::archive::jobs::{ON_THE_SERVER, job_buttons_for};
 use crate::entry::{Entry, EntryKind};
+use crate::jobs::{ON_THE_SERVER, job_buttons_for};
 use crate::sftp::transfers::{extract_destination, selection_text};
 use crate::sftp::{Folder, ListKind, SftpCommand, SftpSnapshot, Side};
 use crate::ssh::LogLevel;

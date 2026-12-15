@@ -1,5 +1,5 @@
 //! Compress and extract jobs in a window's task (docs/spec.md, Milestone 12, "Local jobs" and
-//! "When a job ends"). The rows are kept by `archive::jobs::JobList`, next to the transfer
+//! "When a job ends"). The rows are kept by `jobs::JobList`, next to the transfer
 //! queue and the opened files; this file starts the jobs it hands out (at most one local and one
 //! remote at a time, outside the transfer slots), takes how they ended, and tells the window
 //! which pane to list again.
@@ -18,9 +18,9 @@ use std::time::Instant;
 use russh::client::Handle;
 
 use super::{TransferDone, Transfers, lock};
-use crate::archive::jobs::{JobRequest, JobStart};
 use crate::archive::remote::{self, Server};
 use crate::archive::{self, ArchiveTools, CompressDone, ExtractDone, JobError, JobProgress, names};
+use crate::jobs::{JobRequest, JobStart};
 use crate::sftp::{Folder, Side};
 use crate::ssh::LogLevel;
 use crate::ssh::connect::Client;
