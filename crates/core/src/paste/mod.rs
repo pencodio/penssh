@@ -5,7 +5,8 @@
 //!
 //! These are pure rules without I/O, shared by the window (the Paste menu line and the
 //! "items already exist" dialog, screen 2.20) and the window's task. `local.rs` runs a paste on
-//! this PC: moves by rename and the copy job.
+//! this PC: moves by rename and the copy job; `remote.rs` a paste on the server: moves by SFTP
+//! rename, and the server's `cp` and `mv` in a script.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -14,6 +15,7 @@ use crate::sftp::{Folder, SftpCommand, Side};
 use crate::transfer::conflict::free_name;
 
 pub mod local;
+pub mod remote;
 
 /// Why Paste is off for a folder pasted into itself, and why core refuses it.
 pub const INTO_ITSELF: &str = "A folder cannot be pasted into itself.";
@@ -168,11 +170,29 @@ impl PasteEntry {
     }
 }
 
+/// What a paste in one pane does at once, before any job.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Prepared {
+    /// Items moved with one rename each.
+    pub moved: Vec<PasteEntry>,
+    /// Items that could not be moved or copied: (name, reason), for the banner "Could not move
+    /// <name>." (or "Could not copy <name>.").
+    pub failed: Vec<(String, String)>,
+    /// Items for the job: copies, or moves to another drive (on the server: moves whose rename
+    /// failed).
+    pub job: Vec<PasteEntry>,
+    /// Names left out: they existed and the user chose Skip.
+    pub skipped: Vec<String>,
+}
+
 /// A finished paste job.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PasteDone {
-    /// The files of the job (copied, found whole from an earlier try, or failed).
+    /// The files of the job (copied, found whole from an earlier try, or failed); a job on the
+    /// server counts its top-level items instead.
     pub files: u64,
+    /// The job counts top-level items, not files (a job on the server).
+    pub items: bool,
     /// Their bytes.
     pub bytes: u64,
     /// The files and folders that failed: (full path, reason), in order.
@@ -184,18 +204,49 @@ pub struct PasteDone {
 }
 
 impl PasteDone {
-    /// The red note of a job whose files failed: "2 of 128 files failed: <first reason>".
+    /// The red note of a job whose files failed: "2 of 128 files failed: <first reason>". A job
+    /// on the server counts items ("1 of 3 items failed: <first reason>"), and a job of one item
+    /// gives the reason alone.
     ///
     /// @return the note, or None when nothing failed.
     pub fn failure_note(&self) -> Option<String> {
         let (_, first) = self.failures.first()?;
         let reason = first.strip_suffix('.').unwrap_or(first);
-        let total = usize::try_from(self.files).unwrap_or(usize::MAX);
+        let total = usize::try_from(self.files)
+            .unwrap_or(usize::MAX)
+            .max(self.failures.len());
+        if self.items && total == 1 {
+            return Some(reason.to_owned());
+        }
         Some(format!(
             "{} of {} failed: {reason}",
             self.failures.len(),
-            crate::transfer::queue::files_text(total.max(self.failures.len()))
+            self.count_text(total)
         ))
+    }
+
+    /// The count of the job as its texts say it: "3 files", or "3 items" on the server.
+    ///
+    /// @param count the count.
+    /// @return the text.
+    pub fn count_text(&self, count: usize) -> String {
+        if self.items {
+            items_text(count)
+        } else {
+            crate::transfer::queue::files_text(count)
+        }
+    }
+}
+
+/// "1 item", "3 items", "1 204 items".
+///
+/// @param count the count.
+/// @return the text.
+pub fn items_text(count: usize) -> String {
+    if count == 1 {
+        "1 item".to_owned()
+    } else {
+        format!("{} items", crate::transfer::queue::group_thousands(count))
     }
 }
 

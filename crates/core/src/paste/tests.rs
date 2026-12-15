@@ -277,4 +277,17 @@ fn the_texts_of_a_paste() {
         done.failure_note().as_deref(),
         Some("2 of 128 files failed: Permission denied")
     );
+    // A job on the server counts items; one item gives the reason alone.
+    let items = PasteDone {
+        files: 3,
+        items: true,
+        failures: vec![("/srv/a".to_owned(), "Permission denied.".to_owned())],
+        ..PasteDone::default()
+    };
+    assert_eq!(
+        items.failure_note().as_deref(),
+        Some("1 of 3 items failed: Permission denied")
+    );
+    let one = PasteDone { files: 1, ..items };
+    assert_eq!(one.failure_note().as_deref(), Some("Permission denied"));
 }

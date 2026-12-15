@@ -339,7 +339,10 @@ fn the_probe_answer_of_the_current_connection_reaches_the_snapshot_and_the_log()
     assert_eq!(snapshot.archive_tools, tools);
     assert_eq!(
         lines,
-        vec!["Archive tools on the server: tar, gzip (zip and unzip not found)".to_owned()]
+        vec![
+            "Archive tools on the server: tar, gzip (zip and unzip not found)".to_owned(),
+            "Copy tools on the server: none (cp and mv not found)".to_owned()
+        ]
     );
     // tar's message of a compress that ended with 1 goes to the Log as a warning.
     transfers.finished(TransferDone::Job(JobDone::Messages {
@@ -453,5 +456,28 @@ fn a_local_paste_copies_in_a_job_row_and_a_cut_on_one_drive_is_renamed_at_once()
                 select: Some("Holiday".to_owned()),
             }]
         );
+    });
+}
+
+#[test]
+fn a_paste_on_the_server_is_refused_without_a_connection() {
+    use crate::paste::{ClashChoice, PasteKind};
+    runtime().block_on(async {
+        let (done, _reports) = mpsc::unbounded_channel();
+        let mut transfers = Transfers::new(4, true, done);
+        let folder = Folder::from_remote_path("/var/www");
+        let to = Folder::from_remote_path("/srv/backup");
+        transfers.paste_remote(
+            folder,
+            vec!["site".to_owned()],
+            to,
+            PasteKind::Copy,
+            ClashChoice::KeepBoth,
+        );
+        let (rows, _, snapshot) = published(&mut transfers);
+        assert!(rows.is_empty());
+        let banner = snapshot.error.unwrap();
+        assert_eq!(banner.title, "Could not paste into /srv/backup.");
+        assert_eq!(banner.reason, "Not connected.");
     });
 }

@@ -3,7 +3,6 @@
 
 use super::{Core, Entry, Folder, SftpCommand, Side};
 use crate::paste::{PasteItems, PasteKind};
-use crate::ssh::LogLevel;
 
 impl Core {
     /// Handles a command of the queue, the transfers, the opened files or the archive jobs.
@@ -39,11 +38,10 @@ impl Core {
                 (Side::Local, PasteItems::Remote { folder, names }) => {
                     self.download(&folder, names, &to, cut);
                 }
-                // The server's copy and move come with Milestone 13, step 5.
-                (Side::Remote, PasteItems::Remote { .. }) => self.log(
-                    LogLevel::Warning,
-                    "Pasting on the server is not available yet.",
-                ),
+                (Side::Remote, PasteItems::Remote { folder, names }) => {
+                    self.transfers
+                        .paste_remote(folder, names, to, PasteKind::of(cut), clash);
+                }
             },
             SftpCommand::CancelRow { row } => self.transfers.cancel(row),
             SftpCommand::PauseRow { row } => self.transfers.pause(row),

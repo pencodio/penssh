@@ -67,6 +67,7 @@ fn a_move_row_counts_its_files_and_notes_a_source_that_stayed() {
         failures: Vec::new(),
         not_removed: vec![("Holiday/".to_owned(), "Access is denied.".to_owned())],
         removed: Vec::new(),
+        items: false,
     };
     jobs.pasted(1, &done, start + Duration::from_secs(3));
     let ended = view(&jobs, start);
@@ -122,6 +123,7 @@ fn a_copy_of_one_file_names_its_new_name_and_a_retry_keeps_it() {
         )],
         not_removed: Vec::new(),
         removed: Vec::new(),
+        items: false,
     };
     jobs.pasted(1, &failed, start);
     let ended = view(&jobs, start);
@@ -169,6 +171,7 @@ fn a_retry_of_a_move_leaves_out_the_items_already_moved() {
         )],
         not_removed: vec![("B/".to_owned(), "1 file failed.".to_owned())],
         removed: vec!["D:\\Photos\\A".to_owned()],
+        items: false,
     };
     jobs.pasted(1, &done, start);
     assert_eq!(view(&jobs, start).state, RowState::Failed);
@@ -181,4 +184,132 @@ fn a_retry_of_a_move_leaves_out_the_items_already_moved() {
         }
         other => panic!("expected a paste, got {other:?}"),
     }
+}
+
+/// A paste row on the server: three folders into /var/www/backup.
+///
+/// @param kind copy or move.
+/// @return the request.
+fn server_paste(kind: PasteKind) -> JobRequest {
+    let item = |name: &str| PasteEntry {
+        source: format!("/var/www/{name}"),
+        original: name.to_owned(),
+        name: name.to_owned(),
+        folder: true,
+        here: false,
+    };
+    JobRequest::Paste {
+        kind,
+        entries: vec![item("a"), item("b"), item("c")],
+        to: Folder::from_remote_path("/var/www/backup"),
+        what: "3 items".to_owned(),
+        named: true,
+    }
+}
+
+#[test]
+fn a_server_row_counts_items_without_a_speed() {
+    let start = Instant::now();
+    let mut jobs = JobList::new();
+    jobs.add(1, Side::Remote, server_paste(PasteKind::Copy));
+    let job = jobs.start(start).pop().expect("the copy starts");
+    jobs.checked(1, Ok((3, 2662, Vec::new())), start);
+    job.progress.set_files_total(3);
+    job.progress.set_bytes_total(2662);
+    job.progress.add_file();
+    job.progress.add_bytes(2000);
+    jobs.sample(start);
+    jobs.sample(start + Duration::from_secs(1));
+    let running = view(&jobs, start + Duration::from_secs(1));
+    assert_eq!(
+        running.name,
+        "Copy 3 items to /var/www/backup (1 of 3 items)"
+    );
+    assert_eq!(running.note, "on the server");
+    assert_eq!(running.status, "Copying…");
+    assert_eq!(running.speed_bytes, 0, "no speed on the server");
+    assert!(
+        (running.progress - 0.333).abs() < 0.001,
+        "the bar counts items"
+    );
+    assert_eq!(running.size, "2.6 KB");
+    let done = PasteDone {
+        files: 3,
+        bytes: 2662,
+        items: true,
+        ..PasteDone::default()
+    };
+    jobs.pasted(1, &done, start + Duration::from_secs(2));
+    assert_eq!(
+        view(&jobs, start).name,
+        "Copy 3 items to /var/www/backup (3 items)"
+    );
+    let lines: Vec<String> = jobs.take_logs().into_iter().map(|(_, line)| line).collect();
+    assert!(
+        lines.last().is_some_and(
+            |line| line.starts_with("Copied 3 items to /var/www/backup in ")
+                && line.ends_with("(3 items, 2.6 KB)")
+        ),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_lost_connection_keeps_the_item_being_copied_for_a_retry_without_the_arrived_ones() {
+    let start = Instant::now();
+    let mut jobs = JobList::new();
+    jobs.add(1, Side::Remote, server_paste(PasteKind::Copy));
+    let job = jobs.start(start).pop().expect("the copy starts");
+    jobs.checked(1, Ok((3, 3, Vec::new())), start);
+    job.progress.finish_item("/var/www/a");
+    job.progress
+        .set_leftover(Some("/var/www/backup/b".to_owned()));
+    assert_eq!(jobs.connection_lost(start), vec![1]);
+    let failed = view(&jobs, start);
+    assert_eq!(failed.state, RowState::Failed);
+    assert_eq!(
+        failed.note,
+        "on the server · Connection lost. The command may still be running on the server"
+    );
+    jobs.set_server_online(true);
+    jobs.retry(1);
+    let again = jobs.start(start).pop().expect("the retry starts");
+    assert_eq!(again.cleanup.as_deref(), Some("/var/www/backup/b"));
+    match again.request {
+        JobRequest::Paste { entries, .. } => {
+            let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+            assert_eq!(names, ["b", "c"], "a arrived before the connection broke");
+        }
+        other => panic!("expected a paste, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_failed_server_move_notes_the_source_that_stayed() {
+    let start = Instant::now();
+    let mut jobs = JobList::new();
+    let mut request = server_paste(PasteKind::Move);
+    if let JobRequest::Paste { entries, what, .. } = &mut request {
+        entries.truncate(1);
+        "a/".clone_into(what);
+    }
+    jobs.add(1, Side::Remote, request);
+    let _ = jobs.start(start);
+    jobs.checked(1, Ok((1, 0, Vec::new())), start);
+    let reason = "mv: cannot move 'a': Permission denied";
+    let done = PasteDone {
+        files: 1,
+        items: true,
+        failures: vec![("/var/www/backup/a".to_owned(), reason.to_owned())],
+        not_removed: vec![("a/".to_owned(), reason.to_owned())],
+        ..PasteDone::default()
+    };
+    jobs.pasted(1, &done, start);
+    let failed = view(&jobs, start);
+    assert_eq!(failed.state, RowState::Failed);
+    assert_eq!(failed.icon, RowIcon::Move);
+    assert_eq!(
+        failed.note,
+        format!("on the server · {reason} · a/ was not removed")
+    );
 }

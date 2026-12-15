@@ -301,6 +301,14 @@ impl JobList {
         }
         found.last = Some(found.progress.counts());
         found.leftover = found.progress.leftover();
+        // A Retry of a paste on the server leaves out the items that arrived.
+        let finished = found.progress.finished_items();
+        if phase == Phase::Failed
+            && !finished.is_empty()
+            && let JobRequest::Paste { entries, .. } = &mut found.request
+        {
+            entries.retain(|entry| !finished.contains(&entry.source));
+        }
         found.phase = phase;
         found.samples.clear();
         let took = found.started.map_or(Duration::ZERO, |started| {
@@ -450,7 +458,7 @@ impl JobList {
                 format!(
                     "{what} in {} ({}, {})",
                     queue::format_duration(took),
-                    files_text(usize::try_from(done.files).unwrap_or(usize::MAX)),
+                    done.count_text(usize::try_from(done.files).unwrap_or(usize::MAX)),
                     queue::format_size(done.bytes)
                 ),
             )),

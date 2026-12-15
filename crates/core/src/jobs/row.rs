@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use super::{JobRequest, ON_THE_SERVER};
 use crate::archive::{JobProgress, ProgressCounts};
-use crate::paste::{PasteKind, not_removed_note, renamed_note};
+use crate::paste::{PasteKind, items_text, not_removed_note, renamed_note};
 use crate::sftp::Side;
 use crate::transfer::queue::{
     self, QueueRow, RowButton, RowIcon, RowId, RowState, files_text_grouped, group_thousands,
@@ -107,6 +107,28 @@ impl JobRow {
         counts.bytes_total.max(known)
     }
 
+    /// The row counts top-level items, not files: a paste on the server (docs/spec.md,
+    /// Milestone 13, "Server copy and move"), whose bar and name count items and which shows
+    /// no speed.
+    ///
+    /// @return true for a copy or move on the server.
+    pub(super) fn counts_items(&self) -> bool {
+        self.side == Side::Remote && matches!(self.request, JobRequest::Paste { .. })
+    }
+
+    /// "1 file", "128 files", or "3 items" for a row that counts items.
+    ///
+    /// @param count the count.
+    /// @return the text, thousands grouped.
+    fn count_text(&self, count: u64) -> String {
+        let count = usize::try_from(count).unwrap_or(usize::MAX);
+        if self.counts_items() {
+            items_text(count)
+        } else {
+            files_text_grouped(count)
+        }
+    }
+
     /// The bar has no known end: an extract on the server while it runs.
     ///
     /// @return true when the bar is drawn hatched.
@@ -140,15 +162,12 @@ impl JobRow {
                 Some(total) => format!(
                     " ({} of {})",
                     group_thousands(files_done),
-                    files_text_grouped(usize::try_from(total).unwrap_or(usize::MAX))
+                    self.count_text(total)
                 ),
                 None if files_done > 0 => format!(" ({})", files_text_grouped(files_done)),
                 None => String::new(),
             },
-            Phase::Done => format!(
-                " ({})",
-                files_text_grouped(usize::try_from(self.done_files).unwrap_or(usize::MAX))
-            ),
+            Phase::Done => format!(" ({})", self.count_text(self.done_files)),
             Phase::Waiting | Phase::Checking | Phase::Failed => String::new(),
         };
         format!("{base}{suffix}")
@@ -229,7 +248,7 @@ impl JobRow {
         } else {
             counts.bytes_done.min(bytes_total)
         };
-        let speed_bytes = if state == RowState::Running && !hatched {
+        let speed_bytes = if state == RowState::Running && !hatched && !self.counts_items() {
             self.speed(now)
         } else {
             0
@@ -248,7 +267,7 @@ impl JobRow {
         };
         let status = match state {
             RowState::Checking => "Checking…".to_owned(),
-            RowState::Running if hatched => working.to_owned(),
+            RowState::Running if hatched || self.counts_items() => working.to_owned(),
             RowState::Running => {
                 match queue::seconds_left(bytes_total.saturating_sub(bytes_done), speed_bytes) {
                     Some(seconds) => queue::format_time_left(seconds),
@@ -269,6 +288,9 @@ impl JobRow {
             status,
             progress: if hatched {
                 0.0
+            } else if self.counts_items() {
+                let total = files_total.unwrap_or(0);
+                queue::fraction(counts.files_done, total, state == RowState::Done)
             } else {
                 queue::fraction(bytes_done, bytes_total, state == RowState::Done)
             },

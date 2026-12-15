@@ -1,6 +1,7 @@
 //! The server's archive tools as the SFTP window knows them (docs/spec.md, Milestone 12, "Tools
 //! probe" and "Menu lines"), and the texts the menus and the Compress dialog show for them: the
-//! tooltips of lines that are off and the format hints.
+//! tooltips of lines that are off and the format hints. The same probe looks for `cp` and `mv`,
+//! which a paste on the server uses (Milestone 13, "Server copy and move").
 //!
 //! The probe itself runs after each connection (`remote::probe`); until it answered the tools are
 //! [`ArchiveTools::Unknown`].
@@ -13,6 +14,8 @@ use crate::sftp::Side;
 pub const CHECKING_TOOLS: &str = "Checking the server's tools…";
 /// The tooltip of the remote lines on a server that refuses exec channels.
 pub const NO_COMMANDS: &str = "The server does not run commands (SFTP only).";
+/// The tooltip of Paste for copied server items on a server without `cp`.
+pub const NO_CP: &str = "cp was not found on the server.";
 
 /// What the server of a window has for compress and extract.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -33,6 +36,10 @@ pub struct ToolSet {
     pub gzip: bool,
     pub zip: bool,
     pub unzip: bool,
+    /// A copy on the server (a paste of copied server items).
+    pub cp: bool,
+    /// A move on the server whose SFTP rename failed (a paste of cut server items).
+    pub mv: bool,
 }
 
 impl ToolSet {
@@ -45,6 +52,8 @@ impl ToolSet {
             gzip: true,
             zip: true,
             unzip: true,
+            cp: true,
+            mv: true,
         }
     }
 
@@ -86,6 +95,28 @@ impl ArchiveTools {
             ArchiveTools::NoCommands => Some(NO_COMMANDS),
             ArchiveTools::Found(_) => None,
         }
+    }
+
+    /// Why Paste of server items is off in the remote pane (docs/spec.md, Milestone 13, "Menu
+    /// lines and keys"). A cut moves by SFTP renames first, so it needs no tool until a rename
+    /// fails; a copy needs `cp`.
+    ///
+    /// @param cut the items were cut.
+    /// @return the tooltip, or None when Paste is on.
+    pub fn paste_off_reason(self, cut: bool) -> Option<&'static str> {
+        match self {
+            ArchiveTools::NoCommands => Some(NO_COMMANDS),
+            ArchiveTools::Unknown if !cut => Some(CHECKING_TOOLS),
+            ArchiveTools::Found(tools) if !cut && !tools.cp => Some(NO_CP),
+            _ => None,
+        }
+    }
+
+    /// Tells whether the server has `mv`, for a move whose SFTP rename failed.
+    ///
+    /// @return true when the probe found it.
+    pub fn has_mv(self) -> bool {
+        matches!(self, ArchiveTools::Found(tools) if tools.mv)
     }
 
     /// Why Compress… is off in the remote pane.
@@ -171,7 +202,7 @@ impl ArchiveTools {
 
 #[cfg(test)]
 mod tests {
-    use super::{ArchiveTools, CHECKING_TOOLS, NO_COMMANDS, ToolSet};
+    use super::{ArchiveTools, CHECKING_TOOLS, NO_COMMANDS, NO_CP, ToolSet};
     use crate::archive::ArchiveKind;
     use crate::sftp::Side;
 
@@ -205,6 +236,35 @@ mod tests {
         let all = ArchiveTools::Found(ToolSet::all());
         assert_eq!(all.compress_off_reason(), None);
         assert_eq!(all.extract_off_reason(&archives), None);
+    }
+
+    #[test]
+    fn paste_of_server_items_needs_commands_and_cp_for_a_copy() {
+        let no_cp = ArchiveTools::Found(ToolSet {
+            cp: false,
+            ..ToolSet::all()
+        });
+        assert_eq!(no_cp.paste_off_reason(false), Some(NO_CP));
+        // A cut moves by renames first.
+        assert_eq!(no_cp.paste_off_reason(true), None);
+        assert_eq!(
+            ArchiveTools::NoCommands.paste_off_reason(true),
+            Some(NO_COMMANDS)
+        );
+        assert_eq!(
+            ArchiveTools::Unknown.paste_off_reason(false),
+            Some(CHECKING_TOOLS)
+        );
+        assert_eq!(ArchiveTools::Unknown.paste_off_reason(true), None);
+        let all = ArchiveTools::Found(ToolSet::all());
+        assert_eq!(all.paste_off_reason(false), None);
+        let no_mv = ArchiveTools::Found(ToolSet {
+            mv: false,
+            ..ToolSet::all()
+        });
+        assert!(!no_mv.has_mv());
+        assert!(all.has_mv());
+        assert!(!ArchiveTools::Unknown.has_mv());
     }
 
     #[test]

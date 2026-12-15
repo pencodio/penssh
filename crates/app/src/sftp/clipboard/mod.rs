@@ -17,7 +17,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use penssh_core::agent::Notify;
 use penssh_core::archive::ArchiveTools;
-use penssh_core::archive::tools::NO_COMMANDS;
 use penssh_core::paste::{INTO_ITSELF, PasteItems, pasted_into_itself, same_folder};
 use penssh_core::sftp::{Folder, Side};
 
@@ -425,8 +424,11 @@ pub fn paste_blocker(check: &PasteCheck<'_>) -> Option<String> {
         if !check.connected {
             return Some("Not connected.".to_owned());
         }
-        if check.into == Side::Remote && check.tools == ArchiveTools::NoCommands {
-            return Some(NO_COMMANDS.to_owned());
+        // A copy on the server needs `cp`; a cut moves by renames first.
+        if check.into == Side::Remote
+            && let Some(reason) = check.tools.paste_off_reason(content.cut)
+        {
+            return Some(reason.to_owned());
         }
     }
     if items.side() == check.into && pasted_into_itself(items, check.folder) {

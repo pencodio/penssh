@@ -217,7 +217,30 @@ fn paste_is_off_for_each_reason_with_its_tooltip() {
     );
     check.server = SERVER;
     check.tools = ArchiveTools::NoCommands;
-    assert_eq!(paste_blocker(&check).as_deref(), Some(NO_COMMANDS));
+    assert_eq!(
+        paste_blocker(&check).as_deref(),
+        Some("The server does not run commands (SFTP only).")
+    );
+    // A copy needs cp; a cut moves by renames first.
+    check.tools = ArchiveTools::Found(ToolSet {
+        cp: false,
+        mv: false,
+        ..ToolSet::all()
+    });
+    assert_eq!(
+        paste_blocker(&check).as_deref(),
+        Some("cp was not found on the server.")
+    );
+    let cut = server_items(true);
+    check.content = Some(&cut);
+    assert_eq!(paste_blocker(&check), None);
+    check.content = Some(&content);
+    check.tools = ArchiveTools::Unknown;
+    assert_eq!(
+        paste_blocker(&check).as_deref(),
+        Some("Checking the server's tools…")
+    );
+    check.tools = ArchiveTools::NoCommands;
     // Server items going to this PC are a download: no commands needed.
     let here = Folder::local("D:", Vec::new());
     check.into = Side::Local;

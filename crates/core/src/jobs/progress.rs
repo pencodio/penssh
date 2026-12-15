@@ -18,6 +18,9 @@ pub struct JobProgress {
     /// A job on the server: the file a cut try may leave (its part file, or the file the tool
     /// named last), which a Retry deletes first.
     leftover: Mutex<Option<String>>,
+    /// A paste on the server: the sources of the items that arrived, which a Retry leaves out
+    /// (also after a lost connection, when the job's task is stopped before it reports).
+    finished: Mutex<Vec<String>>,
 }
 
 /// What a job has done so far.
@@ -82,6 +85,26 @@ impl JobProgress {
             .leftover
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = path;
+    }
+
+    /// The sources of the items a paste on the server finished.
+    ///
+    /// @return the source paths, in order.
+    pub fn finished_items(&self) -> Vec<String> {
+        self.finished
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Notes an item a paste on the server finished.
+    ///
+    /// @param source the item's source path.
+    pub(crate) fn finish_item(&self, source: &str) {
+        self.finished
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(source.to_owned());
     }
 
     /// Sets the bytes to do.

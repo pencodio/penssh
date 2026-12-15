@@ -9,8 +9,9 @@
 //! `archive::JobProgress`: Cancel and a closing window set the flag, and the job deletes its
 //! part file. A job on the server (`archive::remote`) runs the server's tools on the window's
 //! connection: the same flag kills the tool. After each connection the server's tools are
-//! probed (`ArchiveTools` in the snapshot); a lost connection fails the remote rows that run,
-//! and remote rows wait while the window is not connected.
+//! probed (`ArchiveTools` in the snapshot; `cp` and `mv` too, for a paste on the server); a lost
+//! connection fails the remote rows that run, and remote rows wait while the window is not
+//! connected.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -55,11 +56,12 @@ pub(in crate::sftp) enum JobDone {
     /// A tool's messages for the Log as warnings (tar's "Removing leading" notices, and its
     /// "file changed as we read it" of a compress that ended well).
     Messages { lines: Vec<String> },
-    /// A paste into the local pane was prepared: its renames were done and its job planned.
+    /// A paste in one pane was prepared: its renames were done and its job planned.
     PasteReady {
+        side: Side,
         to: Folder,
         kind: PasteKind,
-        prepared: Result<paste::local::Prepared, String>,
+        prepared: Result<paste::Prepared, String>,
     },
     /// A paste job checked its names when it first started.
     Named {
@@ -365,7 +367,12 @@ impl Transfers {
                 self.logs
                     .extend(lines.into_iter().map(|line| (LogLevel::Warning, line)));
             }
-            JobDone::PasteReady { to, kind, prepared } => self.paste_ready(&to, kind, prepared),
+            JobDone::PasteReady {
+                side,
+                to,
+                kind,
+                prepared,
+            } => self.paste_ready(side, &to, kind, prepared),
             JobDone::Named { row, entries } => self.job_list.named(row, entries),
             JobDone::Pasted {
                 row,
@@ -385,6 +392,9 @@ impl Transfers {
                 if lock(&self.pool).generation == generation {
                     self.archive_tools = tools;
                     if let Some(line) = remote::tools_line(tools) {
+                        self.logs.push((LogLevel::Info, line));
+                    }
+                    if let Some(line) = remote::copy_tools_line(tools) {
                         self.logs.push((LogLevel::Info, line));
                     }
                 }
@@ -460,7 +470,12 @@ async fn run_remotely(
     done: &tokio::sync::mpsc::UnboundedSender<TransferDone>,
 ) -> JobDone {
     if let Some(path) = &cleanup {
-        remote::remove_leftover(&server.sftp, path).await;
+        if matches!(request, JobRequest::Paste { .. }) {
+            // The item a copy was writing when the connection broke (never a move's target).
+            let _ = crate::sftp::remote::delete(&server.sftp, path).await;
+        } else {
+            remote::remove_leftover(&server.sftp, path).await;
+        }
     }
     match request {
         JobRequest::Compress {
@@ -503,13 +518,26 @@ async fn run_remotely(
                 result,
             }
         }
-        // No remote paste row is made yet: the server's copy and move come with Milestone 13,
-        // step 5.
-        JobRequest::Paste { .. } => JobDone::Pasted {
-            row,
-            refresh,
-            result: Err(JobError::Failed(pasting::NOT_ON_THE_SERVER_YET.to_owned())),
-        },
+        JobRequest::Paste {
+            kind,
+            entries,
+            to,
+            named,
+            ..
+        } => {
+            let result = match pasting::name_remotely(row, server, entries, &to, named, done).await
+            {
+                Ok(entries) => {
+                    pasting::paste_remotely(row, server, kind, &entries, &to, &progress, done).await
+                }
+                Err(error) => Err(error),
+            };
+            JobDone::Pasted {
+                row,
+                refresh,
+                result,
+            }
+        }
     }
 }
 

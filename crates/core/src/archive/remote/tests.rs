@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use super::{
     ArchiveTools, CONNECTION_LOST, Ended, Line, Output, ProbeAnswer, TOOLS_COMMAND, Tool, ToolSet,
-    check_compress, command_stopped, compress_command, extract_command, leftover_path, names_input,
-    tools_from, tools_line,
+    check_compress, command_stopped, compress_command, copy_tools_line, extract_command,
+    leftover_path, names_input, tools_from, tools_line,
 };
 use crate::archive::ArchiveKind;
 use crate::sftp::fake_fs::FakeFs;
@@ -23,12 +23,21 @@ fn names(list: &[&str]) -> Vec<String> {
 fn the_probe_answer_gives_the_tools_or_no_commands() {
     assert_eq!(
         TOOLS_COMMAND,
-        "sh -c 'for t in tar gzip zip unzip; do command -v \"$t\" >/dev/null 2>&1 && echo \
-         \"$t\"; done; exit 0'"
+        "sh -c 'for t in tar gzip zip unzip cp mv; do command -v \"$t\" >/dev/null 2>&1 && \
+         echo \"$t\"; done; exit 0'"
     );
     assert_eq!(
-        tools_from(&ProbeAnswer::Printed(b"tar\ngzip\nzip\nunzip\n".to_vec())),
+        tools_from(&ProbeAnswer::Printed(
+            b"tar\ngzip\nzip\nunzip\ncp\nmv\n".to_vec()
+        )),
         ArchiveTools::Found(ToolSet::all())
+    );
+    assert_eq!(
+        tools_from(&ProbeAnswer::Printed(b"cp\n".to_vec())),
+        ArchiveTools::Found(ToolSet {
+            cp: true,
+            ..ToolSet::default()
+        })
     );
     assert_eq!(
         tools_from(&ProbeAnswer::Printed(b"tar\r\ngzip\n".to_vec())),
@@ -87,6 +96,21 @@ fn the_probe_log_lines() {
         Some("The server does not run commands: Compress and Extract are off in the remote pane.")
     );
     assert_eq!(tools_line(ArchiveTools::Unknown), None);
+    // cp and mv get a line of their own, only when one is missing.
+    assert_eq!(copy_tools_line(ArchiveTools::Found(ToolSet::all())), None);
+    assert_eq!(
+        copy_tools_line(ArchiveTools::Found(ToolSet {
+            mv: false,
+            ..ToolSet::all()
+        }))
+        .as_deref(),
+        Some("Copy tools on the server: cp (mv not found)")
+    );
+    assert_eq!(
+        copy_tools_line(ArchiveTools::Found(ToolSet::default())).as_deref(),
+        Some("Copy tools on the server: none (cp and mv not found)")
+    );
+    assert_eq!(copy_tools_line(ArchiveTools::NoCommands), None);
 }
 
 #[test]

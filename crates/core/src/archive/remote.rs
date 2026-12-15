@@ -36,8 +36,9 @@ mod output;
 
 pub use output::{Ended, Line, Output, Tool, command_stopped};
 
-/// The probe: prints the name of each tool the server has.
-pub const TOOLS_COMMAND: &str = "sh -c 'for t in tar gzip zip unzip; do command -v \"$t\" \
+/// The probe: prints the name of each tool the server has (`cp` and `mv` for a paste on the
+/// server, Milestone 13).
+pub const TOOLS_COMMAND: &str = "sh -c 'for t in tar gzip zip unzip cp mv; do command -v \"$t\" \
                                  >/dev/null 2>&1 && echo \"$t\"; done; exit 0'";
 /// Why remote rows fail when the connection drops.
 pub const CONNECTION_LOST: &str =
@@ -77,6 +78,8 @@ pub fn tools_from(answer: &ProbeAnswer) -> ArchiveTools {
             "gzip" => tools.gzip = true,
             "zip" => tools.zip = true,
             "unzip" => tools.unzip = true,
+            "cp" => tools.cp = true,
+            "mv" => tools.mv = true,
             _ => {}
         }
     }
@@ -106,6 +109,34 @@ pub fn tools_line(tools: ArchiveTools) -> Option<String> {
         ("zip", set.zip),
         ("unzip", set.unzip),
     ];
+    Some(found_line("Archive tools on the server", &all))
+}
+
+/// The Log line of the probe for a paste on the server, only when `cp` or `mv` is missing:
+/// "Copy tools on the server: cp (mv not found)".
+///
+/// @param tools what the probe found.
+/// @return the line, or None when both were found, while the tools are unknown, or on a server
+///   that does not run commands (its line is [`tools_line`]'s).
+pub fn copy_tools_line(tools: ArchiveTools) -> Option<String> {
+    let ArchiveTools::Found(set) = tools else {
+        return None;
+    };
+    if set.cp && set.mv {
+        return None;
+    }
+    Some(found_line(
+        "Copy tools on the server",
+        &[("cp", set.cp), ("mv", set.mv)],
+    ))
+}
+
+/// A Log line of the probe: "<label>: tar, gzip (zip and unzip not found)".
+///
+/// @param label the start of the line.
+/// @param all each tool's name and whether it was found.
+/// @return the line.
+fn found_line(label: &str, all: &[(&str, bool)]) -> String {
     let found: Vec<&str> = all
         .iter()
         .filter(|(_, there)| *there)
@@ -121,14 +152,14 @@ pub fn tools_line(tools: ArchiveTools) -> Option<String> {
     } else {
         found.join(", ")
     };
-    Some(match missing.split_last() {
-        None => format!("Archive tools on the server: {found_text}"),
-        Some((last, [])) => format!("Archive tools on the server: {found_text} ({last} not found)"),
+    match missing.split_last() {
+        None => format!("{label}: {found_text}"),
+        Some((last, [])) => format!("{label}: {found_text} ({last} not found)"),
         Some((last, others)) => format!(
-            "Archive tools on the server: {found_text} ({} and {last} not found)",
+            "{label}: {found_text} ({} and {last} not found)",
             others.join(", ")
         ),
-    })
+    }
 }
 
 /// Asks the server once per connection which archive tools it has, within the probe's 15 s.
@@ -561,9 +592,48 @@ async fn rename_part(sftp: &SftpSession, part: &str, target: &str) -> Result<(),
     }
 }
 
+/// What a command prints, read as it comes: the archive tools' [`Output`], or the script of a
+/// paste on the server (`paste::remote`).
+pub(crate) trait CommandOutput {
+    /// What one whole line of standard output says.
+    type Line;
+
+    /// Takes a piece of standard output.
+    ///
+    /// @param data the piece.
+    /// @return the whole lines it finished, read.
+    fn take_output(&mut self, data: &[u8]) -> Vec<Self::Line>;
+
+    /// Takes a piece of error output.
+    ///
+    /// @param data the piece.
+    fn take_errors(&mut self, data: &[u8]);
+
+    /// The process id the command printed first (`penssh-pid $$`).
+    ///
+    /// @return the id, or None before the line came.
+    fn process_id(&self) -> Option<u32>;
+}
+
+impl CommandOutput for Output {
+    type Line = Line;
+
+    fn take_output(&mut self, data: &[u8]) -> Vec<Line> {
+        self.hear_output(data)
+    }
+
+    fn take_errors(&mut self, data: &[u8]) {
+        self.hear_errors(data);
+    }
+
+    fn process_id(&self) -> Option<u32> {
+        self.pid()
+    }
+}
+
 /// How a command run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Ran {
+pub(crate) enum Ran {
     /// The channel ended by itself.
     Ended(Ended),
     /// The job was told to stop: the tool was killed (or had already ended).
@@ -581,13 +651,13 @@ enum Ran {
 /// @param progress the try's stop flag.
 /// @param heard called after each piece of output with the lines it finished.
 /// @return how it ended, or "The command stopped: <reason>" when it could not run.
-async fn run(
+pub(crate) async fn run<O: CommandOutput>(
     handle: &Handle<Client>,
     command: &str,
     input: &[u8],
-    output: &mut Output,
+    output: &mut O,
     progress: &JobProgress,
-    mut heard: impl FnMut(&Output, &[Line]),
+    mut heard: impl FnMut(&O, &[O::Line]),
 ) -> Result<Ran, String> {
     let channel = handle
         .channel_open_session()
@@ -621,11 +691,11 @@ async fn run(
             message = reading.wait() => match message {
                 None | Some(ChannelMsg::Close) => break status.map_or(Ended::Closed, Ended::Exited),
                 Some(ChannelMsg::Data { data }) => {
-                    let lines = output.hear_output(&data);
+                    let lines = output.take_output(&data);
                     heard(output, &lines);
                 }
                 Some(ChannelMsg::ExtendedData { data, ext: 1 }) => {
-                    output.hear_errors(&data);
+                    output.take_errors(&data);
                     heard(output, &[]);
                 }
                 Some(ChannelMsg::ExitStatus { exit_status }) => status = Some(exit_status),
@@ -645,7 +715,7 @@ async fn run(
                 // Only while the command has not sent its exit status.
                 if !killed
                     && status.is_none()
-                    && let Some(pid) = output.pid()
+                    && let Some(pid) = output.process_id()
                 {
                     killed = true;
                     kill(handle, pid).await;

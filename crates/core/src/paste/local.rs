@@ -18,7 +18,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 use super::{
-    ClashChoice, INTO_ITSELF, PasteDone, PasteEntry, PasteItems, PasteKind, kept_reason,
+    ClashChoice, INTO_ITSELF, PasteDone, PasteEntry, PasteItems, PasteKind, Prepared, kept_reason,
     pasted_into_itself, plan, same_folder, settle_names,
 };
 use crate::errors;
@@ -28,19 +28,6 @@ use crate::sftp::{Folder, Side};
 use crate::transfer::conflict::FILE_EXISTS;
 use crate::transfer::pipelined::download_part_name;
 use crate::transfer::walk::{WalkKind, Walked, unix_seconds, walk_local};
-
-/// What a paste on this PC does at once, before any job.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Prepared {
-    /// Items moved with one rename each.
-    pub moved: Vec<PasteEntry>,
-    /// Items whose rename failed: (name, reason), for the banner "Could not move <name>.".
-    pub failed: Vec<(String, String)>,
-    /// Items for the job: copies, or moves to another drive.
-    pub job: Vec<PasteEntry>,
-    /// Names left out: they existed and the user chose Skip.
-    pub skipped: Vec<String>,
-}
 
 /// Prepares a paste into a folder of this PC: plans the names against the folder's entries and,
 /// for a cut, moves each item with a rename. An item on another drive goes to the job; a cut
