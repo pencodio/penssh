@@ -119,21 +119,24 @@ impl SftpWindow {
     /// dialog and drag screens go through the same code as a real click.
     ///
     /// @param ctx the egui context.
-    /// @param screen the design screen number: 2.1 to 2.10.
+    /// @param screen the design screen number: 2.1 to 2.21.
     /// @return false when the screen is not an SFTP window screen.
     #[cfg(any(test, feature = "design-preview"))]
     pub fn show_screen(&mut self, ctx: &egui::Context, screen: &str) -> bool {
-        let saved = "SHA256:q3VtR0hN6l1yW8cKsB2fJ5eD0aTgUu4oMiPz8X9w";
-        let lost_at = "12:41".to_owned();
-        let reason = "Connection reset by peer.".to_owned();
-        let prompt = |prompt: Prompt| {
-            move |snapshot: &mut SftpSnapshot| {
-                snapshot.connection = ConnectionState::Connecting;
-                snapshot.prompt = Some(OpenPrompt { serial: 1, prompt });
-            }
-        };
+        self.show_queue_screen(ctx, screen)
+            || self.show_connection_screen(screen)
+            || self.show_menu_screen(ctx, screen)
+            || self.show_dialog_screen(screen)
+    }
+
+    /// The screens that show the Queue tab (and the close warning).
+    ///
+    /// @param ctx the egui context.
+    /// @param screen the design screen number.
+    /// @return false when the screen is not one of them.
+    #[cfg(any(test, feature = "design-preview"))]
+    fn show_queue_screen(&mut self, ctx: &egui::Context, screen: &str) -> bool {
         match screen {
-            "2.1" => {}
             "2.1b" => {
                 let (rows, summary) = fixtures::queue_2_1b(false);
                 self.show_fixture_queue(rows, summary);
@@ -157,20 +160,11 @@ impl SftpWindow {
                 self.show_fixture_queue(rows, summary);
                 self.edit_snapshot(move |snapshot| snapshot.restored = restored);
             }
-            "2.1d" => self.edit_snapshot(|snapshot| {
-                snapshot.connection = ConnectionState::Failed {
-                    reason: "Login failed: the server did not accept the key servers_ed25519 or the password.".to_owned(),
-                };
-            }),
-            "2.1e" => self.edit_snapshot(|snapshot| {
-                snapshot.show_error("Could not delete logs.", "Permission denied.");
-            }),
             "2.2" => {
                 let (rows, summary) = fixtures::queue_2_1b(false);
                 self.show_fixture_queue(rows, summary);
                 self.edit_snapshot(|snapshot| {
-                    snapshot.file_exists =
-                        Some(fixtures::file_exists_question(Direction::Upload));
+                    snapshot.file_exists = Some(fixtures::file_exists_question(Direction::Upload));
                 });
             }
             "2.2b" => {
@@ -181,6 +175,50 @@ impl SftpWindow {
                 });
                 self.follow_edit_changed();
             }
+            "2.19" => {
+                let (rows, summary) = fixtures::queue_2_19();
+                self.show_fixture_queue(rows, summary);
+            }
+            "2.21" => {
+                let (rows, summary) = fixtures::queue_2_21();
+                self.show_fixture_queue(rows, summary);
+            }
+            "2.10" => {
+                let (rows, summary) = fixtures::queue_2_1f();
+                self.show_fixture_queue(rows, summary);
+                // The mockup adds two running compress or extract jobs to the close warning.
+                self.edit_snapshot(|snapshot| snapshot.busy.archives = 2);
+                self.allow_close(ctx);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The screens of the connection states, prompts and error banners.
+    ///
+    /// @param screen the design screen number.
+    /// @return false when the screen is not one of them.
+    #[cfg(any(test, feature = "design-preview"))]
+    fn show_connection_screen(&mut self, screen: &str) -> bool {
+        let saved = "SHA256:q3VtR0hN6l1yW8cKsB2fJ5eD0aTgUu4oMiPz8X9w";
+        let lost_at = "12:41".to_owned();
+        let reason = "Connection reset by peer.".to_owned();
+        let prompt = |prompt: Prompt| {
+            move |snapshot: &mut SftpSnapshot| {
+                snapshot.connection = ConnectionState::Connecting;
+                snapshot.prompt = Some(OpenPrompt { serial: 1, prompt });
+            }
+        };
+        match screen {
+            "2.1d" => self.edit_snapshot(|snapshot| {
+                snapshot.connection = ConnectionState::Failed {
+                    reason: "Login failed: the server did not accept the key servers_ed25519 or the password.".to_owned(),
+                };
+            }),
+            "2.1e" => self.edit_snapshot(|snapshot| {
+                snapshot.show_error("Could not delete logs.", "Permission denied.");
+            }),
             "2.3" => self.edit_snapshot(prompt(Prompt::HostKeyNew {
                 hop: "web-01".to_owned(),
                 host: "web-01.example.com:22".to_owned(),
@@ -230,6 +268,19 @@ impl SftpWindow {
                     };
                 });
             }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The screens of the row menus, the other menus and the drag.
+    ///
+    /// @param ctx the egui context.
+    /// @param screen the design screen number.
+    /// @return false when the screen is not one of them.
+    #[cfg(any(test, feature = "design-preview"))]
+    fn show_menu_screen(&mut self, ctx: &egui::Context, screen: &str) -> bool {
+        match screen {
             "2.6" => self.open_context_menu(ctx, Side::Local, Some(4), Pos2::new(236.0, 320.0)),
             "2.6b" => self.open_context_menu(ctx, Side::Remote, None, Pos2::new(760.0, 334.0)),
             // Under the drive box, which sits after the Bookmarks button (milestone 9).
@@ -253,6 +304,24 @@ impl SftpWindow {
                 let row = self.remote.cursor;
                 self.open_context_menu(ctx, Side::Remote, row, Pos2::new(760.0, 232.0));
             }
+            "2.11" => {
+                self.select_remote_rows(&[6]);
+                self.open_context_menu(ctx, Side::Remote, Some(6), Pos2::new(760.0, 344.0));
+            }
+            "2.9" => self.start_drag(Side::Local, Some(Pos2::new(760.0, 312.0))),
+            _ => return false,
+        }
+        true
+    }
+
+    /// The screens of the dialogs.
+    ///
+    /// @param screen the design screen number.
+    /// @return false when the screen is not one of them.
+    #[cfg(any(test, feature = "design-preview"))]
+    fn show_dialog_screen(&mut self, screen: &str) -> bool {
+        match screen {
+            "2.1" => {}
             "2.17" => self.show_compress(Side::Local),
             // The server has no zip, and the typed name is taken.
             "2.17b" => {
@@ -274,19 +343,7 @@ impl SftpWindow {
                 self.show_remote_archive();
                 self.show_extract_to(Side::Remote);
             }
-            "2.19" => {
-                let (rows, summary) = fixtures::queue_2_19();
-                self.show_fixture_queue(rows, summary);
-            }
-            "2.21" => {
-                let (rows, summary) = fixtures::queue_2_21();
-                self.show_fixture_queue(rows, summary);
-            }
             "2.7" => self.show_delete(Side::Local),
-            "2.11" => {
-                self.select_remote_rows(&[6]);
-                self.open_context_menu(ctx, Side::Remote, Some(6), Pos2::new(760.0, 344.0));
-            }
             "2.12" => {
                 self.select_remote_rows(&[6]);
                 self.show_permissions();
@@ -312,14 +369,6 @@ impl SftpWindow {
                 self.local.release(Some(3), false);
                 self.local.cursor = Some(3);
                 self.show_rename(Side::Local);
-            }
-            "2.9" => self.start_drag(Side::Local, Some(Pos2::new(760.0, 312.0))),
-            "2.10" => {
-                let (rows, summary) = fixtures::queue_2_1f();
-                self.show_fixture_queue(rows, summary);
-                // The mockup adds two running compress or extract jobs to the close warning.
-                self.edit_snapshot(|snapshot| snapshot.busy.archives = 2);
-                self.allow_close(ctx);
             }
             _ => return false,
         }
