@@ -5137,7 +5137,7 @@ as it does today.
 ### Tests
 
 - Unit (core, `delete::`): every safety rule with its sentence: empty, `.`, `..`, `a/b`, NUL, the
-  root, a path ending in `/`, the home folder, a folder above it, a top-level folder, a link
+  root, a path ending in `/`, the home folder, a folder above it, a top-level item, a link
   whose name is the home folder's (deleted as a link: allowed), a real path that is home through
   a link (`FakeFs`), nothing deleted when one item is refused; `needs_job`.
 - Unit (core, the script): no `'`, `\`, `!` or line break in its text, for both option sets; the
