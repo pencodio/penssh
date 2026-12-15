@@ -4533,7 +4533,10 @@ points marked "planner" were proposed by the planner and approved by the owner o
 ### Quiet listings (screens 2.1, 2.1c)
 
 What "quiet" means for the user, for every automatic listing of this milestone (and for the
-others the owner moves here, "Questions for the owner", 3):
+others the owner moves here, "Questions for the owner", 3). Exception (owner, 2026-12-15): the
+listings after an operation (New folder, Rename, Delete, permissions, the refresh after jobs)
+only lose the "Loading…" cover; they stay `ListKind::Refresh`, select and scroll to the name
+they changed, and are not held, as today.
 - The old rows stay on screen and usable (select, open, drag, menus, keys) until the new listing
   arrives; then it replaces them in place. The pane never gets the "Loading…" cover
   (`loading_cover::cover`, `crates/app/src/sftp/loading_cover.rs:14`, which the window shows
