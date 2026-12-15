@@ -203,6 +203,9 @@ pub struct Queue {
     journal_base: u64,
     /// Sources of pasted cuts that arrived, for the window to remove.
     removals: Vec<SourceRemoval>,
+    /// Rows that ended or were cancelled after they started sending, for the window to list
+    /// their destination pane again (Milestone 15).
+    ended_rows: Vec<EndedRow>,
 }
 
 impl Queue {
@@ -229,6 +232,7 @@ impl Queue {
             file_jobs: HashMap::new(),
             journal_base: 0,
             removals: Vec::new(),
+            ended_rows: Vec::new(),
         }
     }
 
@@ -312,6 +316,14 @@ impl Queue {
     /// @return the lines.
     pub fn take_logs(&mut self) -> Vec<(LogLevel, String)> {
         std::mem::take(&mut self.logs)
+    }
+
+    /// Takes the rows that ended (Done or Failed) or were cancelled after they started sending,
+    /// since the last call: the pane of their destination may list its folder again.
+    ///
+    /// @return the rows in the order they ended.
+    pub fn take_ended_rows(&mut self) -> Vec<EndedRow> {
+        std::mem::take(&mut self.ended_rows)
     }
 
     /// Adds a row at the end.
@@ -530,6 +542,13 @@ impl Queue {
         let index = self.index_of(row)?;
         let removed = self.rows.remove(index);
         self.journal_base += removed.journal_changes + 1;
+        // Some files may have arrived: the destination pane lists its folder again.
+        if removed.started.is_some() && !removed.ended {
+            self.ended_rows.push(EndedRow {
+                direction: removed.request.direction,
+                destination: removed.request.destination.clone(),
+            });
+        }
         // Part files go: a running file deletes its own when it stops, the window deletes the
         // ones stopped files left.
         for item in &removed.items {
@@ -720,6 +739,8 @@ fn folder_order(items: &[Item]) -> Vec<usize> {
     order
 }
 
+#[cfg(test)]
+mod ended_tests;
 #[cfg(test)]
 mod removal_tests;
 #[cfg(test)]

@@ -18,6 +18,8 @@ use crate::sftp::{Folder, ListKind, SftpCommand, SftpSnapshot, Shared, Side};
 use crate::ssh::LogLevel;
 use crate::ssh::plan::{HostRef, Plan};
 
+mod rows;
+
 /// How long a test waits for the task's work.
 const WAIT: Duration = Duration::from_secs(5);
 

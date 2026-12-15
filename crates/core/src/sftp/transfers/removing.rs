@@ -65,6 +65,7 @@ impl Transfers {
             side,
             folders,
             select: None,
+            quiet: false,
         });
     }
 }

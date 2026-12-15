@@ -12,6 +12,9 @@ use crate::folder_watch::{self, FolderWatch, Unfollowed, WatchReport};
 
 /// A pane's quiet listings start at most this often.
 const LISTING_EVERY: Duration = Duration::from_millis(500);
+/// A quiet listing after a queue row ended is due this long after the first ask, so rows that
+/// end together give one listing.
+pub(super) const ROW_END_WAIT: Duration = Duration::from_millis(200);
 
 /// The watch of the local pane's folder.
 struct RunningWatch {
@@ -110,6 +113,15 @@ impl Watching {
     pub(super) fn stop(&mut self) {
         self.watch = None;
     }
+
+    /// Tells whether a watch of the local pane's folder runs.
+    ///
+    /// @return true while it runs.
+    pub(super) fn watches(&self) -> bool {
+        self.watch
+            .as_ref()
+            .is_some_and(|running| running.watch.is_some())
+    }
 }
 
 impl Core {
@@ -126,8 +138,7 @@ impl Core {
     ///
     /// @param side the pane.
     /// @param wait how long after now it is due at the soonest: none for a watch report (the
-    ///   watch already waited 200 ms), 200 ms for a row that ended (rows that end together give
-    ///   one listing).
+    ///   watch already waited 200 ms), [`ROW_END_WAIT`] for a row that ended.
     pub(super) fn ask_quiet(&mut self, side: Side, wait: Duration) {
         self.watching.pane(side).pace.ask(Instant::now(), wait);
         self.start_due_listings(Instant::now());

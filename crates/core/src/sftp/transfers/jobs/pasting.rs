@@ -210,6 +210,7 @@ pub(super) fn refresh_after(
         side,
         folders,
         select,
+        quiet: false,
     }
 }
 

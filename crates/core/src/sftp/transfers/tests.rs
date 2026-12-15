@@ -7,8 +7,8 @@ use tokio::sync::mpsc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 
-use super::{TransferDone, Transfers, classify, lock, upload_rows, written_files};
-use crate::sftp::Folder;
+use super::{PaneRefresh, TransferDone, Transfers, classify, lock, upload_rows, written_files};
+use crate::sftp::{Folder, Side};
 use crate::ssh::LogLevel;
 use crate::transfer::Direction;
 use crate::transfer::conflict::DestEntry;
@@ -432,5 +432,44 @@ fn a_rename_try_runs_to_its_end_when_its_job_stops_waiting() {
             tokio::task::yield_now().await;
         }
         assert!(cleaned.load(std::sync::atomic::Ordering::SeqCst));
+    });
+}
+
+#[test]
+fn a_row_that_ended_asks_a_quiet_refresh_of_its_destination_pane() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (done, _reports) = mpsc::unbounded_channel();
+        let mut transfers = Transfers::new(4, false, done);
+        transfers.queue.set_online(true);
+        let downloads = Folder::local("D:", vec!["Downloads".to_owned()]);
+        let mut download = request();
+        download.direction = Direction::Download;
+        download.destination = downloads.clone();
+        let now = Instant::now();
+        for row in [request(), download] {
+            let id = transfers.queue.add(row);
+            let _ = transfers.queue.next_work(now);
+            transfers
+                .queue
+                .check_failed(id, "No such file or folder.", now);
+            let _ = transfers.queue.next_work(now);
+        }
+        let quiet = |side, folder| PaneRefresh {
+            side,
+            folders: vec![folder],
+            select: None,
+            quiet: true,
+        };
+        assert_eq!(
+            transfers.take_refreshes(),
+            vec![
+                quiet(Side::Remote, Folder::remote(vec!["srv".to_owned()])),
+                quiet(Side::Local, downloads),
+            ]
+        );
+        assert!(transfers.take_refreshes().is_empty());
     });
 }

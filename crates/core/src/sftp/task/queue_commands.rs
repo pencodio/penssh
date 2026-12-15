@@ -78,6 +78,8 @@ impl Core {
             } => self.extract(side, &folder, names, into.as_ref()),
             _ => {}
         }
+        // A row may have ended (a Skip answer) or been cancelled after it started sending.
+        self.refresh_after_jobs();
     }
 
     /// Download: one row per picked entry, a folder as the remote listing shows it.

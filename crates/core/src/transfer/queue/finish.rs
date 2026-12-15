@@ -2,14 +2,15 @@
 //! batch, and the clean-up that follows.
 
 use super::{
-    Cleanup, DestEntry, Direction, Duration, FileOutcome, HashMap, HashSet, Instant, Item,
-    ItemState, JobId, LogLevel, Ordering, Phase, Planned, Queue, Route, RowId, RowLabel, Step,
-    StreamEnd, TarOutcome, TarStep, conflict, failure_note, folder_order, format_duration,
+    Cleanup, DestEntry, Direction, Duration, EndedRow, FileOutcome, HashMap, HashSet, Instant,
+    Item, ItemState, JobId, LogLevel, Ordering, Phase, Planned, Queue, Route, RowId, RowLabel,
+    Step, StreamEnd, TarOutcome, TarStep, conflict, failure_note, folder_order, format_duration,
     format_size, format_speed, resume, same_size_and_time, tar_stream,
 };
 
 impl Queue {
-    /// Logs the end of a row once all its work is over.
+    /// Logs the end of a row once all its work is over, and notes it for the window to list
+    /// the row's destination pane again.
     ///
     /// @param index the row's index.
     /// @param now the time.
@@ -23,6 +24,10 @@ impl Queue {
         row.ended = true;
         row.samples.clear();
         self.journal_base += 1;
+        self.ended_rows.push(EndedRow {
+            direction: row.request.direction,
+            destination: row.request.destination.clone(),
+        });
         let name = row.short_label();
         if let Some(note) = failure_note(row) {
             self.logs

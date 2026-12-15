@@ -183,6 +183,15 @@ pub struct RowRequest {
     pub remove_sources: bool,
 }
 
+/// A row whose work is over (Done or Failed), or that was cancelled after it started sending
+/// (docs/spec.md, Milestone 15): the pane of its destination lists its folder again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndedRow {
+    pub direction: Direction,
+    /// The folder the row's files went to.
+    pub destination: Folder,
+}
+
 /// The sources of a pasted cut whose row arrived whole: the window removes them (uploads: to
 /// the Recycle Bin; downloads: deleted on the server) and reports with
 /// [`Queue::sources_removed`](super::Queue::sources_removed).

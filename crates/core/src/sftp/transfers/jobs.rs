@@ -28,6 +28,7 @@ use crate::paste::{self, PasteDone, PasteEntry, PasteKind};
 use crate::sftp::{Folder, Side};
 use crate::ssh::LogLevel;
 use crate::ssh::connect::Client;
+use crate::transfer::Direction;
 use crate::transfer::queue::RowId;
 
 mod pasting;
@@ -91,6 +92,9 @@ pub(in crate::sftp) struct PaneRefresh {
     pub folders: Vec<Folder>,
     /// The entry to select (a new archive); None keeps the selection by name.
     pub select: Option<String>,
+    /// A queue row ended (Milestone 15): the pane is listed quietly, at its pace, when it shows
+    /// one of the folders or a folder inside one.
+    pub quiet: bool,
 }
 
 impl PaneRefresh {
@@ -110,6 +114,7 @@ impl PaneRefresh {
                 side,
                 folders: vec![folder.clone()],
                 select: Some(archive.clone()),
+                quiet: false,
             },
             JobRequest::Extract { into, .. } => {
                 let mut folders = vec![into.clone()];
@@ -121,6 +126,7 @@ impl PaneRefresh {
                     side,
                     folders,
                     select: None,
+                    quiet: false,
                 }
             }
             JobRequest::Paste {
@@ -232,10 +238,22 @@ impl Transfers {
         }
     }
 
-    /// Takes the panes to list again after jobs ended.
+    /// Takes the panes to list again after jobs ended, and after queue rows ended: an upload's
+    /// remote pane, a download's local pane.
     ///
-    /// @return the refreshes in the order the jobs ended.
+    /// @return the refreshes in the order the jobs ended, then the rows'.
     pub(in crate::sftp) fn take_refreshes(&mut self) -> Vec<PaneRefresh> {
+        for ended in self.queue.take_ended_rows() {
+            self.refreshes.push(PaneRefresh {
+                side: match ended.direction {
+                    Direction::Upload => Side::Remote,
+                    Direction::Download => Side::Local,
+                },
+                folders: vec![ended.destination],
+                select: None,
+                quiet: true,
+            });
+        }
         std::mem::take(&mut self.refreshes)
     }
 
