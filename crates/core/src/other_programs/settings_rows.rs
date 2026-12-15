@@ -502,13 +502,19 @@ fn show(
     }
 }
 
-/// The start work: the move from PenSSH 0.1.0, then the copy on PATH brought up to date.
+/// The start work: the move from PenSSH 0.1.0, then the copy on PATH brought up to date; a copy
+/// folder off PATH only loses its `.old` and `.new` leftovers, and itself when empty.
 ///
 /// @param places where to look and write.
 /// @return the command line to show, or None.
 fn start_work(places: &RowsPlaces) -> Option<String> {
     let moved = migrate(places);
     let refreshed = refresh_copy(places);
+    if let Some((_, copy_folder)) = places.copying()
+        && !user_path::folder_on_path(places.environment.as_ref(), copy_folder)
+    {
+        command_copy::clean_leftovers(copy_folder);
+    }
     moved.or(refreshed)
 }
 

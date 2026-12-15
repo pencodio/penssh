@@ -280,6 +280,35 @@ fn the_start_work_with_the_folder_not_on_path_creates_nothing() {
 }
 
 #[test]
+fn the_start_work_clears_leftovers_of_a_copy_folder_off_path() {
+    let home = folder();
+    let environment = Arc::new(MemoryEnvironment::with_path(path_value(r"C:\Tools")));
+    let places = places(&home, environment.clone());
+    let copy = copy_folder(&places);
+    // Left by a copy that ran while Remove from PATH took the folder away.
+    std::fs::create_dir_all(&copy).unwrap();
+    std::fs::write(copy.join("penssh.exe.old"), b"old").unwrap();
+    std::fs::write(copy.join("penssh-askpass.exe.1.old"), b"old").unwrap();
+    let (rows, _wakes) = live(places.clone());
+    assert_eq!(rows.view().path, PathRow::NotOnPath);
+    assert!(!copy.exists());
+    drop(rows);
+
+    // Another file keeps the folder; nothing is added to it.
+    std::fs::create_dir_all(&copy).unwrap();
+    std::fs::write(copy.join("penssh.exe.new"), b"new").unwrap();
+    std::fs::write(copy.join("notes.txt"), b"mine").unwrap();
+    let (_rows, _wakes) = live(places);
+    let names: Vec<String> = std::fs::read_dir(&copy)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["notes.txt"]);
+    assert_eq!(environment.announced_now(), 0);
+}
+
+#[test]
 fn the_first_start_after_0_1_0_swaps_the_recorded_cli_folder_for_the_copy_folder() {
     let home = folder();
     let old = PathBuf::from(r"D:\Old\PenSSH\cli");

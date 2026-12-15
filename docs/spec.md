@@ -5430,7 +5430,9 @@ step 2 again. A debug build does none of it.
 1. Migration, below.
 2. When the copy folder is on the user PATH: `install`. When a source file is missing, nothing is
    copied and `command_problem` says so; on failure `command_problem` says why. When the folder
-   is not on PATH nothing is created or changed.
+   is not on PATH nothing is created or copied: only the `.old` and `.new` files left in the
+   copy folder (a copy that ran during Remove from PATH) are deleted, and the folder with them
+   when it ends up empty (`command_copy::clean_leftovers`).
 3. The row states, the old folders and `old_copy_left`, as after Check today.
 The work reads the PATH value once or twice and four file entries; it never waits on the UI.
 
@@ -5446,7 +5448,8 @@ source files are there:
 2. One PATH write (new `user_path::replace_folders(environment, add, remove)`, with the same
    re-read, three tries, length check and `WM_SETTINGCHANGE` as `change_path`,
    `user_path.rs:279`): the old folders out, the copy folder appended when it is not there. On
-   failure the copy is removed again (best effort) and `command_problem` has the migration text.
+   failure the copy is removed again (best effort) when the copy folder was not on PATH before
+   (a copy already on PATH stays), and `command_problem` has the migration text.
 3. The records become exactly the copy folder; a record that cannot be saved gives
    `RECORD_FAILED_START` (`settings_rows.rs:62`) and the message in `command_problem`.
 

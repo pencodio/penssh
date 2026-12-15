@@ -143,6 +143,20 @@ pub fn remove(folder: &Path) -> Result<(), String> {
     askpass.and(command).map(|_| ())
 }
 
+/// Removes the `.old` and `.new` files left in the copy folder (by a copy that ran during a
+/// Remove from PATH), then the folder when it is empty. Creates nothing; a file still in use
+/// stays.
+///
+/// @param folder the copy folder.
+pub fn clean_leftovers(folder: &Path) {
+    if !folder.is_dir() {
+        return;
+    }
+    remove_leftovers(folder);
+    // Only an empty folder goes.
+    let _ = std::fs::remove_dir(folder);
+}
+
 /// What the note next to a command says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppNote {
