@@ -143,6 +143,8 @@ pub struct PaneView {
     offset: f32,
     /// Where the pane was drawn last frame, in window points.
     pub rect: Rect,
+    /// Where the rows of the list were drawn last frame, in window points.
+    pub list_rect: Rect,
 }
 
 impl Default for PaneView {
@@ -159,6 +161,7 @@ impl Default for PaneView {
             pressed: None,
             offset: 0.0,
             rect: Rect::NOTHING,
+            list_rect: Rect::NOTHING,
         }
     }
 }
@@ -170,6 +173,12 @@ impl PaneView {
     /// @return true while the button is down.
     pub fn is_pressed(&self) -> bool {
         self.pressed.is_some()
+    }
+
+    /// Forgets a held press, for a press whose button-up egui will never see (a drag out to
+    /// Explorer, where Windows takes it).
+    pub fn clear_press(&mut self) {
+        self.pressed = None;
     }
 
     /// Starts editing the address bar with a text, all of it selected (a click on the bar,
@@ -297,6 +306,7 @@ pub fn show(
         if look.cover.is_some() || look.empty {
             return;
         }
+        view.list_rect = list;
         draw_list(ui, list, id, pane, view, look.active, &mut events);
     });
 

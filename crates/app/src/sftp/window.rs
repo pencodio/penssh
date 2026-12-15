@@ -208,6 +208,8 @@ struct OpenMenu {
     actions: Vec<MenuAction>,
     /// The Bookmarks list (its button shows pressed).
     bookmarks: bool,
+    /// The right-click menu of the list (rows or free space), not the Bookmarks or Drive menu.
+    context: bool,
 }
 
 /// Everything one SFTP window shows.

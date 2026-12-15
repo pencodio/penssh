@@ -580,6 +580,15 @@ impl SftpWindow {
         }
     }
 
+    /// Tells whether a quiet listing waits for a pane (tests).
+    ///
+    /// @param side the pane.
+    /// @return true when one is held.
+    #[cfg(test)]
+    pub fn has_held_listing(&self, side: Side) -> bool {
+        self.held[usize::from(!side.is_local())].is_some()
+    }
+
     /// Tells whether a pane will scroll its cursor into view at its next frame (tests).
     ///
     /// @param side the pane.

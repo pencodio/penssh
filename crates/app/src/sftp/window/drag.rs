@@ -265,6 +265,8 @@ impl SftpWindow {
             return;
         };
         let outcome = self.shell.drag(marker.path());
+        // Windows took the button-up: the press on the row is over.
+        self.remote_view.clear_press();
         drop(marker);
         ctx.request_repaint();
         if outcome == DragOutcome::Back {

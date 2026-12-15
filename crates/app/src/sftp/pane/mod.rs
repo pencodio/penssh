@@ -391,6 +391,16 @@ impl Pane {
         self.list.filter(self.show_hidden, &self.filter);
     }
 
+    /// The name under the cursor, without remembering it (tests).
+    ///
+    /// @return the name, or None.
+    #[cfg(test)]
+    pub fn cursor_name_for_test(&self) -> Option<String> {
+        self.cursor
+            .and_then(|row| self.list.entry(row))
+            .map(|entry| entry.name.clone())
+    }
+
     /// The name the cursor should go back to after the rows change: the row under the cursor
     /// (which becomes the remembered one), else the one remembered.
     ///

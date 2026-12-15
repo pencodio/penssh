@@ -108,9 +108,12 @@ impl SftpWindow {
             ctx.input(|input| (input.pointer.any_down(), input.pointer.latest_pos()));
         for side in [Side::Local, Side::Remote] {
             let view = self.view(side);
-            let pressed =
-                view.is_pressed() || (down && pointer.is_some_and(|pos| view.rect.contains(pos)));
-            let menu = self.menu.as_ref().is_some_and(|open| open.side == side);
+            let pressed = view.is_pressed()
+                || (down && pointer.is_some_and(|pos| view.list_rect.contains(pos)));
+            let menu = self
+                .menu
+                .as_ref()
+                .is_some_and(|open| open.side == side && open.context);
             let drag = self
                 .drag
                 .as_ref()

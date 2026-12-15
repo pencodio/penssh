@@ -41,6 +41,7 @@ impl SftpWindow {
             side,
             actions,
             bookmarks: false,
+            context: true,
         });
     }
 
@@ -194,6 +195,7 @@ impl SftpWindow {
             side: Side::Local,
             actions,
             bookmarks: false,
+            context: false,
         });
     }
 
@@ -287,6 +289,7 @@ impl SftpWindow {
             side,
             actions,
             bookmarks: true,
+            context: false,
         });
     }
 

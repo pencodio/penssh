@@ -12,7 +12,7 @@ use std::sync::Mutex;
 pub(super) const OUTSIDE_WINDOW: Pos2 = Pos2::new(1250.0, 389.0);
 
 /// An empty temporary folder; removed on drop.
-pub(super) struct EmptyFolder(PathBuf);
+pub(super) struct EmptyFolder(pub(super) PathBuf);
 
 impl EmptyFolder {
     /// Makes the folder.
@@ -41,7 +41,7 @@ pub(super) struct FakeExplorer {
     next: std::collections::VecDeque<DragOutcome>,
     /// How the drag ends.
     outcome: Option<DragOutcome>,
-    drags: usize,
+    pub(super) drags: usize,
     /// The dragged file, and whether it was there during the drag.
     dragged: Option<(PathBuf, bool)>,
 }

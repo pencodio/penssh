@@ -93,6 +93,10 @@ fn a_changed_listing_keeps_the_selection_and_does_not_scroll() {
     let before = local_rows(&harness);
     let names = selected(harness.state(), Side::Local);
     assert!(!names.is_empty());
+    let cursor = harness
+        .state()
+        .pane_state(Side::Local)
+        .cursor_name_for_test();
     let serial = local_serial(&harness) + 1;
     let listing = listing_with(harness.state(), serial, ListKind::Changed, "zz-new.txt");
     take(&mut harness, listing);
@@ -100,6 +104,13 @@ fn a_changed_listing_keeps_the_selection_and_does_not_scroll() {
     harness.run_steps(STEPS);
     assert_eq!(local_rows(&harness), before + 1);
     assert_eq!(selected(harness.state(), Side::Local), names);
+    assert_eq!(
+        harness
+            .state()
+            .pane_state(Side::Local)
+            .cursor_name_for_test(),
+        cursor
+    );
     // A refresh of the same folder scrolls to the cursor, as before.
     let refresh = listing_with(
         harness.state(),
@@ -205,6 +216,10 @@ fn a_listing_of_another_kind_is_not_held_and_drops_a_waiting_one() {
     deliver(&mut harness, waiting);
     deliver(&mut harness, refresh);
     assert_eq!(local_rows(&harness), before + 1);
+    assert!(
+        !harness.state().has_held_listing(Side::Local),
+        "the newer listing drops the waiting one"
+    );
     release(&mut harness, pos);
     let has_waiting = harness
         .state()
@@ -212,4 +227,42 @@ fn a_listing_of_another_kind_is_not_held_and_drops_a_waiting_one() {
         .rows()
         .any(|row| row.name == "waiting.txt");
     assert!(!has_waiting);
+}
+
+#[test]
+fn a_press_ended_by_a_drag_out_to_explorer_does_not_hold_listings() {
+    use super::drag_out::{
+        EmptyFolder, OUTSIDE_WINDOW, drag_out_window, drag_rows_held, explorer_that,
+    };
+    use super::sftp_panes::REMOTE_FILE_ROW;
+    let temp = EmptyFolder::new();
+    let explorer = explorer_that(DragOutcome::Nothing);
+    let mut harness = drag_out_window(&explorer, &temp.0);
+    // Windows takes the button-up of the drag out; egui never sees it.
+    drag_rows_held(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW);
+    assert_eq!(explorer.lock().unwrap().drags, 1);
+    // The press was on the remote pane, so that pane's listing must not wait.
+    let before = harness.state().pane_state(Side::Remote).row_count();
+    let mut listing = harness
+        .state()
+        .snapshot()
+        .remote
+        .listing
+        .clone()
+        .expect("the fixture lists the remote folder");
+    let mut entries = (*listing.entries).clone();
+    let mut extra = entries[0].clone();
+    extra.name = "zz-new.txt".to_owned();
+    entries.push(extra);
+    listing.serial += 1;
+    listing.kind = ListKind::Changed;
+    listing.entries = Arc::new(entries);
+    harness
+        .state_mut()
+        .change_snapshot(|snapshot| snapshot.remote.listing = Some(listing));
+    harness.run_steps(STEPS);
+    assert_eq!(
+        harness.state().pane_state(Side::Remote).row_count(),
+        before + 1
+    );
 }
