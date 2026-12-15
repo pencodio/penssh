@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use penssh_core::agent::KeyAgent;
+use penssh_core::agent::security::PipeSecurity;
 use penssh_core::engine::Engine;
 use penssh_core::other_programs::access::AccessTimes;
 use penssh_core::other_programs::control::{
@@ -197,7 +198,9 @@ fn askpass_run_by_a_program_itself_gets_no_password() {
     assert!(!format!("{log:?}").contains("saved-password"));
 }
 
-/// Serves one control pipe connection with a fixed answer, as PenSSH would.
+/// Serves one control pipe connection with a fixed answer, as PenSSH would. The pipe gets
+/// PenSSH's own security descriptor: with the default one, a test run elevated (GitHub's Windows
+/// runners) makes a pipe owned by Administrators, which penssh-askpass rightly refuses.
 ///
 /// @param suffix the test pipe suffix.
 /// @param answer the answer to the request.
@@ -215,11 +218,13 @@ fn serve_once(
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
+    let security = PipeSecurity::current_user_only()?;
     let server = {
         let _entered = runtime.enter();
-        ServerOptions::new()
-            .first_pipe_instance(true)
-            .create(&name)?
+        let mut options = ServerOptions::new();
+        options.first_pipe_instance(true);
+        // SAFETY: the security attributes live in `security`, which outlives the call.
+        unsafe { options.create_with_security_attributes_raw(&name, security.as_attributes_ptr())? }
     };
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
