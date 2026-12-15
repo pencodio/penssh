@@ -164,6 +164,14 @@ impl Default for PaneView {
 }
 
 impl PaneView {
+    /// Tells whether a mouse press on the list is still held (a click, a rubber band or a drag
+    /// of rows).
+    ///
+    /// @return true while the button is down.
+    pub fn is_pressed(&self) -> bool {
+        self.pressed.is_some()
+    }
+
     /// Starts editing the address bar with a text, all of it selected (a click on the bar,
     /// Ctrl+L). While the bar is edited already, its text is selected again.
     ///

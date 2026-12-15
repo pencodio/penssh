@@ -197,6 +197,21 @@ fn a_refresh_keeps_the_selection_and_selects_a_new_name() {
 }
 
 #[test]
+fn a_changed_listing_keeps_the_selection_and_the_address_bar_request() {
+    let mut pane = photos();
+    pane.press(Some(3), false, false);
+    let wanted = Folder::local("D:", vec!["Backups".to_owned()]);
+    pane.request(wanted.clone());
+    assert!(pane.apply(&listing(2, &["Photos", "2026"], ListKind::Changed, None)));
+    assert_eq!(pane.selected_entries().len(), 1);
+    assert_eq!(
+        pane.bar_folder(),
+        wanted,
+        "only a listing of another kind answers the request"
+    );
+}
+
+#[test]
 fn shift_arrows_extend_and_press_on_selection_waits_for_release() {
     let mut pane = photos();
     pane.press(Some(3), false, false);

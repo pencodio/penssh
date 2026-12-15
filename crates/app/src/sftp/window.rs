@@ -27,7 +27,7 @@ use penssh_core::fixtures;
 use penssh_core::places::{self, Places, same_folder};
 use penssh_core::secrets::Secret;
 use penssh_core::sftp::{
-    ChmodProgress, ConnectionState, Folder, ListKind, OpenPrompt, SftpCommand, SftpHandle,
+    ChmodProgress, ConnectionState, Folder, ListKind, Listing, OpenPrompt, SftpCommand, SftpHandle,
     SftpSnapshot, Side,
 };
 use penssh_core::ssh::plan::{HostRef, Plan};
@@ -226,6 +226,11 @@ pub struct SftpWindow {
     /// When each pane started waiting for a listing (egui time), for the spinner cover.
     local_waiting: Option<f64>,
     remote_waiting: Option<f64>,
+    /// A quiet (`Changed`) listing of each pane (local, remote) that waits while the user
+    /// presses, drags or has a menu open on that pane.
+    held: [Option<Listing>; 2],
+    /// Whether the user holds each pane's listing back right now; set every frame by `show`.
+    holding: [bool; 2],
     /// The pane toolbar actions and keys work on: the one clicked last.
     active_side: Side,
     show_hidden: bool,
@@ -331,6 +336,8 @@ impl SftpWindow {
             remote_view: PaneView::default(),
             local_waiting: None,
             remote_waiting: None,
+            held: [None, None],
+            holding: [false, false],
             active_side: Side::Local,
             show_hidden: true,
             menu: None,
@@ -576,6 +583,7 @@ impl SftpWindow {
         clipboard.follow_windows(false);
         let theme = theme();
         let now = ui.input(|input| input.time);
+        self.update_holds(ui.ctx());
         self.sync(now);
         let whole = ui.max_rect();
         ui.painter().rect_filled(whole, 0.0, theme.paper);

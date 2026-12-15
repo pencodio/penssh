@@ -229,7 +229,7 @@ impl Pane {
             return false;
         }
         self.serial = listing.serial;
-        if listing.kind != ListKind::Refresh {
+        if !matches!(listing.kind, ListKind::Refresh | ListKind::Changed) {
             self.requested = None;
         }
         let same =

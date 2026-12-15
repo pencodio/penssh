@@ -580,6 +580,19 @@ impl SftpWindow {
         }
     }
 
+    /// Tells whether a pane will scroll its cursor into view at its next frame (tests).
+    ///
+    /// @param side the pane.
+    /// @return true when a scroll is waiting.
+    #[cfg(test)]
+    pub fn scroll_pending(&self, side: Side) -> bool {
+        if side.is_local() {
+            self.local_view.scroll_to_cursor
+        } else {
+            self.remote_view.scroll_to_cursor
+        }
+    }
+
     /// Gives the snapshot shown (tests).
     ///
     /// @return the snapshot.
