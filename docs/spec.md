@@ -4000,6 +4000,14 @@ for all of "Questions for the owner" that day.
 - **Cut rows** are drawn faded (the name and icon at half opacity, 2.21) in the pane they came
   from while they wait for a paste; the fading goes when the clipboard changes, the paste ends,
   or the window that cut them closes.
+- **The clipboard in the status bar** (owner, 2026-12-15; 2.21, 2.21b): while something waits
+  for a paste, the left end of the SFTP window's status bar shows the cut or copy icon (14 px,
+  muted), "<n> item(s) cut" or "<n> item(s) copied", then "on this PC" or "on the server", and an
+  × button (tooltip "Clear the clipboard"). Local items copied or cut in Explorer show the same
+  way ("on this PC"; read when the window gets the focus and when the clipboard sequence number
+  changes). × empties PenSSH's clipboard, and the Windows clipboard too when it still holds
+  what PenSSH put there; cut rows lose their fading. With nothing to paste the part is hidden.
+  Copied rows get no mark.
 
 ### What a paste does
 
@@ -4133,7 +4141,7 @@ standard input. Nothing new goes to files, logs, command lines or environment va
   Ctrl+V on the active pane, not while the filter has the keyboard; faded cut rows and their
   end; 2.20 (defaults, the one-name title, Skip hidden when all clash, Enter, Escape); the job
   rows of 2.21.
-- Preview: 2.6, 2.6b, 2.6d, 2.16, 2.20, 2.21 from fixtures, compared with the mockups.
+- Preview: 2.6, 2.6b, 2.6d, 2.16, 2.20, 2.21, 2.21b from fixtures, compared with the mockups.
 - Manual (the owner): copy in Explorer and paste in each pane; copy and cut in the local pane and
   paste in Explorer.
 - Real tests (`--ignored`), only on `cayhost-buondua` in `~/tmp/penssh-test-<random>`:
@@ -4167,7 +4175,8 @@ One after another: they share the job rows, the sftp task and the SFTP window.
    `CopyFileExW`, moves by rename, `SftpCommand::Paste`, `remove_sources` on Upload and Download
    with the removal after Done, fixtures. About 4 h.
 3. Clipboard and UI (penssh-coder-sonnet, reviewed): the shared clipboard, menus and keys
-   (2.6, 2.6b, 2.6d, 2.16), faded cut rows, 2.20, the Paste tooltips, previews and UI tests,
+   (2.6, 2.6b, 2.6d, 2.16), faded cut rows, the clipboard in the status bar (2.21, 2.21b), 2.20,
+   the Paste tooltips, previews and UI tests,
    with internal clipboard only. About 3 h plus review.
 4. Windows clipboard (penssh-coder): `win/clipboard.rs`, the shared `CF_HDROP` builder,
    sequence numbers, Preferred and Performed DropEffect; manual check with Explorer. About 2.5 h.

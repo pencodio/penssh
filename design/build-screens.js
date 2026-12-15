@@ -324,7 +324,14 @@ function sftpWindow(o) {
 
   // The connection status sits at the right of a thin status bar at the bottom of the window
   // (owner, 2026-12-14; the window had a toolbar holding only the status before).
-  var statusBar = '<div class="statusbar">' +
+  // Milestone 13: what waits on the clipboard sits at the left, with a button that empties it.
+  var clipboardHtml = '';
+  if (o.clipboard) {
+    clipboardHtml = '<span class="status">' + icon(o.clipboard.kind === 'cut' ? 'cut' : 'copy', 14, '#6B6B66') +
+      o.clipboard.text + '</span>' +
+      '<span class="btn btn-s btn-i" aria-label="Clear the clipboard" title="Clear the clipboard">' + icon('x', 14) + '</span>';
+  }
+  var statusBar = '<div class="statusbar">' + clipboardHtml +
     '<span style="flex:1"></span><span class="status">' + statusHtml + '</span></div>';
 
   // New folder, Delete, Refresh and Open terminal here act on the pane they sit in.
@@ -2213,7 +2220,15 @@ screens.push({
   number: '2.21', file: '2.21-sftp-queue-paste.html', title: 'SFTP · Cut rows and paste jobs in the Queue', size: [1100, 640],
   description: 'Milestone 13: index.php and robots.txt are cut (faded) and wait for a paste. Pastes in the same pane are Queue rows with Cancel only: a copy on the server (counted by items), a move between two drives of this PC, a copy into the same folder under a free name, a failed move that left its source. A cut pasted into the other pane is an upload or download whose sources are removed when it is done.',
   css: SFTP_CSS + "\n" + RIGHTS_CSS + "\n" + PASTE_CSS,
-  body: sftpWindow({ status: 'connected', bottom: 'queue', queue: pasteQueue, remoteRows: cutRemoteRows })
+  body: sftpWindow({ status: 'connected', bottom: 'queue', queue: pasteQueue, remoteRows: cutRemoteRows,
+    clipboard: { kind: 'cut', text: '2 items cut on the server' } })
+});
+
+screens.push({
+  number: '2.21b', file: '2.21b-sftp-clipboard-copied.html', title: 'SFTP · Copied items in the status bar', size: [1100, 640],
+  description: 'Milestone 13: three items copied on this PC (here or in Explorer) wait for a paste. The status bar says what is on the clipboard and where it came from; the × button empties it. Copied rows get no mark.',
+  css: SFTP_CSS + "\n" + RIGHTS_CSS + "\n" + PASTE_CSS,
+  body: sftpWindow({ status: 'connected', clipboard: { kind: 'copy', text: '3 items copied on this PC' } })
 });
 
 // ---------------------------------------------------------------- write
