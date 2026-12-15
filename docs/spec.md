@@ -4466,7 +4466,7 @@ One after another (they share `terminal.rs` and the SFTP window).
 
 ## Milestone 15: Panes follow changes on their own
 
-Asked by the owner on 2026-12-14; spec approved the same day, not built yet. Today a pane lists its folder again only on F5 or Refresh
+Asked by the owner on 2026-12-14; spec approved the same day; built 2026-12-15. Today a pane lists its folder again only on F5 or Refresh
 (`SftpWindow::refresh`, `crates/app/src/sftp/window/pane_actions.rs:218`), after its own New
 folder, Rename and Delete (`Core::operation`, `crates/core/src/sftp/task/operations.rs:83`), after
 a permissions change (`Core::chmod_done`, `crates/core/src/sftp/task/chmod.rs:115`) and after an
