@@ -4572,7 +4572,8 @@ they changed, and are not held, as today.
 - Remote pane: when an upload row ends (Done or Failed, some files may have arrived) or is
   cancelled after it started, and the remote pane shows the row's destination folder or a
   folder inside it, the pane lists its folder about 200 ms later. A whole folder upload lists
-  once at the end of its row. Rows that end within the same 500 ms give one listing. Not while
+  once at the end of its row. Rows that end within 200 ms of the first give one listing, and listings
+  are at least 500 ms apart. Not while
   disconnected: the pane lists its folder after reconnecting as today.
 - Local pane on a drive that is not watched (USB, or the watch did not start): a download row
   that ends into its folder or a folder inside it lists it the same way.
@@ -4646,7 +4647,7 @@ Win32 and a thread; it knows nothing of SFTP.
   window's task takes, as it takes the Log lines (`Queue::take_logs`,
   `crates/core/src/transfer/queue/mod.rs:291`). `Queue::cancel` (`mod.rs:504`) notes it too
   when the row had started sending.
-- `Transfers` turns them into `PaneRefresh` entries (`crates/core/src/sftp/transfers/archives.rs:64`)
+- `Transfers` turns them into `PaneRefresh` entries (`crates/core/src/sftp/transfers/jobs.rs`)
   marked quiet: an upload for the remote pane; a download for the local pane, used only when
   the local pane has no running watch (a watched folder already sees the files arrive).
 - `Core::refresh_after_jobs` (`crates/core/src/sftp/task/archives.rs:79`) checks them as today
@@ -4752,8 +4753,9 @@ Nothing new is secret. The Log lines hold folder paths, as the Log already does.
   its row menu is open, and is applied after; a newer one replaces a waiting one.
 - Real (`--ignored`, `cayhost-buondua`, `~/tmp/penssh-test-<random>`): upload a folder of 60
   small files (tar batches) and two single files into the folder the remote pane shows; the
-  pane gets exactly two `Changed` listings, the last one with all entries, and `loading` never
-  becomes true for them.
+  pane gets exactly one `Changed` listing at the end of the folder's row, then at most one per
+  single-file row (rows end one at a time, so usually two), the last one with all entries, and
+  `loading` never becomes true for them.
 - By hand (owner): Explorer copies into the shown local folder, a download into it, the shown
   folder moved to the Recycle Bin, a USB stick (no watch, "Safely remove" works), a mapped
   network drive, a folder upload into the remote pane.
