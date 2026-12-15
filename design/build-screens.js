@@ -2205,7 +2205,7 @@ var pasteQueue = {
     ['err', 'Move logs/ to /srv/archive', 0.0, '', '', 'Failed', 'Retry', 'on the server · Permission denied · logs/ was not removed', 'arrowRight'],
     ['run', 'IMG_20261124_181744.jpg', 0.64, '5.3 MB', '3.2 MB/s', '1 s', pauseCancel(false), 'moved: removed from this PC when done']
   ],
-  summary: '1 of 5 done · 1 failed · <span style="display:inline-block;width:90px" class="bar"><i style="width:64%"></i></span> 64 % · 3.2 MB/s · 1 s left',
+  summary: '1 of 5 done · 0 of 1 file · 1 failed · <span style="display:inline-block;width:90px" class="bar"><i style="width:64%"></i></span> 64 % · 3.2 MB/s · 1 s left',
   buttons: '<span class="btn btn-s">' + icon('pause', 14) + 'Pause all</span><span class="btn btn-s">Retry failed</span><span class="btn btn-s">Clear finished</span>'
 };
 
