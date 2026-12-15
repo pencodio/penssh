@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 - unreleased
+## 0.2.0 - 2026-12-16
 
 - The zip is flat and smaller: `penssh.exe`, `penssh-cli.exe`, `penssh-askpass.exe` and the
   licence files. It no longer holds the README, the changelog or the guide (read them on GitHub),
