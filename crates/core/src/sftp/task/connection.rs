@@ -146,8 +146,13 @@ impl Core {
     pub(super) fn connected(&mut self, live: Live) {
         let reconnected = self.remote_folder.is_some();
         self.link.connected();
-        let home = Folder::from_remote_path(&live.home);
-        self.snapshot.remote.home = Some(home.clone());
+        // An unknown login folder stays unknown for the deletes (they fail closed); the start
+        // folder falls back to `/`.
+        let known_home = live.home.as_deref().map(Folder::from_remote_path);
+        self.snapshot.remote.home = known_home.clone();
+        let home = known_home
+            .clone()
+            .unwrap_or_else(|| Folder::from_remote_path("/"));
         let lister = Lister::new(
             live.listing.clone(),
             live.handles.last().cloned(),
@@ -156,7 +161,7 @@ impl Core {
         self.lister = Some(lister.clone());
         if let Some(destination) = live.handles.last() {
             self.transfers
-                .connected(destination.clone(), live.sftp.clone(), home.clone());
+                .connected(destination.clone(), live.sftp.clone(), known_home);
         }
         self.live = Some(live);
         if reconnected {

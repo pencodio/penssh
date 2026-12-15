@@ -163,8 +163,9 @@ pub struct Live {
     /// long names (owner and group) are kept. None when the server refused the channel; the
     /// first session lists then.
     pub listing: Option<Arc<RawSftpSession>>,
-    /// The login folder (`realpath .`).
-    pub home: String,
+    /// The login folder (`realpath .`), or None when the server did not say it (a delete on
+    /// the server is then refused: "Not connected.").
+    pub home: Option<String>,
 }
 
 impl Live {
@@ -223,10 +224,7 @@ pub async fn connect(attempt: &Attempt<'_>) -> Result<Live, Failure> {
     };
     let sftp = open_sftp(destination).await?;
     let listing = open_listing(destination).await.map(Arc::new);
-    let home = sftp
-        .canonicalize(".")
-        .await
-        .unwrap_or_else(|_| "/".to_owned());
+    let home = sftp.canonicalize(".").await.ok();
     up.store(true, Ordering::SeqCst);
     let live = Live {
         handles,

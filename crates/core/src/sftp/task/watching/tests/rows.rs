@@ -42,7 +42,7 @@ async fn connect(window: &mut Window, fake: &FakeServer) {
         handles: Vec::new(),
         sftp: Arc::clone(&sftp),
         listing: None,
-        home: "/".to_owned(),
+        home: Some("/".to_owned()),
     });
     window.core.lister = Some(Lister::new(None, None, sftp));
     window.core.link.connected();

@@ -304,19 +304,19 @@ impl Transfers {
     ///
     /// @param connection the destination's SSH session.
     /// @param main the window's first SFTP session.
-    /// @param home the login folder.
+    /// @param home the login folder, or None when the server did not say it.
     pub(super) fn connected(
         &mut self,
         connection: Arc<Handle<Client>>,
         main: Arc<SftpSession>,
-        home: Folder,
+        home: Option<Folder>,
     ) {
         let generation = {
             let mut pool = lock(&self.pool);
             pool.generation += 1;
             pool.connection = Some(connection.clone());
             pool.main = Some(main.clone());
-            pool.home = Some(home);
+            pool.home = home;
             pool.idle.clear();
             pool.open = 0;
             pool.refused = false;

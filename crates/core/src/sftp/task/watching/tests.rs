@@ -19,6 +19,7 @@ use crate::ssh::LogLevel;
 use crate::ssh::plan::{HostRef, Plan};
 
 mod rows;
+mod unknown_home;
 
 /// How long a test waits for the task's work.
 const WAIT: Duration = Duration::from_secs(5);

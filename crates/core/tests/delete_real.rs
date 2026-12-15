@@ -333,7 +333,7 @@ impl Direct {
         Server {
             handle: self.live.handles.last().unwrap().clone(),
             sftp: self.live.sftp.clone(),
-            home: Some(Folder::from_remote_path(&self.live.home)),
+            home: self.live.home.as_deref().map(Folder::from_remote_path),
             tools,
         }
     }
@@ -729,7 +729,7 @@ fn a_lost_connection_fails_the_row_and_says_rm_may_still_run() {
 fn the_check_functions_refuse_the_real_home_folder() {
     let (window, _) = ready_window();
     let direct = Direct::connect(&window);
-    let home = Folder::from_remote_path(&direct.live.home);
+    let home = Folder::from_remote_path(direct.live.home.as_deref().unwrap());
     let user = home.parts.last().unwrap().clone();
     let mut above = home.clone();
     above.parts.pop();

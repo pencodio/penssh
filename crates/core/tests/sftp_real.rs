@@ -195,7 +195,7 @@ fn runtime() -> tokio::runtime::Runtime {
 /// @param runtime the runtime it runs on.
 fn work_in_test_folder(live: &Live, runtime: &tokio::runtime::Runtime) {
     let sftp = Arc::clone(&live.sftp);
-    let tmp = remote::join(&live.home, "tmp");
+    let tmp = remote::join(live.home.as_deref().unwrap(), "tmp");
     let folder = remote::join(
         &tmp,
         &format!("penssh-test-{}", penssh_core::profiles::new_id(&[])),
@@ -371,7 +371,7 @@ fn a_broken_listing_session_is_opened_again_once_then_the_first_session_lists() 
         live.handles.last().cloned(),
         Arc::clone(&live.sftp),
     );
-    let home = live.home.clone();
+    let home = live.home.clone().unwrap();
     runtime.block_on(async {
         let named = lister.list(&home).await.unwrap();
         assert!(!named.is_empty());
