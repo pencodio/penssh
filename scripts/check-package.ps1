@@ -5,10 +5,9 @@
 
 .DESCRIPTION
     Unpacks the zip into a new folder under target\tmp (deleted at the end) and checks: the file
-    list is exactly the one in docs/spec.md "What the zip holds" plus the penssh command
-    cli\penssh.exe and cli\penssh-askpass.exe (Milestone 11), the .sha256 file matches, the
-    exe's FileVersion starts with the Cargo version, "cli\penssh.exe --version" prints
-    "penssh <Cargo version>", cli\penssh-askpass.exe refuses a prompt that is not a password
+    list is exactly the seven files of docs/spec.md "What the zip holds", the .sha256 file
+    matches, the exe's FileVersion starts with the Cargo version, "penssh-cli.exe --version"
+    prints "penssh <Cargo version>", penssh-askpass.exe refuses a prompt that is not a password
     prompt, the third-party notices name the crates that must be there and none that must not,
     and the two licence files hold their key text.
     It runs no cargo.
@@ -19,7 +18,9 @@
 .PARAMETER Launch
     Also start the unpacked penssh.exe, check that it keeps running with the main window titled
     "PenSSH", then close it. Local use only, never in CI. Only the process this script started
-    is closed, by its id.
+    is closed, by its id. The process gets its own APPDATA and LOCALAPPDATA (new folders inside
+    the work folder), so its start work never sees or changes the user's records, the copy of
+    the penssh command in %LOCALAPPDATA%\penssh\cli or the user PATH.
 #>
 param(
     [string]$Zip = "",
@@ -76,17 +77,12 @@ $name = [System.IO.Path]::GetFileNameWithoutExtension($Zip)
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-# The file list: exactly these files, with docs\guide taken from the repo.
+# The file list: exactly these files.
 $expected = New-Object System.Collections.Generic.List[string]
 foreach ($file in @(
-        "penssh.exe", "cli/penssh.exe", "cli/penssh-askpass.exe", "README.md", "CHANGELOG.md", "LICENSE",
+        "penssh.exe", "penssh-cli.exe", "penssh-askpass.exe", "LICENSE",
         "LICENSES/e-sh-MIT.txt", "LICENSES/Noto-fonts-OFL.txt", "THIRD-PARTY-NOTICES.html")) {
     $expected.Add("$name/$file")
-}
-$guideRoot = (Resolve-Path "docs\guide").Path
-foreach ($file in Get-ChildItem -Path $guideRoot -Recurse -File) {
-    $relative = $file.FullName.Substring($guideRoot.Length + 1).Replace("\", "/")
-    $expected.Add("$name/docs/guide/$relative")
 }
 
 $archive = [System.IO.Compression.ZipFile]::OpenRead($Zip)
@@ -141,16 +137,16 @@ try {
     }
 
     # The penssh command answers on its own, without a PenSSH or any file of the user.
-    $cliExe = Join-Path $folder "cli\penssh.exe"
+    $cliExe = Join-Path $folder "penssh-cli.exe"
     if (Test-Path $cliExe) {
         $cliVersion = (& $cliExe --version | Out-String).Trim()
         if ($LASTEXITCODE -ne 0 -or $cliVersion -ne "penssh $version") {
-            Add-Failure "cli\penssh.exe --version printed '$cliVersion' (exit $LASTEXITCODE), expected 'penssh $version'"
+            Add-Failure "penssh-cli.exe --version printed '$cliVersion' (exit $LASTEXITCODE), expected 'penssh $version'"
         }
     }
 
     # The askpass helper refuses a host key question at once, without asking any PenSSH.
-    $askpassExe = Join-Path $folder "cli\penssh-askpass.exe"
+    $askpassExe = Join-Path $folder "penssh-askpass.exe"
     if (Test-Path $askpassExe) {
         $start = New-Object System.Diagnostics.ProcessStartInfo
         $start.FileName = $askpassExe
@@ -164,7 +160,7 @@ try {
         $askpass.WaitForExit()
         $refusal = "penssh-askpass: PenSSH answers only password prompts."
         if ($askpass.ExitCode -ne 1 -or $askpassOut -ne "" -or $askpassErr -ne $refusal) {
-            Add-Failure "cli\penssh-askpass.exe printed '$askpassErr' (exit $($askpass.ExitCode)) for a host key question, expected '$refusal' and exit 1"
+            Add-Failure "penssh-askpass.exe printed '$askpassErr' (exit $($askpass.ExitCode)) for a host key question, expected '$refusal' and exit 1"
         }
     }
 
@@ -202,7 +198,19 @@ try {
         if ($others.Count -gt 0) {
             Write-Warning "Another penssh.exe is running. The agent pipe is per user, so the test copy shows 'agent not running'. This is not a failure."
         }
-        $process = Start-Process -FilePath $exe -WorkingDirectory $folder -PassThru
+        # Its own data folders: the start work (the copy of the command, PATH records) must not
+        # touch the user's. USERPROFILE stays, so nothing else of the user's moves either way.
+        $fakeAppData = Join-Path $work "appdata"
+        $fakeLocalAppData = Join-Path $work "localappdata"
+        New-Item -ItemType Directory -Force $fakeAppData | Out-Null
+        New-Item -ItemType Directory -Force $fakeLocalAppData | Out-Null
+        $launchStart = New-Object System.Diagnostics.ProcessStartInfo
+        $launchStart.FileName = $exe
+        $launchStart.WorkingDirectory = $folder
+        $launchStart.UseShellExecute = $false
+        $launchStart.EnvironmentVariables["APPDATA"] = $fakeAppData
+        $launchStart.EnvironmentVariables["LOCALAPPDATA"] = $fakeLocalAppData
+        $process = [System.Diagnostics.Process]::Start($launchStart)
         Start-Sleep -Seconds 5
         $process.Refresh()
         if ($process.HasExited) {

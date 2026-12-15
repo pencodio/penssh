@@ -6,11 +6,12 @@
     Run it from anywhere. It expects the exes to be built already with the dist profile
     (scripts\build.ps1 build --profile dist -p penssh -p penssh-cli, or the same cargo build in
     CI): penssh.exe and, in the same folder, the
-    penssh command penssh-cli.exe and its askpass helper penssh-askpass.exe, which the zip holds
-    as cli\penssh.exe and cli\penssh-askpass.exe (docs/spec.md,
-    Milestone 11). It also expects `cargo-about` to be installed (cargo install cargo-about
-    --locked --features cli). What goes into the zip is listed in docs/spec.md, "What the zip
-    holds", plus the cli folder; scripts\check-package.ps1 checks it.
+    penssh command penssh-cli.exe and its askpass helper penssh-askpass.exe. The zip holds the
+    three programs flat in one top folder, with the licence files and the third-party notices and
+    nothing else: no README, changelog, guide or cli folder (docs/spec.md, Milestone 17; Add to
+    PATH makes the copy of the command in PenSSH's data folder). It also expects `cargo-about` to
+    be installed (cargo install cargo-about --locked --features cli). What goes into the zip is
+    listed in docs/spec.md, "What the zip holds"; scripts\check-package.ps1 checks it.
     It runs cargo (cargo about), so it calls scripts\clean-target.ps1 at its end.
 
 .PARAMETER Version
@@ -105,18 +106,13 @@ try {
     [System.IO.File]::WriteAllText($notices, $noticesText, (New-Object System.Text.UTF8Encoding($false)))
 
     Copy-Item $Exe (Join-Path $stage "penssh.exe")
-    # Cargo builds the command as penssh-cli.exe; typing "penssh" runs it once cli\ is on PATH.
-    New-Item -ItemType Directory -Force (Join-Path $stage "cli") | Out-Null
-    Copy-Item $cliExe (Join-Path $stage "cli\penssh.exe")
-    # ssh runs it for password profiles; penssh ssh finds it next to itself.
-    Copy-Item $askpassExe (Join-Path $stage "cli\penssh-askpass.exe")
+    # Add to PATH copies penssh-cli.exe as penssh.exe into PenSSH's data folder.
+    Copy-Item $cliExe (Join-Path $stage "penssh-cli.exe")
+    # ssh runs it for password profiles; Add to PATH copies it beside the command.
+    Copy-Item $askpassExe (Join-Path $stage "penssh-askpass.exe")
     Copy-Item "LICENSE" $stage
-    Copy-Item "README.md" $stage
-    Copy-Item "CHANGELOG.md" $stage
     Copy-Item "LICENSES" (Join-Path $stage "LICENSES") -Recurse
     Copy-Item "crates\app\assets\fonts\OFL.txt" (Join-Path $stage "LICENSES\Noto-fonts-OFL.txt")
-    New-Item -ItemType Directory -Force (Join-Path $stage "docs") | Out-Null
-    Copy-Item "docs\guide" (Join-Path $stage "docs\guide") -Recurse
 
     # Zip written entry by entry so the names use "/" in Windows PowerShell 5.1 too (its
     # Compress-Archive and ZipFile.CreateFromDirectory write "\", which other tools mishandle).
