@@ -1,6 +1,6 @@
 // Design screens: 2.1, 2.1b, 2.1c, 2.1d, 2.1e, 2.1f, 2.2, 2.2b, 2.3, 2.3b, 2.4, 2.5, 2.5b, 2.6,
-// 2.6b, 2.6c, 2.6d, 2.7, 2.8, 2.9, 2.10, 2.11, 2.12, 2.12b, 2.12c, 2.13, 2.14, 2.16, 2.17,
-// 2.17b, 2.18, 2.19, 2.20, 2.21, 2.21b.
+// 2.6b, 2.6c, 2.6d, 2.7, 2.7b, 2.8, 2.9, 2.10, 2.11, 2.12, 2.12b, 2.12c, 2.13, 2.14, 2.16, 2.17,
+// 2.17b, 2.18, 2.19, 2.20, 2.21, 2.21b, 2.22.
 
 //! The SFTP window: the banners (connect failed, lost connection, a failed operation), the status
 //! bar with the connection status, the local and remote panes, the Queue and Log tabs, the
@@ -137,6 +137,10 @@ struct DeleteInfo {
     intro: String,
     names: Vec<String>,
     note: String,
+    /// A folder is selected on the server: the dialog adds `delete::FOLDERS_LINE` (screen 2.7b).
+    folders: bool,
+    /// The server runs this delete as a Queue row, so Delete shows the Queue tab.
+    job: bool,
 }
 
 /// What the Rename / New folder dialog is for.

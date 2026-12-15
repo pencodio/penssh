@@ -1,4 +1,4 @@
-// Design screens: 2.1b, 2.1f, 2.1g, 2.1h, 2.5, 2.5b, 2.19, 2.21 (the Queue tab, its summary line, the
+// Design screens: 2.1b, 2.1f, 2.1g, 2.1h, 2.5, 2.5b, 2.19, 2.21, 2.22 (the delete rows, the Queue tab, its summary line, the
 // Pause and Resume buttons of the rows and the Pause all / Resume all button of the header).
 
 //! The Queue tab of the SFTP window: the summary next to the tabs, the Pause all / Resume all,
@@ -8,6 +8,7 @@
 //! only draw them and turn a click into the command to send; only the visible rows are drawn.
 
 use eframe::egui::{self, Color32, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, Vec2};
+use penssh_core::delete::DELETE_TOOLTIP;
 use penssh_core::sftp::SftpCommand;
 use penssh_core::transfer::queue::{
     AllButton, QueueRow, QueueSummary, RowButton, RowIcon, RowId, RowState, all_button,
@@ -86,6 +87,37 @@ pub fn can_resume_any(rows: &[QueueRow]) -> bool {
         .any(|row| row.state == RowState::Paused && !row.waiting_for_connection)
 }
 
+/// Tells whether Clear finished has a row to remove: a Done or Cancelled row, or a Failed
+/// delete row (it has no Retry, so Clear finished is how it goes).
+///
+/// @param rows the transfers.
+/// @return true when some row can be cleared.
+pub fn can_clear_any(rows: &[QueueRow]) -> bool {
+    rows.iter().any(|row| match row.state {
+        RowState::Done | RowState::Cancelled => true,
+        RowState::Failed => row.icon == RowIcon::Delete,
+        _ => false,
+    })
+}
+
+/// Tells whether Retry failed has a row to retry: a Failed row that is not a delete row (a
+/// failed delete is done again from the pane).
+///
+/// @param rows the transfers.
+/// @return true when some row can be retried.
+pub fn can_retry_any(rows: &[QueueRow]) -> bool {
+    rows.iter()
+        .any(|row| row.state == RowState::Failed && row.icon != RowIcon::Delete)
+}
+
+/// Tells whether the queue holds delete rows and nothing else.
+///
+/// @param rows the transfers.
+/// @return true when every row is a delete row (and there is one).
+pub fn only_deletes(rows: &[QueueRow]) -> bool {
+    !rows.is_empty() && rows.iter().all(|row| row.icon == RowIcon::Delete)
+}
+
 /// Counts the paused rows, which the lost-connection banners (screens 2.5 and 2.5b) mention.
 ///
 /// @param rows the transfers.
@@ -100,11 +132,17 @@ pub fn paused_count(rows: &[QueueRow]) -> usize {
 ///
 /// @param ui the tab row.
 /// @param summary the texts and the bar from core.
-pub fn summary(ui: &mut Ui, summary: &QueueSummary) {
+/// @param rows the transfers; with only delete rows there are no bytes, so the bar and the
+///   speed stay out (screen 2.22).
+pub fn summary(ui: &mut Ui, summary: &QueueSummary, rows: &[QueueRow]) {
     let theme = theme();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let text = format!("{} ·", summary.counts);
+        if only_deletes(rows) {
+            pen::text(ui, &summary.counts, theme.body(12.0), theme.muted);
+            return;
+        }
         pen::text(ui, &text, theme.body(12.0), theme.muted);
         let (bar, _) = ui.allocate_exact_size(Vec2::new(90.0, 6.0), Sense::hover());
         progress_bar(ui, bar, summary.progress, theme.primary);
@@ -121,8 +159,8 @@ pub fn summary(ui: &mut Ui, summary: &QueueSummary) {
 /// @return the button that was clicked, if any.
 pub fn header_buttons(ui: &mut Ui, rows: &[QueueRow]) -> Option<QueueTool> {
     let mut tool = None;
-    let finished = rows.iter().any(|row| row.state == RowState::Done);
-    let failed = rows.iter().any(|row| row.state == RowState::Failed);
+    let finished = can_clear_any(rows);
+    let failed = can_retry_any(rows);
     if Button::new("Clear finished")
         .size(ButtonSize::Small)
         .enabled(finished)
@@ -131,7 +169,9 @@ pub fn header_buttons(ui: &mut Ui, rows: &[QueueRow]) -> Option<QueueTool> {
     {
         tool = Some(QueueTool::ClearFinished);
     }
+    // Delete rows have no Retry, so a queue of only those has no Retry failed (screen 2.22).
     if !rows.is_empty()
+        && !only_deletes(rows)
         && Button::new("Retry failed")
             .size(ButtonSize::Small)
             .enabled(failed)
@@ -277,6 +317,20 @@ fn button_label(button: RowButton) -> &'static str {
     }
 }
 
+/// The tooltip of a row's button: its label, except Cancel on a delete row, which says what
+/// stays deleted.
+///
+/// @param row the transfer.
+/// @param button the button from core.
+/// @return the tooltip.
+fn button_tooltip(row: &QueueRow, button: RowButton) -> &'static str {
+    if button == RowButton::Cancel && row.icon == RowIcon::Delete {
+        DELETE_TOOLTIP
+    } else {
+        button_label(button)
+    }
+}
+
 /// The icon of a row's icon button.
 ///
 /// @param button the button from core.
@@ -308,7 +362,9 @@ fn row_button(ui: &mut Ui, row: &QueueRow, button: RowButton) -> bool {
     let response = widget.enabled(enabled).show(ui);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     if enabled {
-        return response.on_hover_text(label).clicked();
+        return response
+            .on_hover_text(button_tooltip(row, button))
+            .clicked();
     }
     response.on_hover_text(WAITING_FOR_CONNECTION);
     false
@@ -385,6 +441,8 @@ fn queue_row(ui: &mut Ui, line: Rect, row: &QueueRow, index: usize) -> Option<Ro
     let bar_color = match row.state {
         RowState::Done | RowState::Editing => theme.ok,
         RowState::Failed => theme.error_dot,
+        // A stopped delete keeps its fill in grey (screen 2.22).
+        RowState::Cancelled => theme.control,
         _ => theme.primary,
     };
     let bar = Rect::from_min_size(Pos2::new(bar_x, y - 3.0), Vec2::new(150.0, 6.0));

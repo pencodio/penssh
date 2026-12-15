@@ -1,6 +1,6 @@
 // Design screens: 2.1, 2.1b, 2.1c, 2.1d, 2.1e, 2.1f, 2.2, 2.2b, 2.3, 2.3b, 2.4, 2.5, 2.5b, 2.6,
-// 2.6b, 2.6c, 2.6d, 2.7, 2.8, 2.9, 2.10, 2.11, 2.12, 2.12b, 2.12c, 2.13, 2.14, 2.16, 2.17,
-// 2.17b, 2.18, 2.19, 2.20, 2.21, 2.21b.
+// 2.6b, 2.6c, 2.6d, 2.7, 2.7b, 2.8, 2.9, 2.10, 2.11, 2.12, 2.12b, 2.12c, 2.13, 2.14, 2.16, 2.17,
+// 2.17b, 2.18, 2.19, 2.20, 2.21, 2.21b, 2.22.
 
 //! The design-preview and test side of the SFTP window: fixture rows and screens for
 //! `show_screen` and the accessors the tests read.
@@ -178,6 +178,10 @@ impl SftpWindow {
             }
             "2.19" => {
                 let (rows, summary) = fixtures::queue_2_19();
+                self.show_fixture_queue(rows, summary);
+            }
+            "2.22" => {
+                let (rows, summary) = fixtures::queue_2_22();
                 self.show_fixture_queue(rows, summary);
             }
             "2.21" => {
@@ -368,6 +372,11 @@ impl SftpWindow {
                 self.show_extract_to(Side::Remote);
             }
             "2.7" => self.show_delete(Side::Local),
+            // logs and uploads (folders) and index.php of the server.
+            "2.7b" => {
+                self.select_remote_rows(&[1, 2, 6]);
+                self.show_delete(Side::Remote);
+            }
             "2.12" => {
                 self.select_remote_rows(&[6]);
                 self.show_permissions();

@@ -1,14 +1,16 @@
-// Design screens: 1.5, 2.2, 2.2b, 2.7, 2.8, 2.10, 2.12, 2.12b.
+// Design screens: 1.5, 2.2, 2.2b, 2.7, 2.7b, 2.8, 2.10, 2.12, 2.12b.
 
 //! The dialogs of the SFTP window: Delete, rename and new folder, Permissions, the file-exists
 //! and edit-changed questions and the busy-close question. The host key questions and the
 //! password prompt are in `connect_dialogs.rs`.
 
+use penssh_core::delete;
+
 use super::{
-    Badge, BusyWindow, Button, ButtonKind, CloseAnswer, CloseBusyInfo, DeleteInfo, EditChangedInfo,
-    EditChoice, EntryKind, FileExistsAnswer, Head, Icon, InputStyle, Key, NameDialog, NameTarget,
-    PermissionsDialog, SftpCommand, SftpDialog, SftpWindow, Side, describe, dialog, egui,
-    group_thousands, pane_view, pen, permissions_dialog, theme, transfer_dialogs,
+    Badge, BottomTab, BusyWindow, Button, ButtonKind, CloseAnswer, CloseBusyInfo, DeleteInfo,
+    EditChangedInfo, EditChoice, EntryKind, FileExistsAnswer, Head, Icon, InputStyle, Key,
+    NameDialog, NameTarget, PermissionsDialog, SftpCommand, SftpDialog, SftpWindow, Side, describe,
+    dialog, egui, group_thousands, pane_view, pen, permissions_dialog, theme, transfer_dialogs,
 };
 
 impl SftpWindow {
@@ -67,6 +69,9 @@ impl SftpWindow {
                 format!("From {folder}. Remote files cannot be restored after deleting."),
             )
         };
+        let folders =
+            !side.is_local() && entries.iter().any(|entry| entry.kind == EntryKind::Folder);
+        let job = !side.is_local() && delete::needs_job(entries.iter().copied());
         let folder_value = pane.folder();
         self.delete = DeleteInfo {
             side,
@@ -76,6 +81,8 @@ impl SftpWindow {
             intro: intro.to_owned(),
             names,
             note,
+            folders,
+            job,
         };
         self.dialog = Some(SftpDialog::Delete);
     }
@@ -233,6 +240,9 @@ impl SftpWindow {
             |ui| {
                 pen::wrapped(ui, &info.intro, theme.body(13.0), theme.ink);
                 pen::code_box(ui, &info.names.join("\n"));
+                if info.folders {
+                    pen::wrapped(ui, delete::FOLDERS_LINE, theme.body(12.0), theme.error_text);
+                }
                 pen::wrapped(ui, &info.note, theme.body(12.0), theme.muted);
             },
             |ui| {
@@ -260,6 +270,9 @@ impl SftpWindow {
                 folder: info.folder,
                 names: info.entries,
             });
+            if info.job {
+                self.bottom_tab = BottomTab::Queue;
+            }
             return true;
         }
         cancelled || escape

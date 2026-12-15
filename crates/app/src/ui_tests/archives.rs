@@ -157,7 +157,7 @@ fn painted_texts(harness: &Harness<'_, SftpWindow>) -> Vec<String> {
 /// @param harness the window.
 /// @param text the text.
 /// @return true when a label has exactly this text.
-fn painted(harness: &Harness<'_, SftpWindow>, text: &str) -> bool {
+pub(super) fn painted(harness: &Harness<'_, SftpWindow>, text: &str) -> bool {
     painted_texts(harness).iter().any(|painted| painted == text)
 }
 
@@ -166,7 +166,7 @@ fn painted(harness: &Harness<'_, SftpWindow>, text: &str) -> bool {
 /// @param harness the window.
 /// @param text the text.
 /// @return true when one does.
-fn painted_contains(harness: &Harness<'_, SftpWindow>, text: &str) -> bool {
+pub(super) fn painted_contains(harness: &Harness<'_, SftpWindow>, text: &str) -> bool {
     painted_texts(harness)
         .iter()
         .any(|painted| painted.contains(text))
@@ -828,7 +828,7 @@ fn closing_with_archive_jobs_asks_and_says_how_many() {
     assert_eq!(harness.state().dialog(), Some(SftpDialog::CloseBusy));
     assert!(painted(
         &harness,
-        "Closing stops 2 compress, extract, copy or move jobs."
+        "Closing stops 2 compress, extract, copy, move or delete jobs."
     ));
     // The transfer is still told about.
     assert!(painted_contains(&harness, "1 transfer is running."));
@@ -854,7 +854,7 @@ fn a_window_with_only_archive_jobs_still_asks_before_closing() {
     harness.run_steps(STEPS);
     assert!(painted(
         &harness,
-        "Closing stops 2 compress, extract, copy or move jobs."
+        "Closing stops 2 compress, extract, copy, move or delete jobs."
     ));
     // No sentence about transfers: there are none.
     assert!(!painted_contains(&harness, "transfer"));

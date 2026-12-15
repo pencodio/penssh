@@ -38,8 +38,8 @@ pub enum QuitAnswer {
 pub const TRANSFERS_HINT: &str =
     "Quitting pauses transfers, which can be resumed the next time you open the host.";
 
-/// The sentence about compress and extract jobs in the hint: they cannot be paused.
-pub const ARCHIVES_HINT: &str = "Compress, extract, copy and move jobs stop.";
+/// The sentence about compress, extract, copy, move and delete jobs in the hint: they cannot be paused.
+pub const ARCHIVES_HINT: &str = "Compress, extract, copy, move and delete jobs stop.";
 
 /// Draws the "Quit PenSSH?" dialog (screen 1.5). Cancel is the default: Enter and Escape give it.
 ///
@@ -173,12 +173,15 @@ mod tests {
             TRANSFERS_HINT,
             "Quitting pauses transfers, which can be resumed the next time you open the host."
         );
-        assert_eq!(ARCHIVES_HINT, "Compress, extract, copy and move jobs stop.");
+        assert_eq!(
+            ARCHIVES_HINT,
+            "Compress, extract, copy, move and delete jobs stop."
+        );
         // Transfers in one window, archive jobs in another: both sentences.
         assert_eq!(
             quit_hint(&[window(3, 1), with_archives.clone()]).as_deref(),
             Some(
-                "Quitting pauses transfers, which can be resumed the next time you open the host. Compress, extract, copy and move jobs stop."
+                "Quitting pauses transfers, which can be resumed the next time you open the host. Compress, extract, copy, move and delete jobs stop."
             )
         );
         assert_eq!(quit_hint(&[window(1, 0)]).as_deref(), Some(TRANSFERS_HINT));

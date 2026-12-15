@@ -461,7 +461,7 @@ impl SftpWindow {
                 if self.bottom_tab == BottomTab::Queue
                     && let Some(summary) = &self.snapshot.queue_summary
                 {
-                    queue_view::summary(ui, summary);
+                    queue_view::summary(ui, summary, &queue);
                 }
                 ui.with_layout(pen::row_from_right(), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
