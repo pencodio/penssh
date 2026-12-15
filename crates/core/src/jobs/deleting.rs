@@ -9,7 +9,7 @@ use std::time::Instant;
 use super::row::{JobRow, Phase};
 use super::{JobList, JobRequest, ON_THE_SERVER};
 use crate::archive::JobProgress;
-use crate::delete::{DeleteDone, connection_lost};
+use crate::delete::{DeleteDone, connection_lost, failure_line};
 use crate::jobs::progress::DeleteWay;
 use crate::paste::items_text;
 use crate::ssh::LogLevel;
@@ -56,7 +56,7 @@ impl JobList {
             .failures
             .iter()
             .take(LOGGED_FAILURES)
-            .map(|(path, reason)| (LogLevel::Error, format!("{path}: {reason}")))
+            .map(|(path, reason)| (LogLevel::Error, failure_line(path, reason)))
             .collect();
         if done.failures.len() > LOGGED_FAILURES {
             lines.push((

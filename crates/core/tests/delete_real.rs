@@ -662,8 +662,7 @@ fn a_file_that_may_not_go_fails_the_row_and_the_rest_is_deleted() {
     let log = log_of(&snapshot);
     assert!(
         log.iter()
-            .any(|line| line
-                == &format!("{}: top/ro/f.txt: Permission denied", folder.path_of("top"))),
+            .any(|line| line == &format!("{}/ro/f.txt: Permission denied", folder.path_of("top"))),
         "{log:#?}"
     );
 }

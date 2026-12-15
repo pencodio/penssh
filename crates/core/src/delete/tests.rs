@@ -4,7 +4,7 @@
 use super::remote::checked_delete;
 use super::{
     NOT_CONNECTED, ROOT_FOLDER, check_named_path, check_paths, check_real_paths, check_targets,
-    connection_lost, needs_job, under_item_folder,
+    connection_lost, failure_line, needs_job, under_item_folder,
 };
 use crate::entry::{Entry, EntryKind};
 use crate::jobs::progress::JobProgress;
@@ -473,4 +473,25 @@ fn cut_sources_and_half_copies_are_refused_by_the_rules_and_nothing_is_deleted()
     assert_eq!((result, ran), (Ok(()), true));
     assert!(!tree.has("/srv/www/old"));
     assert!(tree.has("/home/me/site"));
+}
+
+#[test]
+fn a_failure_line_names_the_path_once() {
+    assert_eq!(
+        failure_line("/srv/www/uploads", "uploads/2026/a.jpg: Permission denied"),
+        "/srv/www/uploads/2026/a.jpg: Permission denied"
+    );
+    assert_eq!(
+        failure_line("/srv/www/a.txt", "a.txt: Permission denied"),
+        "/srv/www/a.txt: Permission denied"
+    );
+    // A reason that does not start with the item's path, nor with a longer name.
+    assert_eq!(
+        failure_line("/srv/www/up", "uploads/a.jpg: Permission denied"),
+        "/srv/www/up: uploads/a.jpg: Permission denied"
+    );
+    assert_eq!(
+        failure_line("/srv/www/logs", "The connection was lost."),
+        "/srv/www/logs: The connection was lost."
+    );
 }

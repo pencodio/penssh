@@ -303,7 +303,7 @@ pub(super) async fn delete_quickly<S: crate::sftp::remote::RemoteFs>(
             let lines = done
                 .failures
                 .iter()
-                .map(|(path, reason)| format!("{path}: {reason}"))
+                .map(|(path, reason)| delete::failure_line(path, reason))
                 .collect();
             let result = done
                 .failures

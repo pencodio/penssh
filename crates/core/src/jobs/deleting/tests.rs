@@ -165,7 +165,7 @@ fn a_failed_item_fails_the_row_with_its_path_and_has_no_retry() {
         vec![
             (
                 LogLevel::Error,
-                "/var/www/shop/uploads: uploads/2026/a.jpg: Permission denied".to_owned()
+                "/var/www/shop/uploads/2026/a.jpg: Permission denied".to_owned()
             ),
             (
                 LogLevel::Warning,

@@ -287,6 +287,24 @@ pub(crate) fn is_gone(reason: &str) -> bool {
     reason == errors::NOT_FOUND
 }
 
+/// The Log line of an item that failed, naming the path once: a reason that starts with a
+/// path under the item's folder ("uploads/2026/a.jpg: Permission denied") gets the folder in
+/// front ("/srv/www/uploads/2026/a.jpg: Permission denied"); any other reason follows the
+/// item's path.
+///
+/// @param item the item's full path.
+/// @param reason the reason [`DeleteDone::failures`] holds.
+/// @return the line.
+pub fn failure_line(item: &str, reason: &str) -> String {
+    if let Some((folder, name)) = item.rsplit_once('/')
+        && let Some(rest) = reason.strip_prefix(name)
+        && (rest.starts_with('/') || rest.starts_with(':'))
+    {
+        return format!("{folder}/{reason}");
+    }
+    format!("{item}: {reason}")
+}
+
 /// A path under an item's folder, for a reason: `/srv/www/uploads/2026/a.jpg` of the item
 /// `/srv/www/uploads` is `uploads/2026/a.jpg`.
 ///
