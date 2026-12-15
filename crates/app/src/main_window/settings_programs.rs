@@ -1,6 +1,6 @@
 // Design screens: 1.7 (Other programs, not set up), 1.7c (set up), 1.7d (Add PenSSH's hosts to
-// ~/.ssh/config), 1.7e (Add the penssh command to PATH, with the note about a moved PenSSH),
-// 1.7f (a build from source: no cli folder).
+// ~/.ssh/config), 1.7e (Add the penssh command to PATH, with the note about an older PenSSH's
+// folder), 1.7f (a debug build: no command to copy), 1.7g (the copied command is out of date).
 
 //! The "Other programs" section of the Settings dialog and the two confirmations behind its
 //! buttons. Core (`penssh_core::other_programs::settings_rows`) checks and edits
@@ -259,7 +259,7 @@ fn error_of<'a>(view: &'a RowsView, actions: &[RowAction]) -> Option<&'a str> {
         .map(|error| error.text.as_str())
 }
 
-/// Draws the warning line about the folder of a moved PenSSH, with its button and its error
+/// Draws the warning line about the folder of an older PenSSH, with its button and its error
 /// under it (screen 1.7e; the same line sits under the PATH row of Settings).
 ///
 /// @param ui where to draw.
