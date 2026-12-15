@@ -369,6 +369,11 @@ pub struct Server {
     pub handle: Arc<Handle<Client>>,
     /// The window's first SFTP session: the part rename and the deletes.
     pub sftp: Arc<SftpSession>,
+    /// The login folder on the server, for the safety rules of a delete; None when it is not
+    /// known (then nothing is deleted).
+    pub home: Option<crate::sftp::Folder>,
+    /// What the tools probe of this connection found (Unknown before its answer).
+    pub tools: ArchiveTools,
 }
 
 /// Makes a new archive on the server: the tool writes `.<archive>.penssh-part` in the folder,

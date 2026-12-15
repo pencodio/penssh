@@ -189,6 +189,9 @@ impl Fake {
                     [one] => format!("Could not delete {one}."),
                     _ => format!("Could not delete {} items.", names.len()),
                 };
+                if self.start_delete(snapshot, side, &folder, &names) {
+                    return;
+                }
                 let result = self.delete(side, &folder, &names);
                 self.after(snapshot, side, &folder, result, &title, None);
             }

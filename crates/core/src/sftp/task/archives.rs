@@ -67,7 +67,7 @@ impl Core {
     /// @param folder the folder.
     /// @param name the entry's name.
     /// @return the entry, or None.
-    fn listed_entry(&self, side: Side, folder: &Folder, name: &str) -> Option<&Entry> {
+    pub(super) fn listed_entry(&self, side: Side, folder: &Folder, name: &str) -> Option<&Entry> {
         self.snapshot
             .pane(side)
             .listing
@@ -87,7 +87,8 @@ impl Core {
 
     /// Lists a pane again after a job or a queue row ended, when it shows one of its folders.
     /// A row's refresh asks the pane's quiet listing (Milestone 15); a download's is left to
-    /// the watch when the local folder has one.
+    /// the watch when the local folder has one. A pane that shows a folder a delete removed
+    /// opens the job's folder instead (Milestone 16).
     ///
     /// @param refresh the pane and its folders.
     pub(super) fn refresh_pane(&mut self, refresh: &PaneRefresh) {
@@ -101,6 +102,16 @@ impl Core {
         else {
             return;
         };
+        if let Some(instead) = opens_instead(refresh, &shown) {
+            match side {
+                Side::Local => self.list_local(instead, ListKind::Back, None, Cover::Shown),
+                Side::Remote if self.link.is_connected() => {
+                    self.list_remote(instead, ListKind::Back, None, Cover::Shown);
+                }
+                Side::Remote => {}
+            }
+            return;
+        }
         let Some(select) = listing_after(refresh, &shown) else {
             return;
         };
@@ -141,6 +152,21 @@ fn listing_after(refresh: &PaneRefresh, shown: &Folder) -> Option<Option<String>
         .then(|| refresh.select.clone())
 }
 
+/// The folder a pane opens instead of listing its own again: the job's folder, when the pane
+/// shows a folder the job deleted or a folder inside one.
+///
+/// @param refresh what the job asks for.
+/// @param shown the folder the pane shows.
+/// @return the folder to open, or None.
+fn opens_instead(refresh: &PaneRefresh, shown: &Folder) -> Option<Folder> {
+    refresh
+        .gone
+        .iter()
+        .any(|gone| within(refresh.side, gone, shown))
+        .then(|| refresh.folders.first().cloned())
+        .flatten()
+}
+
 /// Tells whether a folder of a pane is another folder or inside it, at any depth.
 ///
 /// @param side the pane.
@@ -160,8 +186,35 @@ fn within(side: Side, outer: &Folder, shown: &Folder) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{PaneRefresh, listing_after};
+    use super::{PaneRefresh, listing_after, opens_instead};
     use crate::sftp::{Folder, Side};
+
+    #[test]
+    fn a_pane_inside_a_deleted_folder_opens_the_job_folder_instead() {
+        let shop = Folder::from_remote_path("/var/www/shop");
+        let delete = PaneRefresh {
+            side: Side::Remote,
+            folders: vec![shop.clone()],
+            select: None,
+            quiet: false,
+            gone: vec![Folder::from_remote_path("/var/www/shop/logs")],
+        };
+        for shown in ["/var/www/shop/logs", "/var/www/shop/logs/2026/01"] {
+            assert_eq!(
+                opens_instead(&delete, &Folder::from_remote_path(shown)),
+                Some(shop.clone()),
+                "{shown}"
+            );
+        }
+        for shown in ["/var/www/shop", "/var/www/shop/logs-old", "/var/www"] {
+            assert_eq!(
+                opens_instead(&delete, &Folder::from_remote_path(shown)),
+                None,
+                "{shown}"
+            );
+        }
+        assert_eq!(listing_after(&delete, &shop), Some(None));
+    }
 
     #[test]
     fn a_pane_is_listed_again_only_when_it_shows_a_folder_of_the_job() {
@@ -171,6 +224,7 @@ mod tests {
             folders: vec![photos],
             select: Some("Holiday.zip".to_owned()),
             quiet: false,
+            gone: Vec::new(),
         };
         assert_eq!(
             listing_after(&compress, &Folder::local("d:", vec!["PHOTOS".to_owned()])),
@@ -187,6 +241,7 @@ mod tests {
             folders: vec![out.clone(), Folder::from_remote_path("/srv")],
             select: None,
             quiet: false,
+            gone: Vec::new(),
         };
         assert_eq!(listing_after(&extract, &out), Some(None));
         assert_eq!(
@@ -207,6 +262,7 @@ mod tests {
             folders: vec![Folder::from_remote_path("/srv")],
             select: None,
             quiet: true,
+            gone: Vec::new(),
         };
         for shown in ["/srv", "/srv/Holiday", "/srv/Holiday/2024"] {
             assert_eq!(
@@ -227,6 +283,7 @@ mod tests {
             folders: vec![Folder::local("D:", vec!["Downloads".to_owned()])],
             select: None,
             quiet: true,
+            gone: Vec::new(),
         };
         let inside = Folder::local("d:", vec!["DOWNLOADS".to_owned(), "Holiday".to_owned()]);
         assert_eq!(listing_after(&download, &inside), Some(None));

@@ -2,8 +2,8 @@
 //! texts.
 
 use super::{
-    NOT_CONNECTED, ROOT_FOLDER, check_real_paths, check_targets, connection_lost, needs_job,
-    under_item_folder,
+    NOT_CONNECTED, ROOT_FOLDER, check_paths, check_real_paths, check_targets, connection_lost,
+    needs_job, under_item_folder,
 };
 use crate::entry::{Entry, EntryKind};
 use crate::sftp::Folder;
@@ -341,6 +341,10 @@ fn texts_of_a_lost_connection_and_paths_under_the_item_folder() {
         "Connection lost after 4 210 items."
     );
     assert_eq!(
+        connection_lost(Some(1), false),
+        "Connection lost after 1 item."
+    );
+    assert_eq!(
         under_item_folder("/srv/www/uploads", "/srv/www/uploads/2026/a.jpg"),
         "uploads/2026/a.jpg"
     );
@@ -349,4 +353,49 @@ fn texts_of_a_lost_connection_and_paths_under_the_item_folder() {
         "a.txt"
     );
     assert_eq!(under_item_folder("/srv/www/a", "/other/b"), "/other/b");
+}
+
+#[test]
+fn full_paths_of_cut_sources_and_half_copies_meet_the_same_rules() {
+    let home = home();
+    let check = |path: &str| check_paths(&names(&[path]), Some(&home));
+    assert_eq!(
+        check("/srv/www/logs"),
+        Ok(names(&["/srv/www/logs"])),
+        "a plain path"
+    );
+    let refused = |path: &str| {
+        check(path)
+            .expect_err(path)
+            .into_iter()
+            .next()
+            .map(|(_, reason)| reason)
+            .unwrap_or_default()
+    };
+    assert_eq!(refused("/"), ROOT_FOLDER);
+    assert_eq!(refused("/srv/www/"), ROOT_FOLDER);
+    assert_eq!(refused("srv/www"), ROOT_FOLDER);
+    assert_eq!(
+        refused("/srv/../home"),
+        "home is not a name PenSSH can delete."
+    );
+    assert_eq!(refused("/srv//x"), "x is not a name PenSSH can delete.");
+    assert_eq!(
+        refused("/home/me"),
+        "me is your home folder on the server. PenSSH does not delete it."
+    );
+    assert_eq!(
+        refused("/home"),
+        "home holds your home folder on the server. PenSSH does not delete it."
+    );
+    assert_eq!(
+        refused("/var"),
+        "var is a top-level item of the server. PenSSH does not delete it."
+    );
+    assert_eq!(
+        check_paths(&names(&["/srv/a"]), None),
+        Err(vec![("a".to_owned(), NOT_CONNECTED.to_owned())])
+    );
+    // One refused path refuses them all.
+    assert!(check_paths(&names(&["/srv/a", "/home/me"]), Some(&home)).is_err());
 }

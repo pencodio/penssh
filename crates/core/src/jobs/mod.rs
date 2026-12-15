@@ -1,6 +1,7 @@
 //! The job list of one SFTP window (compress and extract, Milestone 12; copy and move of a
-//! paste, Milestone 13): its queue rows (docs/spec.md, Milestone 12, "Queue rows" and "When a
-//! job ends"; Milestone 13, "Local copy and move"): what
+//! paste, Milestone 13; delete on the server, Milestone 16, `deleting.rs`): its queue rows
+//! (docs/spec.md, Milestone 12, "Queue rows" and "When a job ends"; Milestone 13, "Local copy
+//! and move"): what
 //! each row asked for, its state, its counters and its Log lines (`row.rs`: how the Queue tab
 //! shows a row, screen 2.19).
 //!
@@ -21,6 +22,7 @@ use crate::sftp::{Folder, Side};
 use crate::ssh::LogLevel;
 use crate::transfer::queue::{self, QueueRow, RowId, SPEED_WINDOW, files_text};
 
+mod deleting;
 pub mod progress;
 mod row;
 
@@ -65,6 +67,15 @@ pub enum JobRequest {
         /// The names were checked when the job first started; a Retry keeps them.
         named: bool,
     },
+    /// Delete items of a folder on the server (Milestone 16), after the safety rules.
+    Delete {
+        /// The pane's folder.
+        folder: Folder,
+        /// The selected names in it.
+        names: Vec<String>,
+        /// The selection as the row names it: "logs/", "3 items".
+        what: String,
+    },
 }
 
 impl JobRequest {
@@ -74,7 +85,7 @@ impl JobRequest {
     pub fn archive(&self) -> &str {
         match self {
             JobRequest::Compress { archive, .. } | JobRequest::Extract { archive, .. } => archive,
-            JobRequest::Paste { what, .. } => what,
+            JobRequest::Paste { what, .. } | JobRequest::Delete { what, .. } => what,
         }
     }
 
@@ -83,6 +94,13 @@ impl JobRequest {
     /// @return true for an extract.
     pub fn is_extract(&self) -> bool {
         matches!(self, JobRequest::Extract { .. })
+    }
+
+    /// Tells whether this is a delete on the server.
+    ///
+    /// @return true for a delete.
+    pub fn is_delete(&self) -> bool {
+        matches!(self, JobRequest::Delete { .. })
     }
 }
 
@@ -240,15 +258,24 @@ impl JobList {
             .map(|row| row.id)
             .collect();
         for row in &ended {
-            self.failed(*row, CONNECTION_LOST, now);
-        }
-        ended.extend(
-            self.cancelled
+            let reason = self
+                .rows
                 .iter()
-                .filter(|(_, side)| *side == Side::Remote)
-                .map(|(row, _)| *row),
-        );
-        self.cancelled.retain(|(_, side)| *side != Side::Remote);
+                .find(|candidate| candidate.id == *row)
+                .and_then(JobRow::delete_connection_lost)
+                .unwrap_or_else(|| CONNECTION_LOST.to_owned());
+            self.failed(*row, &reason, now);
+        }
+        let cancelled: Vec<RowId> = self
+            .cancelled
+            .iter()
+            .filter(|(_, side)| *side == Side::Remote)
+            .map(|(row, _)| *row)
+            .collect();
+        for row in &cancelled {
+            self.release(*row);
+        }
+        ended.extend(cancelled);
         ended
     }
 
@@ -485,14 +512,14 @@ impl JobList {
         found.reason = Some(queue::without_full_stop(reason));
         let line = format!(
             "Failed {}: {}",
-            found.name(),
+            found.log_name(),
             found.reason.as_deref().unwrap_or("")
         );
         self.logs.push((LogLevel::Warning, line));
     }
 
-    /// A job stopped: after Cancel its side is free again; without Cancel (the window
-    /// closes) its row goes.
+    /// A job stopped: after Cancel its side is free again (a delete row ends Cancelled with
+    /// what it deleted); without Cancel (the window closes) its row goes.
     ///
     /// @param row the row.
     pub fn stopped(&mut self, row: RowId) {
@@ -512,6 +539,13 @@ impl JobList {
             .rows
             .iter()
             .position(|candidate| candidate.id == row && !candidate.finished())?;
+        if self
+            .rows
+            .get(index)
+            .is_some_and(|found| found.request.is_delete())
+        {
+            return self.cancel_delete(index);
+        }
         let removed = self.rows.remove(index);
         removed.progress.stop();
         if removed.busy() {
@@ -522,20 +556,28 @@ impl JobList {
         Some(removed.progress)
     }
 
-    /// The task of a job ended: a cancelled job frees its side.
+    /// The task of a job ended: a cancelled job frees its side, and a cancelled delete row
+    /// keeps what its job deleted and writes its Log line.
     ///
     /// @param row the row.
     fn release(&mut self, row: RowId) {
+        let was_cancelled = self
+            .cancelled
+            .iter()
+            .any(|(cancelled, _)| *cancelled == row);
         self.cancelled.retain(|(cancelled, _)| *cancelled != row);
+        if was_cancelled {
+            self.delete_cancel_ended(row);
+        }
     }
 
-    /// Retry on a Failed row: it waits for its side again.
+    /// Retry on a Failed row: it waits for its side again. A delete row is never retried.
     ///
     /// @param row the row.
     pub fn retry(&mut self, row: RowId) {
         if let Some(found) = self
             .row_mut(row)
-            .filter(|found| found.phase == Phase::Failed)
+            .filter(|found| found.phase == Phase::Failed && !found.request.is_delete())
         {
             found.phase = Phase::Waiting;
             found.reason = None;
@@ -561,9 +603,13 @@ impl JobList {
         }
     }
 
-    /// Clear finished: removes the Done rows.
+    /// Clear finished: removes the Done rows, the Cancelled ones and the Failed delete rows
+    /// (they have no Retry).
     pub fn clear_finished(&mut self) {
-        self.rows.retain(|row| row.phase != Phase::Done);
+        self.rows.retain(|row| {
+            !(matches!(row.phase, Phase::Done | Phase::Cancelled)
+                || (row.phase == Phase::Failed && row.request.is_delete()))
+        });
     }
 
     /// Tells every running job to stop (the window closes).

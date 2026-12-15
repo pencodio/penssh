@@ -5,7 +5,7 @@
 //! other server, and any item whose path has a line break, deletes over SFTP (`sftp.rs`).
 
 use super::script::{self, CountOutput, ItemOutcome, ScriptLine, ScriptOutput};
-use super::{DeleteDone, connection_lost, not_a_name};
+use super::{DeleteDone, check_paths, check_real_paths, connection_lost, not_a_name};
 use crate::archive::remote::{CommandOutput, Ended, Ran, Server, run};
 use crate::archive::{ArchiveTools, ToolSet};
 use crate::jobs::progress::{DeleteWay, JobError, JobProgress};
@@ -52,6 +52,33 @@ pub async fn delete(
         done.failures.extend(more.failures);
     }
     Ok(done)
+}
+
+/// Deletes server paths without a row (the sources of a pasted cut, the half copies a paste
+/// clears): the safety rules for each path (`check_paths`, `check_real_paths`), then
+/// [`delete`] with the tools the connection's probe found. Nothing is deleted when a path is
+/// refused.
+///
+/// @param server the window's connection, with its home folder and tools.
+/// @param paths the full paths.
+/// @param progress the stop flag (the counts are not used).
+/// @return the first refusal's or failure's sentence.
+pub async fn delete_paths(
+    server: &Server,
+    paths: &[String],
+    progress: &JobProgress,
+) -> Result<(), String> {
+    let home = server.home.as_ref();
+    let first = |refused: Vec<(String, String)>| refused.into_iter().next().map(|(_, why)| why);
+    let checked = check_paths(paths, home).map_err(|refused| first(refused).unwrap_or_default())?;
+    if let Some(reason) = first(check_real_paths(server.sftp.as_ref(), &checked, home).await) {
+        return Err(reason);
+    }
+    match delete(server, &checked, server.tools, progress).await {
+        Ok(done) => first(done.failures).map_or(Ok(()), Err),
+        Err(JobError::Stopped) => Err("The delete was stopped.".to_owned()),
+        Err(JobError::Failed(reason)) => Err(reason),
+    }
 }
 
 /// Deletes paths with the rm script; with `find`, counts the total first.

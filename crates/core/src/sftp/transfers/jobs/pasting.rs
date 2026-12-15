@@ -211,6 +211,7 @@ pub(super) fn refresh_after(
         folders,
         select,
         quiet: false,
+        gone: Vec::new(),
     }
 }
 
@@ -314,7 +315,8 @@ pub(super) async fn name_remotely(
 /// Clears what an earlier try of a paste on the server left, before a Retry: first stops its
 /// script if the connection broke while it ran (the server keeps it running) and waits until it
 /// ended, then deletes the item a copy was writing and the half copies of the items that
-/// failed. A move's target is never deleted (it is never noted).
+/// failed, with the delete engine and its safety rules (errors are ignored). A move's target is
+/// never deleted (it is never noted).
 ///
 /// @param server the window's connection.
 /// @param earlier what the earlier try left.
@@ -332,8 +334,16 @@ pub(super) async fn clear_earlier(
         progress.keep_earlier(earlier);
         return Err(reason);
     }
-    for path in earlier.cut.iter().chain(&earlier.half_copies) {
-        let _ = crate::sftp::remote::delete(&server.sftp, path).await;
+    let paths: Vec<String> = earlier
+        .cut
+        .iter()
+        .chain(&earlier.half_copies)
+        .cloned()
+        .collect();
+    if !paths.is_empty() {
+        // Its own counters: the half copies do not count as the paste's progress.
+        let clearing = JobProgress::default();
+        let _ = crate::delete::remote::delete_paths(server, &paths, &clearing).await;
     }
     Ok(())
 }

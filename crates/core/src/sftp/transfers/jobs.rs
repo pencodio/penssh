@@ -1,5 +1,6 @@
-//! Compress, extract and paste jobs in a window's task (docs/spec.md, Milestone 12, "Local jobs"
-//! and "When a job ends"; Milestone 13, `pasting.rs`). The rows are kept by `jobs::JobList`,
+//! Compress, extract, paste and delete jobs in a window's task (docs/spec.md, Milestone 12,
+//! "Local jobs" and "When a job ends"; Milestone 13, `pasting.rs`; Milestone 16,
+//! `deleting.rs`). The rows are kept by `jobs::JobList`,
 //! next to the transfer
 //! queue and the opened files; this file starts the jobs it hands out (at most one local and one
 //! remote at a time, outside the transfer slots), takes how they ended, and tells the window
@@ -22,6 +23,7 @@ use russh::client::Handle;
 use super::{TransferDone, Transfers, lock};
 use crate::archive::remote::{self, Server};
 use crate::archive::{self, ArchiveTools, CompressDone, ExtractDone, JobError, JobProgress, names};
+use crate::delete::DeleteDone;
 use crate::jobs::progress::EarlierTry;
 use crate::jobs::{JobRequest, JobStart};
 use crate::paste::{self, PasteDone, PasteEntry, PasteKind};
@@ -31,7 +33,10 @@ use crate::ssh::connect::Client;
 use crate::transfer::Direction;
 use crate::transfer::queue::RowId;
 
+mod deleting;
 mod pasting;
+
+pub(in crate::sftp) use deleting::refused_line;
 
 /// Why a job ended when its blocking thread did not answer (a panic).
 const STOPPED_UNEXPECTEDLY: &str = "The job stopped unexpectedly.";
@@ -76,6 +81,14 @@ pub(in crate::sftp) enum JobDone {
         refresh: PaneRefresh,
         result: Result<PasteDone, JobError>,
     },
+    /// The real paths of a remote Delete were checked: its row is made, or it is refused.
+    DeleteReady(deleting::DeleteReady),
+    /// A delete on the server ended.
+    Deleted {
+        row: RowId,
+        refresh: PaneRefresh,
+        result: Result<DeleteDone, JobError>,
+    },
     /// The tools probe of a connection answered.
     Tools {
         /// The connection it ran on; an older one's answer is ignored.
@@ -95,6 +108,9 @@ pub(in crate::sftp) struct PaneRefresh {
     /// A queue row ended (Milestone 15): the pane is listed quietly, at its pace, when it shows
     /// one of the folders or a folder inside one.
     pub quiet: bool,
+    /// Folders that are gone (a delete's items): a pane that shows one of them, or a folder
+    /// inside one, opens the first of `folders` instead.
+    pub gone: Vec<Folder>,
 }
 
 impl PaneRefresh {
@@ -115,6 +131,7 @@ impl PaneRefresh {
                 folders: vec![folder.clone()],
                 select: Some(archive.clone()),
                 quiet: false,
+                gone: Vec::new(),
             },
             JobRequest::Extract { into, .. } => {
                 let mut folders = vec![into.clone()];
@@ -127,11 +144,13 @@ impl PaneRefresh {
                     folders,
                     select: None,
                     quiet: false,
+                    gone: Vec::new(),
                 }
             }
             JobRequest::Paste {
                 kind, entries, to, ..
             } => pasting::refresh_after(side, *kind, entries, to),
+            JobRequest::Delete { folder, names, .. } => deleting::refresh_after(folder, names),
         }
     }
 }
@@ -252,6 +271,7 @@ impl Transfers {
                 folders: vec![ended.destination],
                 select: None,
                 quiet: true,
+                gone: Vec::new(),
             });
         }
         std::mem::take(&mut self.refreshes)
@@ -299,13 +319,7 @@ impl Transfers {
         let refresh = PaneRefresh::after(side, &request);
         let done = self.done.clone();
         if side == Side::Remote {
-            let server = {
-                let pool = lock(&self.pool);
-                pool.connection
-                    .clone()
-                    .zip(pool.main.clone())
-                    .map(|(handle, sftp)| Server { handle, sftp })
-            };
+            let server = self.server();
             let task = tokio::spawn(async move {
                 let report = match server {
                     Some(server) => {
@@ -369,6 +383,8 @@ impl Transfers {
                         result,
                     }
                 }
+                // A delete is only ever on the server.
+                request @ JobRequest::Delete { .. } => not_connected(row, request, refresh),
             };
             let _ = done.send(TransferDone::Job(report));
         });
@@ -393,6 +409,12 @@ impl Transfers {
                 prepared,
             } => self.paste_ready(side, &to, kind, prepared),
             JobDone::Named { row, entries } => self.job_list.named(row, entries),
+            JobDone::DeleteReady(ready) => self.delete_ready(ready),
+            JobDone::Deleted {
+                row,
+                refresh,
+                result,
+            } => self.job_deleted(row, refresh, result, now),
             JobDone::Pasted {
                 row,
                 refresh,
@@ -564,6 +586,11 @@ async fn run_remotely(
                 result,
             }
         }
+        JobRequest::Delete { folder, names, .. } => JobDone::Deleted {
+            row,
+            refresh,
+            result: deleting::delete_remotely(server, &folder, &names, &progress).await,
+        },
     }
 }
 
@@ -597,6 +624,11 @@ fn not_connected(row: RowId, request: JobRequest, refresh: PaneRefresh) -> JobDo
             result: Err(failed),
         },
         JobRequest::Paste { .. } => JobDone::Pasted {
+            row,
+            refresh,
+            result: Err(failed),
+        },
+        JobRequest::Delete { .. } => JobDone::Deleted {
             row,
             refresh,
             result: Err(failed),

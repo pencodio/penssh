@@ -24,6 +24,8 @@ pub(super) enum Phase {
     Running,
     Done,
     Failed,
+    /// A delete on the server stopped by Cancel (Milestone 16).
+    Cancelled,
 }
 
 /// One job row (compress or extract; step 2 of Milestone 13 adds copy and move).
@@ -68,9 +70,9 @@ impl JobRow {
 
     /// Tells whether the row ended.
     ///
-    /// @return true when Done or Failed.
+    /// @return true when Done, Failed or Cancelled.
     pub(super) fn finished(&self) -> bool {
-        matches!(self.phase, Phase::Done | Phase::Failed)
+        matches!(self.phase, Phase::Done | Phase::Failed | Phase::Cancelled)
     }
 
     /// The counters to show: the running try's, or the last ones of an ended try.
@@ -104,6 +106,7 @@ impl JobRow {
                 self.checked.map_or(0, |(_, bytes)| bytes)
             }
             JobRequest::Extract { size, .. } => size.unwrap_or(0),
+            JobRequest::Delete { .. } => 0,
         };
         counts.bytes_total.max(known)
     }
@@ -151,6 +154,7 @@ impl JobRow {
             JobRequest::Paste { kind, what, to, .. } => {
                 format!("{} {what} to {}", kind.verb(), to.text())
             }
+            JobRequest::Delete { .. } => return self.delete_name(),
         };
         let one_file = matches!(&self.request, JobRequest::Paste { entries, .. }
             if entries.len() == 1 && entries.iter().all(|entry| !entry.folder));
@@ -169,9 +173,20 @@ impl JobRow {
                 None => String::new(),
             },
             Phase::Done => format!(" ({})", self.count_text(self.done_files)),
-            Phase::Waiting | Phase::Checking | Phase::Failed => String::new(),
+            Phase::Waiting | Phase::Checking | Phase::Failed | Phase::Cancelled => String::new(),
         };
         format!("{base}{suffix}")
+    }
+
+    /// The row's name in its Log lines: a delete row's without its count ("Delete logs/ in
+    /// /var/www"), any other row's [`JobRow::name`].
+    ///
+    /// @return the name.
+    pub(super) fn log_name(&self) -> String {
+        match &self.request {
+            JobRequest::Delete { .. } => self.delete_base(),
+            _ => self.name(),
+        }
     }
 
     /// The note after the name: "on the server", "pasted as index (1).php", "kept 3 files that
@@ -180,6 +195,9 @@ impl JobRow {
     ///
     /// @return the note.
     pub(super) fn note(&self) -> String {
+        if self.request.is_delete() {
+            return self.delete_note();
+        }
         let mut parts: Vec<String> = Vec::new();
         if self.side == Side::Remote {
             parts.push(ON_THE_SERVER.to_owned());
@@ -233,6 +251,9 @@ impl JobRow {
     /// @param now the time.
     /// @return the row.
     pub(super) fn view(&self, now: Instant) -> QueueRow {
+        if self.request.is_delete() {
+            return self.delete_view();
+        }
         let counts = self.counts();
         let state = match self.phase {
             Phase::Waiting => RowState::Waiting,
@@ -240,6 +261,7 @@ impl JobRow {
             Phase::Running => RowState::Running,
             Phase::Done => RowState::Done,
             Phase::Failed => RowState::Failed,
+            Phase::Cancelled => RowState::Cancelled,
         };
         let hatched = self.hatched();
         let bytes_total = self.bytes_total(&counts);
@@ -265,6 +287,7 @@ impl JobRow {
                 kind: PasteKind::Move,
                 ..
             } => (RowIcon::Move, "Moving…"),
+            JobRequest::Delete { .. } => (RowIcon::Delete, "Deleting…"),
         };
         let status = match state {
             RowState::Checking => "Checking…".to_owned(),
@@ -319,7 +342,7 @@ impl JobRow {
 }
 
 /// The buttons of a job row: Cancel while it waits or runs, Retry when it failed, none when
-/// done. Job rows have no Pause or Resume.
+/// done. Job rows have no Pause or Resume. A delete row never has Retry (`deleting.rs`).
 ///
 /// @param state the state.
 /// @return the buttons in order.

@@ -46,6 +46,10 @@ impl Fake {
             }
             SftpCommand::CancelRow { row } => {
                 let mut rows = (*snapshot.queue).clone();
+                if self.cancel_delete(snapshot, &mut rows, row) {
+                    set_rows(snapshot, rows);
+                    return;
+                }
                 if let Some(index) = rows.iter().position(|candidate| candidate.id == row) {
                     let removed = rows.remove(index);
                     snapshot.add_log(LogLevel::Info, &format!("Cancelled {}", removed.name));
@@ -119,7 +123,12 @@ impl Fake {
             }
             SftpCommand::ClearFinished => {
                 let mut rows = (*snapshot.queue).clone();
-                rows.retain(|candidate| candidate.state != RowState::Done);
+                // As the job list: a delete row has no Retry, so a failed one goes too.
+                rows.retain(|candidate| {
+                    !(matches!(candidate.state, RowState::Done | RowState::Cancelled)
+                        || (candidate.state == RowState::Failed
+                            && candidate.icon == RowIcon::Delete))
+                });
                 set_rows(snapshot, rows);
             }
             SftpCommand::AnswerFileExists { serial, .. }
@@ -314,7 +323,7 @@ pub(super) fn set_rows(snapshot: &mut SftpSnapshot, rows: Vec<QueueRow>) {
 ///
 /// @param row the row; rows that did not fail stay as they are.
 fn back_to_waiting(row: &mut QueueRow) {
-    if row.state != RowState::Failed {
+    if row.state != RowState::Failed || row.icon == RowIcon::Delete {
         return;
     }
     row.state = RowState::Waiting;

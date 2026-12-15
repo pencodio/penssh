@@ -28,6 +28,8 @@ pub enum RowState {
     Failed,
     /// A remote file opened for editing (its saves are uploaded).
     Editing,
+    /// A delete on the server stopped by Cancel (Milestone 16): what was deleted stays deleted.
+    Cancelled,
 }
 
 /// The icon of a queue row.
@@ -43,15 +45,20 @@ pub enum RowIcon {
     Copy,
     /// A move job in one pane (Milestone 13): the arrow icon.
     Move,
+    /// A delete on the server (Milestone 16): the trash icon.
+    Delete,
 }
 
 impl RowIcon {
-    /// Tells whether the icon belongs to a job row (compress, extract, copy, move): rows that
-    /// are never paused or journaled, and stay out of the transfer counts.
+    /// Tells whether the icon belongs to a job row (compress, extract, copy, move, delete):
+    /// rows that are never paused or journaled, and stay out of the transfer counts.
     ///
     /// @return true for job rows.
     pub fn is_job(self) -> bool {
-        matches!(self, RowIcon::Archive | RowIcon::Copy | RowIcon::Move)
+        matches!(
+            self,
+            RowIcon::Archive | RowIcon::Copy | RowIcon::Move | RowIcon::Delete
+        )
     }
 }
 
@@ -140,7 +147,7 @@ pub struct BusyCounts {
     pub waiting: usize,
     /// The names of the files open for editing.
     pub editing: Vec<String>,
-    /// Compress and extract jobs that are not Done or Failed.
+    /// Compress, extract, copy, move and delete jobs that are not Done, Failed or Cancelled.
     pub archives: usize,
 }
 

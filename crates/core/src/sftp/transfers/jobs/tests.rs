@@ -110,6 +110,7 @@ fn a_local_compress_and_two_extracts_run_and_ask_for_the_pane_again() {
                 folders: vec![folder.clone()],
                 select: Some("Holiday.zip".to_owned()),
                 quiet: false,
+                gone: Vec::new(),
             }]
         );
         let (rows, lines, snapshot) = published(&mut transfers);
@@ -426,6 +427,7 @@ fn a_local_paste_copies_in_a_job_row_and_a_cut_on_one_drive_is_renamed_at_once()
                 folders: vec![folder.clone()],
                 select: Some("Holiday (1)".to_owned()),
                 quiet: false,
+                gone: Vec::new(),
             }]
         );
 
@@ -458,6 +460,7 @@ fn a_local_paste_copies_in_a_job_row_and_a_cut_on_one_drive_is_renamed_at_once()
                 folders: vec![sub, folder],
                 select: Some("Holiday".to_owned()),
                 quiet: false,
+                gone: Vec::new(),
             }]
         );
     });

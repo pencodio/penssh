@@ -235,7 +235,14 @@ fn work_in_test_folder(live: &Live, runtime: &tokio::runtime::Runtime) {
         assert_eq!(file.len(), 1);
         assert_eq!(file[0].name, "note.txt");
 
-        remote::delete(&sftp, &folder).await.unwrap();
+        let deleted = penssh_core::delete::sftp::delete(
+            sftp.as_ref(),
+            std::slice::from_ref(&folder),
+            &penssh_core::jobs::progress::JobProgress::default(),
+        )
+        .await
+        .unwrap();
+        assert!(deleted.failures.is_empty(), "{deleted:?}");
         let after = remote::list(&sftp, &tmp).await.unwrap();
         assert!(
             after.iter().all(|entry| entry.name != name),

@@ -259,6 +259,7 @@ fn direction_icon(icon: RowIcon) -> Icon {
         RowIcon::Archive => Icon::Archive,
         RowIcon::Copy => Icon::Copy,
         RowIcon::Move => Icon::ArrowRight,
+        RowIcon::Delete => Icon::Trash,
     }
 }
 

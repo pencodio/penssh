@@ -15,7 +15,6 @@ use crate::errors;
 use crate::sftp::Folder;
 use crate::sftp::in_flight::{REMOTE_REQUESTS, all_in_order};
 use crate::sftp::remote::RemoteFs;
-use crate::transfer::queue::group_thousands;
 
 pub mod remote;
 pub mod script;
@@ -79,6 +78,31 @@ pub fn check_targets(
     }
     if refused.is_empty() {
         Ok(paths)
+    } else {
+        Err(refused)
+    }
+}
+
+/// The same rules as [`check_targets`] for full paths, each in its own folder: the sources of
+/// a pasted cut and the half copies a paste clears. Each path must be absolute and plain (no
+/// empty, `.` or `..` part, no trailing `/`).
+///
+/// @param paths the full paths.
+/// @param home the login folder, or None when it is not known.
+/// @return the paths, or each refused path's name with its sentence.
+pub fn check_paths(
+    paths: &[String],
+    home: Option<&Folder>,
+) -> Result<Vec<String>, Vec<(String, String)>> {
+    let refused: Vec<(String, String)> = paths
+        .iter()
+        .filter_map(|path| {
+            let name = path.rsplit('/').next().unwrap_or_default();
+            path_problem(path, name, home).map(|reason| (name.to_owned(), reason))
+        })
+        .collect();
+    if refused.is_empty() {
+        Ok(paths.to_vec())
     } else {
         Err(refused)
     }
@@ -226,8 +250,8 @@ pub fn needs_job<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> bool {
 pub fn connection_lost(deleted: Option<u64>, rm: bool) -> String {
     let start = match deleted {
         Some(count) => format!(
-            "Connection lost after {} items.",
-            group_thousands(usize::try_from(count).unwrap_or(usize::MAX))
+            "Connection lost after {}.",
+            crate::paste::items_text(usize::try_from(count).unwrap_or(usize::MAX))
         ),
         None => "Connection lost.".to_owned(),
     };

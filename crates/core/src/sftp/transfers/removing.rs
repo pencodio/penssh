@@ -1,13 +1,15 @@
 //! The sources of a pasted cut that crossed panes (docs/spec.md, Milestone 13, "Cross pane"):
 //! once an Upload or Download row with `remove_sources` arrived whole, its local sources go to
-//! the Recycle Bin or its server sources are deleted for good, and the pane they came from is
-//! listed again.
+//! the Recycle Bin or its server sources are deleted for good (with the delete engine and its
+//! safety rules, Milestone 16, "Other callers"), and the pane they came from is listed again.
 
 use std::path::{Path, PathBuf};
 
 use super::{PaneRefresh, TransferDone, Transfers, lock};
+use crate::archive::JobProgress;
+use crate::archive::remote::Server;
 use crate::local;
-use crate::sftp::{Folder, Side, remote};
+use crate::sftp::{Folder, Side};
 use crate::transfer::Direction;
 use crate::transfer::queue::SourceRemoval;
 
@@ -20,7 +22,7 @@ impl Transfers {
     pub(super) fn remove_arrived_sources(&mut self) {
         for removal in self.queue.take_removals() {
             let done = self.done.clone();
-            let sftp = lock(&self.pool).main.clone();
+            let server = self.server();
             tokio::spawn(async move {
                 let result = match removal.direction {
                     Direction::Upload => {
@@ -30,8 +32,16 @@ impl Transfers {
                             .await
                             .unwrap_or_else(|_| Err("The removal stopped unexpectedly.".to_owned()))
                     }
-                    Direction::Download => match sftp {
-                        Some(sftp) => delete_all(&sftp, &removal.sources).await,
+                    Direction::Download => match server {
+                        Some(server) => {
+                            let progress = JobProgress::default();
+                            crate::delete::remote::delete_paths(
+                                &server,
+                                &removal.sources,
+                                &progress,
+                            )
+                            .await
+                        }
                         None => Err(NOT_CONNECTED.to_owned()),
                     },
                 };
@@ -66,7 +76,24 @@ impl Transfers {
             folders,
             select: None,
             quiet: false,
+            gone: Vec::new(),
         });
+    }
+
+    /// The window's connection for work on the server: its sessions, home folder and tools.
+    ///
+    /// @return the connection, or None while not connected.
+    pub(super) fn server(&self) -> Option<Server> {
+        let pool = lock(&self.pool);
+        pool.connection
+            .clone()
+            .zip(pool.main.clone())
+            .map(|(handle, sftp)| Server {
+                handle,
+                sftp,
+                home: pool.home.clone(),
+                tools: self.archive_tools,
+            })
     }
 }
 
@@ -83,19 +110,4 @@ pub(super) fn parent_folder(side: Side, path: &str) -> Option<Folder> {
             folder.parts.pop().map(|_| folder)
         }
     }
-}
-
-/// Deletes server paths for good, one after another.
-///
-/// @param sftp the session.
-/// @param paths the full paths.
-/// @return the first failure's reason.
-async fn delete_all(
-    sftp: &russh_sftp::client::SftpSession,
-    paths: &[String],
-) -> Result<(), String> {
-    for path in paths {
-        remote::delete(sftp, path).await?;
-    }
-    Ok(())
 }

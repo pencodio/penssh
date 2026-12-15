@@ -1,4 +1,4 @@
-//! The fixture rows of the Queue tab (screens 2.1b, 2.1f, 2.1g, 2.1h, 2.19, 2.21).
+//! The fixture rows of the Queue tab (screens 2.1b, 2.1f, 2.1g, 2.1h, 2.19, 2.21, 2.22).
 
 use crate::jobs::{ON_THE_SERVER, job_buttons_for};
 use crate::transfer::queue::{self, QueueRow, QueueSummary, RowIcon, RowState};
@@ -561,10 +561,143 @@ pub fn queue_2_21() -> (Vec<QueueRow>, QueueSummary) {
     (rows, summary)
 }
 
+/// Builds one fixture delete row (screen 2.22): the trash icon, no size or speed, Cancel
+/// while it runs and no button once it ended.
+///
+/// @param id the row id.
+/// @param name the name.
+/// @param state the state.
+/// @param counts (deleted, total) for the bar; a total of 0 is a hatched bar while it runs.
+/// @param status the status text.
+/// @param note the note after "on the server", if any.
+/// @return the row.
+fn delete_row(
+    id: u64,
+    name: &str,
+    state: RowState,
+    counts: (usize, usize),
+    status: &str,
+    note: &str,
+) -> QueueRow {
+    let (done, total) = counts;
+    let as_u64 = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
+    QueueRow {
+        id,
+        icon: RowIcon::Delete,
+        name: name.to_owned(),
+        note: if note.is_empty() {
+            ON_THE_SERVER.to_owned()
+        } else {
+            format!("{ON_THE_SERVER} · {note}")
+        },
+        state,
+        status: status.to_owned(),
+        progress: queue::fraction(as_u64(done), as_u64(total), state == RowState::Done),
+        size: String::new(),
+        speed: String::new(),
+        buttons: match state {
+            RowState::Checking | RowState::Waiting | RowState::Running => job_buttons_for(state),
+            _ => Vec::new(),
+        },
+        bytes_done: 0,
+        bytes_total: 0,
+        speed_bytes: 0,
+        files_done: done,
+        files_total: total,
+        files_known: total > 0,
+        waiting_for_connection: false,
+        hatched: state == RowState::Running && total == 0,
+    }
+}
+
+/// The Queue tab of screen 2.22: a delete counted against its total, a failed one with its
+/// item, a cancelled one, one over SFTP (hatched), one checking and a done one.
+///
+/// @return the rows and the summary as the mockup shows them.
+pub fn queue_2_22() -> (Vec<QueueRow>, QueueSummary) {
+    let rows = vec![
+        delete_row(
+            1,
+            "Delete logs/ in /var/www/shop (4 210 of 10 312 items)",
+            RowState::Running,
+            (4_210, 10_312),
+            "Deleting…",
+            "",
+        ),
+        delete_row(
+            2,
+            "Delete uploads/ in /var/www/shop (6 402 of 10 340 items)",
+            RowState::Failed,
+            (6_402, 10_340),
+            "Failed",
+            "uploads/2026/a.jpg: Permission denied",
+        ),
+        delete_row(
+            3,
+            "Delete releases/ in /var/www/shop (3 870 of 10 455 items)",
+            RowState::Cancelled,
+            (3_870, 10_455),
+            "Cancelled",
+            "stopped after 3 870 items; what was deleted stays deleted",
+        ),
+        delete_row(
+            4,
+            "Delete cache/ in /srv/app (1 980 items deleted)",
+            RowState::Running,
+            (1_980, 0),
+            "Deleting…",
+            "over SFTP",
+        ),
+        delete_row(
+            5,
+            "Delete 3 items in /var/www/shop",
+            RowState::Checking,
+            (0, 0),
+            "Checking…",
+            "",
+        ),
+        delete_row(
+            6,
+            "Delete old-backups/ in /var/www/shop (52 118 items)",
+            RowState::Done,
+            (52_118, 52_118),
+            "Done",
+            "",
+        ),
+    ];
+    let summary = queue::summarize(&rows, false).unwrap_or(QueueSummary {
+        counts: String::new(),
+        progress: 0.0,
+        rate: String::new(),
+    });
+    (rows, summary)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{queue_2_19, queue_2_21};
+    use super::{queue_2_19, queue_2_21, queue_2_22};
     use crate::transfer::queue::{RowButton, RowIcon, RowState};
+
+    #[test]
+    fn the_rows_of_screen_2_22_are_delete_rows_with_cancel_only() {
+        let (rows, summary) = queue_2_22();
+        assert_eq!(summary.counts, "1 of 6 done · 1 failed");
+        assert!(rows.iter().all(|row| row.icon == RowIcon::Delete));
+        let buttons: Vec<bool> = rows.iter().map(|row| row.buttons.is_empty()).collect();
+        assert_eq!(buttons, [false, true, true, false, false, true]);
+        assert!(
+            rows.iter()
+                .all(|row| !row.buttons.contains(&RowButton::Retry))
+        );
+        let hatched: Vec<bool> = rows.iter().map(|row| row.hatched).collect();
+        assert_eq!(hatched, [false, false, false, true, false, false]);
+        assert_eq!(rows[2].state, RowState::Cancelled);
+        assert!(
+            rows.iter()
+                .all(|row| row.size.is_empty() && row.speed.is_empty())
+        );
+        assert_eq!(crate::transfer::queue::busy_counts(&rows).archives, 3);
+    }
 
     #[test]
     fn the_rows_of_screen_2_21_have_the_copy_and_move_kinds() {

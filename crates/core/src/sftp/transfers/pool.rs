@@ -10,6 +10,8 @@ pub(super) struct Pool {
     pub(super) connection: Option<Arc<Handle<Client>>>,
     /// The window's first SFTP session (listings, Checking, and the fallback).
     pub(super) main: Option<Arc<SftpSession>>,
+    /// The login folder of the connection, for the safety rules of deletes on the server.
+    pub(super) home: Option<crate::sftp::Folder>,
     /// Slot sessions without work, with the time they became idle.
     pub(super) idle: Vec<(Arc<SftpSession>, Instant)>,
     /// Slot sessions that are open (idle or in use).

@@ -573,3 +573,109 @@ fn the_fixture_window_answers_a_paste_in_memory() {
     assert_eq!(row.icon, RowIcon::Download);
     assert_eq!(row.note, "moved: removed from the server when done");
 }
+
+/// The fixture remote pane's entry names.
+///
+/// @param handle the window.
+/// @return the names in the listing.
+fn remote_names(handle: &SftpHandle) -> Vec<String> {
+    handle
+        .snapshot()
+        .remote
+        .listing
+        .as_ref()
+        .map(|listing| {
+            listing
+                .entries
+                .iter()
+                .map(|entry| entry.name.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_fixture_window_deletes_a_remote_folder_as_a_row_and_a_file_at_once() {
+    let mut handle = SftpHandle::fixtures("web-01");
+    let shop = Folder::from_remote_path("/var/www/shop");
+    let file = handle
+        .snapshot()
+        .remote
+        .listing
+        .as_ref()
+        .and_then(|listing| {
+            listing
+                .entries
+                .iter()
+                .find(|entry| entry.kind == crate::entry::EntryKind::File)
+                .map(|entry| entry.name.clone())
+        })
+        .unwrap();
+    handle.send(SftpCommand::Delete {
+        side: Side::Remote,
+        folder: shop.clone(),
+        names: vec![file.clone()],
+    });
+    assert!(
+        handle
+            .snapshot()
+            .queue
+            .iter()
+            .all(|row| row.icon != RowIcon::Delete)
+    );
+    assert!(
+        !remote_names(&handle).contains(&file),
+        "a file goes at once"
+    );
+
+    handle.send(SftpCommand::Delete {
+        side: Side::Remote,
+        folder: shop.clone(),
+        names: vec!["logs".to_owned()],
+    });
+    let snapshot = handle.snapshot();
+    let row = snapshot.queue.last().cloned().unwrap();
+    assert_eq!(row.icon, RowIcon::Delete);
+    assert_eq!(row.state, RowState::Running);
+    assert_eq!(row.name, "Delete logs/ in /var/www/shop");
+    assert_eq!(row.buttons, vec![RowButton::Cancel]);
+    assert!(row.hatched);
+    assert_eq!(snapshot.busy.archives, 1);
+    assert!(remote_names(&handle).contains(&"logs".to_owned()));
+    handle.send(SftpCommand::Drives);
+    let snapshot = handle.snapshot();
+    let row = snapshot.queue.last().cloned().unwrap();
+    assert_eq!(row.state, RowState::Done);
+    assert_eq!(row.name, "Delete logs/ in /var/www/shop (1 item)");
+    assert!(!remote_names(&handle).contains(&"logs".to_owned()));
+    assert_eq!(
+        snapshot.log.last().map(|line| line.text.as_str()),
+        Some("Done deleting logs/ in /var/www/shop in 1 s (1 item)")
+    );
+
+    handle.send(SftpCommand::Delete {
+        side: Side::Remote,
+        folder: shop,
+        names: vec!["uploads".to_owned()],
+    });
+    let id = handle.snapshot().queue.last().unwrap().id;
+    handle.send(SftpCommand::CancelRow { row: id });
+    let row = handle.snapshot().queue.last().cloned().unwrap();
+    assert_eq!(row.state, RowState::Cancelled);
+    assert!(row.buttons.is_empty());
+    handle.send(SftpCommand::Drives);
+    assert_eq!(
+        handle.snapshot().queue.last().unwrap().state,
+        RowState::Cancelled
+    );
+    assert!(remote_names(&handle).contains(&"uploads".to_owned()));
+    handle.send(SftpCommand::RetryFailed);
+    handle.send(SftpCommand::ClearFinished);
+    assert!(
+        handle
+            .snapshot()
+            .queue
+            .iter()
+            .all(|row| row.icon != RowIcon::Delete)
+    );
+}

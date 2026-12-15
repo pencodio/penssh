@@ -595,54 +595,6 @@ pub async fn rename_entry(sftp: &SftpSession, from: &str, to: &str) -> Result<()
         .map_err(|error| RenameError::of(&error))
 }
 
-/// Deletes an entry for good: a folder with everything in it, a symlink as a link (never
-/// followed).
-///
-/// @param sftp the session.
-/// @param path the entry.
-/// @return the reason as a sentence when it failed.
-pub async fn delete(sftp: &SftpSession, path: &str) -> Result<(), String> {
-    let attributes = sftp
-        .symlink_metadata(path)
-        .await
-        .map_err(|error| text(&error))?;
-    if !attributes.is_dir() || attributes.is_symlink() {
-        return sftp.remove_file(path).await.map_err(|error| text(&error));
-    }
-    // Depth first without recursion in async code: folders are emptied, then removed in
-    // reverse order of finding.
-    let mut folders = vec![path.to_owned()];
-    let mut index = 0;
-    while let Some(folder) = folders.get(index).cloned() {
-        index += 1;
-        let read = sftp
-            .read_dir(folder.as_str())
-            .await
-            .map_err(|error| text(&error))?;
-        for item in read {
-            let name = item.file_name();
-            if name == "." || name == ".." {
-                continue;
-            }
-            let child = join(&folder, &name);
-            let attributes = item.metadata();
-            if attributes.is_dir() && !attributes.is_symlink() {
-                folders.push(child);
-            } else {
-                sftp.remove_file(child.as_str())
-                    .await
-                    .map_err(|error| text(&error))?;
-            }
-        }
-    }
-    for folder in folders.iter().rev() {
-        sftp.remove_dir(folder.as_str())
-            .await
-            .map_err(|error| text(&error))?;
-    }
-    Ok(())
-}
-
 /// The sentence for an SFTP error.
 ///
 /// @param error the error.

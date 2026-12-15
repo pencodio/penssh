@@ -30,6 +30,7 @@ fn row_end(side: Side, destination: Folder) -> PaneRefresh {
         folders: vec![destination],
         select: None,
         quiet: true,
+        gone: Vec::new(),
     }
 }
 

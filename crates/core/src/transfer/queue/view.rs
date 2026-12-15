@@ -74,6 +74,7 @@ impl Queue {
             RowState::Paused => "Paused".to_owned(),
             RowState::Done => "Done".to_owned(),
             RowState::Failed => "Failed".to_owned(),
+            RowState::Cancelled => "Cancelled".to_owned(),
             RowState::Editing => "Watching".to_owned(),
             RowState::Running => {
                 match seconds_left(bytes_total.saturating_sub(bytes_done), speed_bytes) {
@@ -134,7 +135,7 @@ pub fn buttons_for(state: RowState) -> Vec<RowButton> {
             vec![RowButton::Pause, RowButton::Cancel]
         }
         RowState::Paused => vec![RowButton::Resume, RowButton::Cancel],
-        RowState::Done => Vec::new(),
+        RowState::Done | RowState::Cancelled => Vec::new(),
         RowState::Failed => vec![RowButton::Retry],
         RowState::Editing => vec![RowButton::Stop],
     }
@@ -367,6 +368,7 @@ pub fn summarize(rows: &[QueueRow], paused: bool) -> Option<QueueSummary> {
     if rows.is_empty() {
         return None;
     }
+    // A cancelled delete counts as a row, neither done nor failed (screen 2.22).
     let transfers: Vec<&QueueRow> = rows
         .iter()
         .filter(|row| row.state != RowState::Editing)
@@ -476,7 +478,10 @@ pub fn busy_counts(rows: &[QueueRow]) -> BusyCounts {
     let mut counts = BusyCounts::default();
     for row in rows {
         if row.icon.is_job() {
-            if !matches!(row.state, RowState::Done | RowState::Failed) {
+            if !matches!(
+                row.state,
+                RowState::Done | RowState::Failed | RowState::Cancelled
+            ) {
                 counts.archives += 1;
             }
             continue;
@@ -487,7 +492,7 @@ pub fn busy_counts(rows: &[QueueRow]) -> BusyCounts {
                 counts.waiting += 1;
             }
             RowState::Editing => counts.editing.push(row.name.clone()),
-            RowState::Done | RowState::Failed => {}
+            RowState::Done | RowState::Failed | RowState::Cancelled => {}
         }
     }
     counts

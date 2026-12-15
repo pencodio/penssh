@@ -63,7 +63,7 @@ use runners::{delete_half_copies, run_batch, run_file};
 pub(super) use journaling::Keeping;
 
 pub(super) use editing::EditDone;
-pub(super) use jobs::{JobDone, PaneRefresh, extract_destination, selection_text};
+pub(super) use jobs::{JobDone, PaneRefresh, extract_destination, refused_line, selection_text};
 
 /// A slot session without work for this long is closed.
 const IDLE_SESSION: Duration = Duration::from_secs(30);
@@ -304,12 +304,19 @@ impl Transfers {
     ///
     /// @param connection the destination's SSH session.
     /// @param main the window's first SFTP session.
-    pub(super) fn connected(&mut self, connection: Arc<Handle<Client>>, main: Arc<SftpSession>) {
+    /// @param home the login folder.
+    pub(super) fn connected(
+        &mut self,
+        connection: Arc<Handle<Client>>,
+        main: Arc<SftpSession>,
+        home: Folder,
+    ) {
         let generation = {
             let mut pool = lock(&self.pool);
             pool.generation += 1;
             pool.connection = Some(connection.clone());
             pool.main = Some(main.clone());
+            pool.home = Some(home);
             pool.idle.clear();
             pool.open = 0;
             pool.refused = false;

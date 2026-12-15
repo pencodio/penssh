@@ -1,11 +1,14 @@
-//! The fake window's compress and extract (docs/spec.md, Milestone 12, "Core API for the UI"):
-//! a command adds a Running row at once, and the next command of any kind (except Cancel on that
-//! row) ends it Done, so previews and UI tests see both states. A compress then adds the archive
-//! to the fixture folder and selects it; an extract into a new folder of the pane's folder makes
-//! that folder. Nothing is read or written on the disk.
+//! The fake window's compress, extract and delete jobs (docs/spec.md, Milestone 12 and
+//! Milestone 16, "Core API for the UI"): a command adds a Running row at once, and the next
+//! command of any kind (except Cancel on that row) ends it Done, so previews and UI tests see
+//! both states. A compress then adds the archive to the fixture folder and selects it; an
+//! extract into a new folder of the pane's folder makes that folder; a remote Delete of a folder
+//! (or of more than 100 items) removes the names from the fixture listing. Cancel on a running
+//! delete row leaves it Cancelled. Nothing is read or written on the disk.
 
 use super::queue::set_rows;
 use super::{Fake, Source};
+use crate::delete;
 use crate::entry::{Entry, EntryKind};
 use crate::jobs::{ON_THE_SERVER, job_buttons_for};
 use crate::sftp::transfers::{extract_destination, selection_text};
@@ -25,6 +28,9 @@ pub(super) struct FakeJob {
     /// The files a compress packs (the selected names; the fixture folders are not walked).
     files: usize,
     bytes: u64,
+    /// A delete: the names it deletes in `folder`, and the selection's text (`archive` is
+    /// unused).
+    delete: Option<(Vec<String>, String)>,
 }
 
 impl Fake {
@@ -74,6 +80,7 @@ impl Fake {
                     into: None,
                     files: names.len(),
                     bytes,
+                    delete: None,
                 });
             }
             SftpCommand::Extract {
@@ -102,11 +109,20 @@ impl Fake {
                         into: Some(destination),
                         files: 0,
                         bytes,
+                        delete: None,
                     });
                 }
             }
             _ => return,
         }
+        self.add_jobs(snapshot, jobs);
+    }
+
+    /// Adds Running rows for fake jobs.
+    ///
+    /// @param snapshot the window's snapshot.
+    /// @param jobs the jobs.
+    fn add_jobs(&mut self, snapshot: &mut SftpSnapshot, jobs: Vec<FakeJob>) {
         let mut rows = (*snapshot.queue).clone();
         let first = rows.iter().map(|row| row.id).max().unwrap_or(0) + 1;
         for (id, job) in (first..).zip(jobs) {
@@ -114,6 +130,93 @@ impl Fake {
             self.archives.insert(id, job);
         }
         set_rows(snapshot, rows);
+    }
+
+    /// A Delete in the remote pane of the fixtures that a real window runs as a job row (a
+    /// folder, or more than 100 items): a Running delete row, with the Log line of a real
+    /// window.
+    ///
+    /// @param snapshot the window's snapshot.
+    /// @param side the pane.
+    /// @param folder the pane's folder.
+    /// @param names the selected names.
+    /// @return true when a row was added (else the delete happens at once, as before).
+    pub(super) fn start_delete(
+        &mut self,
+        snapshot: &mut SftpSnapshot,
+        side: Side,
+        folder: &Folder,
+        names: &[String],
+    ) -> bool {
+        if self.source != Source::Fixtures || side != Side::Remote {
+            return false;
+        }
+        let entries = self.listed(side, folder);
+        let picked: Vec<&Entry> = entries
+            .iter()
+            .filter(|entry| names.contains(&entry.name))
+            .collect();
+        if !delete::needs_job(picked.iter().copied()) {
+            return false;
+        }
+        let paths: Vec<String> = names.iter().map(|name| folder.path_of(name)).collect();
+        snapshot.add_log(LogLevel::Info, &format!("Delete: {}", paths.join(", ")));
+        let what: Vec<(String, bool)> = names
+            .iter()
+            .map(|name| {
+                let is_folder = picked
+                    .iter()
+                    .any(|entry| entry.name == *name && entry.kind == EntryKind::Folder);
+                (name.clone(), is_folder)
+            })
+            .collect();
+        let job = FakeJob {
+            side,
+            folder: folder.clone(),
+            archive: String::new(),
+            into: None,
+            files: names.len(),
+            bytes: 0,
+            delete: Some((names.to_vec(), selection_text(&what))),
+        };
+        self.add_jobs(snapshot, vec![job]);
+        true
+    }
+
+    /// Cancel on a running fake delete row: it stays, Cancelled, and nothing more is deleted.
+    ///
+    /// @param snapshot the window's snapshot.
+    /// @param rows the rows to change.
+    /// @param row the row.
+    /// @return true when the row was a running delete row.
+    pub(super) fn cancel_delete(
+        &mut self,
+        snapshot: &mut SftpSnapshot,
+        rows: &mut [QueueRow],
+        row: RowId,
+    ) -> bool {
+        let running = self
+            .archives
+            .get(&row)
+            .is_some_and(|job| job.delete.is_some());
+        let Some(found) = rows.iter_mut().find(|candidate| candidate.id == row) else {
+            return false;
+        };
+        if !running {
+            return false;
+        }
+        let Some(job) = self.archives.remove(&row) else {
+            return false;
+        };
+        *found = fake_row(row, &job, RowState::Cancelled);
+        snapshot.add_log(
+            LogLevel::Info,
+            &format!(
+                "Cancelled {}. What was deleted stays deleted.",
+                delete_base(&job)
+            ),
+        );
+        true
     }
 
     /// Ends the running fake archive rows before a command is handled: each goes Done, logs
@@ -142,7 +245,10 @@ impl Fake {
                 continue;
             };
             // A row cleared or cancelled meanwhile has nothing left to end.
-            let Some(row) = rows.iter_mut().find(|row| row.id == id) else {
+            let Some(row) = rows
+                .iter_mut()
+                .find(|row| row.id == id && row.state == RowState::Running)
+            else {
                 continue;
             };
             *row = fake_row(id, &job, RowState::Done);
@@ -163,6 +269,24 @@ impl Fake {
             .listing
             .as_ref()
             .map(|listing| listing.folder.clone());
+        if let Some((names, _)) = &job.delete {
+            let _ = self.change(side, &job.folder, |entries| {
+                entries.retain(|entry| !names.contains(&entry.name));
+                Ok(())
+            });
+            snapshot.add_log(
+                LogLevel::Info,
+                &format!(
+                    "Done deleting {} in 1 s ({})",
+                    delete_target(job),
+                    crate::paste::items_text(job.files)
+                ),
+            );
+            if shown.as_ref() == Some(&job.folder) {
+                self.list(snapshot, side, &job.folder, ListKind::Refresh, None);
+            }
+            return;
+        }
         let select = match &job.into {
             None => {
                 let now = crate::time::now_unix();
@@ -222,13 +346,86 @@ impl Fake {
     }
 }
 
-/// A fake archive row in a state: Running (no counts yet) or Done.
+/// "logs/ in /var/www/shop".
+///
+/// @param job a fake delete job.
+/// @return what it deletes, and where.
+fn delete_target(job: &FakeJob) -> String {
+    let what = job.delete.as_ref().map_or("", |(_, what)| what.as_str());
+    format!("{what} in {}", job.folder.text())
+}
+
+/// "Delete logs/ in /var/www/shop".
+///
+/// @param job a fake delete job.
+/// @return the row's name without counts.
+fn delete_base(job: &FakeJob) -> String {
+    format!("Delete {}", delete_target(job))
+}
+
+/// A fake delete row: Running over the server's rm without counts (a hatched bar), Done with
+/// its items, or Cancelled.
+///
+/// @param id the row id.
+/// @param job the delete job.
+/// @param state `Running`, `Done` or `Cancelled`.
+/// @return the row.
+fn fake_delete_row(id: RowId, job: &FakeJob, state: RowState) -> QueueRow {
+    let done = state == RowState::Done;
+    let (name, status, note) = match state {
+        RowState::Done => (
+            format!(
+                "{} ({})",
+                delete_base(job),
+                crate::paste::items_text(job.files)
+            ),
+            "Done",
+            ON_THE_SERVER.to_owned(),
+        ),
+        RowState::Cancelled => (
+            delete_base(job),
+            "Cancelled",
+            format!("{ON_THE_SERVER} · stopped; what was deleted stays deleted"),
+        ),
+        _ => (delete_base(job), "Deleting…", ON_THE_SERVER.to_owned()),
+    };
+    let buttons = if state == RowState::Running {
+        job_buttons_for(state)
+    } else {
+        Vec::new()
+    };
+    QueueRow {
+        id,
+        icon: RowIcon::Delete,
+        name,
+        note,
+        state,
+        status: status.to_owned(),
+        progress: if done { 1.0 } else { 0.0 },
+        size: String::new(),
+        speed: String::new(),
+        buttons,
+        bytes_done: 0,
+        bytes_total: 0,
+        speed_bytes: 0,
+        files_done: 0,
+        files_total: 0,
+        files_known: false,
+        waiting_for_connection: false,
+        hatched: state == RowState::Running,
+    }
+}
+
+/// A fake job row in a state: Running (no counts yet) or Done; a delete also Cancelled.
 ///
 /// @param id the row id.
 /// @param job the job.
 /// @param state `Running` or `Done`.
 /// @return the row.
 fn fake_row(id: RowId, job: &FakeJob, state: RowState) -> QueueRow {
+    if job.delete.is_some() {
+        return fake_delete_row(id, job, state);
+    }
     let done = state == RowState::Done;
     let extract = job.into.is_some();
     let base = if extract {

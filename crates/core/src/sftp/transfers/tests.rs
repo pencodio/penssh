@@ -462,6 +462,7 @@ fn a_row_that_ended_asks_a_quiet_refresh_of_its_destination_pane() {
             folders: vec![folder],
             select: None,
             quiet: true,
+            gone: Vec::new(),
         };
         assert_eq!(
             transfers.take_refreshes(),

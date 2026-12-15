@@ -156,7 +156,7 @@ impl Core {
         self.lister = Some(lister.clone());
         if let Some(destination) = live.handles.last() {
             self.transfers
-                .connected(destination.clone(), live.sftp.clone());
+                .connected(destination.clone(), live.sftp.clone(), home.clone());
         }
         self.live = Some(live);
         if reconnected {
