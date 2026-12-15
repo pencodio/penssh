@@ -19,7 +19,7 @@
 //!   on a slot session, then unpacked on an exec channel. A batch stopped during its upload
 //!   deletes its archive; when tar fails, the batch deletes its half copies itself, or the queue
 //!   has them deleted after the reconnect.
-//! - **Archive jobs** (Milestone 12, `archives.rs`): compress and extract rows run outside the
+//! - **Archive jobs** (Milestone 12, `jobs.rs`): compress and extract rows run outside the
 //!   slots, one local and one remote at a time.
 
 use std::path::PathBuf;
@@ -43,10 +43,10 @@ use crate::transfer::queue::{
 };
 use crate::transfer::tar_stream::{self, SentFile, StreamEnd, StreamFile};
 
-mod archives;
 mod checking;
 mod editing;
 mod finishing;
+mod jobs;
 mod journaling;
 mod pool;
 mod runners;
@@ -59,8 +59,8 @@ use runners::{delete_half_copies, run_batch, run_file};
 
 pub(super) use journaling::Keeping;
 
-pub(super) use archives::{ArchiveDone, PaneRefresh, extract_destination, selection_text};
 pub(super) use editing::EditDone;
+pub(super) use jobs::{JobDone, PaneRefresh, extract_destination, selection_text};
 
 /// A slot session without work for this long is closed.
 const IDLE_SESSION: Duration = Duration::from_secs(30);
@@ -132,7 +132,7 @@ pub(super) enum TransferDone {
     /// Work of a file opened for editing ended.
     Edit(EditDone),
     /// A compress or extract job moved on or ended.
-    Archive(ArchiveDone),
+    Job(JobDone),
 }
 
 /// The result of a row's Checking.
@@ -224,7 +224,7 @@ pub(super) struct Transfers {
     /// Error banners to show: (title, reason).
     banners: Vec<(String, String)>,
     /// The compress and extract rows.
-    archives: crate::archive::jobs::ArchiveJobs,
+    job_list: crate::archive::jobs::JobList,
     /// The tasks of the running archive jobs.
     archive_tasks: std::collections::HashMap<RowId, JoinHandle<()>>,
     /// Panes to list again after archive jobs ended.
@@ -271,11 +271,11 @@ impl Transfers {
             server_ready: false,
             journal: None,
             banners: Vec::new(),
-            archives: {
+            job_list: {
                 // Remote rows wait until the window is connected.
-                let mut archives = crate::archive::jobs::ArchiveJobs::new();
-                archives.set_server_online(false);
-                archives
+                let mut jobs = crate::archive::jobs::JobList::new();
+                jobs.set_server_online(false);
+                jobs
             },
             archive_tasks: std::collections::HashMap::new(),
             refreshes: Vec::new(),
@@ -314,7 +314,7 @@ impl Transfers {
         self.server_ready = false;
         self.queue
             .set_tar_found(if self.tar_stream { None } else { Some(false) });
-        self.archives_connected(connection.clone(), generation);
+        self.jobs_connected(connection.clone(), generation);
         let probe_tar = self.tar_stream;
         let done = self.done.clone();
         tokio::spawn(async move {
@@ -358,7 +358,7 @@ impl Transfers {
         self.stop_jobs(&jobs, stop_check, Stop::Keep);
         self.server_ready = false;
         self.edits_disconnected();
-        self.archives_disconnected();
+        self.jobs_disconnected();
         self.keep_journal(Instant::now(), true);
         self.dirty = true;
     }
@@ -391,7 +391,7 @@ impl Transfers {
             let _ = stop.send(Stop::Discard);
             task
         }));
-        tasks.extend(self.close_archives());
+        tasks.extend(self.close_jobs());
         tasks
     }
 
@@ -553,7 +553,7 @@ impl Transfers {
     /// @param row the row.
     pub(super) fn retry(&mut self, row: RowId) {
         self.queue.retry(row);
-        self.archives.retry(row);
+        self.job_list.retry(row);
         self.dirty = true;
         self.pump();
     }
@@ -561,7 +561,7 @@ impl Transfers {
     /// Retry failed in the header.
     pub(super) fn retry_failed(&mut self) {
         self.queue.retry_failed();
-        self.archives.retry_failed();
+        self.job_list.retry_failed();
         self.dirty = true;
         self.pump();
     }
@@ -569,7 +569,7 @@ impl Transfers {
     /// Clear finished in the header.
     pub(super) fn clear_finished(&mut self) {
         self.queue.clear_finished();
-        self.archives.clear_finished();
+        self.job_list.clear_finished();
         self.dirty = true;
     }
 
@@ -591,7 +591,7 @@ impl Transfers {
     /// @return true when the rows changed or move and the last publish is 100 ms old.
     pub(super) fn tick(&mut self, now: Instant) -> bool {
         self.queue.sample(now);
-        self.archives.sample(now);
+        self.job_list.sample(now);
         let expired: Vec<Arc<SftpSession>> = {
             let mut pool = lock(&self.pool);
             let (expired, kept): (Vec<_>, Vec<_>) = pool
@@ -612,7 +612,7 @@ impl Transfers {
         self.edits_tick(now);
         self.keep_journal(now, false);
         let moving =
-            self.queue.running_jobs() > 0 || !self.edit_jobs.is_empty() || self.archives.running();
+            self.queue.running_jobs() > 0 || !self.edit_jobs.is_empty() || self.job_list.running();
         (self.dirty || moving) && now.saturating_duration_since(self.last_publish) >= PUBLISH_EVERY
     }
 
@@ -636,16 +636,16 @@ impl Transfers {
         for (level, line) in self.queue.take_logs() {
             snapshot.add_log(level, &line);
         }
-        for (level, line) in self.archives.take_logs() {
+        for (level, line) in self.job_list.take_logs() {
             snapshot.add_log(level, &line);
         }
         for (title, reason) in self.banners.drain(..) {
             snapshot.show_error(&title, &reason);
         }
         let mut rows = self.queue.rows(now);
-        if !self.edits.rows().is_empty() || !self.archives.rows().is_empty() {
+        if !self.edits.rows().is_empty() || !self.job_list.rows().is_empty() {
             rows.extend(self.edits.views(connected));
-            rows.extend(self.archives.views(now));
+            rows.extend(self.job_list.views(now));
             // Queue rows, opened files and archive rows take their ids from one counter: the
             // order picked.
             rows.sort_by_key(|row| row.id);

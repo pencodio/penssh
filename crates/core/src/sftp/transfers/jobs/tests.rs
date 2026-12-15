@@ -7,7 +7,7 @@ use std::time::Instant;
 use tokio::sync::mpsc;
 
 use super::super::{TransferDone, Transfers};
-use super::{ArchiveDone, PaneRefresh, extract_destination, selection_text};
+use super::{JobDone, PaneRefresh, extract_destination, selection_text};
 use crate::archive::{ArchiveTools, ToolSet};
 use crate::sftp::{Folder, SftpSnapshot, Side};
 use crate::transfer::Direction;
@@ -60,7 +60,7 @@ fn snapshot() -> SftpSnapshot {
 /// @param transfers the transfers.
 /// @param reports where the jobs report.
 async fn run_jobs(transfers: &mut Transfers, reports: &mut mpsc::UnboundedReceiver<TransferDone>) {
-    while transfers.archives.running() {
+    while transfers.job_list.running() {
         let report = reports.recv().await.unwrap();
         transfers.finished(report);
     }
@@ -323,14 +323,14 @@ fn the_probe_answer_of_the_current_connection_reaches_the_snapshot_and_the_log()
         ..ToolSet::default()
     });
     // An answer of an older connection is ignored.
-    transfers.finished(TransferDone::Archive(ArchiveDone::Tools {
+    transfers.finished(TransferDone::Job(JobDone::Tools {
         generation: 7,
         tools,
     }));
     let (_, lines, snapshot) = published(&mut transfers);
     assert_eq!(snapshot.archive_tools, ArchiveTools::Unknown);
     assert!(lines.is_empty());
-    transfers.finished(TransferDone::Archive(ArchiveDone::Tools {
+    transfers.finished(TransferDone::Job(JobDone::Tools {
         generation: 0,
         tools,
     }));
@@ -341,7 +341,7 @@ fn the_probe_answer_of_the_current_connection_reaches_the_snapshot_and_the_log()
         vec!["Archive tools on the server: tar, gzip (zip and unzip not found)".to_owned()]
     );
     // tar's message of a compress that ended with 1 goes to the Log as a warning.
-    transfers.finished(TransferDone::Archive(ArchiveDone::Messages {
+    transfers.finished(TransferDone::Job(JobDone::Messages {
         lines: vec!["tar: ./a.log: file changed as we read it".to_owned()],
     }));
     let mut snapshot = snapshot;

@@ -1,9 +1,9 @@
-//! The compress and extract jobs of one SFTP window as queue rows (docs/spec.md, Milestone 12,
+//! The job list of one SFTP window (compress and extract; copy and move join it in Milestone 13): its queue rows (docs/spec.md, Milestone 12,
 //! "Queue rows" and "When a job ends"): what each row asked for, its state, its counters, its
 //! Log lines, and how the Queue tab shows it (screen 2.19).
 //!
 //! Like the transfer queue, this is plain state without I/O: the window's task
-//! (`sftp/transfers/archives.rs`) starts what [`ArchiveJobs::start`] hands out and tells the
+//! (`sftp/transfers/jobs.rs`) starts what [`JobList::start`] hands out and tells the
 //! list how each job ended. At most one local and one remote job run at a time; the others wait.
 //! Archive rows are never paused, journaled or resumed after a restart.
 
@@ -78,9 +78,9 @@ enum Phase {
     Failed,
 }
 
-/// One archive row.
+/// One job row (compress or extract; step 2 of Milestone 13 adds copy and move).
 #[derive(Debug)]
-pub struct ArchiveRow {
+pub struct JobRow {
     pub id: RowId,
     pub side: Side,
     pub request: JobRequest,
@@ -108,7 +108,7 @@ pub struct ArchiveRow {
     leftover: Option<String>,
 }
 
-impl ArchiveRow {
+impl JobRow {
     /// Tells whether the row's job is Checking or Running.
     ///
     /// @return true while it holds its side.
@@ -309,7 +309,7 @@ impl ArchiveRow {
             } else {
                 String::new()
             },
-            buttons: archive_buttons_for(state),
+            buttons: job_buttons_for(state),
             bytes_done,
             bytes_total,
             speed_bytes,
@@ -327,7 +327,7 @@ impl ArchiveRow {
 ///
 /// @param state the state.
 /// @return the buttons in order.
-pub fn archive_buttons_for(state: RowState) -> Vec<RowButton> {
+pub fn job_buttons_for(state: RowState) -> Vec<RowButton> {
     match state {
         RowState::Checking | RowState::Waiting | RowState::Running => vec![RowButton::Cancel],
         RowState::Failed => vec![RowButton::Retry],
@@ -349,8 +349,8 @@ pub struct JobStart {
 
 /// The archive rows of one window.
 #[derive(Debug, Default)]
-pub struct ArchiveJobs {
-    rows: Vec<ArchiveRow>,
+pub struct JobList {
+    rows: Vec<JobRow>,
     logs: Vec<(LogLevel, String)>,
     /// Cancelled jobs whose task has not ended yet: their side stays busy, so the next job
     /// does not meet their files.
@@ -359,18 +359,18 @@ pub struct ArchiveJobs {
     server_offline: bool,
 }
 
-impl ArchiveJobs {
+impl JobList {
     /// No rows.
     ///
     /// @return the list.
-    pub fn new() -> ArchiveJobs {
-        ArchiveJobs::default()
+    pub fn new() -> JobList {
+        JobList::default()
     }
 
     /// The rows in the order they were added.
     ///
     /// @return the rows.
-    pub fn rows(&self) -> &[ArchiveRow] {
+    pub fn rows(&self) -> &[JobRow] {
         &self.rows
     }
 
@@ -393,7 +393,7 @@ impl ArchiveJobs {
     ///
     /// @return true while one is Checking or Running.
     pub fn running(&self) -> bool {
-        self.rows.iter().any(ArchiveRow::busy)
+        self.rows.iter().any(JobRow::busy)
     }
 
     /// Adds a row; it waits for its side.
@@ -402,7 +402,7 @@ impl ArchiveJobs {
     /// @param side the pane.
     /// @param request what to do.
     pub fn add(&mut self, id: RowId, side: Side, request: JobRequest) {
-        self.rows.push(ArchiveRow {
+        self.rows.push(JobRow {
             id,
             side,
             request,
@@ -503,7 +503,7 @@ impl ArchiveJobs {
     ///
     /// @param row the row.
     /// @return the row, or None when it is gone.
-    fn row_mut(&mut self, row: RowId) -> Option<&mut ArchiveRow> {
+    fn row_mut(&mut self, row: RowId) -> Option<&mut JobRow> {
         self.rows.iter_mut().find(|candidate| candidate.id == row)
     }
 
@@ -542,12 +542,7 @@ impl ArchiveJobs {
     /// @param phase Done or Failed.
     /// @param now the time.
     /// @return the row and how long the try took, or None when the row is gone or did not run.
-    fn end(
-        &mut self,
-        row: RowId,
-        phase: Phase,
-        now: Instant,
-    ) -> Option<(&mut ArchiveRow, Duration)> {
+    fn end(&mut self, row: RowId, phase: Phase, now: Instant) -> Option<(&mut JobRow, Duration)> {
         let found = self.rows.iter_mut().find(|candidate| candidate.id == row)?;
         if !found.busy() {
             return None;

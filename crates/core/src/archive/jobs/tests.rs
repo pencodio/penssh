@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::{ArchiveJobs, JobRequest, ON_THE_SERVER, archive_buttons_for};
+use super::{JobList, JobRequest, ON_THE_SERVER, job_buttons_for};
 use crate::archive::{CompressDone, ExtractDone, MemberFailure};
 use crate::sftp::{Folder, Side};
 use crate::ssh::LogLevel;
@@ -50,7 +50,7 @@ fn extract(archive: &str, size: Option<u64>) -> JobRequest {
 /// @param id the row.
 /// @param now the time.
 /// @return the row.
-fn view(jobs: &ArchiveJobs, id: u64, now: Instant) -> QueueRow {
+fn view(jobs: &JobList, id: u64, now: Instant) -> QueueRow {
     jobs.views(now)
         .into_iter()
         .find(|row| row.id == id)
@@ -61,14 +61,14 @@ fn view(jobs: &ArchiveJobs, id: u64, now: Instant) -> QueueRow {
 ///
 /// @param jobs the rows.
 /// @return the lines.
-fn lines(jobs: &mut ArchiveJobs) -> Vec<String> {
+fn lines(jobs: &mut JobList) -> Vec<String> {
     jobs.take_logs().into_iter().map(|(_, line)| line).collect()
 }
 
 #[test]
 fn one_job_runs_per_side_and_the_others_wait() {
     let now = Instant::now();
-    let mut jobs = ArchiveJobs::new();
+    let mut jobs = JobList::new();
     jobs.add(1, Side::Local, compress("Holiday.zip"));
     jobs.add(2, Side::Local, extract("site.zip", None));
     jobs.add(3, Side::Remote, extract("backup.tar.gz", None));
@@ -101,7 +101,7 @@ fn one_job_runs_per_side_and_the_others_wait() {
 #[test]
 fn a_compress_row_from_checking_to_done() {
     let start = Instant::now();
-    let mut jobs = ArchiveJobs::new();
+    let mut jobs = JobList::new();
     jobs.add(1, Side::Local, compress("Holiday.zip"));
     let job = jobs.start(start).pop().expect("the compress starts");
 
@@ -169,7 +169,7 @@ fn a_compress_row_from_checking_to_done() {
 #[test]
 fn a_running_row_without_a_speed_says_what_it_does() {
     let now = Instant::now();
-    let mut jobs = ArchiveJobs::new();
+    let mut jobs = JobList::new();
     jobs.add(1, Side::Local, extract("site.zip", Some(3 * MB)));
     jobs.start(now);
     let row = view(&jobs, 1, now);
@@ -190,7 +190,7 @@ fn a_running_row_without_a_speed_says_what_it_does() {
 #[test]
 fn an_extract_without_a_known_count_names_the_files_so_far() {
     let now = Instant::now();
-    let mut jobs = ArchiveJobs::new();
+    let mut jobs = JobList::new();
     jobs.add(1, Side::Local, extract("backup.tar.gz", None));
     let job = jobs.start(now).pop().expect("the extract starts");
     assert_eq!(view(&jobs, 1, now).name, "Extract backup.tar.gz");
@@ -205,7 +205,7 @@ fn an_extract_without_a_known_count_names_the_files_so_far() {
 #[test]
 fn a_remote_extract_has_a_hatched_bar_and_no_speed() {
     let start = Instant::now();
-    let mut jobs = ArchiveJobs::new();
+    let mut jobs = JobList::new();
     jobs.add(
         1,
         Side::Remote,
@@ -235,7 +235,7 @@ fn a_remote_extract_has_a_hatched_bar_and_no_speed() {
 #[test]
 fn a_done_extract_notes_the_kept_files_and_skipped_entries() {
     let start = Instant::now();
-    let mut jobs = ArchiveJobs::new();
+    let mut jobs = JobList::new();
     jobs.add(1, Side::Local, extract("site.zip", Some(3_565_158)));
     jobs.start(start);
     let done_at = start + Duration::from_secs(4);
@@ -307,7 +307,7 @@ fn a_done_extract_notes_the_kept_files_and_skipped_entries() {
 #[test]
 fn an_extract_with_failed_files_fails_with_the_first_reason() {
     let now = Instant::now();
-    let mut jobs = ArchiveJobs::new();
+    let mut jobs = JobList::new();
     jobs.add(1, Side::Local, extract("site.zip", None));
     jobs.start(now);
     jobs.extracted(
@@ -351,7 +351,7 @@ fn an_extract_with_failed_files_fails_with_the_first_reason() {
 #[test]
 fn a_failed_remote_compress_notes_the_server_and_the_reason_and_keeps_its_bar() {
     let now = Instant::now();
-    let mut jobs = ArchiveJobs::new();
+    let mut jobs = JobList::new();
     jobs.add(1, Side::Remote, compress("logs.tar.gz"));
     let job = jobs.start(now).pop().expect("the compress starts");
     jobs.checked(1, Ok((40, 1000, Vec::new())), now);
@@ -384,7 +384,7 @@ fn a_failed_remote_compress_notes_the_server_and_the_reason_and_keeps_its_bar() 
 #[test]
 fn cancel_removes_a_waiting_or_running_row_and_stops_its_job() {
     let now = Instant::now();
-    let mut jobs = ArchiveJobs::new();
+    let mut jobs = JobList::new();
     jobs.add(1, Side::Local, compress("Holiday.zip"));
     jobs.add(2, Side::Local, compress("Screenshots.zip"));
     let job = jobs.start(now).pop().expect("the compress starts");
@@ -421,7 +421,7 @@ fn cancel_removes_a_waiting_or_running_row_and_stops_its_job() {
 #[test]
 fn a_cancelled_job_keeps_its_side_until_its_task_ends() {
     let now = Instant::now();
-    let mut jobs = ArchiveJobs::new();
+    let mut jobs = JobList::new();
     jobs.add(1, Side::Local, compress("Holiday.zip"));
     jobs.add(2, Side::Local, compress("Holiday.zip"));
     jobs.add(3, Side::Remote, extract("site.tar.gz", None));
@@ -462,7 +462,7 @@ fn a_cancelled_job_keeps_its_side_until_its_task_ends() {
 #[test]
 fn retry_waits_again_and_clear_finished_removes_done_rows() {
     let now = Instant::now();
-    let mut jobs = ArchiveJobs::new();
+    let mut jobs = JobList::new();
     jobs.add(1, Side::Local, compress("Holiday.zip"));
     jobs.add(2, Side::Remote, compress("logs.tar.gz"));
     jobs.add(3, Side::Remote, extract("site.zip", None));
@@ -495,7 +495,7 @@ fn retry_waits_again_and_clear_finished_removes_done_rows() {
 #[test]
 fn a_closing_window_stops_the_jobs_and_their_rows_go() {
     let now = Instant::now();
-    let mut jobs = ArchiveJobs::new();
+    let mut jobs = JobList::new();
     jobs.add(1, Side::Local, compress("Holiday.zip"));
     let job = jobs.start(now).pop().expect("the compress starts");
     jobs.stop_all();
@@ -506,26 +506,14 @@ fn a_closing_window_stops_the_jobs_and_their_rows_go() {
 
 #[test]
 fn archive_rows_have_cancel_or_retry_and_never_pause() {
-    assert_eq!(
-        archive_buttons_for(RowState::Checking),
-        vec![RowButton::Cancel]
-    );
-    assert_eq!(
-        archive_buttons_for(RowState::Waiting),
-        vec![RowButton::Cancel]
-    );
-    assert_eq!(
-        archive_buttons_for(RowState::Running),
-        vec![RowButton::Cancel]
-    );
-    assert_eq!(
-        archive_buttons_for(RowState::Failed),
-        vec![RowButton::Retry]
-    );
-    assert!(archive_buttons_for(RowState::Done).is_empty());
+    assert_eq!(job_buttons_for(RowState::Checking), vec![RowButton::Cancel]);
+    assert_eq!(job_buttons_for(RowState::Waiting), vec![RowButton::Cancel]);
+    assert_eq!(job_buttons_for(RowState::Running), vec![RowButton::Cancel]);
+    assert_eq!(job_buttons_for(RowState::Failed), vec![RowButton::Retry]);
+    assert!(job_buttons_for(RowState::Done).is_empty());
     // With only archive rows, the header has no Pause all.
     let now = Instant::now();
-    let mut jobs = ArchiveJobs::new();
+    let mut jobs = JobList::new();
     jobs.add(1, Side::Local, compress("Holiday.zip"));
     jobs.start(now);
     assert_eq!(queue::all_button(&jobs.views(now)), None);
@@ -534,7 +522,7 @@ fn archive_rows_have_cancel_or_retry_and_never_pause() {
 #[test]
 fn the_summary_counts_archive_rows_but_not_their_files_bytes_or_speed() {
     let start = Instant::now();
-    let mut jobs = ArchiveJobs::new();
+    let mut jobs = JobList::new();
     jobs.add(1, Side::Local, compress("Holiday.zip"));
     jobs.add(2, Side::Remote, compress("logs.tar.gz"));
     let started = jobs.start(start);
@@ -577,7 +565,7 @@ fn the_summary_counts_archive_rows_but_not_their_files_bytes_or_speed() {
 #[test]
 fn a_window_with_only_archive_jobs_asks_before_closing() {
     let now = Instant::now();
-    let mut jobs = ArchiveJobs::new();
+    let mut jobs = JobList::new();
     jobs.add(1, Side::Local, extract("site.zip", None));
     jobs.add(2, Side::Local, extract("more.zip", None));
     jobs.start(now);
@@ -596,7 +584,7 @@ fn a_window_with_only_archive_jobs_asks_before_closing() {
 #[test]
 fn remote_rows_wait_while_the_window_is_offline() {
     let now = Instant::now();
-    let mut jobs = ArchiveJobs::new();
+    let mut jobs = JobList::new();
     jobs.set_server_online(false);
     jobs.add(1, Side::Remote, extract("site.zip", Some(10)));
     jobs.add(2, Side::Local, extract("photos.zip", Some(10)));
@@ -611,7 +599,7 @@ fn remote_rows_wait_while_the_window_is_offline() {
 #[test]
 fn a_lost_connection_fails_remote_rows_and_retry_deletes_what_they_left() {
     let now = Instant::now();
-    let mut jobs = ArchiveJobs::new();
+    let mut jobs = JobList::new();
     jobs.add(1, Side::Remote, compress("logs.tar.gz"));
     jobs.add(2, Side::Local, compress("Holiday.zip"));
     jobs.add(3, Side::Remote, extract("site.tar.gz", Some(10)));
@@ -669,7 +657,7 @@ fn a_lost_connection_fails_remote_rows_and_retry_deletes_what_they_left() {
 #[test]
 fn a_cancelled_remote_job_frees_its_side_when_the_connection_drops() {
     let now = Instant::now();
-    let mut jobs = ArchiveJobs::new();
+    let mut jobs = JobList::new();
     jobs.add(1, Side::Remote, extract("a.zip", None));
     jobs.add(2, Side::Remote, extract("b.zip", None));
     jobs.start(now);

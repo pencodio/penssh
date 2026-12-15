@@ -1,5 +1,5 @@
 //! Compress and extract jobs in a window's task (docs/spec.md, Milestone 12, "Local jobs" and
-//! "When a job ends"). The rows are kept by `archive::jobs::ArchiveJobs`, next to the transfer
+//! "When a job ends"). The rows are kept by `archive::jobs::JobList`, next to the transfer
 //! queue and the opened files; this file starts the jobs it hands out (at most one local and one
 //! remote at a time, outside the transfer slots), takes how they ended, and tells the window
 //! which pane to list again.
@@ -30,7 +30,7 @@ use crate::transfer::queue::RowId;
 const STOPPED_UNEXPECTEDLY: &str = "The job stopped unexpectedly.";
 
 /// What an archive job reports back to the window's task.
-pub(in crate::sftp) enum ArchiveDone {
+pub(in crate::sftp) enum JobDone {
     /// A compress's Checking ended: (files, bytes, the walk's Log lines), or the reason.
     Checked {
         row: RowId,
@@ -128,7 +128,7 @@ impl Transfers {
             format!("Compress {what} in {} to {archive}", folder.text()),
         ));
         let id = self.queue.new_row_id();
-        self.archives.add(
+        self.job_list.add(
             id,
             side,
             JobRequest::Compress {
@@ -138,7 +138,7 @@ impl Transfers {
             },
         );
         self.dirty = true;
-        self.archives_pump();
+        self.jobs_pump();
     }
 
     /// Extract here or Extract to…: adds one row per archive.
@@ -163,7 +163,7 @@ impl Transfers {
                 format!("Extract {archive} to {}", destination.text()),
             ));
             let id = self.queue.new_row_id();
-            self.archives.add(
+            self.job_list.add(
                 id,
                 side,
                 JobRequest::Extract {
@@ -175,7 +175,7 @@ impl Transfers {
             );
         }
         self.dirty = true;
-        self.archives_pump();
+        self.jobs_pump();
     }
 
     /// The window connected: the server's tools are probed (Unknown until the answer) and
@@ -183,25 +183,22 @@ impl Transfers {
     ///
     /// @param connection the destination's SSH session.
     /// @param generation the connection's number, so an older probe's answer is ignored.
-    pub(super) fn archives_connected(&mut self, connection: Arc<Handle<Client>>, generation: u64) {
+    pub(super) fn jobs_connected(&mut self, connection: Arc<Handle<Client>>, generation: u64) {
         self.archive_tools = ArchiveTools::Unknown;
-        self.archives.set_server_online(true);
+        self.job_list.set_server_online(true);
         let done = self.done.clone();
         tokio::spawn(async move {
             let tools = remote::probe(&connection).await;
-            let _ = done.send(TransferDone::Archive(ArchiveDone::Tools {
-                generation,
-                tools,
-            }));
+            let _ = done.send(TransferDone::Job(JobDone::Tools { generation, tools }));
         });
-        self.archives_pump();
+        self.jobs_pump();
     }
 
     /// The connection dropped: remote rows that run fail and remember what they may have left
     /// on the server; their tasks stop. Local rows go on.
-    pub(super) fn archives_disconnected(&mut self) {
+    pub(super) fn jobs_disconnected(&mut self) {
         self.archive_tools = ArchiveTools::Unknown;
-        for row in self.archives.connection_lost(Instant::now()) {
+        for row in self.job_list.connection_lost(Instant::now()) {
             if let Some(task) = self.archive_tasks.remove(&row) {
                 task.abort();
             }
@@ -221,24 +218,24 @@ impl Transfers {
     /// @param row the row.
     /// @return false when the row is not an archive row.
     pub(super) fn cancel_archive(&mut self, row: RowId) -> bool {
-        if !self.archives.has(row) {
+        if !self.job_list.has(row) {
             return false;
         }
         // The job's task ends by itself once it sees the stop flag; a closing window waits for
         // the ones that still run.
-        if self.archives.cancel(row).is_some()
+        if self.job_list.cancel(row).is_some()
             && let Some(task) = self.archive_tasks.remove(&row)
         {
             self.stopping.push(task);
         }
         self.dirty = true;
-        self.archives_pump();
+        self.jobs_pump();
         true
     }
 
     /// Starts the waiting archive jobs whose side is free.
-    pub(super) fn archives_pump(&mut self) {
-        for start in self.archives.start(Instant::now()) {
+    pub(super) fn jobs_pump(&mut self) {
+        for start in self.job_list.start(Instant::now()) {
             self.start_archive(start);
         }
     }
@@ -271,7 +268,7 @@ impl Transfers {
                     }
                     None => not_connected(row, request, refresh),
                 };
-                let _ = done.send(TransferDone::Archive(report));
+                let _ = done.send(TransferDone::Job(report));
             });
             self.archive_tasks.insert(row, task);
             return;
@@ -286,7 +283,7 @@ impl Transfers {
                     let result =
                         compress_locally(row, folder.local_path(), names, archive, progress, &done)
                             .await;
-                    ArchiveDone::Compressed {
+                    JobDone::Compressed {
                         row,
                         refresh,
                         result,
@@ -305,14 +302,14 @@ impl Transfers {
                     })
                     .await
                     .unwrap_or_else(|_| Err(JobError::Failed(STOPPED_UNEXPECTEDLY.to_owned())));
-                    ArchiveDone::Extracted {
+                    JobDone::Extracted {
                         row,
                         refresh,
                         result,
                     }
                 }
             };
-            let _ = done.send(TransferDone::Archive(report));
+            let _ = done.send(TransferDone::Job(report));
         });
         self.archive_tasks.insert(row, task);
     }
@@ -321,14 +318,14 @@ impl Transfers {
     ///
     /// @param report the report.
     /// @param now the time.
-    pub(super) fn archive_finished(&mut self, report: ArchiveDone, now: Instant) {
+    pub(super) fn job_finished(&mut self, report: JobDone, now: Instant) {
         match report {
-            ArchiveDone::Checked { row, result } => self.archives.checked(row, result, now),
-            ArchiveDone::Messages { lines } => {
+            JobDone::Checked { row, result } => self.job_list.checked(row, result, now),
+            JobDone::Messages { lines } => {
                 self.logs
                     .extend(lines.into_iter().map(|line| (LogLevel::Warning, line)));
             }
-            ArchiveDone::Tools { generation, tools } => {
+            JobDone::Tools { generation, tools } => {
                 if lock(&self.pool).generation == generation {
                     self.archive_tools = tools;
                     if let Some(line) = remote::tools_line(tools) {
@@ -336,7 +333,7 @@ impl Transfers {
                     }
                 }
             }
-            ArchiveDone::Compressed {
+            JobDone::Compressed {
                 row,
                 refresh,
                 result,
@@ -344,14 +341,14 @@ impl Transfers {
                 self.archive_tasks.remove(&row);
                 match result {
                     Ok(done) => {
-                        self.archives.compressed(row, &done, now);
+                        self.job_list.compressed(row, &done, now);
                         self.refreshes.push(refresh);
                     }
-                    Err(JobError::Stopped) => self.archives.stopped(row),
-                    Err(JobError::Failed(reason)) => self.archives.failed(row, &reason, now),
+                    Err(JobError::Stopped) => self.job_list.stopped(row),
+                    Err(JobError::Failed(reason)) => self.job_list.failed(row, &reason, now),
                 }
             }
-            ArchiveDone::Extracted {
+            JobDone::Extracted {
                 row,
                 refresh,
                 result,
@@ -359,29 +356,29 @@ impl Transfers {
                 self.archive_tasks.remove(&row);
                 match result {
                     Ok(done) => {
-                        self.archives.extracted(row, &done, now);
+                        self.job_list.extracted(row, &done, now);
                         self.refreshes.push(refresh);
                     }
                     // Files extracted before a stop stay: the pane shows them.
                     Err(JobError::Stopped) => {
-                        self.archives.stopped(row);
+                        self.job_list.stopped(row);
                         self.refreshes.push(refresh);
                     }
                     Err(JobError::Failed(reason)) => {
-                        self.archives.failed(row, &reason, now);
+                        self.job_list.failed(row, &reason, now);
                         self.refreshes.push(refresh);
                     }
                 }
             }
         }
-        self.archives_pump();
+        self.jobs_pump();
     }
 
     /// The window closes: running archive jobs are told to stop.
     ///
     /// @return their tasks, which end once the jobs stopped and deleted their part files.
-    pub(super) fn close_archives(&mut self) -> Vec<tokio::task::JoinHandle<()>> {
-        self.archives.stop_all();
+    pub(super) fn close_jobs(&mut self) -> Vec<tokio::task::JoinHandle<()>> {
+        self.job_list.stop_all();
         self.archive_tasks.drain().map(|(_, task)| task).collect()
     }
 }
@@ -405,7 +402,7 @@ async fn run_remotely(
     progress: Arc<JobProgress>,
     cleanup: Option<String>,
     done: &tokio::sync::mpsc::UnboundedSender<TransferDone>,
-) -> ArchiveDone {
+) -> JobDone {
     if let Some(path) = &cleanup {
         remote::remove_leftover(&server.sftp, path).await;
     }
@@ -417,7 +414,7 @@ async fn run_remotely(
         } => {
             let folder = folder.text();
             let plan = remote::check_compress(&server.sftp, &folder, &names).await;
-            let _ = done.send(TransferDone::Archive(ArchiveDone::Checked {
+            let _ = done.send(TransferDone::Job(JobDone::Checked {
                 row,
                 result: Ok((plan.files, plan.bytes, Vec::new())),
             }));
@@ -429,7 +426,7 @@ async fn run_remotely(
                 send_messages(done, messages);
                 result
             };
-            ArchiveDone::Compressed {
+            JobDone::Compressed {
                 row,
                 refresh,
                 result,
@@ -444,7 +441,7 @@ async fn run_remotely(
             let (result, messages) =
                 remote::extract(server, &folder.path_of(&archive), &into.text(), &progress).await;
             send_messages(done, messages);
-            ArchiveDone::Extracted {
+            JobDone::Extracted {
                 row,
                 refresh,
                 result,
@@ -459,9 +456,7 @@ async fn run_remotely(
 /// @param messages the lines; nothing is sent without any.
 fn send_messages(done: &tokio::sync::mpsc::UnboundedSender<TransferDone>, messages: Vec<String>) {
     if !messages.is_empty() {
-        let _ = done.send(TransferDone::Archive(ArchiveDone::Messages {
-            lines: messages,
-        }));
+        let _ = done.send(TransferDone::Job(JobDone::Messages { lines: messages }));
     }
 }
 
@@ -471,15 +466,15 @@ fn send_messages(done: &tokio::sync::mpsc::UnboundedSender<TransferDone>, messag
 /// @param request what it was to do.
 /// @param refresh the pane to list again.
 /// @return a failed report.
-fn not_connected(row: RowId, request: JobRequest, refresh: PaneRefresh) -> ArchiveDone {
+fn not_connected(row: RowId, request: JobRequest, refresh: PaneRefresh) -> JobDone {
     let failed = JobError::Failed(remote::CONNECTION_LOST.to_owned());
     match request {
-        JobRequest::Compress { .. } => ArchiveDone::Compressed {
+        JobRequest::Compress { .. } => JobDone::Compressed {
             row,
             refresh,
             result: Err(failed),
         },
-        JobRequest::Extract { .. } => ArchiveDone::Extracted {
+        JobRequest::Extract { .. } => JobDone::Extracted {
             row,
             refresh,
             result: Err(failed),
@@ -512,14 +507,14 @@ async fn compress_locally(
     let plan = match checked {
         Ok(plan) => plan,
         Err(reason) => {
-            let _ = done.send(TransferDone::Archive(ArchiveDone::Checked {
+            let _ = done.send(TransferDone::Job(JobDone::Checked {
                 row,
                 result: Err(reason.clone()),
             }));
             return Err(JobError::Failed(reason));
         }
     };
-    let _ = done.send(TransferDone::Archive(ArchiveDone::Checked {
+    let _ = done.send(TransferDone::Job(JobDone::Checked {
         row,
         result: Ok((plan.files, plan.bytes, plan.skipped.clone())),
     }));

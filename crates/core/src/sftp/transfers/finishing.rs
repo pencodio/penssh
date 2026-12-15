@@ -84,7 +84,7 @@ impl Transfers {
                 self.tar_orphans.extend(tar_left);
             }
             TransferDone::Edit(done) => self.edit_finished(done, now),
-            TransferDone::Archive(report) => self.archive_finished(report, now),
+            TransferDone::Job(report) => self.job_finished(report, now),
         }
         self.dirty = true;
         self.pump();

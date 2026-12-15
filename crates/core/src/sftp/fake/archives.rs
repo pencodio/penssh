@@ -6,7 +6,7 @@
 
 use super::queue::set_rows;
 use super::{Fake, Source};
-use crate::archive::jobs::{ON_THE_SERVER, archive_buttons_for};
+use crate::archive::jobs::{ON_THE_SERVER, job_buttons_for};
 use crate::entry::{Entry, EntryKind};
 use crate::sftp::transfers::{extract_destination, selection_text};
 use crate::sftp::{Folder, ListKind, SftpCommand, SftpSnapshot, Side};
@@ -261,7 +261,7 @@ fn fake_row(id: RowId, job: &FakeJob, state: RowState) -> QueueRow {
         progress: if done { 1.0 } else { 0.0 },
         size: queue::format_size(job.bytes),
         speed: String::new(),
-        buttons: archive_buttons_for(state),
+        buttons: job_buttons_for(state),
         bytes_done: if done { job.bytes } else { 0 },
         bytes_total: job.bytes,
         speed_bytes: 0,

@@ -118,7 +118,7 @@ impl Queue {
 }
 
 /// The buttons of a transfer row in a state (screen 2.1g); archive rows have their own
-/// (`archive::jobs::archive_buttons_for`).
+/// (`archive::jobs::job_buttons_for`).
 ///
 /// @param state the state.
 /// @return the buttons in order; none for Done.

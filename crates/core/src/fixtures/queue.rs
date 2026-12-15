@@ -1,6 +1,6 @@
 //! The fixture rows of the Queue tab (screens 2.1b, 2.1f, 2.1g, 2.1h, 2.19).
 
-use crate::archive::jobs::{ON_THE_SERVER, archive_buttons_for};
+use crate::archive::jobs::{ON_THE_SERVER, job_buttons_for};
 use crate::transfer::queue::{self, QueueRow, QueueSummary, RowIcon, RowState};
 
 /// The state of a fixture transfer.
@@ -393,7 +393,7 @@ pub fn queue_2_1h() -> (Vec<QueueRow>, QueueSummary) {
 /// @return the row.
 fn archive_row(id: u64, name: &str, state: RowState, bytes: (u64, u64), status: &str) -> QueueRow {
     let mut row = queue_row(id, RowIcon::Archive, name, state, bytes, 0, status);
-    row.buttons = archive_buttons_for(state);
+    row.buttons = job_buttons_for(state);
     row.files_done = 0;
     row.files_total = 0;
     row.files_known = false;
