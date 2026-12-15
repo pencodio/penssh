@@ -4099,13 +4099,21 @@ for all of "Questions for the owner" that day.
     ended; a process id whose command line is not a PenSSH script is left alone. If its end
     cannot be confirmed, the row stays Failed with "The earlier try may still be running on the
     server. Try again later."
+  - Each try puts a random word in its script (`: penssh-try-<token>;`); the stop command touches
+    only the process whose command line holds that word, never itself, and finds its children
+    with `ps -eo pid=,ppid=` or `/proc/*/status` (no `pkill`). Without either, the row stays
+    Failed with the sentence above.
+  - A copy makes its target first (a folder with `mkdir`, then `cp -RPp -- "$s/." "$d"`; a file
+    created with `set -C`), so only a target this script made can count as a half copy; a name
+    another program made in between counts as "exists", and links are never removed.
+  - On Retry, a move item whose target exists and whose source is gone counts as done.
 - Log after the tools check, only when `cp` or `mv` is missing: "Copy tools on the server: cp
   (mv not found)", "Copy tools on the server: none (cp and mv not found)".
 - Limit: another program may create the same name between the script's exists check and `cp`
   or `mv`. `cp -n` and `mv -n` are not used: what they do when they skip (exit status, message)
-  differs between servers, so a skipped item could count as done. A file made in that moment can
-  be overwritten, and a folder made in that moment gets the item inside it. PenSSH removes
-  nothing in that case.
+  differs between servers, so a skipped item could count as done. For a copy the target is made
+  first, so that moment is short; for a move, a file made in that moment can be overwritten and
+  a folder made in that moment gets the item inside it. PenSSH removes nothing in that case.
 
 ### Windows clipboard
 
