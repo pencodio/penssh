@@ -203,8 +203,3 @@ A copy row has a copy icon and a move row has an arrow. The name tells what and 
   download is done.
 - Another program can create the same name on the server between PenSSH's check and the `cp` or
   `mv`. PenSSH removes nothing in that case. A move can overwrite a file made at that moment.
-
-## Coming later
-
-- The panes list a folder again by themselves when its content changes, so a pasted file shows
-  without Refresh.

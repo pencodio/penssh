@@ -51,6 +51,11 @@ First release.
   only after the transfer is done. The left pane shares the Windows clipboard with Explorer both
   ways. The status bar shows what waits for a paste, with × to clear it. Paste never replaces a
   file: it uses free names such as `index (1).php` or asks you once.
+- The panes follow changes on their own. The PC pane lists its folder again within about half a
+  second when anything in it changes; the server pane lists its folder when an upload row ends.
+  The listings are quiet: no Loading cover, the selection stays and the list does not scroll.
+  A deleted folder moves the pane to the nearest folder above, with a Log line. USB, SD and CD
+  drives, a network drive that went away and network servers that send no changes still need F5.
 - Each host remembers the last folder of both panes. Bookmark folders in either pane with the
   Bookmarks button or Ctrl+D (up to 50 per list).
 - Browse a server in a two-pane SFTP window: connect with host key checks, password or key login,
