@@ -32,9 +32,15 @@ Everything below runs on the owner's PC except the GitHub steps. The GitHub repo
   LTO so a rebuild is quick; `dist` inherits it with fat LTO and one codegen unit for the exes
   that ship. The exes of `dist` are in `target\dist` (`target\x86_64-pc-windows-msvc\dist` in CI).
 - `scripts/package.ps1`: builds `dist\penssh-<version>-windows-x64.zip` and its SHA-256 file
-  from a finished `dist` build. `dist/` is git-ignored.
-- `scripts/check-package.ps1 [-Launch]`: smoke test of that zip (file list, checksum, version,
-  notices, licence files; `-Launch` starts the unpacked exe and closes it again).
+  from a finished `dist` build. `dist/` is git-ignored. The zip has one top folder with exactly
+  seven files: `penssh.exe`, `penssh-cli.exe`, `penssh-askpass.exe`, `LICENSE`,
+  `LICENSES\e-sh-MIT.txt`, `LICENSES\Noto-fonts-OFL.txt` and `THIRD-PARTY-NOTICES.html`. It has
+  no README, changelog or guide (they are read on GitHub) and no `cli` folder: Add to PATH in
+  Settings copies `penssh-cli.exe` as `penssh.exe` into `%LOCALAPPDATA%\penssh\cli`.
+- `scripts/check-package.ps1 [-Launch]`: smoke test of that zip (the file list above, checksum,
+  version, `penssh-cli.exe --version`, the askpass helper, notices, licence files; `-Launch`
+  starts the unpacked exe and closes it again, with its own `APPDATA` and `LOCALAPPDATA` in the
+  work folder, so it never touches your PenSSH data, the copy of the command or your `PATH`).
 
 Decided: portable zip only (no installer for now), no code signing (the README says how to get
 past SmartScreen), first version `0.1.0`.
@@ -46,7 +52,12 @@ past SmartScreen), first version `0.1.0`.
    (the exes that ship).
 3. `powershell -ExecutionPolicy Bypass -File scripts\package.ps1`
 4. `powershell -ExecutionPolicy Bypass -File scripts\check-package.ps1 -Launch`
-5. Open `THIRD-PARTY-NOTICES.html` from the zip and read it. If cargo-about rejects a crate's
+   (it prints `OK`, or one `FAIL:` line for each failed check).
+5. Optional, by hand: unpack the zip to a new folder, start `penssh.exe`, and in Settings try
+   **Add to PATH…** and **Remove from PATH** (this changes your real user `PATH`). Then
+   `penssh --version` in a new terminal names the new version. Over a 0.1.0 install whose `cli`
+   folder is on `PATH`, the first start swaps that folder for `%LOCALAPPDATA%\penssh\cli`.
+6. Open `THIRD-PARTY-NOTICES.html` from the zip and read it. If cargo-about rejects a crate's
    licence, add a clarification to `about.toml`; never widen `accepted`.
 
 A zip built here is only for the dry run; release zips come from CI.

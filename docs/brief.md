@@ -21,8 +21,9 @@ Follow the approach of `E:\pendevo` (read its `CLAUDE.md`, `Cargo.toml`, `design
 
 - Cargo workspace: `crates/core` (`penssh-core`: all SSH/SFTP/file/process logic, no UI) and
   `crates/app` (`penssh.exe`: UI only, reads state, sends commands). A third crate
-  `crates/cli` (milestone 11) builds the `penssh` command (shipped as `cli\penssh.exe`) and
-  the `SSH_ASKPASS` helper `penssh-askpass.exe`.
+  `crates/cli` (milestone 11) builds the `penssh` command (shipped as `penssh-cli.exe`; Add to PATH
+  copies it as `penssh.exe` into `%LOCALAPPDATA%\penssh\cli`, milestone 17) and the `SSH_ASKPASS`
+  helper `penssh-askpass.exe`.
 - UI in egui and eframe (glow renderer), pinned exactly, as in pendevo. `crates/app/src/ui/` holds
   the shared drawing code: `theme.rs` (kept in sync with `design/tokens.json`), `fonts.rs`,
   `icons.rs` (the mockups' SVG icons in `assets/icons/`), `pen.rs` (buttons, chips, inputs,

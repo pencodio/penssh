@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.0 - unreleased
+
+- The zip is flat and smaller: `penssh.exe`, `penssh-cli.exe`, `penssh-askpass.exe` and the
+  licence files. It no longer holds the README, the changelog or the guide (read them on GitHub),
+  and it has no `cli` folder.
+- **Add to PATH…** in Settings copies the `penssh` command into `%LOCALAPPDATA%\penssh\cli` and
+  puts that folder on your user `PATH`. The folder of the app never goes on `PATH`. A small note
+  next to the copy names PenSSH, so `penssh open` and `penssh ssh` can start it. **Remove from
+  PATH** also deletes the copy.
+- PenSSH updates the copy each time it starts, so unpacking a new zip is enough to upgrade the
+  command. A `cli` folder of PenSSH 0.1.0 on your `PATH` is swapped for the new folder at the first
+  start; you can delete the old folder.
+- Settings says why the command is not available ("Not available in this build", "<file> is
+  missing next to penssh.exe") and shows an amber line when the copy could not be updated or moved.
+- A `penssh` command that cannot find PenSSH exits with 3 and says "Ask the user to start PenSSH;
+  it updates the penssh command."
+
 ## 0.1.0 - 2026-12-15
 
 First release.

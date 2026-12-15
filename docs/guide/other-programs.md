@@ -40,9 +40,29 @@ The host name for `ssh` is made from the profile name: lower case, and every cha
 
 ### The penssh command on PATH
 
-The zip of PenSSH has a folder `cli` next to `penssh.exe`. It holds `penssh.exe` (the command) and `penssh-askpass.exe` (a helper, see "Password profiles"). Click **Add to PATH…** and confirm "Add the penssh command to PATH?". PenSSH adds that folder to your user `PATH` (`HKCU\Environment`) and changes nothing else. Terminals and programs that you start after this find `penssh`. **Remove from PATH** takes the folder out again.
+The zip of PenSSH holds the command as `penssh-cli.exe` and a helper, `penssh-askpass.exe` (see "Password profiles"), next to `penssh.exe`. They are not on `PATH`. Click **Add to PATH…** and confirm "Add the penssh command to PATH?". The dialog shows the folder `%LOCALAPPDATA%\penssh\cli`. PenSSH then:
 
-The row says "Not available in this build" when there is no `cli` folder next to the app, for example in a build from source. If you moved PenSSH to another folder, a warning says "PATH still has the folder of a moved PenSSH" with a button **Remove old folder**.
+- copies `penssh-cli.exe` there as `penssh.exe`, and `penssh-askpass.exe` beside it;
+- writes a one-line note, `penssh-app.txt`, with the path of PenSSH's own `penssh.exe`, so `penssh open` and `penssh ssh` can start PenSSH;
+- adds that folder to your user `PATH` (`HKCU\Environment`) and changes nothing else.
+
+The folder of the app never goes on `PATH`, so the app `penssh.exe` and the command `penssh.exe` never meet. Terminals and programs that you start after this find `penssh`.
+
+PenSSH makes the copy again each time it starts, when it differs from the files next to the app. After you unpack a new zip and start it, the command is the new version. If you keep more than one PenSSH folder, the one you started last owns the command. If a copy is in use (a running `penssh ssh`, for example), PenSSH renames it to `penssh.exe.old` and puts the new one in place; the `.old` file goes at a later start.
+
+**Remove from PATH** takes the folder out of `PATH` and deletes the copy. Do this before you delete PenSSH.
+
+If you used PenSSH 0.1.0 and added its `cli` folder to `PATH`, PenSSH swaps that entry for the new folder at its first start. The old `cli` folder stays on disk; you can delete it. Terminals that were open before keep their old `PATH` until you open them again.
+
+The row says "Not available in this build" in a debug build made from source: such a build never copies anything. It says "<file> is missing next to penssh.exe" when `penssh-cli.exe` or `penssh-askpass.exe` is not there. If `PATH` still has the folder of an older PenSSH, a warning says "PATH still has the folder of an older PenSSH" with a button **Remove old folder**.
+
+Under the row, PenSSH can show an amber line:
+
+- "<file> is missing next to penssh.exe, so the copy on PATH is old." A file is missing next to the app; the copy stays as it is.
+- "The copy on PATH could not be updated: <reason>."
+- "The penssh command could not be moved to PenSSH's data folder: <reason>." The move from PenSSH 0.1.0 failed. The old folder stays on `PATH`, with **Remove old folder**.
+
+If a copy cannot find PenSSH (it was moved or deleted), `penssh open` and `penssh ssh` exit with 3 and say "penssh: PenSSH was not found at <path>. Ask the user to start PenSSH; it updates the penssh command." Start PenSSH yourself once; it updates the copy. You can also run `penssh-cli.exe` straight from the unpacked zip folder; it finds the `penssh.exe` next to it.
 
 ## The penssh command
 
@@ -195,7 +215,7 @@ The dialog starts with who is connecting, for example "claude.exe is connecting 
 
 ## Password profiles
 
-A profile with **Login with Password** works with `penssh ssh`, not with plain `ssh`. `penssh ssh` gives `ssh` the helper `penssh-askpass.exe` (from the `cli` folder). When `ssh` asks for the password, the helper asks PenSSH for it. PenSSH asks you first, as for a key. The password goes from PenSSH to `ssh` only through pipes between those programs. It is never an argument, an environment variable or a file. The helper answers only the prompt for a login password; it refuses host key questions, passphrase prompts and prompts to change a password.
+A profile with **Login with Password** works with `penssh ssh`, not with plain `ssh`. `penssh ssh` gives `ssh` the helper `penssh-askpass.exe` that sits next to the `penssh` command (in `%LOCALAPPDATA%\penssh\cli`, or next to `penssh-cli.exe` in the zip folder). If the helper is not there, `penssh ssh` says "penssh-askpass.exe was not found next to the penssh command, so password profiles cannot log in. Ask the user to start PenSSH; it updates the penssh command." and exits with 6. When `ssh` asks for the password, the helper asks PenSSH for it. PenSSH asks you first, as for a key. The password goes from PenSSH to `ssh` only through pipes between those programs. It is never an argument, an environment variable or a file. The helper answers only the prompt for a login password; it refuses host key questions, passphrase prompts and prompts to change a password.
 
 If the saved password is wrong, the server refuses it, and PenSSH asks you again with the line "The server did not accept the password. Type it again."
 
@@ -203,8 +223,9 @@ A password profile needs `ssh` 8.4 or newer. With an older one, `penssh ssh` say
 
 ## Where PenSSH keeps things
 
-- `%LOCALAPPDATA%\penssh\ssh_config`: the generated config. It names the `penssh` command, the profile's key (the public part), and the agent pipe for other programs. It holds no secret.
+- `%LOCALAPPDATA%\penssh\ssh_config`: the generated config. It names the command `penssh-cli.exe` next to `penssh.exe` (so plain `ssh` works without `penssh` on `PATH`), the profile's key (the public part), and the agent pipe for other programs. It holds no secret.
 - `%LOCALAPPDATA%\penssh\penssh-64.png`: the icon of PenSSH's Windows notifications.
+- `%LOCALAPPDATA%\penssh\cli`: the copy of the `penssh` command made by **Add to PATH…** (`penssh.exe`, `penssh-askpass.exe` and the note `penssh-app.txt`). It holds no secret; the note holds a path only.
 - The agent pipe for other programs is `\\.\pipe\penssh-agent-<your Windows user name>`. PenSSH's terminals use another pipe, with 16 random digits added to the name, made new at each start and never written to a file, so opening a terminal does not ask. PenSSH also uses a control pipe, `\\.\pipe\penssh-control-<your Windows user name>`, for the `penssh` command. These pipes open to your Windows account only, remote computers are refused, and the `penssh` command refuses a pipe that another account owns.
 - Passwords and passphrases are in Windows Credential Manager only, as [Keys](keys.md) says.
 
@@ -225,7 +246,7 @@ The prompt is a guard, not a wall. Please read this part.
 - The program's name, path, signer and the chain of programs that started it are there so that you recognise who asks. They are not proof. A program that runs as your Windows user can start `ssh.exe` through another program, copy the name of a signed program, or read PenSSH's memory. The prompt stops programs from using a profile without you knowing. It does not stop a hostile program that runs as you.
 - PenSSH cannot always tell two sessions of the same program apart. It shows the process id, the start time and the command line, but not the folder the program works in. Two conversations inside one process, or two processes started the same way at nearly the same time, look the same. When two requests come from one program, the dialog says "Two requests come from <program>. If you cannot tell which session one is, deny it and ask the program to try again."
 - A saved password can be read by any program of your Windows user straight from Windows Credential Manager (entry `penssh/<profile id>`). The prompt guards typed passwords and the use of PenSSH, not saved ones.
-- The folder of the portable zip can be written by you, so a program that runs as you could replace `cli\penssh-askpass.exe` or `cli\penssh.exe` with its own.
+- The folders of the portable zip and of the copy (`%LOCALAPPDATA%\penssh\cli`) can be written by you, so a program that runs as you could replace `penssh.exe` or `penssh-askpass.exe` in them with its own.
 - A `penssh` command from another copy or version folder is not PenSSH's own. Its `ssh` gets none of PenSSH's notes: no exit 8 to 11 messages, no "Waiting for approval" line, and password profiles get no password.
 - Unlocked keys are in PenSSH's memory only. PenSSH does not forward the agent to servers.
 

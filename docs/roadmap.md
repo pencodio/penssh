@@ -48,7 +48,7 @@ Milestones in order. Details for each are in `docs/brief.md`; the full behaviour
     own `rm -rf` in one script (SFTP with many requests in flight when there is no shell), as a
     Queue row with a count and Cancel (no Retry); safety rules in core refuse `/`, the home folder,
     items right under `/` and folders that hold the home folder.
-17. **The penssh command lives in PenSSH's data** (planned): the release zip holds only
+17. **The penssh command lives in PenSSH's data** (done): the release zip holds only
     `penssh.exe`, `penssh-cli.exe`, `penssh-askpass.exe` and the licence files, flat; Add to PATH
     copies the command to `%LOCALAPPDATA%\penssh\cli` (as `penssh.exe`) and puts that folder on
     the user PATH, as PenDevo does. Spec: docs/spec.md, Milestone 17.

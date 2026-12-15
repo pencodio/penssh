@@ -109,8 +109,19 @@ Requirements: Windows 10 or 11, 64-bit. Terminals need the OpenSSH Client; see
 2. Unpack the zip anywhere.
 3. Run `penssh.exe`. There is no installer and no admin rights are needed.
 
-The zip also has a folder `cli` with the `penssh` command (`cli\penssh.exe`) and its helper
-`penssh-askpass.exe`. See [Other programs and AI agents](docs/guide/other-programs.md).
+The zip holds only the programs and the licence files, in one folder: `penssh.exe` (the app),
+`penssh-cli.exe` (the `penssh` command), `penssh-askpass.exe` (a helper for password profiles),
+`LICENSE`, `LICENSES\` and `THIRD-PARTY-NOTICES.html`. It has no README, changelog or guide; read
+them here on GitHub, for example [Other programs and AI agents](docs/guide/other-programs.md).
+
+To get the `penssh` command in your terminals, open **Settings** and, in the section **Other
+programs**, press **Add to PATH…**. PenSSH copies the command into `%LOCALAPPDATA%\penssh\cli`
+and adds that folder to your user `PATH`. The app folder never goes on `PATH`.
+
+To upgrade, close PenSSH, unpack the new zip (in a new folder, or over the old one) and run its
+`penssh.exe`. If the command is on your `PATH`, PenSSH updates its copy each time it starts. A
+`cli` folder of PenSSH 0.1.0 that is on your `PATH` is replaced by the new folder at the first
+start.
 
 PenSSH is not code signed, so Windows SmartScreen may show "Windows protected your PC". Choose
 **More info**, then **Run anyway**.
@@ -121,14 +132,15 @@ PenSSH keeps its data here:
   and the last folders and bookmarks (`places.toml`).
 - `%LOCALAPPDATA%\penssh`: window positions, temporary copies of opened remote files, public key
   files for `ssh.exe` (`public`), the list of unfinished transfers (`queue`), the ssh config that
-  PenSSH writes for other programs (`ssh_config`) and the icon of its Windows notifications
-  (`penssh-64.png`).
+  PenSSH writes for other programs (`ssh_config`), the icon of its Windows notifications
+  (`penssh-64.png`) and, after **Add to PATH…**, the copy of the `penssh` command (`cli`).
 - Windows Credential Manager: saved passwords (`penssh/<profile id>`) and key passphrases
   (`penssh/key/<fingerprint>`). Keys stay in memory only.
 
-To remove PenSSH, delete the unpacked folder and the two `penssh` folders above. If you added the
-`cli` folder to your `PATH`, remove it in Settings first (**Remove from PATH**), and delete the two
-lines that PenSSH added to `~/.ssh/config`, if you added them. To remove saved passwords, open
+To remove PenSSH, first remove the command from your `PATH` if you added it: in Settings, press
+**Remove from PATH**. That takes the folder out of `PATH` and deletes the copy. Then delete the
+unpacked folder and the two `penssh` folders above, and the two lines that PenSSH added to
+`~/.ssh/config`, if you added them. To remove saved passwords, open
 Credential Manager, then Windows Credentials, and delete the entries that start with `penssh/`.
 The registry key for Windows notifications is described in
 [Other programs and AI agents](docs/guide/other-programs.md).

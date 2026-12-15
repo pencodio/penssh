@@ -1248,6 +1248,9 @@ with the owner (`docs/release.md`, step 1).
 
 ### What the zip holds
 
+> **Replaced by Milestone 17** ("What the zip holds (replaces M8's list)"): the zip now holds
+> only the three programs and the licence files, flat. The list below is the 0.1.0 zip.
+
 `dist\penssh-<version>-windows-x64.zip`, with one top folder of the same name (as
 `Compress-Archive -Path <folder>` makes it, `scripts/package.ps1:65`):
 
@@ -1382,7 +1385,8 @@ penssh-0.1.0-windows-x64\
 - New `scripts/check-package.ps1 [-Zip <path>] [-Launch]`, the smoke test, run locally and in
   `release.yml`. Default zip: the one `package.ps1` makes for the Cargo version. Unpacks into a
   new folder under `target\tmp\`, deleted at the end, and checks:
-  - the file list is exactly the one in "What the zip holds" (nothing missing, nothing extra);
+  - the file list is exactly the one in "What the zip holds" (nothing missing, nothing extra;
+    the list of M17 now);
   - the `.sha256` file matches the zip;
   - `penssh.exe`'s `VersionInfo.FileVersion` starts with the Cargo version;
   - `THIRD-PARTY-NOTICES.html` names `eframe`, `egui`, `russh`, `tokio` and `ring`, does not
@@ -2311,7 +2315,8 @@ until the owner answers.
   for it and PowerShell loses its exit code, so an AI would see no output. So a new crate
   `crates/cli` builds two console programs, `penssh-cli.exe` and `penssh-askpass.exe`; the
   package ships them as `cli\penssh.exe` and `cli\penssh-askpass.exe` next to the app, and Add
-  to PATH adds that `cli` folder. Typing `penssh` anywhere then runs the command line; `penssh`
+  to PATH adds that `cli` folder. (**Replaced by M17**: the zip is flat, and Add to PATH copies
+  the programs into `%LOCALAPPDATA%\penssh\cli`; the name and the reasons stay.) Typing `penssh` anywhere then runs the command line; `penssh`
   with no arguments prints the help, `penssh open` starts the app. (Cargo cannot build two
   programs named `penssh` in one workspace, so the name changes only in the package; tests run
   `penssh-cli.exe` from `target`.)
@@ -2795,6 +2800,10 @@ build from source), or, when the control pipe answers, asks the app to come to t
   helper: never an argument, a variable or a file.
 
 ### Add to PATH (screens 1.7, 1.7c, 1.7e)
+
+> **Folder replaced by M17**: the folder is now the copy in `%LOCALAPPDATA%\penssh\cli`, and
+> "no `cli` folder next to `penssh.exe`" below is now the row's `NotAvailable` states. The
+> editing, record and `WM_SETTINGCHANGE` rules of this section stay.
 
 - "Other programs" in Settings shows whether the `cli` folder next to the running
   `penssh.exe` (the folder of the `penssh` command) is in the user's `Path`
