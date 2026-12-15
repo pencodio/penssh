@@ -512,7 +512,7 @@ pub fn transfers_text(running: usize, waiting: usize, title: &str) -> Option<Str
     ))
 }
 
-/// Writes the sentence about compress and extract jobs in the close dialog (screen 2.10):
+/// Writes the sentence about compress, extract, copy and move jobs in the close dialog (screen 2.10):
 /// closing the window stops them.
 ///
 /// @param count the jobs that are not finished.
@@ -520,9 +520,9 @@ pub fn transfers_text(running: usize, waiting: usize, title: &str) -> Option<Str
 pub fn archives_text(count: usize) -> Option<String> {
     match count {
         0 => None,
-        1 => Some("Closing stops 1 compress or extract job.".to_owned()),
+        1 => Some("Closing stops 1 compress, extract, copy or move job.".to_owned()),
         _ => Some(format!(
-            "Closing stops {} compress or extract jobs.",
+            "Closing stops {} compress, extract, copy or move jobs.",
             group_thousands(count)
         )),
     }
@@ -597,11 +597,11 @@ mod tests {
         assert_eq!(archives_text(0), None);
         assert_eq!(
             archives_text(1).as_deref(),
-            Some("Closing stops 1 compress or extract job.")
+            Some("Closing stops 1 compress, extract, copy or move job.")
         );
         assert_eq!(
             archives_text(2).as_deref(),
-            Some("Closing stops 2 compress or extract jobs.")
+            Some("Closing stops 2 compress, extract, copy or move jobs.")
         );
     }
 

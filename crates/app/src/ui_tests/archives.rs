@@ -828,7 +828,7 @@ fn closing_with_archive_jobs_asks_and_says_how_many() {
     assert_eq!(harness.state().dialog(), Some(SftpDialog::CloseBusy));
     assert!(painted(
         &harness,
-        "Closing stops 2 compress or extract jobs."
+        "Closing stops 2 compress, extract, copy or move jobs."
     ));
     // The transfer is still told about.
     assert!(painted_contains(&harness, "1 transfer is running."));
@@ -854,7 +854,7 @@ fn a_window_with_only_archive_jobs_still_asks_before_closing() {
     harness.run_steps(STEPS);
     assert!(painted(
         &harness,
-        "Closing stops 2 compress or extract jobs."
+        "Closing stops 2 compress, extract, copy or move jobs."
     ));
     // No sentence about transfers: there are none.
     assert!(!painted_contains(&harness, "transfer"));

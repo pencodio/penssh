@@ -346,7 +346,7 @@ SFTP window has such work. It lists each busy window, for example "web-01: 3 tra
 open for editing". The dialog says "Quitting pauses transfers, which can be resumed the next time you open the host."
 **Quit** pauses them in the same way. Compress and extract jobs cannot be paused: when a window
 has some, the line adds them ("web-01: 3 transfers, 2 archive jobs, 1 file open for editing") and
-the dialog adds "Compress and extract jobs stop." **Cancel** keeps PenSSH running. Without such
+the dialog adds "Compress, extract, copy and move jobs stop." **Cancel** keeps PenSSH running. Without such
 work, windows and PenSSH close at once.
 
 See also [Permissions and owners on the server](permissions.md) and

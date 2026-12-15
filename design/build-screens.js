@@ -1056,11 +1056,11 @@ screens.push({
 var quitBody =
   '<div>Work in these SFTP windows has not finished:</div>' +
   '<div class="code" style="display:flex;flex-direction:column;gap:2px">web-01: 3 transfers, 2 archive jobs, 1 file open for editing<br>storage: 1 transfer</div>' +
-  '<div class="hint">Quitting pauses transfers, which can be resumed the next time you open the host. Compress and extract jobs stop.</div>';
+  '<div class="hint">Quitting pauses transfers, which can be resumed the next time you open the host. Compress, extract, copy and move jobs stop.</div>';
 
 screens.push({
   number: '1.5', file: '1.5-quit-busy.html', title: 'Quit with transfers running', size: [900, 600],
-  description: 'Asked when PenSSH quits (File > Quit or closing the main window) while SFTP windows have unfinished transfers, compress or extract jobs, or files open for editing. Cancel is the default.',
+  description: 'Asked when PenSSH quits (File > Quit or closing the main window) while SFTP windows have unfinished transfers, compress, extract, copy or move jobs, or files open for editing. Cancel is the default.',
   css: MAIN_CSS,
   body: mainWindow({
     search: '',
@@ -1425,7 +1425,7 @@ screens.push({
 
 var closeBody =
   '<div>2 transfers are running and 1 is waiting. Closing pauses them: the next time you open web-01 you can resume them where they stopped.</div>' +
-  '<div>Closing stops 2 compress or extract jobs.</div>' +
+  '<div>Closing stops 2 compress, extract, copy or move jobs.</div>' +
   '<div class="note note-warn">' + icon('eye', 16, '#7A5200') + '<div>config.php is open for editing. Saves after the window closes are not uploaded.</div></div>';
 
 screens.push({

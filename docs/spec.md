@@ -3628,8 +3628,8 @@ The owner agreed to these on 2026-12-13 (question 8); step 5 writes them into th
 - Summary (`summarize`, `view.rs:358`): archive rows count in "<done> of <n> done" and
   "<n> failed"; their files, bytes and speed stay out of the file count, the bar and the speed.
 - `BusyCounts` (`types.rs:118`) gets `archives` (archive rows not Done or Failed). Screen 2.10
-  adds "Closing stops <n> compress or extract jobs." ("1 compress or extract job") after the
-  transfers text (`transfers_text`, `crates/app/src/sftp/transfer_dialogs.rs:486`); 1.5 adds
+  adds "Closing stops <n> compress, extract, copy or move jobs." ("1 compress, extract, copy or
+  move job"; copy and move added by the owner, 2026-12-15) after the transfers text (`transfers_text`, `crates/app/src/sftp/transfer_dialogs.rs:486`); 1.5 adds
   the part "<n> archive jobs" to the window's line. A window with only archive jobs asks too.
 - Screen 1.5 text (owner, 2026-12-14): the intro is always "Work in these SFTP windows has not
   finished:". The hint has up to two sentences: "Quitting pauses transfers, which can be resumed
