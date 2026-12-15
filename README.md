@@ -20,6 +20,10 @@ An SSH profile manager and two-pane SFTP client for Windows, written in Rust wit
   `.tgz`, in both panes. On the server PenSSH runs the server's own `tar`, `gzip`, `zip` and
   `unzip`, so nothing is downloaded. Each job is a row in the queue; extracting never replaces a
   file.
+- Cut, copy and paste files in both panes (Ctrl+X, Ctrl+C, Ctrl+V). A paste in the same pane
+  copies or moves on that side, on the server with its own `cp` and `mv`; a paste in the other
+  pane uploads or downloads. Files copied in Explorer paste in PenSSH and the other way. Paste
+  never replaces a file.
 - Other programs use your profiles. The `penssh` command (`penssh ssh web-01 uptime`, `list`,
   `status`, `request`) lets a script or an AI agent log in through PenSSH, which asks you before a
   program uses a profile for the first time and shows every grant in a log. After one click in
@@ -70,6 +74,7 @@ The registry key for Windows notifications is described in
 - [Other programs and AI agents: the `penssh` command, `ssh web-01`, the permission prompt](docs/guide/other-programs.md)
 - [Uploads, downloads and opening files](docs/guide/transfers.md)
 - [Compress and extract](docs/guide/archives.md)
+- [Cut, copy and paste](docs/guide/copy-paste.md)
 - [Permissions and owners on the server](docs/guide/permissions.md)
 - [Last folders and bookmarks](docs/guide/places.md)
 - [Open a terminal from the SFTP window](docs/guide/open-terminal.md)

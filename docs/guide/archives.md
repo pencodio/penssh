@@ -203,6 +203,6 @@ Archive jobs cannot be paused, so closing stops them. The close dialog of the SF
 left, the **Quit PenSSH?** dialog lists them and says "Compress and extract jobs stop." after the
 sentence about transfers, when both kinds of work exist.
 
-## Coming later
+## See also
 
-- Cut, Copy and Paste in both panes, which reuse the job rows described here.
+- [Cut, copy and paste](copy-paste.md) uses the same job rows.

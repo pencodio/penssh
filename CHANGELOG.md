@@ -44,6 +44,13 @@ First release.
   `.tar.gz` and `.tgz` with Extract here or Extract to…, in both panes. On the server PenSSH runs
   its `tar`, `gzip`, `zip` and `unzip`, so nothing is downloaded. Each job is a Queue row with
   Cancel and Retry; extracting keeps files that already exist and never replaces them.
+- Cut, copy and paste files and folders in both panes, with the menus and Ctrl+X, Ctrl+C and
+  Ctrl+V. In the same pane a paste copies or moves on that side: on your PC in PenSSH, on the
+  server with its own `cp` and `mv` or an SFTP rename, so nothing goes through your PC. In the
+  other pane a paste is an upload or a download through the queue, and a cut removes the sources
+  only after the transfer is done. The left pane shares the Windows clipboard with Explorer both
+  ways. The status bar shows what waits for a paste, with × to clear it. Paste never replaces a
+  file: it uses free names such as `index (1).php` or asks you once.
 - Each host remembers the last folder of both panes. Bookmark folders in either pane with the
   Bookmarks button or Ctrl+D (up to 50 per list).
 - Browse a server in a two-pane SFTP window: connect with host key checks, password or key login,
