@@ -211,7 +211,7 @@ impl MainWindow {
                     snapshot.prompt = Some(fixtures::terminal_unlock_prompt(wrong));
                 });
             }
-            "1.7" | "1.7c" | "1.7d" | "1.7e" | "1.7f" => self.show_settings_screen(screen),
+            "1.7" | "1.7c" | "1.7d" | "1.7e" | "1.7f" | "1.7g" => self.show_settings_screen(screen),
             "1.7b" => {
                 self.agent.edit_fixed(|snapshot| {
                     snapshot.status = AgentStatus::NotRunning(

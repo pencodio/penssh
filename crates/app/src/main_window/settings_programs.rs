@@ -230,12 +230,20 @@ fn include_state(include: IncludeRow) -> (&'static str, bool) {
 ///
 /// @param path what the row shows.
 /// @return the text and whether it is green.
-fn path_state(path: PathRow) -> (&'static str, bool) {
+fn path_state(path: PathRow) -> (String, bool) {
     match path {
-        PathRow::Checking => ("Checking…", false),
-        PathRow::NotOnPath => ("Not on PATH", false),
-        PathRow::OnPath => ("On PATH", true),
-        PathRow::NotAvailable(_) => ("Not available in this build", false),
+        PathRow::Checking => ("Checking…".to_owned(), false),
+        PathRow::NotOnPath => ("Not on PATH".to_owned(), false),
+        PathRow::OnPath => ("On PATH".to_owned(), true),
+        PathRow::NotAvailable(PathUnavailable::DebugBuild) => {
+            ("Not available in this build".to_owned(), false)
+        }
+        PathRow::NotAvailable(PathUnavailable::Missing(file)) => {
+            (format!("{file} is missing next to penssh.exe"), false)
+        }
+        PathRow::NotAvailable(PathUnavailable::NoDataFolder) => {
+            ("Not available: LOCALAPPDATA is not set".to_owned(), false)
+        }
     }
 }
 
@@ -279,14 +287,14 @@ fn old_folder_line(ui: &mut Ui, view: &RowsView) -> bool {
     let text_width = (ui.available_width() - icon_size - gap * 2.0 - button.width(ui)).max(0.0);
     let parts = [
         (
-            "PATH still has the folder of a moved PenSSH: ",
+            "PATH still has the folder of an older PenSSH: ",
             theme.body(12.0),
             theme.warn_text,
         ),
         (folders.as_str(), theme.mono(12.0), theme.warn_text),
     ];
     let text_height = spans_height(ui, &parts, text_width);
-    let text = format!("PATH still has the folder of a moved PenSSH: {folders}");
+    let text = format!("PATH still has the folder of an older PenSSH: {folders}");
     let clicked = icon_line(
         ui,
         (Icon::Warn, icon_size, theme.warn),
@@ -302,6 +310,33 @@ fn old_folder_line(ui: &mut Ui, view: &RowsView) -> bool {
         error_line(ui, text);
     }
     clicked
+}
+
+/// Draws the amber line about the copy of the penssh command (screen 1.7g): a warning icon and
+/// the sentence from core, no button.
+///
+/// @param ui where to draw.
+/// @param view what the rows show; nothing is drawn without a command problem.
+fn command_problem_line(ui: &mut Ui, view: &RowsView) {
+    let Some(text) = view.command_problem.as_deref() else {
+        return;
+    };
+    let theme = theme();
+    let gap = 6.0;
+    let icon_size = 12.0;
+    let text_width = (ui.available_width() - icon_size - gap).max(0.0);
+    let parts = [(text, theme.body(12.0), theme.warn_text)];
+    let text_height = spans_height(ui, &parts, text_width);
+    icon_line(
+        ui,
+        (Icon::Warn, icon_size, theme.warn),
+        gap,
+        text_height,
+        None,
+        |ui, _width| {
+            labelled(ui, text, theme.body(12.0), theme.warn_text);
+        },
+    );
 }
 
 /// How high [`pen::spans`] makes some text at a width.
@@ -371,7 +406,7 @@ pub(super) fn section(ui: &mut Ui, view: &RowsView, covered: bool) -> SectionCli
         ui,
         Icon::File,
         "The penssh command on PATH",
-        state,
+        &state,
         ok,
         path_button.map(|button| button.size(ButtonSize::Small).enabled(idle)),
     );
@@ -390,6 +425,7 @@ pub(super) fn section(ui: &mut Ui, view: &RowsView, covered: bool) -> SectionCli
         if let Some(text) = error_of(view, &row_actions) {
             error_line(ui, text);
         }
+        command_problem_line(ui, view);
         clicks.remove_old = old_folder_line(ui, view);
     }
     pen::spans(
@@ -529,15 +565,16 @@ fn path_dialog(
         |ui| {
             pen::wrapped(
                 ui,
-                "PenSSH adds this folder to your user PATH (HKCU\\Environment):",
+                "PenSSH copies the penssh command into this folder and adds the folder to your \
+                 user PATH (HKCU\\Environment):",
                 theme.body(13.0),
                 theme.ink,
             );
             pen::code_box(ui, &folder);
             pen::wrapped(
                 ui,
-                "Terminals and programs started after this find the penssh command. Nothing else \
-                 changes.",
+                "Terminals and programs started after this find the penssh command. PenSSH updates the \
+                 copy each time it starts. Nothing else changes.",
                 theme.body(12.0),
                 theme.muted,
             );

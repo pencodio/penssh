@@ -1,4 +1,4 @@
-// Design screens: 1.7c, 1.7d, 1.8, 1.8b, 1.8c, 1.8d, 1.8e, 1.8f, 1.8g, 1.9, 1.11, 1.11b (other programs).
+// Design screens: 1.7c, 1.7d, 1.7e, 1.7f, 1.7g, 1.8, 1.8b, 1.8c, 1.8d, 1.8e, 1.8f, 1.8g, 1.9, 1.11, 1.11b (other programs).
 
 //! UI tests of the programs that use PenSSH: the generated ssh config, the Access requests dialog
 //! and its cards.
@@ -1079,7 +1079,7 @@ fn access_requests_come_before_a_password_prompt_and_a_new_one_keeps_the_keyboar
 
 /// Opens a Settings screen of Other programs with its fixed rows.
 ///
-/// @param screen the screen number: 1.7, 1.7c, 1.7d, 1.7e or 1.7f.
+/// @param screen the screen number: 1.7, 1.7c, 1.7d, 1.7e, 1.7f or 1.7g.
 /// @return the harness.
 pub(super) fn settings_screen(screen: &str) -> Harness<'static, MainWindow> {
     let mut harness = main_window();
@@ -1117,7 +1117,7 @@ fn opening_settings_sends_check_to_the_rows() {
 
 #[test]
 fn every_settings_screen_of_other_programs_draws() {
-    for screen in ["1.7", "1.7c", "1.7d", "1.7e", "1.7f"] {
+    for screen in ["1.7", "1.7c", "1.7d", "1.7e", "1.7f", "1.7g"] {
         let mut harness = main_window();
         assert!(harness.state_mut().show_screen(screen), "screen {screen}");
         harness.run_steps(STEPS);
@@ -1157,6 +1157,58 @@ fn the_rows_of_other_programs_show_what_is_set_up() {
     assert!(harness.query_by_label("Remove from PATH").is_some());
     assert!(harness.query_by_label("Add to ~/.ssh/config…").is_none());
     assert!(harness.query_by_label("Add to PATH…").is_none());
+}
+
+#[test]
+fn a_path_row_that_is_not_available_has_a_reason_and_no_button() {
+    use penssh_core::other_programs::settings_rows::{PathRow, PathUnavailable};
+    let mut harness = settings_screen("1.7f");
+    for (unavailable, text) in [
+        (
+            PathUnavailable::Missing("penssh-askpass.exe"),
+            "penssh-askpass.exe is missing next to penssh.exe",
+        ),
+        (
+            PathUnavailable::NoDataFolder,
+            "Not available: LOCALAPPDATA is not set",
+        ),
+    ] {
+        change_rows(&mut harness, |view| {
+            view.path = PathRow::NotAvailable(unavailable);
+        });
+        assert!(harness.query_by_label(text).is_some(), "{text}");
+        assert!(harness.query_by_label("Add to PATH…").is_none());
+        assert!(harness.query_by_label("Remove from PATH").is_none());
+    }
+}
+
+#[test]
+fn the_command_line_shows_under_an_on_path_row_that_can_still_be_removed() {
+    use penssh_core::other_programs::settings_rows::RowsCommand;
+    let mut harness = settings_screen("1.7g");
+    let text = "penssh-cli.exe is missing next to penssh.exe, so the copy on PATH is old.";
+    assert_eq!(harness.query_all_by_label(text).count(), 1);
+    harness.get_by_label("Remove from PATH").click();
+    harness.run_steps(STEPS);
+    assert_eq!(
+        harness.state().settings_rows_sent(),
+        &[RowsCommand::RemoveFromPath]
+    );
+    change_rows(&mut harness, |view| view.command_problem = None);
+    assert!(harness.query_by_label(text).is_none());
+}
+
+#[test]
+fn the_path_confirmation_leaves_the_command_line_to_settings() {
+    let mut harness = settings_screen("1.7e");
+    change_rows(&mut harness, |view| {
+        view.command_problem = Some("The copy on PATH could not be updated: busy.".to_owned());
+    });
+    assert!(
+        harness
+            .query_by_label("The copy on PATH could not be updated: busy.")
+            .is_none()
+    );
 }
 
 #[test]
@@ -1380,7 +1432,7 @@ fn a_moved_penssh_shows_the_old_folders_under_the_path_row() {
     assert!(
         harness
             .query_by_label(
-                "PATH still has the folder of a moved PenSSH: D:\\Old\\PenSSH\\cli, E:\\Other\\cli"
+                "PATH still has the folder of an older PenSSH: D:\\Old\\PenSSH\\cli, E:\\Other\\cli"
             )
             .is_some()
     );
@@ -1398,7 +1450,9 @@ fn the_moved_penssh_line_is_also_in_the_path_confirmation() {
     let mut harness = settings_screen("1.7e");
     assert_eq!(
         harness
-            .query_all_by_label("PATH still has the folder of a moved PenSSH: D:\\Old\\PenSSH\\cli")
+            .query_all_by_label(
+                "PATH still has the folder of an older PenSSH: C:\\Users\\dev\\Apps\\PenSSH\\cli"
+            )
             .count(),
         1,
         "the Settings dialog behind the confirmation does not draw it a second time"
@@ -1480,7 +1534,7 @@ fn a_path_row_error_comes_right_under_the_row_before_the_moved_penssh_line() {
     });
     let error_top = harness.get_by_label(text).rect().top();
     let line_top = harness
-        .get_by_label("PATH still has the folder of a moved PenSSH: D:\\Old\\PenSSH\\cli")
+        .get_by_label("PATH still has the folder of an older PenSSH: D:\\Old\\PenSSH\\cli")
         .rect()
         .top();
     assert!(error_top < line_top, "{error_top} < {line_top}");

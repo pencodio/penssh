@@ -1,4 +1,4 @@
-// Design screens: 1.7, 1.7c, 1.7d, 1.7e, 1.7f (Settings dialog and its Other programs section, in
+// Design screens: 1.7, 1.7c, 1.7d, 1.7e, 1.7f, 1.7g (Settings dialog and its Other programs section, in
 // settings_programs.rs); its drop-down lists look like 2.6c.
 
 //! The Settings dialog of the main window: the lock time of unlocked keys, the default
@@ -14,7 +14,7 @@ use penssh_core::agent::{AgentCommand, LockAfter};
 use penssh_core::other_programs::settings_rows::RowsCommand;
 #[cfg(any(test, feature = "design-preview"))]
 use penssh_core::other_programs::settings_rows::{
-    IncludeRow, PathRow, PathUnavailable, RowsView, SettingsRows,
+    IncludeRow, PathRow, PathUnavailable, RowsView, SettingsRows, source_missing_text,
 };
 use penssh_core::settings::{SettingsChange, SettingsWriter};
 use penssh_core::terminal::TerminalKind;
@@ -386,7 +386,7 @@ impl MainWindow {
 impl MainWindow {
     /// Puts the window in the state of a Settings screen, with fixed rows.
     ///
-    /// @param screen the screen number: 1.7, 1.7c, 1.7d, 1.7e or 1.7f.
+    /// @param screen the screen number: 1.7, 1.7c, 1.7d, 1.7e, 1.7f or 1.7g.
     pub fn show_settings_screen(&mut self, screen: &str) {
         let mut view = RowsView {
             include: IncludeRow::NotSetUp { file_exists: true },
@@ -398,7 +398,7 @@ impl MainWindow {
                 "# PenSSH profiles. Run \"penssh --help\" to learn more.".to_owned(),
                 "Include \"~/AppData/Local/penssh/ssh_config\"".to_owned(),
             ]),
-            copy_folder: Some(PathBuf::from(r"C:\Users\dev\Apps\PenSSH\cli")),
+            copy_folder: Some(PathBuf::from(r"C:\Users\dev\AppData\Local\penssh\cli")),
             command_problem: None,
             old_copy_left: false,
             old_path_folders: Vec::new(),
@@ -408,7 +408,14 @@ impl MainWindow {
                 view.include = IncludeRow::SetUp;
                 view.path = PathRow::OnPath;
             }
-            "1.7e" => view.old_path_folders = vec![PathBuf::from(r"D:\Old\PenSSH\cli")],
+            "1.7e" => {
+                view.old_path_folders = vec![PathBuf::from(r"C:\Users\dev\Apps\PenSSH\cli")];
+            }
+            "1.7g" => {
+                view.include = IncludeRow::SetUp;
+                view.path = PathRow::OnPath;
+                view.command_problem = Some(source_missing_text("penssh-cli.exe"));
+            }
             "1.7f" => {
                 view.path = PathRow::NotAvailable(PathUnavailable::DebugBuild);
                 view.copy_folder = None;
