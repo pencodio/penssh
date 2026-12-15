@@ -6,11 +6,12 @@
 //! PenSSH, and the rules that tell whether Paste is on, why it is off, and which rows are faded.
 //!
 //! The app makes one [`Clipboard`] and hands it to every SFTP window, like the places store. It
-//! is PenSSH's own clipboard only. The Windows side (step 4: `CF_HDROP` for Explorer) plugs in
-//! at three points: [`Clipboard::set`] is where the window also writes the Windows clipboard,
-//! [`ClipContent::origin`] has `window: None` for items another program copied, and a read of
-//! the Windows clipboard before a paste or a menu opens replaces the content with
-//! [`Clipboard::set`] when its sequence number changed.
+//! follows the Windows clipboard ("Windows clipboard" in the spec): [`Clipboard::put`] writes
+//! the items there too (files as Explorer does, server paths as text), and
+//! [`Clipboard::follow_windows`] reads it again when its sequence number changed since PenSSH
+//! last wrote or read it: files another program copied replace the content (with
+//! `origin.window: None`), anything else drops it. The Windows side is a [`SystemClipboard`]:
+//! the real one in the app, one in memory for the preview and the tests.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -19,6 +20,10 @@ use penssh_core::archive::ArchiveTools;
 use penssh_core::archive::tools::NO_COMMANDS;
 use penssh_core::paste::{INTO_ITSELF, PasteItems, pasted_into_itself, same_folder};
 use penssh_core::sftp::{Folder, Side};
+
+pub mod system;
+
+use system::{ClipboardFiles, MemoryClipboard, SystemClipboard};
 
 /// Where the items were cut or copied.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,7 +60,6 @@ pub struct Summary {
 }
 
 /// What the clipboard holds and how many windows made a claim on it.
-#[derive(Default)]
 struct Shared {
     content: Option<ClipContent>,
     /// The ids given to windows so far.
@@ -64,21 +68,53 @@ struct Shared {
     generation: u64,
     /// Wakes each window (by its id) that wants a repaint when the content changes.
     wakers: Vec<(u64, Notify)>,
+    /// The Windows clipboard.
+    system: Box<dyn SystemClipboard>,
+    /// The Windows clipboard's sequence number when PenSSH last wrote or read it.
+    seen: u32,
+    /// The Windows clipboard held the content at `seen`: PenSSH put it there or read it there.
+    mirrored: bool,
 }
 
 /// The clipboard shared by all SFTP windows of this PenSSH. Cloning it gives another handle on
 /// the same clipboard.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Clipboard {
     shared: Arc<Mutex<Shared>>,
 }
 
+impl Default for Clipboard {
+    fn default() -> Clipboard {
+        Clipboard::new()
+    }
+}
+
 impl Clipboard {
-    /// Makes an empty clipboard.
+    /// Makes an empty clipboard with a Windows clipboard in memory (the preview and the tests).
     ///
     /// @return the clipboard.
     pub fn new() -> Clipboard {
-        Clipboard::default()
+        Clipboard::with_system(Box::new(MemoryClipboard::default()))
+    }
+
+    /// Makes an empty clipboard that follows a Windows clipboard.
+    ///
+    /// @param system the Windows clipboard: `WindowsClipboard` in the app.
+    /// @return the clipboard.
+    pub fn with_system(system: Box<dyn SystemClipboard>) -> Clipboard {
+        let shared = Shared {
+            content: None,
+            windows: 0,
+            generation: 0,
+            wakers: Vec::new(),
+            system,
+            // Never seen: files copied before PenSSH started are read at the first frame.
+            seen: 0,
+            mirrored: false,
+        };
+        Clipboard {
+            shared: Arc::new(Mutex::new(shared)),
+        }
     }
 
     /// Locks the shared part; a panic in another window's frame does not stop this one.
@@ -116,20 +152,102 @@ impl Clipboard {
         }
     }
 
-    /// Replaces what waits for a paste (Cut or Copy anywhere).
+    /// Replaces what waits for a paste, without the Windows clipboard (the preview's fixtures).
     ///
     /// @param content the new content.
+    #[cfg(any(test, feature = "design-preview"))]
     pub fn set(&self, content: ClipContent) {
         let mut shared = self.lock();
         shared.content = Some(content);
         Clipboard::changed(shared);
     }
 
-    /// Empties the clipboard: the × button, or a paste of a cut that was sent.
-    pub fn clear(&self) {
+    /// Cut or Copy: replaces what waits for a paste and puts it on the Windows clipboard too,
+    /// files on this PC as Explorer does, server items as their full paths in text. When the
+    /// Windows clipboard cannot be used, PenSSH's own clipboard is still filled.
+    ///
+    /// @param content the new content.
+    /// @return Err with the reason when the Windows clipboard could not be used.
+    pub fn put(&self, content: ClipContent) -> Result<(), String> {
         let mut shared = self.lock();
+        let written = match &content.items {
+            PasteItems::Local(paths) => shared.system.put_files(&ClipboardFiles {
+                paths: paths.clone(),
+                cut: content.cut,
+            }),
+            PasteItems::Remote { folder, names } => {
+                let paths: Vec<String> = names.iter().map(|name| folder.path_of(name)).collect();
+                shared.system.put_text(&paths.join("\r\n"))
+            }
+        };
+        shared.seen = shared.system.sequence();
+        shared.mirrored = written.is_ok();
+        shared.content = Some(content);
+        Clipboard::changed(shared);
+        written
+    }
+
+    /// Empties the clipboard: the × button, or a paste of a cut that was sent. The Windows
+    /// clipboard is emptied too while it still holds what PenSSH put there, and after a paste of
+    /// another program's cut, which that program is told PenSSH moves itself.
+    ///
+    /// @param pasted_cut true after a paste of a cut, false for the × button.
+    /// @return Err with the reason when the Windows clipboard could not be emptied.
+    pub fn clear(&self, pasted_cut: bool) -> Result<(), String> {
+        let mut shared = self.lock();
+        let still_there = shared.mirrored && shared.system.sequence() == shared.seen;
+        let own = shared
+            .content
+            .as_ref()
+            .is_some_and(|content| content.origin.window.is_some());
+        let mut result = Ok(());
+        if still_there && (own || pasted_cut) {
+            result = shared.system.empty(pasted_cut && !own);
+        }
+        shared.seen = shared.system.sequence();
+        shared.mirrored = false;
         shared.content = None;
         Clipboard::changed(shared);
+        result
+    }
+
+    /// Reads the Windows clipboard again when another program changed it since PenSSH last
+    /// wrote or read it (its sequence number moved): files there become what waits for a paste,
+    /// as copied or cut on this PC by no window; anything else, text included, drops PenSSH's
+    /// own content. Cheap when nothing changed, so it runs every frame and on Paste.
+    pub fn follow_windows(&self) {
+        let mut shared = self.lock();
+        let now = shared.system.sequence();
+        if now == shared.seen {
+            return;
+        }
+        // A clipboard another program holds is read again at the next frame.
+        let Ok(files) = shared.system.files() else {
+            return;
+        };
+        shared.seen = now;
+        shared.mirrored = files.is_some();
+        let content = files.map(|files| ClipContent {
+            items: PasteItems::Local(files.paths),
+            cut: files.cut,
+            origin: Origin {
+                window: None,
+                server: String::new(),
+                host: String::new(),
+            },
+        });
+        if shared.content == content {
+            return;
+        }
+        shared.content = content;
+        Clipboard::changed(shared);
+    }
+
+    /// The text on the Windows clipboard, for Ctrl+V in a text box.
+    ///
+    /// @return the text, or None when it holds none.
+    pub fn text(&self) -> Option<String> {
+        self.lock().system.text()
     }
 
     /// Reads the content without copying it.

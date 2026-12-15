@@ -1,11 +1,12 @@
 // Design screens: none of its own (the Win32 side of the drag drawn on 2.9).
 
-//! The COM data object PenSSH hands to Windows: a file list as `CF_HDROP`, offered to Explorer
-//! during the drag of remote rows out to Explorer (`drag_out`).
+//! The COM data object PenSSH hands to Windows: the marker file of the drag of remote rows out
+//! to Explorer (`drag_out`), and what Cut and Copy put on the Windows clipboard (`clipboard`):
+//! a file list as `CF_HDROP` with its "Preferred DropEffect", or text.
 
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows_sys::Win32::Foundation::{
@@ -14,30 +15,30 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::System::Com::{FORMATETC, STGMEDIUM, STGMEDIUM_0};
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows_sys::Win32::System::Ole::CF_HDROP;
 use windows_sys::Win32::UI::Shell::SHCreateStdEnumFmtEtc;
 use windows_sys::core::{BOOL, GUID, HRESULT};
 
 /// `TYMED_HGLOBAL` as the `u32` that `FORMATETC` and `STGMEDIUM` carry.
-const MEDIUM_GLOBAL: u32 = 1;
+pub(super) const MEDIUM_GLOBAL: u32 = 1;
 /// `DVASPECT_CONTENT`.
-const ASPECT_CONTENT: u32 = 1;
+pub(super) const ASPECT_CONTENT: u32 = 1;
 /// `DATADIR_GET`: the formats the data object gives.
 const DIRECTION_GET: u32 = 1;
 
 /// The size of `DROPFILES` (four 32-bit fields and a POINT), where the file list starts.
-const DROP_FILES_SIZE: u32 = 20;
+pub(super) const DROP_FILES_SIZE: u32 = 20;
 
 /// `IID_IUnknown`: {00000000-0000-0000-C000-000000000046}.
 pub(super) const IID_UNKNOWN: GUID = GUID::from_u128(0x00000000_0000_0000_c000_000000000046);
 /// `IID_IDataObject`: {0000010E-0000-0000-C000-000000000046}.
 const IID_DATA_OBJECT: GUID = GUID::from_u128(0x0000010e_0000_0000_c000_000000000046);
 
-/// Builds a `CF_HDROP` block (`DROPFILES` followed by the file list) for one file.
+/// Builds a `CF_HDROP` block (`DROPFILES` followed by the file list) for files and folders.
+/// Long paths are kept as they are.
 ///
-/// @param file the file.
+/// @param paths the full paths.
 /// @return the bytes.
-pub(super) fn drop_files(file: &Path) -> Vec<u8> {
+pub(super) fn drop_files(paths: &[PathBuf]) -> Vec<u8> {
     let mut bytes = Vec::new();
     // pFiles: where the list starts.
     bytes.extend_from_slice(&DROP_FILES_SIZE.to_le_bytes());
@@ -45,30 +46,43 @@ pub(super) fn drop_files(file: &Path) -> Vec<u8> {
     bytes.extend_from_slice(&[0; 12]);
     // fWide: the names are UTF-16.
     bytes.extend_from_slice(&1_u32.to_le_bytes());
-    for unit in file.as_os_str().encode_wide() {
-        bytes.extend_from_slice(&unit.to_le_bytes());
+    for path in paths {
+        for unit in path.as_os_str().encode_wide() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        // The name's end.
+        bytes.extend_from_slice(&[0; 2]);
     }
-    // The name's end, then the list's end.
-    bytes.extend_from_slice(&[0; 4]);
+    // The list's end.
+    bytes.extend_from_slice(&[0; 2]);
     bytes
+}
+
+/// One format the data object offers, with its bytes, handed out in global memory.
+pub(super) struct Offered {
+    /// The clipboard format: `CF_HDROP`, `CF_UNICODETEXT` or a registered one.
+    pub(super) format: u16,
+    /// The bytes.
+    pub(super) bytes: Vec<u8>,
 }
 
 // ------------------------------------------------------------------ the data object
 
-/// The function table of `IDataObject` (ObjIdl.h).
+/// The function table of `IDataObject` (ObjIdl.h). Also used to call another program's data
+/// object (the one on the Windows clipboard).
 #[repr(C)]
-struct DataObjectTable {
+pub(super) struct DataObjectTable {
     query_interface:
         unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
     add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
-    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    pub(super) release: unsafe extern "system" fn(*mut c_void) -> u32,
     get_data: unsafe extern "system" fn(*mut c_void, *const FORMATETC, *mut STGMEDIUM) -> HRESULT,
     get_data_here:
         unsafe extern "system" fn(*mut c_void, *const FORMATETC, *mut STGMEDIUM) -> HRESULT,
     query_get_data: unsafe extern "system" fn(*mut c_void, *const FORMATETC) -> HRESULT,
     get_canonical_format_etc:
         unsafe extern "system" fn(*mut c_void, *const FORMATETC, *mut FORMATETC) -> HRESULT,
-    set_data:
+    pub(super) set_data:
         unsafe extern "system" fn(*mut c_void, *const FORMATETC, *mut STGMEDIUM, BOOL) -> HRESULT,
     enum_format_etc: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> HRESULT,
     d_advise: unsafe extern "system" fn(
@@ -98,55 +112,65 @@ static DATA_OBJECT_TABLE: DataObjectTable = DataObjectTable {
     enum_d_advise: data_enum_d_advise,
 };
 
-/// The one format the data object offers: a file list in global memory.
-const FILE_LIST: FORMATETC = FORMATETC {
-    cfFormat: CF_HDROP,
-    ptd: std::ptr::null_mut(),
-    dwAspect: ASPECT_CONTENT,
-    lindex: -1,
-    tymed: MEDIUM_GLOBAL,
-};
+/// A format in global memory, as a `FORMATETC` names it.
+///
+/// @param format the clipboard format.
+/// @return the description.
+pub(super) fn global_format(format: u16) -> FORMATETC {
+    FORMATETC {
+        cfFormat: format,
+        ptd: std::ptr::null_mut(),
+        dwAspect: ASPECT_CONTENT,
+        lindex: -1,
+        tymed: MEDIUM_GLOBAL,
+    }
+}
 
-/// A COM data object that offers one file as `CF_HDROP`. It frees itself when the last
-/// reference is released, which can be after the drag (Explorer copies in the background).
+/// A COM data object that offers some formats, each in global memory. It frees itself when the
+/// last reference is released, which can be after the drag (Explorer copies in the background)
+/// or after the clipboard copied its data.
 #[repr(C)]
 pub(super) struct DataObject {
     table: &'static DataObjectTable,
     references: AtomicU32,
-    /// The `CF_HDROP` block.
-    drop_files: Vec<u8>,
+    /// The formats, in the order they are listed.
+    offered: Vec<Offered>,
 }
 
 impl DataObject {
     /// Makes a data object with one reference.
     ///
-    /// @param drop_files the `CF_HDROP` block.
+    /// @param offered the formats and their bytes.
     /// @return the object as a COM pointer.
-    pub(super) fn into_com(drop_files: Vec<u8>) -> *mut c_void {
+    pub(super) fn into_com(offered: Vec<Offered>) -> *mut c_void {
         let object = Box::new(DataObject {
             table: &DATA_OBJECT_TABLE,
             references: AtomicU32::new(1),
-            drop_files,
+            offered,
         });
         Box::into_raw(object).cast::<c_void>()
     }
+
+    /// Finds the bytes of a requested format.
+    ///
+    /// @param format the requested format.
+    /// @return the bytes, or None when the format is not offered.
+    fn bytes_of(&self, format: &FORMATETC) -> Option<&[u8]> {
+        if format.dwAspect != ASPECT_CONTENT || format.tymed & MEDIUM_GLOBAL == 0 {
+            return None;
+        }
+        self.offered
+            .iter()
+            .find(|offered| offered.format == format.cfFormat)
+            .map(|offered| offered.bytes.as_slice())
+    }
 }
 
-/// Tells whether a requested format is the file list the data object offers.
-///
-/// @param format the requested format.
-/// @return true when it is.
-fn offers(format: &FORMATETC) -> bool {
-    format.cfFormat == CF_HDROP
-        && format.dwAspect == ASPECT_CONTENT
-        && format.tymed & MEDIUM_GLOBAL != 0
-}
-
-/// Copies bytes into new movable global memory, as `CF_HDROP` needs.
+/// Copies bytes into new movable global memory, as the clipboard formats need.
 ///
 /// @param bytes the bytes.
 /// @return the memory, or None when it could not be had.
-fn global_copy(bytes: &[u8]) -> Option<HANDLE> {
+pub(super) fn global_copy(bytes: &[u8]) -> Option<HANDLE> {
     // SAFETY: GlobalAlloc takes a size and flags and returns new memory or null.
     let global = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) };
     if global.is_null() {
@@ -223,7 +247,7 @@ pub(super) unsafe extern "system" fn data_release(this: *mut c_void) -> u32 {
     left
 }
 
-/// `IDataObject::GetData`: hands out a new copy of the file list.
+/// `IDataObject::GetData`: hands out a new copy of an offered format.
 ///
 /// @param this the object.
 /// @param format the format asked for.
@@ -237,13 +261,13 @@ unsafe extern "system" fn data_get_data(
     if format.is_null() || medium.is_null() {
         return E_INVALIDARG;
     }
-    // SAFETY: COM passes a valid FORMATETC.
-    if !offers(unsafe { &*format }) {
-        return DV_E_FORMATETC;
-    }
     // SAFETY: `this` is a live DataObject.
     let object = unsafe { &*this.cast::<DataObject>() };
-    let Some(global) = global_copy(&object.drop_files) else {
+    // SAFETY: COM passes a valid FORMATETC.
+    let Some(bytes) = object.bytes_of(unsafe { &*format }) else {
+        return DV_E_FORMATETC;
+    };
+    let Some(global) = global_copy(bytes) else {
         return E_OUTOFMEMORY;
     };
     let filled = STGMEDIUM {
@@ -269,17 +293,20 @@ unsafe extern "system" fn data_get_data_here(
 
 /// `IDataObject::QueryGetData`: tells whether a format is offered.
 ///
+/// @param this the object.
 /// @param format the format.
-/// @return S_OK for the file list, DV_E_FORMATETC otherwise.
+/// @return S_OK for an offered format, DV_E_FORMATETC otherwise.
 unsafe extern "system" fn data_query_get_data(
-    _this: *mut c_void,
+    this: *mut c_void,
     format: *const FORMATETC,
 ) -> HRESULT {
     if format.is_null() {
         return E_INVALIDARG;
     }
+    // SAFETY: `this` is a live DataObject.
+    let object = unsafe { &*this.cast::<DataObject>() };
     // SAFETY: COM passes a valid FORMATETC.
-    if offers(unsafe { &*format }) {
+    if object.bytes_of(unsafe { &*format }).is_some() {
         S_OK
     } else {
         DV_E_FORMATETC
@@ -319,13 +346,14 @@ unsafe extern "system" fn data_set_data(
     E_NOTIMPL
 }
 
-/// `IDataObject::EnumFormatEtc`: lists the file list format.
+/// `IDataObject::EnumFormatEtc`: lists the offered formats.
 ///
+/// @param this the object.
 /// @param direction DATADIR_GET or DATADIR_SET.
 /// @param out receives the enumerator.
 /// @return S_OK, or E_NOTIMPL for DATADIR_SET.
 unsafe extern "system" fn data_enum_format_etc(
-    _this: *mut c_void,
+    this: *mut c_void,
     direction: u32,
     out: *mut *mut c_void,
 ) -> HRESULT {
@@ -335,9 +363,16 @@ unsafe extern "system" fn data_enum_format_etc(
     if direction != DIRECTION_GET {
         return E_NOTIMPL;
     }
-    let format = FILE_LIST;
-    // SAFETY: one FORMATETC that lives for the whole call; the shell copies it.
-    unsafe { SHCreateStdEnumFmtEtc(1, &raw const format, out) }
+    // SAFETY: `this` is a live DataObject.
+    let object = unsafe { &*this.cast::<DataObject>() };
+    let formats: Vec<FORMATETC> = object
+        .offered
+        .iter()
+        .map(|offered| global_format(offered.format))
+        .collect();
+    let count = u32::try_from(formats.len()).unwrap_or(0);
+    // SAFETY: `count` FORMATETCs that live for the whole call; the shell copies them.
+    unsafe { SHCreateStdEnumFmtEtc(count, formats.as_ptr(), out) }
 }
 
 /// `IDataObject::DAdvise`: not offered.
@@ -385,11 +420,11 @@ pub(super) fn same_guid(one: &GUID, other: &GUID) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{DROP_FILES_SIZE, drop_files};
-    use std::path::Path;
+    use std::path::PathBuf;
 
     #[test]
     fn the_file_list_is_one_wide_name_with_two_ends() {
-        let bytes = drop_files(Path::new(r"C:\T\ab"));
+        let bytes = drop_files(&[PathBuf::from(r"C:\T\ab")]);
         let header = usize::try_from(DROP_FILES_SIZE).unwrap();
         // pFiles points past the header, fWide is set.
         assert_eq!(&bytes[0..4], &DROP_FILES_SIZE.to_le_bytes());

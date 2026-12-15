@@ -66,6 +66,10 @@ fn main() -> eframe::Result {
         // OpenGL, as in pendevo: a wgpu surface on Windows can stop showing frames after a fast
         // resize.
         renderer: eframe::Renderer::Glow,
+        // Ctrl+V must reach the file lists whatever the Windows clipboard holds (files from
+        // Explorer give egui-winit no event at all): the windows make the clipboard events
+        // themselves (`ui::clipboard_keys`).
+        clipboard_shortcuts: false,
         ..Default::default()
     };
     eframe::run_native(

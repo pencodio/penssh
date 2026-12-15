@@ -3,15 +3,17 @@
 
 //! Cut, Copy and Paste in the SFTP window: what the lines and keys put on the shared clipboard,
 //! when Paste is on, what a paste sends to core, the faded cut rows and the clipboard part of
-//! the status bar. The clipboard itself and its rules are in `sftp/clipboard.rs`; the work of a
-//! paste runs in core (`SftpCommand::Paste`, `Upload`, `Download`).
+//! the status bar. The clipboard itself and its rules are in `sftp/clipboard/`, the Windows
+//! side in `win/clipboard.rs`; the work of a paste runs in core (`SftpCommand::Paste`,
+//! `Upload`, `Download`).
 
 use penssh_core::agent::Notify;
 use penssh_core::paste::{ClashChoice, PasteItems, comes_from, paste_command};
 
 use super::{
-    BottomTab, Button, ButtonSize, Clipboard, ClipboardLink, Folder, Icon, Key, PasteClash,
-    PathBuf, SftpDialog, SftpWindow, Side, Ui, egui, paste_dialog, pen, theme,
+    BottomTab, Button, ButtonSize, Clipboard, ClipboardLink, Folder, Icon, Key, LogLevel,
+    PasteClash, PathBuf, SftpCommand, SftpDialog, SftpWindow, Side, Ui, egui, paste_dialog, pen,
+    theme,
 };
 use crate::sftp::clipboard::{
     ClipContent, CutSeen, Origin, PasteCheck, names_in_folder, paste_blocker, status_text,
@@ -48,9 +50,9 @@ impl SftpWindow {
             .to_owned()
     }
 
-    /// Puts the selection of a pane on the clipboard (Cut and Copy, Ctrl+X and Ctrl+C). It
-    /// never touches the server, and does nothing without a selection or while the pane is not
-    /// ready.
+    /// Puts the selection of a pane on the clipboard (Cut and Copy, Ctrl+X and Ctrl+C), and on
+    /// the Windows clipboard. It never touches the server, and does nothing without a selection
+    /// or while the pane is not ready.
     ///
     /// @param side the pane.
     /// @param cut true for Cut, false for Copy.
@@ -86,9 +88,23 @@ impl SftpWindow {
             server,
             host: self.host_name(),
         };
-        self.clip
+        let put = self
+            .clip
             .clipboard()
-            .set(ClipContent { items, cut, origin });
+            .put(ClipContent { items, cut, origin });
+        self.log_windows_clipboard(put);
+    }
+
+    /// Writes "Could not use the Windows clipboard: <reason>" to the Log when it failed.
+    ///
+    /// @param result what the Windows clipboard answered.
+    fn log_windows_clipboard(&mut self, result: Result<(), String>) {
+        if let Err(reason) = result {
+            self.handle.send(SftpCommand::AddLog {
+                level: LogLevel::Error,
+                text: format!("Could not use the Windows clipboard: {reason}"),
+            });
+        }
     }
 
     /// Why Paste is off in a pane, for the tooltip of its menu line.
@@ -117,6 +133,8 @@ impl SftpWindow {
     ///
     /// @param side the pane.
     pub(super) fn paste(&mut self, side: Side) {
+        // Files another program copied since the frame began count too.
+        self.clip.clipboard().follow_windows();
         if self.paste_blocker(side).is_some() {
             return;
         }
@@ -146,8 +164,8 @@ impl SftpWindow {
         }
     }
 
-    /// Sends a paste to core and shows the Queue tab. A cut empties the clipboard, as Explorer
-    /// does, even when some items fail later.
+    /// Sends a paste to core and shows the Queue tab. A cut empties the clipboard and the
+    /// Windows clipboard, as Explorer does, even when some items fail later.
     ///
     /// @param side the pane pasted into.
     /// @param to the folder it shows.
@@ -159,13 +177,16 @@ impl SftpWindow {
             .send(paste_command(side, to, content.items, cut, clash));
         self.bottom_tab = BottomTab::Queue;
         if cut {
-            self.clip.clipboard().clear();
+            let cleared = self.clip.clipboard().clear(true);
+            self.log_windows_clipboard(cleared);
         }
     }
 
-    /// Empties the clipboard: the × button of the status bar.
+    /// Empties the clipboard: the × button of the status bar. The Windows clipboard is emptied
+    /// too while it still holds what PenSSH put there.
     pub(super) fn clear_clipboard(&mut self) {
-        self.clip.clipboard().clear();
+        let cleared = self.clip.clipboard().clear(false);
+        self.log_windows_clipboard(cleared);
     }
 
     // ------------------------------------------------------------------ the question
@@ -253,8 +274,10 @@ impl SftpWindow {
     }
 }
 
-/// The clipboard keys pressed this frame. The window system turns Ctrl+X, Ctrl+C and Ctrl+V
-/// into cut, copy and paste events instead of key events, so both are read.
+/// The clipboard keys pressed this frame: the cut, copy and paste events
+/// `ui::clipboard_keys::restore` makes for Ctrl+X, Ctrl+C and Ctrl+V (Shift+Delete,
+/// Ctrl+Insert, Shift+Insert), and the Ctrl+V key it leaves when the Windows clipboard holds no
+/// text (files, an image, nothing).
 ///
 /// @param input the input of the frame.
 /// @return the keys in order; empty (no allocation) when none.

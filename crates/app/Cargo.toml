@@ -16,11 +16,14 @@ egui_extras.workspace = true
 # STGMEDIUM, Memory for the file list), the window under the pointer (Threading,
 # KeyboardAndMouse), and the folder and item under it (Com for IShellWindows and UI Automation,
 # Shell for the folders' paths). Window positions (docs/spec.md, "Window positions"): the
-# monitors' work areas (Gdi) and scales, and per-monitor DPI awareness (HiDpi).
+# monitors' work areas (Gdi) and scales, and per-monitor DPI awareness (HiDpi). Cut, Copy and
+# Paste (docs/spec.md, Milestone 13, "Windows clipboard"): the clipboard's sequence number, file
+# lists and text (DataExchange), written with OLE.
 windows-sys = { workspace = true, features = [
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_DataExchange",
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Threading",

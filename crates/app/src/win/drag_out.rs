@@ -37,7 +37,7 @@ use windows_sys::Win32::System::Com::{
     CLSCTX_ALL, CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree,
 };
 use windows_sys::Win32::System::Ole::{
-    DROPEFFECT_COPY, DROPEFFECT_NONE, DoDragDrop, OleInitialize, OleUninitialize,
+    CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_NONE, DoDragDrop, OleInitialize, OleUninitialize,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetCapture, SetCapture};
@@ -52,7 +52,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use windows_sys::core::{BOOL, GUID, HRESULT};
 
-use super::data_object::{DataObject, IID_UNKNOWN, data_release, drop_files, same_guid};
+use super::data_object::{DataObject, IID_UNKNOWN, Offered, data_release, drop_files, same_guid};
 use crate::sftp::explorer_drag::{
     DragOutcome, DropPlace, HitItem, Shell, ShellHit, decide, place_of,
 };
@@ -148,7 +148,10 @@ fn drag_file(file: &Path) -> DragOutcome {
         release_pointer(owner);
         return DragOutcome::Failed;
     }
-    let data = DataObject::into_com(drop_files(file));
+    let data = DataObject::into_com(vec![Offered {
+        format: CF_HDROP,
+        bytes: drop_files(&[file.to_path_buf()]),
+    }]);
     let source = DropSource::into_com(owner);
     let mut effect = DROPEFFECT_NONE;
     // SAFETY: both objects are live COM objects with the IDataObject and IDropSource tables,

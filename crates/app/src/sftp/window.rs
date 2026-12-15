@@ -615,6 +615,11 @@ impl SftpWindow {
     /// @param ui the whole window.
     /// @return what the app should do, if anything.
     pub fn show(&mut self, ui: &mut Ui) -> Option<SftpAction> {
+        let clipboard = self.clip.clipboard().clone();
+        crate::ui::clipboard_keys::restore(ui.ctx(), || clipboard.text());
+        // What another program copied shows in the status bar and pastes (its sequence number
+        // moved; also after the window got the focus back).
+        clipboard.follow_windows();
         let theme = theme();
         let now = ui.input(|input| input.time);
         self.sync(now);

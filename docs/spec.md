@@ -4177,7 +4177,12 @@ standard input. Nothing new goes to files, logs, command lines or environment va
   rows of 2.21.
 - Preview: 2.6, 2.6b, 2.6d, 2.16, 2.20, 2.21, 2.21b from fixtures, compared with the mockups.
 - Manual (the owner): copy in Explorer and paste in each pane; copy and cut in the local pane and
-  paste in Explorer.
+  paste in Explorer. Also (step 4): Ctrl+V in a pane with only files on the clipboard, and
+  Ctrl+C / Ctrl+V still copying and pasting text in the address bar and filter; files copied in
+  Explorer show in the status bar when the SFTP window gets the focus; an Explorer cut pasted in
+  the local pane is moved and Explorer's cut look ends (its clipboard emptied); a PenSSH cut
+  pasted in Explorer; × empties the Windows clipboard after PenSSH's own Copy but not after
+  Explorer's; files copied in PenSSH still paste in Explorer after PenSSH closed.
 - Real tests (`--ignored`), only on `cayhost-buondua` in `~/tmp/penssh-test-<random>`:
   copy of a folder of 300 files with a link, a `'` name and a `-x` name into a sub folder and
   into the same folder (free names), times, modes and the link kept; a move across folders as one

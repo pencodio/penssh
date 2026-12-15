@@ -23,6 +23,7 @@ use crate::main_window::{Banner, MainAction, MainWindow};
 use crate::sftp::clipboard::Clipboard;
 use crate::sftp::window::{SftpAction, SftpWindow};
 use crate::sftp_viewport::{EventSender, SftpEvent, SftpViewport};
+use crate::win::clipboard::WindowsClipboard;
 use crate::window_layout::{LayoutStart, PlacedWindow, WindowPlaces};
 
 /// Everything the app shows.
@@ -174,7 +175,7 @@ impl PensshApp {
             main_place: Some(PlacedWindow::new(layout.main)),
             layout_banners,
             opened: 0,
-            clipboard: Clipboard::new(),
+            clipboard: Clipboard::with_system(Box::new(WindowsClipboard)),
             quit_confirmed: false,
             #[cfg(feature = "design-preview")]
             root_sftp: None,
@@ -455,6 +456,7 @@ impl eframe::App for PensshApp {
             return;
         }
         let ctx = ui.ctx().clone();
+        crate::ui::clipboard_keys::restore(&ctx, || self.clipboard.text());
         let now = Instant::now();
         self.track_main_window(&ctx, now);
         self.follow_sftp_events();

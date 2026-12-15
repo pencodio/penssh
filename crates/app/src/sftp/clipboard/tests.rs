@@ -3,6 +3,104 @@
 use super::*;
 use penssh_core::archive::ToolSet;
 use std::path::PathBuf;
+use system::{ClipboardFiles, MemoryClipboard};
+
+/// A clipboard that follows a Windows clipboard in memory, and that Windows clipboard.
+fn following() -> (Clipboard, MemoryClipboard) {
+    let memory = MemoryClipboard::default();
+    (Clipboard::with_system(Box::new(memory.clone())), memory)
+}
+
+#[test]
+fn cut_and_copy_put_files_or_server_paths_on_the_windows_clipboard() {
+    let (clipboard, memory) = following();
+    clipboard.put(local_items(true)).unwrap();
+    assert_eq!(
+        memory.files_now(),
+        Some(ClipboardFiles {
+            paths: vec![PathBuf::from("D:\\Photos\\a.jpg")],
+            cut: true,
+        })
+    );
+    clipboard.put(server_items(false)).unwrap();
+    assert_eq!(memory.files_now(), None);
+    assert_eq!(
+        memory.text_now().as_deref(),
+        Some("/var/www/shop/index.php\r\n/var/www/shop/css")
+    );
+}
+
+#[test]
+fn a_windows_clipboard_in_use_still_fills_penssh_s_own() {
+    let (clipboard, memory) = following();
+    memory.set_locked(true);
+    assert!(clipboard.put(local_items(false)).is_err());
+    assert_eq!(clipboard.content(), Some(local_items(false)));
+    // Its own write failed, so the × leaves the Windows clipboard alone.
+    memory.set_locked(false);
+    memory.copy_text_elsewhere("kept");
+    clipboard.clear(false).unwrap();
+    assert_eq!(memory.text_now().as_deref(), Some("kept"));
+}
+
+#[test]
+fn only_another_program_s_change_replaces_or_drops_the_content() {
+    let (clipboard, memory) = following();
+    clipboard.put(server_items(true)).unwrap();
+    // PenSSH's own write is not another program's copy.
+    clipboard.follow_windows();
+    assert_eq!(clipboard.content(), Some(server_items(true)));
+
+    // Explorer cuts two files: they wait for a paste, faded in no window.
+    let generation = clipboard.generation();
+    memory.copy_files_elsewhere(&["E:\\a.txt", "E:\\b"], true);
+    clipboard.follow_windows();
+    let content = clipboard.content().unwrap();
+    assert_eq!(
+        content.items,
+        PasteItems::Local(vec![PathBuf::from("E:\\a.txt"), PathBuf::from("E:\\b")])
+    );
+    assert!(content.cut);
+    assert_eq!(content.origin.window, None);
+    assert!(clipboard.generation() > generation);
+
+    // Text is never pasted as files: it drops the content.
+    memory.copy_text_elsewhere("hello");
+    clipboard.follow_windows();
+    assert_eq!(clipboard.content(), None);
+}
+
+#[test]
+fn clearing_empties_the_windows_clipboard_only_when_it_holds_penssh_s_items() {
+    // The × after PenSSH's own copy: both are emptied.
+    let (clipboard, memory) = following();
+    clipboard.put(local_items(false)).unwrap();
+    clipboard.clear(false).unwrap();
+    assert_eq!(memory.files_now(), None);
+    assert_eq!(clipboard.content(), None);
+
+    // The × on files Explorer copied: Explorer's clipboard stays, and they do not come back.
+    memory.copy_files_elsewhere(&["E:\\a.txt"], false);
+    clipboard.follow_windows();
+    clipboard.clear(false).unwrap();
+    assert!(memory.files_now().is_some());
+    clipboard.follow_windows();
+    assert_eq!(clipboard.content(), None);
+
+    // A paste of Explorer's cut empties it, and Explorer is told PenSSH moves the files.
+    memory.copy_files_elsewhere(&["E:\\a.txt"], true);
+    clipboard.follow_windows();
+    clipboard.clear(true).unwrap();
+    assert_eq!(memory.files_now(), None);
+    assert_eq!(memory.moved_reports(), 1);
+
+    // Another program copied after PenSSH's own cut, before it was read: that copy stays.
+    clipboard.put(local_items(true)).unwrap();
+    memory.copy_text_elsewhere("newer");
+    clipboard.clear(true).unwrap();
+    assert_eq!(memory.text_now().as_deref(), Some("newer"));
+    assert_eq!(memory.moved_reports(), 1);
+}
 
 const SERVER: &str = "deploy@web-01:22";
 
@@ -149,7 +247,7 @@ fn a_change_counts_a_generation_and_wakes_the_windows() {
     let link = ClipboardLink::join(clipboard.clone(), Some(wake));
     let before = clipboard.generation();
     clipboard.set(local_items(true));
-    clipboard.clear();
+    clipboard.clear(false).unwrap();
     assert_eq!(clipboard.generation(), before + 2);
     assert_eq!(woken.load(Ordering::SeqCst), 2);
     drop(link);
