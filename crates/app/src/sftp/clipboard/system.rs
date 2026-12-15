@@ -37,8 +37,10 @@ pub trait SystemClipboard: Send {
 
     /// Reads the files on the clipboard.
     ///
+    /// @param patient true to wait a moment while another program holds the clipboard (a
+    ///   paste), false to try once (the read of every frame, on the UI thread).
     /// @return the files, Ok(None) when it holds none, Err when it could not be opened.
-    fn files(&mut self) -> Result<Option<ClipboardFiles>, String>;
+    fn files(&mut self, patient: bool) -> Result<Option<ClipboardFiles>, String>;
 
     /// Reads the text on the clipboard, for a text box's Ctrl+V.
     ///
@@ -169,7 +171,7 @@ impl SystemClipboard for MemoryClipboard {
         self.replace(None, Some(text.to_owned()))
     }
 
-    fn files(&mut self) -> Result<Option<ClipboardFiles>, String> {
+    fn files(&mut self, _patient: bool) -> Result<Option<ClipboardFiles>, String> {
         let state = self.lock();
         if state.locked {
             return Err("Access is denied.".to_owned());

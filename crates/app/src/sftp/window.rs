@@ -619,7 +619,7 @@ impl SftpWindow {
         crate::ui::clipboard_keys::restore(ui.ctx(), || clipboard.text());
         // What another program copied shows in the status bar and pastes (its sequence number
         // moved; also after the window got the focus back).
-        clipboard.follow_windows();
+        clipboard.follow_windows(false);
         let theme = theme();
         let now = ui.input(|input| input.time);
         self.sync(now);

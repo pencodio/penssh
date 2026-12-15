@@ -211,18 +211,36 @@ impl Clipboard {
         result
     }
 
+    /// Empties the clipboard after a paste of a cut, but only when it still holds what was
+    /// pasted: a Cut in Explorer or another window while the items-already-exist question was
+    /// open stays.
+    ///
+    /// @param pasted what the paste took from the clipboard.
+    /// @return Err with the reason when the Windows clipboard could not be emptied.
+    pub fn clear_pasted(&self, pasted: &ClipContent) -> Result<(), String> {
+        self.follow_windows(true);
+        let same = self.read(|content| content == Some(pasted));
+        if !same {
+            return Ok(());
+        }
+        self.clear(true)
+    }
+
     /// Reads the Windows clipboard again when another program changed it since PenSSH last
     /// wrote or read it (its sequence number moved): files there become what waits for a paste,
     /// as copied or cut on this PC by no window; anything else, text included, drops PenSSH's
     /// own content. Cheap when nothing changed, so it runs every frame and on Paste.
-    pub fn follow_windows(&self) {
+    ///
+    /// @param patient true on Paste, which waits a moment while another program holds the
+    ///   clipboard; false for every frame, which tries once and looks again at the next frame.
+    pub fn follow_windows(&self, patient: bool) {
         let mut shared = self.lock();
         let now = shared.system.sequence();
         if now == shared.seen {
             return;
         }
         // A clipboard another program holds is read again at the next frame.
-        let Ok(files) = shared.system.files() else {
+        let Ok(files) = shared.system.files(patient) else {
             return;
         };
         shared.seen = now;

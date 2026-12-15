@@ -6,8 +6,8 @@
 //! paste files copied in Explorer. PenSSH turns those shortcuts off (`main.rs`) and makes the
 //! events itself at the start of each window's frame, as egui-winit did: Ctrl+X and Ctrl+C
 //! (Shift+Delete, Ctrl+Insert) become cut and copy, Ctrl+V (Shift+Insert) becomes a paste of the
-//! clipboard's text for the text boxes, and stays the Ctrl+V key when there is no text, so the
-//! file lists can paste whatever the clipboard holds.
+//! clipboard's text for the text boxes, and stays a key when there is no text, so the file lists
+//! can paste whatever the clipboard holds (`clipboard_command` tells them it is a paste).
 
 use eframe::egui::{self, Event, Key};
 
@@ -29,7 +29,7 @@ pub fn restore(ctx: &egui::Context, read_text: impl FnMut() -> Option<String>) {
 
 /// What a clipboard key does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Command {
+pub enum Command {
     Cut,
     Copy,
     Paste,
@@ -39,7 +39,7 @@ enum Command {
 ///
 /// @param event an input event.
 /// @return the command, or None for any other event.
-fn clipboard_command(event: &Event) -> Option<Command> {
+pub fn clipboard_command(event: &Event) -> Option<Command> {
     let Event::Key {
         key,
         pressed: true,

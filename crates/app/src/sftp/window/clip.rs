@@ -11,13 +11,13 @@ use penssh_core::agent::Notify;
 use penssh_core::paste::{ClashChoice, PasteItems, comes_from, paste_command};
 
 use super::{
-    BottomTab, Button, ButtonSize, Clipboard, ClipboardLink, Folder, Icon, Key, LogLevel,
-    PasteClash, PathBuf, SftpCommand, SftpDialog, SftpWindow, Side, Ui, egui, paste_dialog, pen,
-    theme,
+    BottomTab, Button, ButtonSize, Clipboard, ClipboardLink, Folder, Icon, LogLevel, PasteClash,
+    PathBuf, SftpCommand, SftpDialog, SftpWindow, Side, Ui, egui, paste_dialog, pen, theme,
 };
 use crate::sftp::clipboard::{
     ClipContent, CutSeen, Origin, PasteCheck, names_in_folder, paste_blocker, status_text,
 };
+use crate::ui::clipboard_keys::{Command, clipboard_command};
 
 /// A clipboard key of the lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,7 +134,7 @@ impl SftpWindow {
     /// @param side the pane.
     pub(super) fn paste(&mut self, side: Side) {
         // Files another program copied since the frame began count too.
-        self.clip.clipboard().follow_windows();
+        self.clip.clipboard().follow_windows(true);
         if self.paste_blocker(side).is_some() {
             return;
         }
@@ -173,11 +173,12 @@ impl SftpWindow {
     /// @param clash what to do with names that exist.
     fn send_paste(&mut self, side: Side, to: Folder, content: ClipContent, clash: ClashChoice) {
         let cut = content.cut;
+        let pasted = cut.then(|| content.clone());
         self.handle
             .send(paste_command(side, to, content.items, cut, clash));
         self.bottom_tab = BottomTab::Queue;
-        if cut {
-            let cleared = self.clip.clipboard().clear(true);
+        if let Some(pasted) = pasted {
+            let cleared = self.clip.clipboard().clear_pasted(&pasted);
             self.log_windows_clipboard(cleared);
         }
     }
@@ -276,7 +277,7 @@ impl SftpWindow {
 
 /// The clipboard keys pressed this frame: the cut, copy and paste events
 /// `ui::clipboard_keys::restore` makes for Ctrl+X, Ctrl+C and Ctrl+V (Shift+Delete,
-/// Ctrl+Insert, Shift+Insert), and the Ctrl+V key it leaves when the Windows clipboard holds no
+/// Ctrl+Insert, Shift+Insert), and the paste keys it leaves when the Windows clipboard holds no
 /// text (files, an image, nothing).
 ///
 /// @param input the input of the frame.
@@ -288,18 +289,12 @@ pub(super) fn clipboard_keys(input: &egui::InputState) -> Vec<ClipKey> {
             egui::Event::Cut => keys.push(ClipKey::Cut),
             egui::Event::Copy => keys.push(ClipKey::Copy),
             egui::Event::Paste(_) => keys.push(ClipKey::Paste),
-            egui::Event::Key {
-                key,
-                pressed: true,
-                modifiers,
-                ..
-            } if modifiers.command && !modifiers.shift && !modifiers.alt => match key {
-                Key::X => keys.push(ClipKey::Cut),
-                Key::C => keys.push(ClipKey::Copy),
-                Key::V => keys.push(ClipKey::Paste),
-                _ => {}
+            _ => match clipboard_command(event) {
+                Some(Command::Cut) => keys.push(ClipKey::Cut),
+                Some(Command::Copy) => keys.push(ClipKey::Copy),
+                Some(Command::Paste) => keys.push(ClipKey::Paste),
+                None => {}
             },
-            _ => {}
         }
     }
     keys

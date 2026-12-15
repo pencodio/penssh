@@ -11,7 +11,7 @@
 use std::ffi::c_void;
 use std::path::PathBuf;
 
-use windows_sys::Win32::Foundation::{GlobalFree, HANDLE};
+use windows_sys::Win32::Foundation::{CLIPBRD_E_CANT_OPEN, GlobalFree, HANDLE};
 use windows_sys::Win32::System::Com::{STGMEDIUM, STGMEDIUM_0};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
@@ -78,13 +78,14 @@ impl SystemClipboard for WindowsClipboard {
         }])
     }
 
-    fn files(&mut self) -> Result<Option<ClipboardFiles>, String> {
+    fn files(&mut self, patient: bool) -> Result<Option<ClipboardFiles>, String> {
         // SAFETY: only asks whether a format is there; the clipboard need not be open.
         if unsafe { IsClipboardFormatAvailable(u32::from(CF_HDROP)) } == 0 {
             return Ok(None);
         }
         let preferred = registered(PREFERRED_EFFECT)?;
-        let _open = OpenedClipboard::open()?;
+        let tries = if patient { OPEN_TRIES } else { 1 };
+        let _open = OpenedClipboard::open(tries)?;
         // SAFETY: the clipboard is open; the handle belongs to the clipboard and is only read.
         let list = unsafe { GetClipboardData(u32::from(CF_HDROP)) };
         if list.is_null() {
@@ -110,7 +111,7 @@ impl SystemClipboard for WindowsClipboard {
         if unsafe { IsClipboardFormatAvailable(u32::from(CF_UNICODETEXT)) } == 0 {
             return None;
         }
-        let _open = OpenedClipboard::open().ok()?;
+        let _open = OpenedClipboard::open(OPEN_TRIES).ok()?;
         // SAFETY: the clipboard is open; the handle belongs to the clipboard and is only read.
         let text = unsafe { GetClipboardData(u32::from(CF_UNICODETEXT)) };
         let bytes = global_bytes(text)?;
@@ -129,7 +130,7 @@ impl SystemClipboard for WindowsClipboard {
             // The program that cut them only hears of it; emptying goes on if it does not.
             let _ = report_moved();
         }
-        let _open = OpenedClipboard::open()?;
+        let _open = OpenedClipboard::open(OPEN_TRIES)?;
         // SAFETY: the clipboard is open (with no owner window, which emptying allows).
         if unsafe { EmptyClipboard() } == 0 {
             return Err(std::io::Error::last_os_error().to_string());
@@ -144,16 +145,18 @@ struct OpenedClipboard;
 impl OpenedClipboard {
     /// Opens the clipboard, trying again for a moment while another program holds it.
     ///
+    /// @param tries how many times to try: `OPEN_TRIES` for what the user did, 1 for the read
+    ///   of every frame, which must not wait on the UI thread.
     /// @return the open clipboard, or Err with the reason.
-    fn open() -> Result<OpenedClipboard, String> {
-        let mut tries = 0;
+    fn open(tries: u32) -> Result<OpenedClipboard, String> {
+        let mut tried = 0;
         loop {
             // SAFETY: no owner window: the clipboard is opened for this thread.
             if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
                 return Ok(OpenedClipboard);
             }
-            tries += 1;
-            if tries >= OPEN_TRIES {
+            tried += 1;
+            if tried >= tries {
                 return Err(std::io::Error::last_os_error().to_string());
             }
             std::thread::sleep(std::time::Duration::from_millis(OPEN_WAIT_MS));
@@ -176,8 +179,17 @@ impl Drop for OpenedClipboard {
 fn put(offered: Vec<Offered>) -> Result<(), String> {
     let _ole = Ole::start()?;
     let data = DataObject::into_com(offered);
-    // SAFETY: `data` is a live data object; the clipboard takes its own reference.
-    let set = unsafe { OleSetClipboard(data) };
+    let mut tried = 0;
+    let set = loop {
+        // SAFETY: `data` is a live data object; the clipboard takes its own reference.
+        let set = unsafe { OleSetClipboard(data) };
+        tried += 1;
+        // A clipboard manager may hold the clipboard for a moment: try again, as for opening.
+        if set != CLIPBRD_E_CANT_OPEN || tried >= OPEN_TRIES {
+            break set;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(OPEN_WAIT_MS));
+    };
     // SAFETY: gives back the reference `into_com` made.
     unsafe { data_release(data) };
     check(set)?;

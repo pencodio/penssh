@@ -151,12 +151,13 @@ fn ctrl_v_pastes_files_copied_in_explorer_though_the_clipboard_holds_no_text() {
         waiting(1, false, false)
     );
 
-    // Explorer cuts another file: the paste (a move, without a row in the fixtures) empties
-    // both clipboards and tells Explorer.
+    // Explorer cuts another file: Shift+Insert pastes it (a move, without a row in the
+    // fixtures), which empties both clipboards and tells Explorer.
     memory.copy_files_elsewhere(&[r"E:\Reports\q4.pdf"], true);
     harness.run_steps(STEPS);
     assert_eq!(harness.state().clipboard_summary(), waiting(1, true, false));
-    press_keys(&mut harness, Key::V);
+    harness.key_press_modifiers(Modifiers::SHIFT, Key::Insert);
+    harness.run_steps(STEPS);
     assert_eq!(harness.state().clipboard_summary(), None);
     assert_eq!(memory.files_now(), None);
     assert_eq!(memory.moved_reports(), 1);

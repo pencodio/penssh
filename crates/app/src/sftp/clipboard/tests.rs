@@ -48,13 +48,13 @@ fn only_another_program_s_change_replaces_or_drops_the_content() {
     let (clipboard, memory) = following();
     clipboard.put(server_items(true)).unwrap();
     // PenSSH's own write is not another program's copy.
-    clipboard.follow_windows();
+    clipboard.follow_windows(false);
     assert_eq!(clipboard.content(), Some(server_items(true)));
 
     // Explorer cuts two files: they wait for a paste, faded in no window.
     let generation = clipboard.generation();
     memory.copy_files_elsewhere(&["E:\\a.txt", "E:\\b"], true);
-    clipboard.follow_windows();
+    clipboard.follow_windows(false);
     let content = clipboard.content().unwrap();
     assert_eq!(
         content.items,
@@ -66,8 +66,37 @@ fn only_another_program_s_change_replaces_or_drops_the_content() {
 
     // Text is never pasted as files: it drops the content.
     memory.copy_text_elsewhere("hello");
-    clipboard.follow_windows();
+    clipboard.follow_windows(false);
     assert_eq!(clipboard.content(), None);
+}
+
+#[test]
+fn a_pasted_cut_clears_only_what_was_pasted() {
+    // Explorer cut A; while the question was open Explorer cut B: B stays, and Explorer is not
+    // told B was pasted.
+    let (clipboard, memory) = following();
+    memory.copy_files_elsewhere(&["E:\\a.txt"], true);
+    clipboard.follow_windows(false);
+    let pasted = clipboard.content().unwrap();
+    memory.copy_files_elsewhere(&["E:\\b.txt"], true);
+    clipboard.clear_pasted(&pasted).unwrap();
+    assert_eq!(memory.moved_reports(), 0);
+    assert!(memory.files_now().is_some());
+    let items = clipboard.content().unwrap().items;
+    assert_eq!(items, PasteItems::Local(vec![PathBuf::from("E:\\b.txt")]));
+
+    // Another window cut meanwhile: its cut stays too.
+    clipboard.put(local_items(true)).unwrap();
+    let pasted = clipboard.content().unwrap();
+    clipboard.put(server_items(true)).unwrap();
+    clipboard.clear_pasted(&pasted).unwrap();
+    assert_eq!(clipboard.content(), Some(server_items(true)));
+    assert!(memory.text_now().is_some());
+
+    // Nothing changed: both are emptied.
+    clipboard.clear_pasted(&server_items(true)).unwrap();
+    assert_eq!(clipboard.content(), None);
+    assert_eq!(memory.text_now(), None);
 }
 
 #[test]
@@ -81,15 +110,15 @@ fn clearing_empties_the_windows_clipboard_only_when_it_holds_penssh_s_items() {
 
     // The × on files Explorer copied: Explorer's clipboard stays, and they do not come back.
     memory.copy_files_elsewhere(&["E:\\a.txt"], false);
-    clipboard.follow_windows();
+    clipboard.follow_windows(false);
     clipboard.clear(false).unwrap();
     assert!(memory.files_now().is_some());
-    clipboard.follow_windows();
+    clipboard.follow_windows(false);
     assert_eq!(clipboard.content(), None);
 
     // A paste of Explorer's cut empties it, and Explorer is told PenSSH moves the files.
     memory.copy_files_elsewhere(&["E:\\a.txt"], true);
-    clipboard.follow_windows();
+    clipboard.follow_windows(false);
     clipboard.clear(true).unwrap();
     assert_eq!(memory.files_now(), None);
     assert_eq!(memory.moved_reports(), 1);
