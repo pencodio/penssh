@@ -33,7 +33,7 @@ Milestones in order. Details for each are in `docs/brief.md`; the full behaviour
     PC in Rust (`zip`, `tar`, `flate2`), on the server with its own `tar`, `gzip`, `zip` and
     `unzip` over SSH, no download; each job a Queue row with Cancel; extracting never replaces
     a file.
-13. **Copy, cut and paste**: Cut, Copy and Paste (Ctrl+X, Ctrl+C, Ctrl+V) in both panes; a
+13. **Copy, cut and paste** (done): Cut, Copy and Paste (Ctrl+X, Ctrl+C, Ctrl+V) in both panes; a
     paste in the same pane copies or moves on that side (Rust on this PC, `cp` / `mv` or an SFTP
     rename on the server), a paste in the other pane uploads or downloads through the queue;
     the local pane shares the Windows clipboard with Explorer; paste never replaces a file.
