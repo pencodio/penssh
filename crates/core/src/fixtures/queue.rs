@@ -526,7 +526,7 @@ pub fn queue_2_21() -> (Vec<QueueRow>, QueueSummary) {
         RowIcon::Copy,
         "Copy IMG_20261124_181530.jpg to D:\\Photos\\2026",
         RowState::Done,
-        (5_138_022, 5_138_022),
+        (5_347_738, 5_347_738),
         0,
         "Done",
     );
@@ -547,7 +547,7 @@ pub fn queue_2_21() -> (Vec<QueueRow>, QueueSummary) {
         RowIcon::Upload,
         "IMG_20261124_181744.jpg",
         RowState::Running,
-        (3_288_335, 5_557_452),
+        (3_570_000, 5_557_452),
         3_355_443,
         "1 s",
     );
@@ -568,7 +568,12 @@ mod tests {
 
     #[test]
     fn the_rows_of_screen_2_21_have_the_copy_and_move_kinds() {
-        let (rows, _) = queue_2_21();
+        let (rows, summary) = queue_2_21();
+        assert_eq!(summary.counts, "1 of 5 done · 0 of 1 file · 1 failed");
+        assert_eq!(summary.rate, "64 % · 3.2 MB/s · 1 s left");
+        assert_eq!(rows[2].size, "5.1 MB");
+        // Only the upload counts as a running transfer when the window is closed.
+        assert_eq!(crate::transfer::queue::busy_counts(&rows).running, 1);
         let icons: Vec<RowIcon> = rows.iter().map(|row| row.icon).collect();
         assert_eq!(
             icons,

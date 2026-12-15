@@ -1,5 +1,6 @@
-//! The job list of one SFTP window (compress and extract; copy and move join it in Milestone 13): its queue rows (docs/spec.md, Milestone 12,
-//! "Queue rows" and "When a job ends"): what each row asked for, its state, its counters, its
+//! The job list of one SFTP window (compress and extract; copy and move join it in Milestone
+//! 13): its queue rows (docs/spec.md, Milestone 12, "Queue rows" and "When a job ends"): what
+//! each row asked for, its state, its counters, its
 //! Log lines, and how the Queue tab shows it (screen 2.19).
 //!
 //! Like the transfer queue, this is plain state without I/O: the window's task
@@ -347,7 +348,7 @@ pub struct JobStart {
     pub cleanup: Option<String>,
 }
 
-/// The archive rows of one window.
+/// The job rows of one window.
 #[derive(Debug, Default)]
 pub struct JobList {
     rows: Vec<JobRow>,

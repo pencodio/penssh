@@ -379,7 +379,7 @@ pub fn summarize(rows: &[QueueRow], paused: bool) -> Option<QueueSummary> {
     let moving: Vec<&QueueRow> = transfers
         .iter()
         .copied()
-        .filter(|row| row.icon != RowIcon::Archive)
+        .filter(|row| !row.icon.is_job())
         .collect();
     let files_done: usize = moving.iter().map(|row| row.files_done).sum();
     let files_total: usize = moving.iter().map(|row| row.files_total).sum();
@@ -469,7 +469,7 @@ pub(super) fn saturating_sum(values: impl Iterator<Item = u64>) -> u64 {
 pub fn busy_counts(rows: &[QueueRow]) -> BusyCounts {
     let mut counts = BusyCounts::default();
     for row in rows {
-        if row.icon == RowIcon::Archive {
+        if row.icon.is_job() {
             if !matches!(row.state, RowState::Done | RowState::Failed) {
                 counts.archives += 1;
             }

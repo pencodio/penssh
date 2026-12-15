@@ -45,6 +45,16 @@ pub enum RowIcon {
     Move,
 }
 
+impl RowIcon {
+    /// Tells whether the icon belongs to a job row (compress, extract, copy, move): rows that
+    /// are never paused or journaled, and stay out of the transfer counts.
+    ///
+    /// @return true for job rows.
+    pub fn is_job(self) -> bool {
+        matches!(self, RowIcon::Archive | RowIcon::Copy | RowIcon::Move)
+    }
+}
+
 /// A button at the end of a queue row (screen 2.1g).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowButton {
