@@ -66,6 +66,31 @@ pub trait RemoteFs: Sync {
         path: &str,
         attributes: FileAttributes,
     ) -> impl Future<Output = Result<(), String>> + Send;
+
+    /// The attributes of a path itself, a link not followed (`lstat`).
+    ///
+    /// @param path the path.
+    /// @return the attributes, or the reason.
+    fn lstat(&self, path: &str) -> impl Future<Output = Result<FileAttributes, String>> + Send;
+
+    /// Removes a file, a link (never followed) or another entry that is not a folder
+    /// (`remove`).
+    ///
+    /// @param path the entry.
+    /// @return the reason when it failed ([`errors::NOT_FOUND`] when it is not there).
+    fn remove_file(&self, path: &str) -> impl Future<Output = Result<(), String>> + Send;
+
+    /// Removes an empty folder (`rmdir`).
+    ///
+    /// @param path the folder.
+    /// @return the reason when it failed ([`errors::NOT_FOUND`] when it is not there).
+    fn remove_folder(&self, path: &str) -> impl Future<Output = Result<(), String>> + Send;
+
+    /// The real path of a path, every link in it followed (`realpath`).
+    ///
+    /// @param path the path.
+    /// @return the absolute real path, or the reason.
+    fn real_path(&self, path: &str) -> impl Future<Output = Result<String, String>> + Send;
 }
 
 impl RemoteFs for SftpSession {
@@ -94,6 +119,26 @@ impl RemoteFs for SftpSession {
         self.set_metadata(path, attributes)
             .await
             .map_err(|error| text(&error))
+    }
+
+    async fn lstat(&self, path: &str) -> Result<FileAttributes, String> {
+        self.symlink_metadata(path)
+            .await
+            .map_err(|error| text(&error))
+    }
+
+    async fn remove_file(&self, path: &str) -> Result<(), String> {
+        SftpSession::remove_file(self, path)
+            .await
+            .map_err(|error| text(&error))
+    }
+
+    async fn remove_folder(&self, path: &str) -> Result<(), String> {
+        self.remove_dir(path).await.map_err(|error| text(&error))
+    }
+
+    async fn real_path(&self, path: &str) -> Result<String, String> {
+        self.canonicalize(path).await.map_err(|error| text(&error))
     }
 }
 
@@ -124,6 +169,22 @@ impl<Inner: RemoteFs + Send> RemoteFs for Arc<Inner> {
         attributes: FileAttributes,
     ) -> impl Future<Output = Result<(), String>> + Send {
         self.as_ref().set_attributes(path, attributes)
+    }
+
+    fn lstat(&self, path: &str) -> impl Future<Output = Result<FileAttributes, String>> + Send {
+        self.as_ref().lstat(path)
+    }
+
+    fn remove_file(&self, path: &str) -> impl Future<Output = Result<(), String>> + Send {
+        self.as_ref().remove_file(path)
+    }
+
+    fn remove_folder(&self, path: &str) -> impl Future<Output = Result<(), String>> + Send {
+        self.as_ref().remove_folder(path)
+    }
+
+    fn real_path(&self, path: &str) -> impl Future<Output = Result<String, String>> + Send {
+        self.as_ref().real_path(path)
     }
 }
 

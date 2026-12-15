@@ -6,6 +6,7 @@
 
 pub mod agent;
 pub mod archive;
+pub mod delete;
 pub mod drag_out;
 pub mod engine;
 pub mod entry;

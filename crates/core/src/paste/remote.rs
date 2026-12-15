@@ -343,7 +343,7 @@ impl CommandOutput for ScriptOutput {
 ///   most [`LINE_LIMIT`] of it).
 /// @param data the new piece.
 /// @return the whole lines, without their ends.
-fn whole_lines(pending: &mut Vec<u8>, data: &[u8]) -> Vec<Vec<u8>> {
+pub(crate) fn whole_lines(pending: &mut Vec<u8>, data: &[u8]) -> Vec<Vec<u8>> {
     pending.extend_from_slice(data);
     let mut lines = Vec::new();
     while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {

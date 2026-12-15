@@ -5090,6 +5090,28 @@ listing in core (`PaneSnapshot::listing`, `snapshot.rs:169`).
   everything in them."), `needs_job(entries) -> bool` (a folder, or over 100 items).
 - `delete::remote::delete(server, paths, tools, progress) -> Result<DeleteDone, JobError>`: rm
   or SFTP per the tools; `DeleteDone { deleted: Option<u64>, failures: Vec<(String, String)> }`.
+- Built in step 1 (the shapes step 2 uses):
+  - `delete::check_real_paths(sftp: &impl RemoteFs, paths: &[String], home: Option<&Folder>)
+    -> Vec<(String, String)>` (async; each refused name with its sentence, empty when all may
+    go; an item that is gone passes). `delete::not_a_name(name)`, `ROOT_FOLDER`,
+    `NOT_CONNECTED`, `QUICK_LIMIT` (100), `connection_lost(deleted: Option<u64>, rm: bool)`
+    ("Connection lost after 4 210 items. rm may still be running on the server; delete again
+    to finish."; without a count "Connection lost." and the same second sentence; over SFTP
+    only the first sentence).
+  - `delete::remote::delete(server: &archive::remote::Server, paths: &[String], tools:
+    ArchiveTools, progress: &JobProgress)`. A failure's reason is "<path under the item's
+    folder>: <reason>" ("uploads/2026/a.jpg: Permission denied"); a path the script refused
+    gets `not_a_name`. With rm, a lost connection is `JobError::Failed(connection_lost(count,
+    true))`; the server not running the script is "The command stopped: …".
+  - `delete::sftp::delete(sftp: &impl RemoteFs, paths, progress) -> Result<DeleteDone,
+    JobError>`: the SFTP engine alone (the quick delete; `deleted` is always Some).
+  - `JobProgress` (`crates/core/src/jobs/progress.rs`) of a delete: `counts().files_done` the
+    entries deleted, `counts().files_total` the total from `find` (None without one),
+    `items_done()` the top-level items that ended, `delete_way() -> Option<DeleteWay>` (None in
+    Checking; `DeleteWay::Rm { counted }`, `counted` false for `rm` without `-v`; or
+    `DeleteWay::Sftp`, for the note " · over SFTP").
+  - `archive::remote::delete_tools_line(tools) -> Option<String>`: "Delete on the server uses
+    SFTP (rm was not found)." (already written to the Log after the probe).
 - `QueueRow` needs no new field: `RowIcon::Delete` and `RowState::Cancelled` say it.
 - `SftpHandle::fixtures` (`crates/core/src/sftp/mod.rs:286`) answers a remote Delete of a folder
   with a row that runs, then ends Done at the next command and removes the names from the

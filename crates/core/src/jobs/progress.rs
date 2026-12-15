@@ -1,5 +1,6 @@
 //! The counters and stop flag a job shares with the window's task, and how a job ended without
-//! finishing. Archive jobs (Milestone 12) and paste jobs (Milestone 13) use them.
+//! finishing. Archive jobs (Milestone 12), paste jobs (Milestone 13) and deletes on the server
+//! (Milestone 16) use them.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -26,6 +27,20 @@ pub struct JobProgress {
     /// A copy on the server: the targets of the items that failed (their half copies stay
     /// until a Retry).
     half_copies: Mutex<Vec<String>>,
+    /// A delete on the server: how it deletes now, once it started.
+    delete_way: Mutex<Option<DeleteWay>>,
+    /// A delete on the server: the top-level items that ended (done, failed or refused).
+    items_done: AtomicU64,
+}
+
+/// How a delete on the server deletes (docs/spec.md, Milestone 16, "Queue rows").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeleteWay {
+    /// The server's `rm`; `counted` when it names each entry it removes (`-v`), so the files
+    /// done count the deleted entries.
+    Rm { counted: bool },
+    /// SFTP removes; the files done count the deleted entries.
+    Sftp,
 }
 
 /// The script of a paste on the server: its process id and the try's random word in its
@@ -180,6 +195,38 @@ impl JobProgress {
         for half in earlier.half_copies {
             self.add_half_copy(half);
         }
+    }
+
+    /// How a delete on the server deletes now.
+    ///
+    /// @return the way, or None before it started deleting (Checking).
+    pub fn delete_way(&self) -> Option<DeleteWay> {
+        *self
+            .delete_way
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Notes how a delete on the server deletes from now on.
+    ///
+    /// @param way rm or SFTP.
+    pub(crate) fn set_delete_way(&self, way: DeleteWay) {
+        *self
+            .delete_way
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(way);
+    }
+
+    /// The top-level items of a delete on the server that ended.
+    ///
+    /// @return the number.
+    pub fn items_done(&self) -> u64 {
+        self.items_done.load(Ordering::Relaxed)
+    }
+
+    /// Counts one top-level item of a delete that ended.
+    pub(crate) fn add_item(&self) {
+        self.items_done.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Sets the bytes to do.
