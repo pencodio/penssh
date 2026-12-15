@@ -482,62 +482,8 @@ impl Core {
             }
             Done::PermissionsEnded { serial, outcome } => self.chmod_done(serial, &outcome),
             Done::Journal(taken) => self.transfers.restore_journal(taken),
-            Done::Connected { generation, result } => {
-                if generation != self.link.generation() || !self.link.is_trying() {
-                    return;
-                }
-                self.attempt = None;
-                self.reply = None;
-                self.snapshot.prompt = None;
-                match result {
-                    Ok(live) => self.connected(live),
-                    Err(failure) => {
-                        self.log(LogLevel::Error, &failure.reason);
-                        self.link
-                            .failed(Instant::now(), &failure.reason, failure.retry_can_help);
-                    }
-                }
-            }
-            Done::Pane {
-                side,
-                request,
-                failed,
-                listing,
-                kind,
-                select,
-                ends_busy,
-                ends_operation,
-            } => {
-                if let Some(banner) = failed {
-                    self.snapshot.show_error(&banner.title, &banner.reason);
-                }
-                if ends_busy {
-                    // A permissions change keeps the remote spinner going.
-                    self.snapshot.pane_mut(side).busy =
-                        side == Side::Remote && self.chmod.is_some();
-                }
-                let waiting = if ends_operation {
-                    self.gate.end_operation()
-                } else {
-                    None
-                };
-                let latest = self.latest_request(side);
-                if request == latest {
-                    finish_request(self.snapshot.pane_mut(side));
-                    match listing {
-                        Ok((folder, entries)) => {
-                            self.show_listing(side, folder, entries, kind, select)
-                        }
-                        Err(banner) => {
-                            self.snapshot.pane_mut(side).failed_lists += 1;
-                            self.snapshot.show_error(&banner.title, &banner.reason);
-                        }
-                    }
-                }
-                if let Some(held) = waiting {
-                    self.start_remote_list(held);
-                }
-            }
+            Done::Connected { generation, result } => self.attempt_ended(generation, result),
+            pane @ Done::Pane { .. } => self.pane_done(pane),
             Done::Drives(drives) => self.snapshot.drives = drives,
             Done::Banner(banner) => self.snapshot.show_error(&banner.title, &banner.reason),
             Done::Opening {
@@ -557,6 +503,72 @@ impl Core {
             Done::Bookmark { path, add, result } => {
                 super::report_bookmark(&mut self.snapshot, &path, add, &result);
             }
+        }
+    }
+
+    /// A connection attempt ended.
+    ///
+    /// @param generation the attempt's generation.
+    /// @param result the connection, or why not.
+    fn attempt_ended(&mut self, generation: u64, result: Result<Live, Failure>) {
+        if generation != self.link.generation() || !self.link.is_trying() {
+            return;
+        }
+        self.attempt = None;
+        self.reply = None;
+        self.snapshot.prompt = None;
+        match result {
+            Ok(live) => self.connected(live),
+            Err(failure) => {
+                self.log(LogLevel::Error, &failure.reason);
+                self.link
+                    .failed(Instant::now(), &failure.reason, failure.retry_can_help);
+            }
+        }
+    }
+
+    /// A pane's listing ended, after an operation or not.
+    ///
+    /// @param pane the [`Done::Pane`]; others are ignored.
+    fn pane_done(&mut self, pane: Done) {
+        let Done::Pane {
+            side,
+            request,
+            failed,
+            listing,
+            kind,
+            select,
+            ends_busy,
+            ends_operation,
+        } = pane
+        else {
+            return;
+        };
+        if let Some(banner) = failed {
+            self.snapshot.show_error(&banner.title, &banner.reason);
+        }
+        if ends_busy {
+            // A permissions change keeps the remote spinner going.
+            self.snapshot.pane_mut(side).busy = side == Side::Remote && self.chmod.is_some();
+        }
+        let waiting = if ends_operation {
+            self.gate.end_operation()
+        } else {
+            None
+        };
+        let latest = self.latest_request(side);
+        if request == latest {
+            finish_request(self.snapshot.pane_mut(side));
+            match listing {
+                Ok((folder, entries)) => self.show_listing(side, folder, entries, kind, select),
+                Err(banner) => {
+                    self.snapshot.pane_mut(side).failed_lists += 1;
+                    self.snapshot.show_error(&banner.title, &banner.reason);
+                }
+            }
+        }
+        if let Some(held) = waiting {
+            self.start_remote_list(held);
         }
     }
 
