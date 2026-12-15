@@ -4148,7 +4148,8 @@ for all of "Questions for the owner" that day.
     `Clipboard::set` (`origin.window: None`); and clearing the Windows clipboard in
     `Clipboard::clear` callers (`clear_clipboard`, the paste of a cut).
   - Ctrl+X, Ctrl+C and Ctrl+V arrive from winit as `Event::Cut`, `Copy` and `Paste(text)`, not
-    as key events, and `Paste` only when the Windows clipboard holds text (`clipboard_keys`,
+    as key events, and `Paste` only when the Windows clipboard holds text (an image gives
+    `Event::PasteImage`, files give nothing) (`clipboard_keys`,
     `window/clip.rs`, reads both). Files copied in Explorer have no text, so step 4 must turn
     `egui_winit`'s `clipboard_shortcuts` off or read the Ctrl+V key itself for Explorer's files.
   - `cp` and `mv` in `ArchiveTools` (step 5) give the "cp was not found" tooltips; until then

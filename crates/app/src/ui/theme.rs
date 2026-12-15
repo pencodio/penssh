@@ -79,6 +79,8 @@ pub struct Theme {
     pub list_header_height: f32,
     pub queue_row_height: f32,
     pub menu_item_height: f32,
+    /// The opacity of the icon and name of a row that was cut and waits for a paste.
+    pub cut_row_opacity: f32,
     /// The most lines the path suggestion list shows before it scrolls (screen 2.14).
     pub suggestion_rows: usize,
     pub pane_footer: f32,
@@ -147,6 +149,7 @@ pub const PENSSH: Theme = Theme {
     list_header_height: 30.0,
     queue_row_height: 30.0,
     menu_item_height: 30.0,
+    cut_row_opacity: 0.5,
     suggestion_rows: 8,
     pane_footer: 28.0,
     stroke_line: 1.0,

@@ -197,7 +197,7 @@ impl PensshApp {
             .repaint
             .clone()
             .map(|repaint| crate::sftp_viewport::window_notify(repaint, id));
-        let mut window = match (plan, self._engine.as_ref(), notify) {
+        let mut window = match (plan, self._engine.as_ref(), notify.clone()) {
             (Ok(plan), Some(engine), Some(notify)) => {
                 SftpWindow::connect(engine, plan, self.main.agent.keys(), places, notify)
             }
@@ -212,7 +212,7 @@ impl PensshApp {
                 notify,
             ),
         };
-        window.share_clipboard(self.clipboard.clone());
+        window.share_clipboard(self.clipboard.clone(), notify);
         let newest_open = self
             .sftp_windows
             .iter()

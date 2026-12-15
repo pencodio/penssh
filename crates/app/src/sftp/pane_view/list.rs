@@ -356,7 +356,7 @@ pub(super) fn draw_row(ui: &Ui, line: Rect, row: &FileRow, edges: ColumnEdges, s
         active,
         cut,
     } = state;
-    let fade = if cut { 0.5 } else { 1.0 };
+    let fade = if cut { theme().cut_row_opacity } else { 1.0 };
     let (size_x, modified_x) = (edges.size, edges.modified);
     let theme = theme();
     let (fill, ink, outline) = if active {

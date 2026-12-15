@@ -6,6 +6,7 @@
 //! the status bar. The clipboard itself and its rules are in `sftp/clipboard.rs`; the work of a
 //! paste runs in core (`SftpCommand::Paste`, `Upload`, `Download`).
 
+use penssh_core::agent::Notify;
 use penssh_core::paste::{ClashChoice, PasteItems, comes_from, paste_command};
 
 use super::{
@@ -13,7 +14,7 @@ use super::{
     PathBuf, SftpDialog, SftpWindow, Side, Ui, egui, paste_dialog, pen, theme,
 };
 use crate::sftp::clipboard::{
-    ClipContent, Origin, PasteCheck, names_in_folder, paste_blocker, status_text,
+    ClipContent, CutSeen, Origin, PasteCheck, names_in_folder, paste_blocker, status_text,
 };
 
 /// A clipboard key of the lists.
@@ -31,8 +32,9 @@ impl SftpWindow {
     /// has a clipboard of its own until then.
     ///
     /// @param clipboard the shared clipboard.
-    pub fn share_clipboard(&mut self, clipboard: Clipboard) {
-        self.clip = ClipboardLink::join(clipboard);
+    /// @param wake repaints this window (None for none) when another window changes the clipboard.
+    pub fn share_clipboard(&mut self, clipboard: Clipboard, wake: Option<Notify>) {
+        self.clip = ClipboardLink::join(clipboard, wake);
     }
 
     /// The profile or host name the title shows, for the Paste tooltip.
@@ -193,24 +195,35 @@ impl SftpWindow {
 
     // ------------------------------------------------------------------ cut rows and status
 
-    /// Fades the rows this window cut, in the pane and folder they came from.
+    /// Fades the rows this window cut, in the pane and folder they came from. The rows are
+    /// looked at again only when the clipboard or the folder of the pane changed.
     pub(super) fn sync_cut_rows(&mut self) {
-        for side in [Side::Local, Side::Remote] {
+        let generation = self.clip.clipboard().generation();
+        for (index, side) in [Side::Local, Side::Remote].into_iter().enumerate() {
+            let pane = self.pane_of(side);
+            let seen = &self.cut_seen[index];
+            if seen.generation == generation && seen.drive == pane.drive && seen.path == pane.path {
+                continue;
+            }
+            let now = CutSeen {
+                generation,
+                drive: pane.drive.clone(),
+                path: pane.path.clone(),
+            };
             let window = self.clip.window;
-            let cut_items = self.clip.clipboard().read(|content| {
+            let folder = pane.folder();
+            let names = self.clip.clipboard().read(|content| {
                 content
                     .filter(|content| {
                         content.cut
                             && content.origin.window == Some(window)
                             && content.items.side() == side
                     })
-                    .map(|content| content.items.clone())
+                    .map(|content| names_in_folder(&content.items, &folder))
+                    .unwrap_or_default()
             });
-            let names = match cut_items {
-                Some(items) => names_in_folder(&items, &self.pane_of(side).folder()),
-                None => Vec::new(),
-            };
             self.pane(side).set_cut(&names);
+            self.cut_seen[index] = now;
         }
     }
 

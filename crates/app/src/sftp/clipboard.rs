@@ -14,6 +14,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use penssh_core::agent::Notify;
 use penssh_core::archive::ArchiveTools;
 use penssh_core::archive::tools::NO_COMMANDS;
 use penssh_core::paste::{INTO_ITSELF, PasteItems, pasted_into_itself, same_folder};
@@ -59,6 +60,10 @@ struct Shared {
     content: Option<ClipContent>,
     /// The ids given to windows so far.
     windows: u64,
+    /// Counts the changes of the content, so a window can tell when to look again.
+    generation: u64,
+    /// Wakes each window (by its id) that wants a repaint when the content changes.
+    wakers: Vec<(u64, Notify)>,
 }
 
 /// The clipboard shared by all SFTP windows of this PenSSH. Cloning it gives another handle on
@@ -92,16 +97,39 @@ impl Clipboard {
         shared.windows
     }
 
+    /// Counts the changes of the content.
+    ///
+    /// @return a number that is higher after every change.
+    pub fn generation(&self) -> u64 {
+        self.lock().generation
+    }
+
+    /// Records a change and wakes every window that asked to be woken.
+    ///
+    /// @param shared the locked state, already changed.
+    fn changed(mut shared: MutexGuard<'_, Shared>) {
+        shared.generation += 1;
+        let wakers: Vec<Notify> = shared.wakers.iter().map(|(_, wake)| wake.clone()).collect();
+        drop(shared);
+        for wake in wakers {
+            wake();
+        }
+    }
+
     /// Replaces what waits for a paste (Cut or Copy anywhere).
     ///
     /// @param content the new content.
     pub fn set(&self, content: ClipContent) {
-        self.lock().content = Some(content);
+        let mut shared = self.lock();
+        shared.content = Some(content);
+        Clipboard::changed(shared);
     }
 
     /// Empties the clipboard: the × button, or a paste of a cut that was sent.
     pub fn clear(&self) {
-        self.lock().content = None;
+        let mut shared = self.lock();
+        shared.content = None;
+        Clipboard::changed(shared);
     }
 
     /// Reads the content without copying it.
@@ -141,10 +169,22 @@ impl Clipboard {
         let drop_it = shared.content.as_ref().is_some_and(|content| {
             content.origin.window == Some(window) && content.items.side() == Side::Remote
         });
+        shared.wakers.retain(|(id, _)| *id != window);
         if drop_it {
             shared.content = None;
+            Clipboard::changed(shared);
         }
     }
+}
+
+/// What the cut rows of a pane were last built for.
+#[derive(Debug, Clone, Default)]
+pub struct CutSeen {
+    /// The clipboard generation.
+    pub generation: u64,
+    /// The folder of the pane.
+    pub drive: String,
+    pub path: Vec<String>,
 }
 
 /// A window's claim on the clipboard: its id, and the end of the claim when the window closes.
@@ -158,9 +198,13 @@ impl ClipboardLink {
     /// Joins a window to a clipboard.
     ///
     /// @param clipboard the shared clipboard.
+    /// @param wake repaints the window when the content changes, or None.
     /// @return the link, which tells the clipboard when it is dropped with its window.
-    pub fn join(clipboard: Clipboard) -> ClipboardLink {
+    pub fn join(clipboard: Clipboard, wake: Option<Notify>) -> ClipboardLink {
         let window = clipboard.register_window();
+        if let Some(wake) = wake {
+            clipboard.lock().wakers.push((window, wake));
+        }
         ClipboardLink { clipboard, window }
     }
 
@@ -429,10 +473,34 @@ mod tests {
     }
 
     #[test]
+    fn a_change_counts_a_generation_and_wakes_the_windows() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let clipboard = Clipboard::new();
+        let woken = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&woken);
+        let wake: Notify = Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+        let link = ClipboardLink::join(clipboard.clone(), Some(wake));
+        let before = clipboard.generation();
+        clipboard.set(local_items(true));
+        clipboard.clear();
+        assert_eq!(clipboard.generation(), before + 2);
+        assert_eq!(woken.load(Ordering::SeqCst), 2);
+        drop(link);
+        clipboard.set(local_items(false));
+        assert_eq!(
+            woken.load(Ordering::SeqCst),
+            2,
+            "a closed window is not woken"
+        );
+    }
+
+    #[test]
     fn a_closed_window_drops_its_server_items_but_not_local_ones() {
         let clipboard = Clipboard::new();
-        let first = ClipboardLink::join(clipboard.clone());
-        let second = ClipboardLink::join(clipboard.clone());
+        let first = ClipboardLink::join(clipboard.clone(), None);
+        let second = ClipboardLink::join(clipboard.clone(), None);
         assert_ne!(first.window, second.window);
         let mut server = server_items(true);
         server.origin.window = Some(first.window);

@@ -41,7 +41,7 @@ use penssh_core::transfer::queue::{self, QueueRow, QueueSummary};
 
 use crate::main_window::quit::BusyWindow;
 use crate::sftp::archive_dialogs::ArchiveDialog;
-use crate::sftp::clipboard::{Clipboard, ClipboardLink};
+use crate::sftp::clipboard::{Clipboard, ClipboardLink, CutSeen};
 use crate::sftp::explorer_drag::{DragOutcome, Shell};
 use crate::sftp::explorer_drop;
 use crate::sftp::loading_cover::{cover, cover_due_in};
@@ -240,6 +240,8 @@ pub struct SftpWindow {
     paste_clash: Option<PasteClash>,
     /// This window has a claim on the clipboard shared by all SFTP windows.
     clip: ClipboardLink,
+    /// What the faded rows of each pane (local, remote) were last built for.
+    cut_seen: [CutSeen; 2],
     /// The tab shown in the bottom panel.
     pub bottom_tab: BottomTab,
     drag: Option<Drag>,
@@ -337,7 +339,8 @@ impl SftpWindow {
             permissions: None,
             archive: None,
             paste_clash: None,
-            clip: ClipboardLink::join(Clipboard::new()),
+            clip: ClipboardLink::join(Clipboard::new(), None),
+            cut_seen: [CutSeen::default(), CutSeen::default()],
             bottom_tab: BottomTab::Queue,
             drag: None,
             explorer: None,
