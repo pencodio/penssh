@@ -1,0 +1,185 @@
+//! Tests of the shared clipboard and its rules.
+
+use super::*;
+use penssh_core::archive::ToolSet;
+use std::path::PathBuf;
+
+const SERVER: &str = "deploy@web-01:22";
+
+fn shop() -> Folder {
+    Folder::remote(vec!["var".to_owned(), "www".to_owned(), "shop".to_owned()])
+}
+
+fn server_items(cut: bool) -> ClipContent {
+    ClipContent {
+        items: PasteItems::Remote {
+            folder: shop(),
+            names: vec!["index.php".to_owned(), "css".to_owned()],
+        },
+        cut,
+        origin: Origin {
+            window: Some(1),
+            server: SERVER.to_owned(),
+            host: "web-01".to_owned(),
+        },
+    }
+}
+
+fn local_items(cut: bool) -> ClipContent {
+    ClipContent {
+        items: PasteItems::Local(vec![PathBuf::from("D:\\Photos\\a.jpg")]),
+        cut,
+        origin: Origin {
+            window: Some(1),
+            server: String::new(),
+            host: String::new(),
+        },
+    }
+}
+
+/// Paste is on in the pane and the folder, as far as these rules go.
+fn blocker(content: Option<&ClipContent>, into: Side, folder: &Folder) -> Option<String> {
+    paste_blocker(&PasteCheck {
+        content,
+        into,
+        folder,
+        ready: true,
+        connected: true,
+        server: SERVER,
+        tools: ArchiveTools::Found(ToolSet::all()),
+    })
+}
+
+#[test]
+fn the_status_text_counts_items_and_names_the_place() {
+    let text = |count, cut, on_server| {
+        status_text(Summary {
+            count,
+            cut,
+            on_server,
+        })
+    };
+    assert_eq!(text(3, false, false), "3 items copied on this PC");
+    assert_eq!(text(1, true, true), "1 item cut on the server");
+}
+
+#[test]
+fn paste_is_off_for_each_reason_with_its_tooltip() {
+    let other = Folder::remote(vec!["srv".to_owned()]);
+    assert_eq!(
+        blocker(None, Side::Remote, &other).as_deref(),
+        Some("Nothing to paste.")
+    );
+    let content = server_items(false);
+    let mut check = PasteCheck {
+        content: Some(&content),
+        into: Side::Remote,
+        folder: &other,
+        ready: false,
+        connected: true,
+        server: SERVER,
+        tools: ArchiveTools::Found(ToolSet::all()),
+    };
+    assert_eq!(paste_blocker(&check).as_deref(), Some(""));
+    check.ready = true;
+    assert_eq!(paste_blocker(&check), None);
+    check.server = "root@db-02:22";
+    assert_eq!(
+        paste_blocker(&check).as_deref(),
+        Some("These files are on web-01. Open them there, or download them first.")
+    );
+    check.server = SERVER;
+    check.tools = ArchiveTools::NoCommands;
+    assert_eq!(paste_blocker(&check).as_deref(), Some(NO_COMMANDS));
+    // Server items going to this PC are a download: no commands needed.
+    let here = Folder::local("D:", Vec::new());
+    check.into = Side::Local;
+    check.folder = &here;
+    assert_eq!(paste_blocker(&check), None);
+    check.connected = false;
+    assert_eq!(paste_blocker(&check).as_deref(), Some("Not connected."));
+}
+
+#[test]
+fn paste_is_off_into_the_folder_itself_but_not_the_folder_it_came_from() {
+    let content = server_items(false);
+    let inside = Folder::remote(vec![
+        "var".to_owned(),
+        "www".to_owned(),
+        "shop".to_owned(),
+        "css".to_owned(),
+        "img".to_owned(),
+    ]);
+    assert_eq!(
+        blocker(Some(&content), Side::Remote, &inside).as_deref(),
+        Some(INTO_ITSELF)
+    );
+    assert_eq!(blocker(Some(&content), Side::Remote, &shop()), None);
+    // A local copy into a folder on this PC is not checked against server paths.
+    let local = local_items(false);
+    let drive = Folder::local("D:", vec!["Photos".to_owned()]);
+    assert_eq!(blocker(Some(&local), Side::Local, &drive), None);
+}
+
+#[test]
+fn only_the_items_in_the_shown_folder_fade() {
+    let content = server_items(true);
+    assert_eq!(
+        names_in_folder(&content.items, &shop()),
+        ["index.php", "css"]
+    );
+    let elsewhere = Folder::remote(vec!["tmp".to_owned()]);
+    assert!(names_in_folder(&content.items, &elsewhere).is_empty());
+    // The same names on this PC are not the server's items.
+    assert!(names_in_folder(&content.items, &Folder::local("D:", Vec::new())).is_empty());
+    let local = local_items(true);
+    let photos = Folder::local("d:", vec!["PHOTOS".to_owned()]);
+    assert_eq!(names_in_folder(&local.items, &photos), ["a.jpg"]);
+}
+
+#[test]
+fn a_change_counts_a_generation_and_wakes_the_windows() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let clipboard = Clipboard::new();
+    let woken = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&woken);
+    let wake: Notify = Arc::new(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+    });
+    let link = ClipboardLink::join(clipboard.clone(), Some(wake));
+    let before = clipboard.generation();
+    clipboard.set(local_items(true));
+    clipboard.clear();
+    assert_eq!(clipboard.generation(), before + 2);
+    assert_eq!(woken.load(Ordering::SeqCst), 2);
+    drop(link);
+    clipboard.set(local_items(false));
+    assert_eq!(
+        woken.load(Ordering::SeqCst),
+        2,
+        "a closed window is not woken"
+    );
+}
+
+#[test]
+fn a_closed_window_drops_its_server_items_but_not_local_ones() {
+    let clipboard = Clipboard::new();
+    let first = ClipboardLink::join(clipboard.clone(), None);
+    let second = ClipboardLink::join(clipboard.clone(), None);
+    assert_ne!(first.window, second.window);
+    let mut server = server_items(true);
+    server.origin.window = Some(first.window);
+    clipboard.set(server);
+    drop(second);
+    assert!(
+        clipboard.summary().is_some(),
+        "another window's close keeps them"
+    );
+    drop(first);
+    assert!(clipboard.summary().is_none());
+    let mut local = local_items(true);
+    local.origin.window = Some(99);
+    clipboard.set(local);
+    clipboard.window_closed(99);
+    assert!(clipboard.summary().is_some(), "items on this PC stay");
+}
