@@ -1,7 +1,8 @@
 //! The server's archive tools as the SFTP window knows them (docs/spec.md, Milestone 12, "Tools
 //! probe" and "Menu lines"), and the texts the menus and the Compress dialog show for them: the
 //! tooltips of lines that are off and the format hints. The same probe looks for `cp` and `mv`,
-//! which a paste on the server uses (Milestone 13, "Server copy and move").
+//! which a paste on the server uses (Milestone 13, "Server copy and move"), and for `rm`, `find`
+//! and two `rm` options, which a delete on the server uses (Milestone 16, "Tools probe").
 //!
 //! The probe itself runs after each connection (`remote::probe`); until it answered the tools are
 //! [`ArchiveTools::Unknown`].
@@ -40,6 +41,14 @@ pub struct ToolSet {
     pub cp: bool,
     /// A move on the server whose SFTP rename failed (a paste of cut server items).
     pub mv: bool,
+    /// A delete on the server with `rm -rf` (without it, deletes go over SFTP).
+    pub rm: bool,
+    /// The total of a delete on the server, counted before it starts.
+    pub find: bool,
+    /// `rm` takes `-v` (it names each entry it removes, so a delete counts them).
+    pub rm_verbose: bool,
+    /// `rm` takes `--one-file-system` (GNU), so a delete stays on one file system.
+    pub rm_one_fs: bool,
 }
 
 impl ToolSet {
@@ -54,6 +63,10 @@ impl ToolSet {
             unzip: true,
             cp: true,
             mv: true,
+            rm: true,
+            find: true,
+            rm_verbose: true,
+            rm_one_fs: true,
         }
     }
 

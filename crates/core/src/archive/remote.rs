@@ -38,9 +38,15 @@ pub(crate) use command::{CommandOutput, Ran, run};
 pub use output::{Ended, Line, Output, Tool, command_stopped};
 
 /// The probe: prints the name of each tool the server has (`cp` and `mv` for a paste on the
-/// server, Milestone 13).
-pub const TOOLS_COMMAND: &str = "sh -c 'for t in tar gzip zip unzip cp mv; do command -v \"$t\" \
-                                 >/dev/null 2>&1 && echo \"$t\"; done; exit 0'";
+/// server, Milestone 13; `rm` and `find` for a delete, Milestone 16), then `rm-v` and `rm-one-fs`
+/// when `rm` takes those options. The options are tried on a path that cannot exist
+/// (`/dev/null` is not a folder), so `rm -f` finds nothing and removes nothing; an `rm` that does
+/// not know an option exits with an error and its word is not printed.
+pub const TOOLS_COMMAND: &str = "sh -c 'for t in tar gzip zip unzip cp mv rm find; do command -v \
+                                 \"$t\" >/dev/null 2>&1 && echo \"$t\"; done; \
+                                 rm -rfv -- /dev/null/penssh-probe >/dev/null 2>&1 && echo rm-v; \
+                                 rm -rf --one-file-system -- /dev/null/penssh-probe >/dev/null \
+                                 2>&1 && echo rm-one-fs; exit 0'";
 /// Why remote rows fail when the connection drops.
 pub const CONNECTION_LOST: &str =
     "Connection lost. The command may still be running on the server.";
@@ -81,6 +87,10 @@ pub fn tools_from(answer: &ProbeAnswer) -> ArchiveTools {
             "unzip" => tools.unzip = true,
             "cp" => tools.cp = true,
             "mv" => tools.mv = true,
+            "rm" => tools.rm = true,
+            "find" => tools.find = true,
+            "rm-v" => tools.rm_verbose = true,
+            "rm-one-fs" => tools.rm_one_fs = true,
             _ => {}
         }
     }
@@ -130,6 +140,22 @@ pub fn copy_tools_line(tools: ArchiveTools) -> Option<String> {
         "Copy tools on the server",
         &[("cp", set.cp), ("mv", set.mv)],
     ))
+}
+
+/// The Log line of the probe for a delete on the server, only when `rm` is missing (a missing
+/// `find` or `rm` option gets no line; the row then shows less).
+///
+/// @param tools what the probe found.
+/// @return "Delete on the server uses SFTP (rm was not found).", or None when `rm` was found,
+///   while the tools are unknown, or on a server that does not run commands (its line is
+///   [`tools_line`]'s).
+pub fn delete_tools_line(tools: ArchiveTools) -> Option<String> {
+    match tools {
+        ArchiveTools::Found(set) if !set.rm => {
+            Some("Delete on the server uses SFTP (rm was not found).".to_owned())
+        }
+        _ => None,
+    }
 }
 
 /// A Log line of the probe: "<label>: tar, gzip (zip and unzip not found)".

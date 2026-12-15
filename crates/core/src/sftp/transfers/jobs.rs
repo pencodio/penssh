@@ -416,6 +416,9 @@ impl Transfers {
                     if let Some(line) = remote::copy_tools_line(tools) {
                         self.logs.push((LogLevel::Info, line));
                     }
+                    if let Some(line) = remote::delete_tools_line(tools) {
+                        self.logs.push((LogLevel::Info, line));
+                    }
                 }
             }
             JobDone::Compressed {

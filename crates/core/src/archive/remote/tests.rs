@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use super::{
     ArchiveTools, CONNECTION_LOST, Ended, Line, Output, ProbeAnswer, TOOLS_COMMAND, Tool, ToolSet,
-    check_compress, command_stopped, compress_command, copy_tools_line, extract_command,
-    leftover_path, names_input, tools_from, tools_line,
+    check_compress, command_stopped, compress_command, copy_tools_line, delete_tools_line,
+    extract_command, leftover_path, names_input, tools_from, tools_line,
 };
 use crate::archive::ArchiveKind;
 use crate::sftp::fake_fs::FakeFs;
@@ -23,14 +23,34 @@ fn names(list: &[&str]) -> Vec<String> {
 fn the_probe_answer_gives_the_tools_or_no_commands() {
     assert_eq!(
         TOOLS_COMMAND,
-        "sh -c 'for t in tar gzip zip unzip cp mv; do command -v \"$t\" >/dev/null 2>&1 && \
-         echo \"$t\"; done; exit 0'"
+        "sh -c 'for t in tar gzip zip unzip cp mv rm find; do command -v \"$t\" >/dev/null 2>&1 \
+         && echo \"$t\"; done; rm -rfv -- /dev/null/penssh-probe >/dev/null 2>&1 && echo rm-v; \
+         rm -rf --one-file-system -- /dev/null/penssh-probe >/dev/null 2>&1 && echo rm-one-fs; \
+         exit 0'"
     );
     assert_eq!(
         tools_from(&ProbeAnswer::Printed(
-            b"tar\ngzip\nzip\nunzip\ncp\nmv\n".to_vec()
+            b"tar\ngzip\nzip\nunzip\ncp\nmv\nrm\nfind\nrm-v\nrm-one-fs\n".to_vec()
         )),
         ArchiveTools::Found(ToolSet::all())
+    );
+    // rm and find without the two options (BusyBox, or an rm that knows neither).
+    assert_eq!(
+        tools_from(&ProbeAnswer::Printed(b"rm\nfind\n".to_vec())),
+        ArchiveTools::Found(ToolSet {
+            rm: true,
+            find: true,
+            ..ToolSet::default()
+        })
+    );
+    // rm with -v but not --one-file-system, and no find.
+    assert_eq!(
+        tools_from(&ProbeAnswer::Printed(b"rm\nrm-v\n".to_vec())),
+        ArchiveTools::Found(ToolSet {
+            rm: true,
+            rm_verbose: true,
+            ..ToolSet::default()
+        })
     );
     assert_eq!(
         tools_from(&ProbeAnswer::Printed(b"cp\n".to_vec())),
@@ -111,6 +131,27 @@ fn the_probe_log_lines() {
         Some("Copy tools on the server: none (cp and mv not found)")
     );
     assert_eq!(copy_tools_line(ArchiveTools::NoCommands), None);
+    // A delete gets a line only when rm is missing.
+    assert_eq!(delete_tools_line(ArchiveTools::Found(ToolSet::all())), None);
+    assert_eq!(
+        delete_tools_line(ArchiveTools::Found(ToolSet {
+            find: false,
+            rm_verbose: false,
+            rm_one_fs: false,
+            ..ToolSet::all()
+        })),
+        None
+    );
+    assert_eq!(
+        delete_tools_line(ArchiveTools::Found(ToolSet {
+            rm: false,
+            ..ToolSet::all()
+        }))
+        .as_deref(),
+        Some("Delete on the server uses SFTP (rm was not found).")
+    );
+    assert_eq!(delete_tools_line(ArchiveTools::NoCommands), None);
+    assert_eq!(delete_tools_line(ArchiveTools::Unknown), None);
 }
 
 #[test]

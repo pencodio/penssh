@@ -342,7 +342,8 @@ fn the_probe_answer_of_the_current_connection_reaches_the_snapshot_and_the_log()
         lines,
         vec![
             "Archive tools on the server: tar, gzip (zip and unzip not found)".to_owned(),
-            "Copy tools on the server: none (cp and mv not found)".to_owned()
+            "Copy tools on the server: none (cp and mv not found)".to_owned(),
+            "Delete on the server uses SFTP (rm was not found).".to_owned()
         ]
     );
     // tar's message of a compress that ended with 1 goes to the Log as a warning.
