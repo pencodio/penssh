@@ -44,3 +44,7 @@ Milestones in order. Details for each are in `docs/brief.md`; the full behaviour
     the folder it shows and lists it again when it changes; the remote pane lists its folder
     again when an upload into it ends; these listings are quiet (no Loading cover, the old rows
     stay until the new ones replace them). Independent of 13.
+16. **Fast delete on the server** (planned 2026-12-15, not built): a remote delete runs the server's
+    own `rm -rf` in one script (SFTP with many requests in flight when there is no shell), as a
+    Queue row with a count and Cancel (no Retry); safety rules in core refuse `/`, the home folder,
+    folders right under `/` and folders above the pane.

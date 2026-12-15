@@ -4813,3 +4813,375 @@ One after another (steps 1 to 3 share the task; step 3 uses the test server).
    tests. About 1 h plus review.
 5. Docs (penssh-docs): the user guide (panes follow changes; USB drives and quiet network
    servers need F5), changelog. About 0.3 h.
+
+## Milestone 16: Fast delete on the server
+
+Asked by the owner on 2026-12-15. Today a delete in the remote pane walks the tree and sends one
+`remove_file` or `remove_dir` at a time, each awaited (`remote::delete`,
+`crates/core/src/sftp/remote.rs:543`), so it takes about entries × round trip: 10 000 files at
+50 ms is about 8 minutes. It runs as a pane operation (`Operation::Delete`,
+`crates/core/src/sftp/task/operations.rs:140`, run at `:155`-`:160`) with only the footer
+spinner (`PaneSnapshot::busy`, `crates/core/src/sftp/snapshot.rs:177`): no progress, no Cancel.
+
+After this milestone:
+- a delete in the remote pane runs the server's own `rm -rf` in one script on an exec channel
+  (M13's job shape), so a big folder goes in about the time `rm` needs on the server;
+- on a server without commands or without `rm`, it uses SFTP with many requests in flight
+  (listings of sibling folders together, up to 64 removes waiting at once), same result;
+- a delete that holds a folder, or more than 100 items, is a Queue row (screen 2.22) with the
+  items deleted so far, Cancel, and no Retry;
+- the safety rules below hold in core for every delete on the server, also the two other
+  places that delete server files (the sources of a pasted cut, the half copies of a paste).
+
+Left for later: local deletes (they go to the Recycle Bin, unchanged); deletes in a window of
+another server; an Undo.
+
+Needs M12 and M13 (the job rows, the tools probe, `archive::remote::run`), and adds screens 2.7b
+and 2.22.
+
+### Decisions
+
+Points marked "owner, 2026-12-15" come from the owner's request that day; points marked
+"planner" are proposals listed again under "Questions for the owner".
+
+- **One confirmation** (owner, 2026-12-15): the Delete dialog (2.7, 2.7b) stays the only
+  question. It gets one line for folders (below). No second confirmation, no typed name.
+- **rm first, SFTP when there is no rm** (owner, 2026-12-15): the M12 tools probe also looks for
+  `rm` and `find` and for two `rm` options; a server that runs commands and has `rm` deletes
+  with it; any other deletes over SFTP, pipelined.
+- **Paths never on the command line** (planner): the script is fixed text; the paths go on
+  standard input, one line each, as M13's paste does (`paste::remote::script`,
+  `crates/core/src/paste/remote.rs:59`). So no path is ever parsed by the login shell, whatever
+  the shell (sh, bash, zsh, fish, csh, PowerShell), and quoting cannot be got wrong. This goes
+  further than the `rm -rf -- '<quoted path>'` of the request; the script has its own checks of
+  each path line as a second guard.
+- **A Queue row, no Retry** (owner, 2026-12-15): a delete job has Cancel while it waits or runs
+  and no button when it ended. A failed or cut-off job shows Failed with the reason (and the item,
+  where known), and the pane lists its folder again so the user sees what is left; to finish, the
+  user deletes again from the pane. A delete is safe to repeat: what is gone counts as done.
+- **Cancel** (owner, 2026-12-15): stops the delete at once. What was deleted stays deleted; the
+  Cancel tooltip and the row say so. No question before Cancel.
+- **One engine for every delete on the server** (planner): the pane's Delete, the sources of a
+  pasted cut after a download (`Transfers::remove_arrived_sources`,
+  `crates/core/src/sftp/transfers/removing.rs:20`, its `delete_all` at `:93`) and the half copies
+  a paste on the server clears (`clear_earlier`, `crates/core/src/sftp/transfers/jobs/pasting.rs:324`,
+  the delete at `:336`) all call the new `delete::remote` engine, so the safety rules and the
+  speed hold for all three. `remote::delete` (`remote.rs:543`) goes.
+- **Small deletes stay quick** (planner): a remote Delete of only files and links (no folder), at
+  most 100 of them, runs as today's pane operation (footer spinner, no row), with the SFTP
+  removes in flight together. Anything with a folder, or over 100 items, is a job row.
+- **Stay on one file system** (planner): when the server's `rm` takes `--one-file-system` (GNU),
+  it is used, so a disk mounted inside a deleted folder is not emptied; the delete of that
+  folder then fails with `rm`'s message. Other `rm`s, and SFTP, cannot tell mounts apart.
+- **Top-level folders are refused** (planner): a folder directly under `/` (`/usr`, `/home`,
+  `/var`) is never deleted, besides `/` and the home folder the owner named.
+- **Names with a line break** (planner): never go to the script; such a top-level item is deleted
+  over SFTP within the same job. (Names inside a deleted folder never reach the script anyway.)
+- **Code layout**: core `crates/core/src/delete/` (`mod.rs` the targets, the safety rules and the
+  row texts; `script.rs` the rm script and its output; `sftp.rs` the pipelined SFTP delete), the
+  task glue in a new `crates/core/src/sftp/transfers/jobs/deleting.rs` (`jobs.rs` is at 688
+  lines), the row in `crates/core/src/jobs/row.rs`. App: `window/dialogs.rs` (2.7b) and
+  `queue_view.rs` (2.22).
+
+### Delete dialog (screens 2.7, 2.7b)
+
+`SftpWindow::show_delete` (`crates/app/src/sftp/window/dialogs.rs:20`) and `delete_dialog`
+(`:218`) stay as they are, with one change for the remote pane:
+- When any selected entry is a folder (`EntryKind::Folder`, `crates/core/src/entry.rs:9`; a link
+  to a folder does not count, it is deleted as a link), the dialog shows, between the names and
+  the note, "Folders are deleted with everything in them." in `error_text`, 12 px (2.7b).
+- The title ("Delete 3 items?"), the intro ("These items are deleted from the server:"), the names
+  (at most 5, then "and <n> more"), the note ("From <folder>. Remote files cannot be restored
+  after deleting."), Delete (danger) and Cancel (default; Enter and Escape cancel) do not change.
+- The local pane's dialog (2.7) does not change.
+
+### Safety rules (core, `delete::check_targets`)
+
+Checked in core for each top-level item before anything is deleted, for every caller of the
+engine. If any item breaks a rule, nothing is deleted: a pane Delete shows the error banner (2.1e)
+with today's title ("Could not delete <name>." / "Could not delete <n> items.",
+`operations.rs:54`-`:55`) and the first reason, and the Log gets "Did not delete <path>:
+<reason>" per refused item. No row is made.
+1. The name is not empty, not `.` or `..`, and has no `/` and no NUL: "<name> is not a name
+   PenSSH can delete."
+2. The folder is an absolute path (starts with `/`); the full path (`Folder::path_of`,
+   `crates/core/src/sftp/snapshot.rs:119`) is not `/` and does not end with `/` (a trailing `/`
+   would make `rm` follow a link): "PenSSH does not delete the server's root folder."
+3. The path is not the login folder (`PaneSnapshot::home`, `snapshot.rs:186`, set from the
+   server's `canonicalize(".")`, `crates/core/src/ssh/connect.rs:227`, at
+   `crates/core/src/sftp/task/connection.rs:149`-`:150`) and does not hold it: "<name> is your
+   home folder on the server. PenSSH does not delete it." / "<name> holds your home folder on the
+   server. PenSSH does not delete it." Without a known home folder: "Not connected."
+4. A folder directly under `/`: "<name> is a top-level folder of the server. PenSSH does not
+   delete it." (question 3).
+5. The same checks 2 to 4 on the real path: each top-level item that is a folder (not a link) is
+   resolved with SFTP `realpath` (`canonicalize`, several in flight), so `/data/me`, where
+   `/data` is a link to `/home`, is caught as the home folder. A link is never resolved: only the
+   link is deleted. A `realpath` that fails refuses that item with its SFTP sentence.
+6. Only names from the pane's own folder: every target is `<pane folder>/<name>`, so nothing above
+   the pane's folder can be named (rules 1 and 2 make sure).
+
+Links are deleted as links, never followed: `rm -rf -- /a/link` removes the link only (no trailing
+`/`), and `rm` never follows links inside the tree it deletes (it works on the tree as stored,
+like `lstat`); the SFTP path uses `lstat` (`symlink_metadata`) and `remove_file` for a link.
+
+### Tools probe
+
+- `TOOLS_COMMAND` (`crates/core/src/archive/remote.rs:42`) also looks for `rm` and `find`, and
+  tries the two options on a path that cannot exist (`/dev/null` is not a folder, so `rm -f`
+  finds nothing and removes nothing): `rm -rfv -- /dev/null/penssh-probe >/dev/null 2>&1 && echo
+  rm-v; rm -rf --one-file-system -- /dev/null/penssh-probe >/dev/null 2>&1 && echo rm-one-fs`.
+  An `rm` that does not know an option exits with an error, so the word is not printed. The real
+  test checks this on `cayhost-buondua`.
+- `ToolSet` (`crates/core/src/archive/tools.rs:34`) gains `rm`, `find`, `rm_verbose` and
+  `rm_one_fs`; `ToolSet::all()` (`:49`) sets them for the fixture window.
+- Log, only when something is missing: "Delete on the server uses SFTP (rm was not found)." The
+  missing `find` or options get no line (the row then shows less, see below).
+- A delete job that starts before the probe answered waits in Checking until it did (at most the
+  probe's 15 s).
+
+### The rm script (`delete/script.rs`)
+
+Runs with `archive::remote::run` (`crates/core/src/archive/remote/command.rs:90`) on a new exec
+channel of the window's connection, the command `sh -c '<script>'` (`tar_stream::quote`). Its
+shape (the coder writes the final text from it, as in M13):
+
+```sh
+echo "penssh-pid $$"; : penssh-try-TOKEN;
+stop() { trap - TERM; kill -TERM 0 2>/dev/null; exit 143; }; trap stop TERM;
+while IFS= read -r p; do
+  case "$p" in /*) ;; *) echo penssh-TOKEN refused; continue;; esac;
+  case "$p" in /|*/|*/.|*/..|*/./*|*/../*|*//*) echo penssh-TOKEN refused; continue;; esac;
+  case "$HOME/" in "$p"/*) echo penssh-TOKEN refused; continue;; esac;
+  echo penssh-TOKEN start;
+  (LC_ALL=C rm -rfv --one-file-system -- "$p" 2>&1; echo "penssh-TOKEN end $?") & wait;
+done
+```
+
+- `TOKEN` is the try's random word (`profiles::new_id`, `crates/core/src/profiles/mod.rs:364`).
+  Only whole lines `penssh-TOKEN …` are markers, so a file named to look like a marker inside a
+  deleted tree cannot fake one.
+- `-v` only when `rm_verbose`, `--one-file-system` only when `rm_one_fs`.
+- The script text has no `'`, no `\`, no `!` and no line break (a unit test checks it), so
+  `quote` gives one plain single-quoted word that every login shell reads the same way (fish
+  reads `\` in single quotes, csh may expand `!`; M14 "Remote terminal").
+- `rm` runs in the background and the script waits, so `kill -TERM <pid>` (Cancel, a closing
+  window; `run` sends it, `command.rs`) reaches the trap at once; the trap stops the whole
+  process group of the exec (`kill 0`; sshd makes each exec its own session), so `rm` stops too.
+- PenSSH sends the next path only after the last item's `end` line (as M13's
+  `CommandOutput::take_input`), then the end of input.
+- Output, one line at a time (64 KiB line limit as M13): `penssh-TOKEN start`, `… end <status>`
+  (0 is done), `… refused`; a line starting `removed ` (GNU and BusyBox `-v`; also `removed
+  directory `) counts one deleted entry; any other line is an error line of the item that runs.
+  An item's reason is its first error line: `rm: cannot remove '<path>': <reason>` is shown as
+  "<path under the pane's folder>: <reason>"; any other line without its `rm: `.
+- A `refused` item is a bug guard (core checked it already): the row fails with "<name> is not a
+  name PenSSH can delete." and the Log gets an Error line.
+
+**Checking (the total).** With `find` on the server, before the script, one exec counts what the
+items hold: `sh -c 'while IFS= read -r p; do find "$p" -xdev; done 2>/dev/null | wc -l'` (`-xdev`
+only with `rm_one_fs`), paths on standard input, all at once. Its number is the total (the items
+themselves included, which `rm -v` names too). Cancel stops it like the script. Without `find`
+there is no total.
+
+### The SFTP delete (`delete/sftp.rs`)
+
+For servers without commands or `rm`, and for top-level names with a line break:
+- Each top-level item: `lstat`; a file, a link or another kind is one `remove_file`; a folder is
+  listed, its files and links removed, its folders listed in turn, and each folder removed
+  (`remove_dir`) as soon as it is listed and everything in it is gone, deepest first.
+- In flight together (`InFlight`, `crates/core/src/sftp/in_flight.rs:15`): up to
+  `REMOTE_REQUESTS` (16, `:11`) listings and up to 64 removes on the window's main SFTP session
+  (russh-sftp 4.0.0's `remove_file`, `remove_dir`, `read_dir` and `canonicalize` take `&self`,
+  `src/client/session.rs:137`-`:261`, so they overlap). Memory: the folders not yet removed and
+  the entries of the listings in flight; a tree of a million entries needs no list of them all.
+- An answer "no such file" counts as gone. Another error is noted (path and sentence) and that
+  entry is skipped; its folders above then fail with "not empty", which is not noted again. The
+  rest goes on, like `rm -rf`. At the end the first noted error is the reason.
+- `RemoteFs` (`crates/core/src/sftp/remote.rs:30`) gains `lstat`, `remove_file`, `remove_folder`
+  and `real_path`, so `FakeFs` (`crates/core/src/sftp/fake_fs.rs:209`) can test it without a
+  server.
+- Cancel: no new request goes out; the ones in flight are awaited (at most about one round trip).
+
+### The quick delete (no row)
+
+A remote Delete of only files and links, at most 100, stays `Operation::Delete` (footer spinner,
+`operations.rs:64`), with the safety rules and the SFTP removes in flight together
+(`delete::sftp`, no rm). Its errors show the banner as today. The kinds come from the pane's
+listing in core (`PaneSnapshot::listing`, `snapshot.rs:169`).
+
+### Queue rows (screen 2.22)
+
+- `JobRequest::Delete { folder, names, what }` (`JobRequest`, `crates/core/src/jobs/mod.rs:35`);
+  `what` is the selection's text (`selection_text`, `crates/core/src/sftp/transfers/jobs.rs:676`:
+  "logs/", "3 items"). It runs on the remote side, one remote job at a time with the others
+  (archive and paste jobs), waiting while not connected. The Queue tab is shown when it is added.
+- Icon trash (`RowIcon::Delete`, new; `RowIcon`, `crates/core/src/transfer/queue/types.rs:35`;
+  `is_job` counts it, `:53`). Note "on the server", " · over SFTP" when SFTP deletes it.
+- Name "Delete <what> in <folder>" with:
+  - Checking, Waiting: nothing more; status "Checking…" / "Waiting".
+  - Running with a total and a count: " (4 210 of 10 312 items)"; bar from the two.
+  - Running with a count and no total (SFTP, or no `find`): " (1 980 items deleted)"; hatched bar.
+  - Running without a count (`rm` without `-v`): " (1 of 3 items)" for several top-level items,
+    nothing for one; hatched bar. Status "Deleting…" in every Running case. No size, no speed.
+  - Done: " (10 312 items)" (the count; without one, the top-level items: " (3 items)").
+- Failed: status "Failed", bar keeps its fill in red, the note adds the reason: one item failed:
+  "uploads/2026/a.jpg: Permission denied"; several: "2 of 3 items failed: <first reason>". The
+  count stays in the name. No button.
+- Cancelled (new end, `RowState::Cancelled`): status "Cancelled" (muted), bar keeps its fill in
+  `control` grey, note "stopped after 3 870 items; what was deleted stays deleted" ("stopped;
+  what was deleted stays deleted" without a count). No button. Clear finished removes it like
+  Done and Failed rows; it does not count as failed in the summary. Other job rows keep today's
+  Cancel (the row goes, `JobList::cancel`, `jobs/mod.rs:510`).
+- Buttons (`job_buttons_for`, `crates/core/src/jobs/row.rs:326`): Cancel while Checking, Waiting
+  or Running; none when Done, Failed or Cancelled (a delete row never gets Retry, so Retry
+  failed leaves it alone). The app shows the Cancel tooltip "Stop deleting. What was already
+  deleted stays deleted." for delete rows (`button_label`, `crates/app/src/sftp/queue_view.rs:269`,
+  by `RowIcon`).
+- `BusyCounts::archives` (`types.rs:144`) counts delete rows too; screen 2.10 says "Closing stops
+  <n> compress, extract, copy, move or delete jobs." (`archives_text`,
+  `crates/app/src/sftp/transfer_dialogs.rs:520`) and 1.5's hint "Compress, extract, copy, move and
+  delete jobs stop." (`ARCHIVES_HINT`, `crates/app/src/main_window/quit.rs:42`). Closing stops a
+  delete like Cancel.
+
+### When a job ends
+
+- Log: at the start today's line "Delete: <paths>" (`operations.rs:63`); "Done deleting <what>
+  in <folder> in 12 s (10 312 items)"; "Failed Delete <what> in <folder>: <reason>" and one Error
+  line "<path>: <reason>" per failed item (at most 20, then "… and <n> more errors"); "Cancelled
+  Delete <what> in <folder> after 3 870 items. What was deleted stays deleted."
+- After Done, Failed and Cancelled, the remote pane lists its folder again when it shows the
+  job's folder (a `PaneRefresh`, not quiet, as other jobs: no cover, the selection kept by name).
+  When the pane shows a folder inside a deleted item, it opens the job's folder instead
+  (`ListKind::Back`, so the gone folder is not in the Back history).
+
+### When the connection drops
+
+- The server does not stop a command when the connection goes; what `rm` does then depends on
+  it: with `-v` it writes a line per deleted entry, so it is ended by SIGPIPE at its next line
+  once sshd has closed the channel (soon after sshd notices the drop; with `ClientAliveInterval`
+  off that can take until TCP gives up); without `-v` it writes nothing and may delete the whole
+  item. The script itself stops at its next `echo` and starts no other item (it has no more
+  input).
+- The row ends Failed: "Connection lost after 4 210 items. rm may still be running on the
+  server; delete again to finish." (with SFTP: "Connection lost after 4 210 items."; the
+  requests in flight die with the session). After the reconnect the pane lists its folder as it
+  does today, so the user sees what is left.
+- A delete started again while an old `rm` still runs may report a "No such file" or "not empty"
+  line for entries the other one removed at the same moment; deleting again once more finishes.
+  PenSSH does not look for the old `rm` (no Retry, so M13's stop of an earlier try is not used).
+
+### Other callers
+
+- Sources of a pasted cut (download, `removing.rs:93`): the engine without a row (counts
+  ignored), rm or SFTP as the tools allow, the safety rules per source (its folder is the one it
+  was cut in). A refusal or failure is the row's "<name> was not removed" note, as today.
+- Half copies on a paste's Retry (`pasting.rs:336`): the engine, rm or SFTP; errors ignored as
+  today. These are targets the paste made itself, inside the destination folder.
+
+### Core API for the UI
+
+- `SftpCommand::Delete` (`crates/core/src/sftp/snapshot.rs:397`) does not change; core decides
+  quick delete or job.
+- `crates/core/src/delete/mod.rs`: `check_targets(folder: &Folder, names: &[String], home:
+  Option<&Folder>) -> Result<Vec<String>, Vec<(String, String)>>` (the paths, or each refused name
+  with its sentence; the `realpath` part is async, `check_real_paths`), `DELETE_TOOLTIP` ("Stop
+  deleting. What was already deleted stays deleted."), `FOLDERS_LINE` ("Folders are deleted with
+  everything in them."), `needs_job(entries) -> bool` (a folder, or over 100 items).
+- `delete::remote::delete(server, paths, tools, progress) -> Result<DeleteDone, JobError>`: rm
+  or SFTP per the tools; `DeleteDone { deleted: Option<u64>, failures: Vec<(String, String)> }`.
+- `QueueRow` needs no new field: `RowIcon::Delete` and `RowState::Cancelled` say it.
+- `SftpHandle::fixtures` (`crates/core/src/sftp/mod.rs:286`) answers a remote Delete of a folder
+  with a row that runs, then ends Done at the next command and removes the names from the
+  fixture listing; `fixtures::queue_2_22()` (next to `queue_2_21`,
+  `crates/core/src/fixtures/queue.rs:501`) gives the rows of 2.22.
+
+### Secrets
+
+Nothing new is secret. Paths go on standard input, never on a command line; the Log holds paths,
+as it does today.
+
+### Tests
+
+- Unit (core, `delete::`): every safety rule with its sentence: empty, `.`, `..`, `a/b`, NUL, the
+  root, a path ending in `/`, the home folder, a folder above it, a top-level folder, a link
+  whose name is the home folder's (deleted as a link: allowed), a real path that is home through
+  a link (`FakeFs`), nothing deleted when one item is refused; `needs_job`.
+- Unit (core, the script): no `'`, `\`, `!` or line break in its text, for both option sets; the
+  options only when the probe found them; reading output: markers with and without the token,
+  a fake marker line from a hostile name, `removed` lines counted, the first error line as the
+  reason with the path made relative, `end 0` / `end 1`, `refused`, a cut line; the probe answer
+  with and without `rm`, `find`, `rm-v`, `rm-one-fs`; the Log line.
+- Unit (core, SFTP delete on `FakeFs`): a tree of 2 000 entries in 40 folders is gone and the
+  count is 2 040; at most 64 removes and 16 listings were in flight at once and more than one
+  was; a link to a folder outside the tree is removed and the folder it points to keeps its
+  files; "no such file" counts as gone; a remove that fails is noted once and the rest is
+  deleted; Cancel sends no new request.
+- Unit (core, the rows and the task): names, statuses, hatched and bar for each case above;
+  Failed and Cancelled notes; no Retry button, Retry failed skips delete rows; Clear finished
+  removes Cancelled rows; the quick delete for files only and a job for a folder or 101 files; a
+  lost connection fails the row with its sentence; the pane opens the job's folder when it
+  showed a folder inside the deleted item; the cut-source removal and the half-copy removal go
+  through the engine and its rules.
+- UI (`egui_kittest`): the folder line shows only when a real folder is selected (not a link to
+  one, not in the local pane); Cancel on a delete row sends `CancelRow` and its tooltip; a Failed
+  or Cancelled delete row has no button.
+- Preview: 2.7b and 2.22 from fixtures, compared with the mockups.
+- Real (`--ignored`), only on `cayhost-buondua` in `~/tmp/penssh-test-<random>`, not while another
+  agent runs real tests:
+  - the probe finds `rm`, `find`, `rm-v` (and says what `rm-one-fs` gave) and removed nothing;
+  - a folder of 10 000 small files in 100 folders, made on the server with a script: deleted with
+    rm, the count reaching the total; and the same tree deleted over SFTP (the engine forced to
+    SFTP), with the time of each in the test output;
+  - hostile names, with rm and over SFTP: `a'b`, `-rf`, `x; rm -rf ~`, `$(touch pwned)`,
+    `` `id` ``, `a\`, `x\'; touch pwned; #`, `’; touch pwned; ’`, `*`, `--`, a name with a line
+    break (SFTP), a non-ASCII name; each item and only it is gone, no `pwned` file anywhere in the
+    test folder or home;
+  - a link to a folder outside the test tree: after the delete, the link is gone and the folder
+    it pointed to keeps its files;
+  - Cancel of a delete of 10 000 files: the row ends Cancelled with a count, no `rm` process of
+    the try's token is left (`ps`), part of the tree is left;
+  - a delete of a file the user may not remove (a file in a folder made read-only): Failed with
+    the item's path and "Permission denied", the rest deleted;
+  - the safety rules against the real home folder: a Delete of `..`-built names and of the home
+    folder through a link is refused and nothing is deleted.
+- By hand (owner): delete a big folder in the remote pane and watch the row; Cancel it; close the
+  window while one runs; pull the network cable while one runs and look at what is left.
+
+### Questions for the owner
+
+All seven answered as recommended (owner, 2026-12-15); `rm -rf` is kept (not `rm -r`).
+
+1. Small deletes: files and links only, at most 100, stay a quick operation without a row /
+   every remote delete is a row. Recommended: the quick operation (a row for one file is noise).
+2. A cancelled delete row: stays as "Cancelled" with what was deleted, until Clear finished / goes
+   at once like other job rows (the Log keeps the line). Recommended: stays, so the user sees the
+   folder is half deleted.
+3. Folders directly under `/`: refused / allowed. Recommended: refused (one confirmation only, and
+   an SFTP client has no reason to delete `/var`).
+4. `--one-file-system` where `rm` takes it: yes / no. Recommended: yes (a mounted disk inside a
+   deleted folder is not emptied; the delete then fails on that folder with `rm`'s message).
+5. Top-level names with a line break: deleted over SFTP in the same job / refused. Recommended:
+   over SFTP (no shell sees them; refusing leaves the user no way to delete them).
+6. The other two callers (cut sources, paste half copies) use the new engine: yes / no.
+   Recommended: yes (same safety rules everywhere; a cut folder of 10 000 files would otherwise
+   take minutes after its download).
+7. The total from `find` before the delete (one more pass over the tree on the server, usually
+   well under the time `rm` takes): yes / no total, hatched bar with the count. Recommended: yes.
+
+### Steps
+
+One after another: they share `jobs/`, the task and the test server.
+1. Engine (penssh-coder, Opus): `crates/core/src/delete/` (safety rules, the script and its output,
+   the SFTP delete), `RemoteFs` and `FakeFs` additions, the probe additions in
+   `archive/remote.rs` and `archive/tools.rs`; unit tests. About 3.5 h.
+2. Jobs and callers (penssh-coder, Opus): `JobRequest::Delete`, `RowIcon::Delete`,
+   `RowState::Cancelled`, the row texts, `sftp/transfers/jobs/deleting.rs`, quick delete versus job
+   in `operations.rs`, the pane refresh and the open of the job's folder, the lost connection, the
+   two other callers on the engine (and `remote::delete` removed), `BusyCounts`, fixtures
+   (`queue_2_22`); task unit tests; the real tests on `cayhost-buondua`. About 4 h.
+3. App (penssh-coder, Sonnet): the folder line in the Delete dialog (2.7b), the trash row icon,
+   the Cancelled state's colours, the Cancel tooltip, the 2.10 and 1.5 texts; previews 2.7b and
+   2.22; UI tests. About 1.5 h plus review.
+4. Docs (penssh-docs): the user guide (delete on the server, what Cancel and a lost connection
+   leave, the refused folders), changelog. About 0.5 h.

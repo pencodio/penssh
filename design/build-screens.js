@@ -208,6 +208,7 @@ var SFTP_CSS = [
   ".bar i{display:block;height:100%;background:#2E54B8}",
   ".bar.ok i{background:#267A4A}",
   ".bar.err i{background:#C2372B}",
+  ".bar.stop i{background:#B5B5AF}",
   ".job.failed{background:#FDF7F6}",
   ".log{flex:1;min-height:0;margin:8px;border-radius:7px;background:#2B2B28;color:#E7E6E0;font:12px/20px 'Noto Sans Mono',monospace;padding:6px 10px;overflow:hidden;white-space:nowrap}",
   ".log .t{color:#A3A39D}",
@@ -441,7 +442,8 @@ function queuePanel(q) {
   var rows = '';
   for (var i = 0; i < jobs.length; i++) {
     var j = jobs[i];
-    var barClass = (j[0] === 'ok' || j[0] === 'edit') ? 'bar ok' : (j[0] === 'err' ? 'bar err' : 'bar');
+    // 'stop' is a cancelled delete row (milestone 16): grey bar, muted status, no button.
+    var barClass = (j[0] === 'ok' || j[0] === 'edit') ? 'bar ok' : (j[0] === 'err' ? 'bar err' : (j[0] === 'stop' ? 'bar stop' : 'bar'));
     var stateColour = j[0] === 'ok' ? '#267A4A' : (j[0] === 'err' ? '#A3301F' : '#6B6B66');
     var action = '';
     if (j[6] && j[6].charAt(0) === '<') {
@@ -2234,6 +2236,54 @@ screens.push({
   description: 'Milestone 13: three items copied on this PC (here or in Explorer) wait for a paste. The status bar says what is on the clipboard and where it came from; the × button empties it. Copied rows get no mark.',
   css: SFTP_CSS + "\n" + RIGHTS_CSS + "\n" + PASTE_CSS,
   body: sftpWindow({ status: 'connected', clipboard: { kind: 'copy', text: '3 items copied on this PC' } })
+});
+
+// ---------------------------------------------------------------- milestone 16
+
+// Delete on the server: two folders and a file selected in the remote pane.
+var deleteRemoteRows = REMOTE_ROWS.map(function (row, index) {
+  return index === 1 || index === 2 || index === 6 ? row.slice(0, 4).concat(['sel']) : row;
+});
+
+var deleteRemoteBody =
+  '<div>These items are deleted from the server:</div>' +
+  '<div class="code" style="display:flex;flex-direction:column;gap:2px">logs<br>uploads<br>index.php</div>' +
+  '<div class="hint" style="color:#A3301F">Folders are deleted with everything in them.</div>' +
+  '<div class="hint">From /var/www/shop. Remote files cannot be restored after deleting.</div>';
+
+screens.push({
+  number: '2.7b', file: '2.7b-delete-remote.html', title: 'Delete on the server', size: [1100, 640],
+  description: 'Milestone 16: the one confirmation before a delete on the server. When the selection holds a folder (not a link to one), the red line says folders go with everything in them. Cancel is the default. A selection with a folder, or of more than 100 items, then runs as a Queue row (2.22).',
+  css: SFTP_CSS + "\n" + RIGHTS_CSS,
+  body: sftpWindow({
+    status: 'connected', bottom: 'empty', localRows: greyLocalRows, remoteRows: deleteRemoteRows,
+    remoteFoot: '8 items · 3 selected (418 B)',
+    overlay: dialog({
+      title: 'Delete 3 items?', icon: icon('trash', 20, '#C2372B'), iconBg: '#FBEAE7', width: 420,
+      body: deleteRemoteBody,
+      foot: '<span class="btn btn-dp">Delete</span><span style="flex:1"></span><span class="btn btn-p">Cancel</span>'
+    })
+  })
+});
+
+var deleteQueue = {
+  jobs: [
+    ['run', 'Delete logs/ in /var/www/shop (4 210 of 10 312 items)', 0.41, '', '', 'Deleting…', cancelOnly, 'on the server', 'trash'],
+    ['err', 'Delete uploads/ in /var/www/shop (6 402 of 10 340 items)', 0.62, '', '', 'Failed', '', 'on the server · uploads/2026/a.jpg: Permission denied', 'trash'],
+    ['stop', 'Delete releases/ in /var/www/shop (3 870 of 10 455 items)', 0.37, '', '', 'Cancelled', '', 'on the server · stopped after 3 870 items; what was deleted stays deleted', 'trash'],
+    ['run', 'Delete cache/ in /srv/app (1 980 items deleted)', null, '', '', 'Deleting…', cancelOnly, 'on the server · over SFTP', 'trash'],
+    ['wait', 'Delete 3 items in /var/www/shop', 0, '', '', 'Checking…', cancelOnly, 'on the server', 'trash'],
+    ['ok', 'Delete old-backups/ in /var/www/shop (52 118 items)', 1.0, '', '', 'Done', '', 'on the server', 'trash']
+  ],
+  summary: '1 of 6 done · 1 failed',
+  buttons: '<span class="btn btn-s">Clear finished</span>'
+};
+
+screens.push({
+  number: '2.22', file: '2.22-sftp-queue-delete.html', title: 'SFTP · Delete jobs in the Queue', size: [1100, 640],
+  description: 'Milestone 16: deletes on the server are Queue rows with the trash icon and Cancel only, never Retry (owner, 2026-12-15). With rm and find on the server the bar counts deleted items against the total; over SFTP (no rm) the bar is hatched and the name counts what is gone. A failed row names the item and the reason; a cancelled row stays, grey, and says what was deleted stays deleted. To finish either, delete again from the pane. Delete rows have no size or speed.',
+  css: SFTP_CSS + "\n" + ARCHIVE_CSS,
+  body: sftpWindow({ status: 'connected', bottom: 'queue', queue: deleteQueue })
 });
 
 // ---------------------------------------------------------------- write
