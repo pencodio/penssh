@@ -178,18 +178,6 @@ pub(super) fn path_of(item: *const ITEMIDLIST) -> Option<PathBuf> {
     Some(PathBuf::from(OsString::from_wide(buffer.get(..length)?)))
 }
 
-/// Tells whether two interface ids are the same.
-///
-/// @param one an id.
-/// @param other another id.
-/// @return true when they are equal.
-pub(super) fn same_guid(one: &GUID, other: &GUID) -> bool {
-    one.data1 == other.data1
-        && one.data2 == other.data2
-        && one.data3 == other.data3
-        && one.data4 == other.data4
-}
-
 // ------------------------------------------------------------------ COM objects of others
 
 /// The start of a COM object: a pointer to its function table.

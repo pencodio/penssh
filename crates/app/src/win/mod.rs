@@ -1,6 +1,8 @@
 //! The few Win32 calls the UI needs that egui and winit do not offer. The drag of remote rows
-//! out to Explorer is in `drag_out`, the monitor list for window positions in `monitors`.
+//! out to Explorer is in `drag_out` (its data object in `data_object`), the monitor list for
+//! window positions in `monitors`.
 
+mod data_object;
 pub mod drag_out;
 pub mod monitors;
 
