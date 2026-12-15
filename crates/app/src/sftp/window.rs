@@ -233,6 +233,9 @@ pub struct SftpWindow {
     held: [Option<Listing>; 2],
     /// Whether the user holds each pane's listing back right now; set every frame by `show`.
     holding: [bool; 2],
+    /// The window lost the focus with a button down: egui keeps showing that button as down
+    /// until the next button event, so it holds nothing until the button is seen up.
+    stale_press: bool,
     /// The pane toolbar actions and keys work on: the one clicked last.
     active_side: Side,
     show_hidden: bool,
@@ -340,6 +343,7 @@ impl SftpWindow {
             remote_waiting: None,
             held: [None, None],
             holding: [false, false],
+            stale_press: false,
             active_side: Side::Local,
             show_hidden: true,
             menu: None,

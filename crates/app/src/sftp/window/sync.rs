@@ -98,14 +98,40 @@ impl SftpWindow {
         }
     }
 
+    /// Ends a press of a pane whose button-up egui will not see (a drag out to Explorer, the
+    /// window losing the focus): the view forgets it and the pane drops a click it waited for.
+    ///
+    /// @param side the pane.
+    pub(super) fn end_press(&mut self, side: Side) {
+        self.stale_press = true;
+        self.view(side).clear_press();
+        self.pane(side).release(None, true);
+    }
+
     /// Works out, once a frame, which panes the user holds a quiet listing back on: a mouse
     /// button is down over the pane (or a press that began on its list is held), a row menu
     /// of the pane is open, or a drag from the pane runs.
     ///
     /// @param ctx the egui context.
     pub(super) fn update_holds(&mut self, ctx: &egui::Context) {
-        let (down, pointer) =
+        let focus_lost = ctx.input(|input| {
+            input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::WindowFocused(false)))
+        });
+        if focus_lost {
+            // Windows sends no button-up when the focus goes (Alt+Tab).
+            self.drag = None;
+            self.end_press(Side::Local);
+            self.end_press(Side::Remote);
+        }
+        let (any_down, pointer) =
             ctx.input(|input| (input.pointer.any_down(), input.pointer.latest_pos()));
+        if !any_down {
+            self.stale_press = false;
+        }
+        let down = any_down && !self.stale_press;
         for side in [Side::Local, Side::Remote] {
             let view = self.view(side);
             let pressed = view.is_pressed()

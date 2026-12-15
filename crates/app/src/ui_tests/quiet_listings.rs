@@ -266,3 +266,36 @@ fn a_press_ended_by_a_drag_out_to_explorer_does_not_hold_listings() {
         before + 1
     );
 }
+
+#[test]
+fn a_press_ended_by_a_drag_out_does_not_turn_the_next_ctrl_click_into_a_plain_click() {
+    use super::drag_out::{
+        EmptyFolder, OUTSIDE_WINDOW, drag_out_window, drag_rows_held, explorer_that,
+    };
+    use super::sftp_panes::REMOTE_FILE_ROW;
+    let temp = EmptyFolder::new();
+    let explorer = explorer_that(DragOutcome::Nothing);
+    let mut harness = drag_out_window(&explorer, &temp.0);
+    drag_rows_held(&mut harness, REMOTE_FILE_ROW, OUTSIDE_WINDOW);
+    assert_eq!(selected(harness.state(), Side::Remote).len(), 1);
+    // Ctrl+click on the selected row takes it out of the selection.
+    harness.event(Event::ModifiersChanged(Modifiers::COMMAND));
+    click_at(&mut harness, REMOTE_FILE_ROW, PointerButton::Primary);
+    assert!(selected(harness.state(), Side::Remote).is_empty());
+}
+
+#[test]
+fn losing_the_focus_during_a_press_lets_a_waiting_listing_in() {
+    let mut harness = sftp_window();
+    harness.run_steps(STEPS);
+    let before = local_rows(&harness);
+    press(&mut harness, Pos2::new(150.0, row_y(0)));
+    let serial = local_serial(&harness) + 1;
+    let listing = listing_with(harness.state(), serial, ListKind::Changed, "zz-new.txt");
+    deliver(&mut harness, listing);
+    assert_eq!(local_rows(&harness), before);
+    // Alt+Tab: no button-up comes.
+    harness.event(Event::WindowFocused(false));
+    harness.run_steps(STEPS);
+    assert_eq!(local_rows(&harness), before + 1);
+}
