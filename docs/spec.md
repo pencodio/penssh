@@ -5128,6 +5128,25 @@ listing in core (`PaneSnapshot::listing`, `snapshot.rs:169`).
   with a row that runs, then ends Done at the next command and removes the names from the
   fixture listing; `fixtures::queue_2_22()` (next to `queue_2_21`,
   `crates/core/src/fixtures/queue.rs:501`) gives the rows of 2.22.
+- Built in step 2:
+  - `JobRequest::Delete { folder, names, what }` and `JobRequest::is_delete()`;
+    `JobList::deleted(row, &DeleteDone, now)` ends a delete row Done or Failed; `JobList::cancel`
+    keeps a delete row as Cancelled (its Log line and last counts come when its task ended).
+    Clear finished removes Done and Cancelled rows and Failed delete rows (they have no Retry);
+    Retry and Retry failed leave delete rows alone.
+  - `RowIcon::Delete` (`is_job`), `RowState::Cancelled` (no buttons; `BusyCounts::archives` and
+    the summary's "failed" leave it out; it counts in the summary's "n of m done" as a row that
+    is not done, as 2.22 shows "1 of 6 done").
+  - The quick-or-job choice is core's (`sftp/task/operations.rs`): a remote Delete whose names
+    the pane's listing does not know counts as a job (its kinds are not known). The app needs
+    `delete::needs_job` with the listing's entries only to pick the Queue tab.
+  - `delete::check_paths(paths, home)`: the rules 1 to 4 for full paths, each in its own folder
+    (cut sources, half copies). `delete::remote::delete_paths(server, paths, progress) ->
+    Result<(), String>`: the engine without a row, after `check_paths` and `check_real_paths`.
+  - `archive::remote::Server` gains `home: Option<Folder>` and `tools: ArchiveTools`; a delete job
+    whose tools were Unknown when it started runs the probe itself (it stays Checking).
+  - Log: a refused item is a Warning line "Did not delete <path>: <reason>"; a quick delete's
+    failed item a Warning line "<path>: <reason>".
 
 ### Secrets
 
