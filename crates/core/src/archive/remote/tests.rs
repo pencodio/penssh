@@ -24,9 +24,8 @@ fn the_probe_answer_gives_the_tools_or_no_commands() {
     assert_eq!(
         TOOLS_COMMAND,
         "sh -c 'for t in tar gzip zip unzip cp mv rm find; do command -v \"$t\" >/dev/null 2>&1 \
-         && echo \"$t\"; done; rm -rfv -- /dev/null/penssh-probe >/dev/null 2>&1 && echo rm-v; \
-         rm -rf --one-file-system -- /dev/null/penssh-probe >/dev/null 2>&1 && echo rm-one-fs; \
-         exit 0'"
+         && echo \"$t\"; done; rm -fv >/dev/null 2>&1 && echo rm-v; rm -f --one-file-system \
+         >/dev/null 2>&1 && echo rm-one-fs; exit 0'"
     );
     assert_eq!(
         tools_from(&ProbeAnswer::Printed(

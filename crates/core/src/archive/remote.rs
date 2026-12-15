@@ -39,14 +39,14 @@ pub use output::{Ended, Line, Output, Tool, command_stopped};
 
 /// The probe: prints the name of each tool the server has (`cp` and `mv` for a paste on the
 /// server, Milestone 13; `rm` and `find` for a delete, Milestone 16), then `rm-v` and `rm-one-fs`
-/// when `rm` takes those options. The options are tried on a path that cannot exist
-/// (`/dev/null` is not a folder), so `rm -f` finds nothing and removes nothing; an `rm` that does
-/// not know an option exits with an error and its word is not printed.
+/// when `rm` takes those options. The options are tried without any path, so nothing is ever
+/// touched: `rm -f` with no operand ends well (GNU, BusyBox, BSD), and an `rm` that does not know
+/// an option exits with an error, so its word is not printed.
 pub const TOOLS_COMMAND: &str = "sh -c 'for t in tar gzip zip unzip cp mv rm find; do command -v \
                                  \"$t\" >/dev/null 2>&1 && echo \"$t\"; done; \
-                                 rm -rfv -- /dev/null/penssh-probe >/dev/null 2>&1 && echo rm-v; \
-                                 rm -rf --one-file-system -- /dev/null/penssh-probe >/dev/null \
-                                 2>&1 && echo rm-one-fs; exit 0'";
+                                 rm -fv >/dev/null 2>&1 && echo rm-v; \
+                                 rm -f --one-file-system >/dev/null 2>&1 && echo rm-one-fs; \
+                                 exit 0'";
 /// Why remote rows fail when the connection drops.
 pub const CONNECTION_LOST: &str =
     "Connection lost. The command may still be running on the server.";
