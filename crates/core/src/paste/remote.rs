@@ -33,7 +33,7 @@ use super::{
 use crate::archive::names::line_break_problem;
 use crate::archive::remote::{CONNECTION_LOST, CommandOutput, Ended, Ran, Server, command_stopped};
 use crate::errors;
-use crate::jobs::progress::{JobError, JobProgress};
+use crate::jobs::progress::{JobError, JobProgress, RunningScript};
 use crate::sftp::remote::{RemoteFs, join, rename_entry};
 use crate::sftp::{Folder, Side};
 use crate::ssh::connect::Client;
@@ -46,21 +46,47 @@ const LINE_LIMIT: usize = 64 * 1024;
 
 /// The script of a copy or move job, run by `sh` (see the module's doc).
 ///
+/// - A copy first makes the target itself, so that only a target this script made is ever
+///   removed: a folder with `mkdir` (then `cp -RPp -- "$s/." "$d"` fills it and gives it the
+///   source's mode and times), a file with `set -C` (the shell's create-only). It then prints
+///   `penssh-made <target>`. A link or another kind is left to `cp` and never removed.
+/// - A move whose target exists and whose source is gone was already moved (by the try a lost
+///   connection cut short): it is done.
+///
 /// @param kind copy (`cp -RPp`) or move (`mv`).
+/// @param token this try's random word, which [`stop_command`] looks for in the process list.
 /// @return the script, one line.
-pub fn script(kind: PasteKind) -> String {
-    let (tool, stop_cleanup) = match kind {
-        PasteKind::Copy => ("cp -RPp", " if [ -n \"$w\" ]; then rm -rf -- \"$d\"; fi;"),
-        PasteKind::Move => ("mv", ""),
+pub fn script(kind: PasteKind, token: &str) -> String {
+    let (tool, stop_cleanup, moved_before, reserve) = match kind {
+        PasteKind::Copy => (
+            "cp -RPp",
+            " if [ -n \"$w\" ]; then rm -rf -- \"$d\"; fi;",
+            "",
+            "if [ -L \"$s\" ]; then :; \
+             elif [ -d \"$s\" ]; then mkdir -- \"$d\" 2>/dev/null && w=1 && a=\"$s/.\"; \
+             elif [ -f \"$s\" ]; then (set -C; : > \"$d\") 2>/dev/null && w=1; fi; \
+             if [ -z \"$w\" ] && { [ -e \"$d\" ] || [ -L \"$d\" ]; }; then \
+             printf 'penssh-exists %s\\n' \"$d\"; continue; fi; ",
+        ),
+        PasteKind::Move => (
+            "mv",
+            "",
+            "if [ ! -e \"$s\" ] && [ ! -L \"$s\" ]; then printf 'penssh-done %s\\n' \"$d\"; \
+             continue; fi; ",
+            "",
+        ),
     };
     format!(
-        "echo \"penssh-pid $$\"; c=; w=; \
+        "echo \"penssh-pid $$\"; : penssh-try-{token}; c=; w=; \
          trap 'if [ -n \"$c\" ]; then kill \"$c\" 2>/dev/null; wait \"$c\" 2>/dev/null; \
          fi;{stop_cleanup} exit 143' TERM; \
          while IFS= read -r s && IFS= read -r d; do \
-         if [ -e \"$d\" ] || [ -L \"$d\" ]; then printf 'penssh-exists %s\\n' \"$d\"; continue; fi; \
-         w=1; printf 'penssh-start %s\\n' \"$d\"; \
-         {tool} -- \"$s\" \"$d\" 2>&1 >/dev/null & c=$!; \
+         if [ -e \"$d\" ] || [ -L \"$d\" ]; then {moved_before}\
+         printf 'penssh-exists %s\\n' \"$d\"; continue; fi; \
+         a=\"$s\"; {reserve}\
+         printf 'penssh-start %s\\n' \"$d\"; \
+         if [ -n \"$w\" ]; then printf 'penssh-made %s\\n' \"$d\"; fi; \
+         {tool} -- \"$a\" \"$d\" 2>&1 >/dev/null & c=$!; \
          if wait \"$c\"; then c=; w=; printf 'penssh-done %s\\n' \"$d\"; \
          else c=; w=; printf 'penssh-failed %s\\n' \"$d\"; fi; \
          done"
@@ -71,9 +97,10 @@ pub fn script(kind: PasteKind) -> String {
 /// shell.
 ///
 /// @param kind copy or move.
+/// @param token this try's random word.
 /// @return the command line.
-pub fn command(kind: PasteKind) -> String {
-    format!("sh -c {}", quote(&script(kind)))
+pub fn command(kind: PasteKind, token: &str) -> String {
+    format!("sh -c {}", quote(&script(kind, token)))
 }
 
 /// The standard input of one item: its source and target path, a line each.
@@ -104,6 +131,8 @@ pub enum ScriptLine {
     Pid(u32),
     /// The tool started on the item of this index.
     Started(usize),
+    /// A copy made the item's target itself (so it may remove it).
+    Made(usize),
     /// The item arrived.
     Done(usize),
     /// The tool failed on the item.
@@ -211,6 +240,9 @@ impl ScriptOutput {
             if names("start") {
                 self.reason = None;
                 return ScriptLine::Started(index);
+            }
+            if names("made") {
+                return ScriptLine::Made(index);
             }
             if names("done") {
                 self.finish(ItemOutcome::Done);
@@ -498,15 +530,16 @@ pub async fn paste(
     progress.set_bytes_total(bytes);
     let mut output = ScriptOutput::new(kind, pairs.clone());
     let first = output.take_input();
+    let token = crate::profiles::new_id(&[]);
     let ran = crate::archive::remote::run(
         &server.handle,
-        &command(kind),
+        &command(kind, &token),
         &first,
         &mut output,
         progress,
         |_, lines| {
             for line in lines {
-                heard_line(line, kind, entries, &pairs, sizes, progress);
+                heard_line(line, &token, entries, &pairs, sizes, progress);
             }
         },
     )
@@ -544,14 +577,14 @@ pub async fn paste(
 /// Counts what one line of the script tells.
 ///
 /// @param line the line.
-/// @param kind copy or move.
+/// @param token the try's random word, kept with the script's process id.
 /// @param entries the items.
 /// @param pairs (source, target) per item.
 /// @param sizes the bytes of each item.
 /// @param progress the try's counters.
 fn heard_line(
     line: &ScriptLine,
-    kind: PasteKind,
+    token: &str,
     entries: &[PasteEntry],
     pairs: &[(String, String)],
     sizes: &[u64],
@@ -559,13 +592,13 @@ fn heard_line(
 ) {
     let target = |index: &usize| pairs.get(*index).map(|(_, target)| target.clone());
     match line {
-        ScriptLine::Pid(pid) => progress.set_process(Some(*pid)),
-        ScriptLine::Started(index) => {
-            // A move's target is never deleted (owner, 2026-12-15).
-            if kind == PasteKind::Copy {
-                progress.set_leftover(target(index));
-            }
-        }
+        ScriptLine::Pid(pid) => progress.set_process(Some(RunningScript {
+            pid: *pid,
+            token: token.to_owned(),
+        })),
+        // Only a target the copy made itself is ever removed; a move never makes one, so its
+        // target is never deleted (owner, 2026-12-15).
+        ScriptLine::Made(index) => progress.set_leftover(target(index)),
         ScriptLine::Done(index) => {
             progress.add_file();
             progress.add_bytes(sizes.get(*index).copied().unwrap_or(0));
@@ -576,19 +609,19 @@ fn heard_line(
         }
         ScriptLine::Failed(index) => {
             progress.add_file();
-            progress.set_leftover(None);
-            // The half copy stays until a Retry (owner, 2026-12-15).
-            if kind == PasteKind::Copy
-                && let Some(half) = target(index)
+            // The half copy of a target the copy made stays until a Retry (owner, 2026-12-15).
+            if let Some(made) = progress.leftover()
+                && target(index).as_ref() == Some(&made)
             {
-                progress.add_half_copy(half);
+                progress.add_half_copy(made);
             }
+            progress.set_leftover(None);
         }
         ScriptLine::Exists(_) => {
             progress.add_file();
             progress.set_leftover(None);
         }
-        ScriptLine::Other => {}
+        ScriptLine::Started(_) | ScriptLine::Other => {}
     }
 }
 
@@ -601,28 +634,44 @@ const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 const STOP_ANSWER_LIMIT: usize = 4096;
 
 /// The command that stops the script of a try whose connection broke (the server does not stop
-/// a command whose connection is gone) and waits until it ended: `kill -TERM` (its trap stops
-/// the tool, and a copy removes the item it was writing), then after 5 s `kill -KILL` of its
-/// children and itself. A process is only touched when its command line is a PenSSH script
-/// (`penssh-pid`), as a process id may have been given to another program since.
+/// a command whose connection is gone) and waits until it and its children ended: `kill -TERM`
+/// (its trap stops the tool, and a copy removes the item it made), then after 5 s `kill -KILL`
+/// of its children and itself. A process is only touched when its command line holds the try's
+/// own `penssh-try-<token>;`, as a process id may have been given to another program since; the
+/// stop command itself never matches.
 ///
-/// @param pid the script's process id.
+/// @param script the earlier try's script.
 /// @return the command line; it prints `penssh-ended`, `penssh-alive` (still running after
-///   10 s) or `penssh-unknown` (its command line could not be read).
-pub fn stop_command(pid: u32) -> String {
-    let script = "p=$1; \
-         if ! kill -0 \"$p\" 2>/dev/null; then echo penssh-ended; exit 0; fi; \
+///   10 s) or `penssh-unknown` (its command line or its children could not be read).
+pub fn stop_command(script: &RunningScript) -> String {
+    let stop = "p=$1; t=$2; \
+         if [ \"$p\" = \"$$\" ] || ! kill -0 \"$p\" 2>/dev/null; then echo penssh-ended; exit 0; fi; \
          a=$( (tr '\\000' ' ' < /proc/\"$p\"/cmdline) 2>/dev/null || ps -o args= -p \"$p\" \
          2>/dev/null ); \
-         case \"$a\" in *penssh-pid*) ;; '') echo penssh-unknown; exit 0;; \
+         case \"$a\" in *\"penssh-try-$t;\"*) ;; '') echo penssh-unknown; exit 0;; \
          *) echo penssh-ended; exit 0;; esac; \
+         kids() { if l=$(ps -eo pid=,ppid= 2>/dev/null) && [ -n \"$l\" ]; then \
+         echo \"$l\" | while read -r x y; do if [ \"$y\" = \"$p\" ]; then echo \"$x\"; fi; done; \
+         elif [ -d /proc/\"$p\" ]; then for f in /proc/[0-9]*/status; do \
+         q=$(sed -n 's/^PPid:[[:space:]]*//p' \"$f\" 2>/dev/null); \
+         if [ \"$q\" = \"$p\" ]; then x=${f#/proc/}; echo \"${x%/status}\"; fi; done; \
+         else return 1; fi; }; \
+         k=$(kids) || { echo penssh-unknown; exit 0; }; \
+         alive() { kill -0 \"$p\" 2>/dev/null && return 0; \
+         for x in $k; do kill -0 \"$x\" 2>/dev/null && return 0; done; return 1; }; \
          kill -TERM \"$p\" 2>/dev/null; i=0; \
-         while kill -0 \"$p\" 2>/dev/null; do i=$((i+1)); \
-         if [ \"$i\" -eq 5 ]; then pkill -KILL -P \"$p\" 2>/dev/null; kill -KILL \"$p\" \
-         2>/dev/null; fi; \
+         while alive; do i=$((i+1)); \
+         if [ \"$i\" -eq 5 ] && kill -0 \"$p\" 2>/dev/null; then \
+         n=$(kids) || { echo penssh-unknown; exit 0; }; k=\"$k $n\"; \
+         kill -KILL $n \"$p\" 2>/dev/null; fi; \
          if [ \"$i\" -gt 10 ]; then echo penssh-alive; exit 0; fi; sleep 1; done; \
          echo penssh-ended";
-    format!("sh -c {} sh {pid}", quote(script))
+    format!(
+        "sh -c {} sh {} {}",
+        quote(stop),
+        script.pid,
+        quote(&script.token)
+    )
 }
 
 /// Reads the answer of [`stop_command`].
@@ -643,13 +692,13 @@ pub fn stop_answer(printed: &[u8]) -> Result<(), String> {
 /// Stops the script of a try whose connection broke and waits until it ended.
 ///
 /// @param handle the window's SSH session.
-/// @param pid the script's process id.
+/// @param script the earlier try's script.
 /// @return Ok once it ended, else [`EARLIER_RUNNING`].
-pub async fn stop_earlier(handle: &Handle<Client>, pid: u32) -> Result<(), String> {
+pub async fn stop_earlier(handle: &Handle<Client>, script: &RunningScript) -> Result<(), String> {
     let asking = async {
         let channel = handle.channel_open_session().await.ok()?;
         let (mut reading, writing) = channel.split();
-        writing.exec(true, stop_command(pid)).await.ok()?;
+        writing.exec(true, stop_command(script)).await.ok()?;
         let mut printed = Vec::new();
         while let Some(message) = reading.wait().await {
             match message {

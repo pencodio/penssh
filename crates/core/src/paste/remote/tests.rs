@@ -6,10 +6,11 @@ use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::protocol::{Status, StatusCode};
 
 use super::{
-    EARLIER_RUNNING, ItemOutcome, ScriptLine, ScriptOutput, command, job_or_refuse,
+    EARLIER_RUNNING, ItemOutcome, ScriptLine, ScriptOutput, command, heard_line, job_or_refuse,
     line_break_refusal, pair_input, script, stop_answer, stop_command,
 };
 use crate::archive::remote::{CONNECTION_LOST, CommandOutput, Ended};
+use crate::jobs::progress::{JobProgress, RunningScript};
 use crate::paste::{PasteEntry, PasteKind, Prepared};
 use crate::sftp::remote::RenameError;
 use crate::transfer::conflict::FILE_EXISTS;
@@ -50,11 +51,19 @@ fn hear(output: &mut ScriptOutput, text: &str) -> Vec<ScriptLine> {
 
 #[test]
 fn the_script_copies_or_moves_each_pair_and_never_over_a_name() {
-    let copy = script(PasteKind::Copy);
-    assert!(copy.starts_with("echo \"penssh-pid $$\"; "));
+    let copy = script(PasteKind::Copy, "0123abcd");
+    assert!(copy.starts_with("echo \"penssh-pid $$\"; : penssh-try-0123abcd; "));
     assert!(copy.contains("while IFS= read -r s && IFS= read -r d; do"));
     assert!(copy.contains("if [ -e \"$d\" ] || [ -L \"$d\" ]; then printf 'penssh-exists %s\\n'"));
-    assert!(copy.contains("cp -RPp -- \"$s\" \"$d\" 2>&1 >/dev/null & c=$!;"));
+    assert!(copy.contains("cp -RPp -- \"$a\" \"$d\" 2>&1 >/dev/null & c=$!;"));
+    // The copy makes a folder or file target itself (create-only) and says so; only then may
+    // it remove it. A name taken meanwhile is an exists.
+    assert!(copy.contains(
+        "elif [ -d \"$s\" ]; then mkdir -- \"$d\" 2>/dev/null && w=1 && a=\"$s/.\"; elif [ -f \
+         \"$s\" ]; then (set -C; : > \"$d\") 2>/dev/null && w=1; fi; if [ -z \"$w\" ] && { [ -e \
+         \"$d\" ] || [ -L \"$d\" ]; }; then printf 'penssh-exists %s\\n' \"$d\"; continue; fi;"
+    ));
+    assert!(copy.contains("if [ -n \"$w\" ]; then printf 'penssh-made %s\\n' \"$d\"; fi;"));
     // The trap passes the signal on and removes the item it was copying.
     assert!(copy.contains(
         "trap 'if [ -n \"$c\" ]; then kill \"$c\" 2>/dev/null; wait \"$c\" 2>/dev/null; fi; if \
@@ -63,12 +72,18 @@ fn the_script_copies_or_moves_each_pair_and_never_over_a_name() {
     // A copy that failed keeps its half copy (owner, 2026-12-15): rm only in the trap.
     assert_eq!(copy.matches("rm -rf").count(), 1);
     assert!(copy.contains("else c=; w=; printf 'penssh-failed %s\\n'"));
-    let moving = script(PasteKind::Move);
-    assert!(moving.contains("mv -- \"$s\" \"$d\" 2>&1 >/dev/null & c=$!;"));
-    // A move never removes its target.
+    let moving = script(PasteKind::Move, "0123abcd");
+    assert!(moving.contains("mv -- \"$a\" \"$d\" 2>&1 >/dev/null & c=$!;"));
+    // A move never makes or removes its target.
     assert!(!moving.contains("rm -rf"));
+    assert!(!moving.contains("w=1"));
+    // A target that is there with its source gone was moved by the try that broke.
+    assert!(moving.contains(
+        "then if [ ! -e \"$s\" ] && [ ! -L \"$s\" ]; then printf 'penssh-done %s\\n' \"$d\"; \
+         continue; fi; printf 'penssh-exists"
+    ));
     // The script goes to sh as one quoted word: its own quotes are escaped for the login shell.
-    let line = command(PasteKind::Copy);
+    let line = command(PasteKind::Copy, "0123abcd");
     assert!(line.starts_with("sh -c 'echo \"penssh-pid $$\"; "));
     assert!(line.contains("trap '\\''if [ -n"));
     assert!(line.ends_with("done'"));
@@ -219,15 +234,26 @@ fn only_the_generic_failure_of_a_rename_goes_to_mv() {
 
 #[test]
 fn a_retry_stops_the_script_of_the_try_that_broke_and_waits_for_its_end() {
-    let line = stop_command(4242);
-    // The id is an argument of the script, never part of it.
+    let line = stop_command(&RunningScript {
+        pid: 4242,
+        token: "0123abcd".to_owned(),
+    });
+    // The id and the token are arguments of the script, never part of it.
     assert!(line.starts_with("sh -c '"));
-    assert!(line.ends_with("' sh 4242"));
-    // Only a PenSSH script is touched; TERM first, KILL later, and it waits for the end.
-    assert!(line.contains("*penssh-pid*"));
+    assert!(line.ends_with("' sh 4242 '0123abcd'"));
+    // Only the try's own script is touched, never the stop command itself.
+    assert!(line.contains("if [ \"$p\" = \"$$\" ] ||"));
+    assert!(line.contains("*\"penssh-try-$t;\"*) ;;"));
+    // Its children are found without pkill, and their end is waited for too; TERM first, then
+    // KILL of the children found then and the script.
+    assert!(!line.contains("pkill"));
+    assert!(line.contains("ps -eo pid=,ppid="));
+    assert!(line.contains("/proc/[0-9]*/status"));
+    assert!(line.contains("k=$(kids) || { echo penssh-unknown; exit 0; };"));
+    assert!(line.contains("for x in $k; do kill -0"));
     assert!(line.contains("kill -TERM \"$p\""));
-    assert!(line.contains("kill -KILL \"$p\""));
-    assert!(line.contains("while kill -0 \"$p\""));
+    assert!(line.contains("kill -KILL $n \"$p\""));
+    assert!(line.contains("while alive; do"));
     assert_eq!(stop_answer(b"penssh-ended\n"), Ok(()));
     assert_eq!(
         stop_answer(b"penssh-alive\n"),
@@ -254,5 +280,33 @@ fn an_item_with_a_line_break_is_refused_before_the_job_is_made() {
             "b\nc.txt has a line break in its name, which the server's tools cannot take."
                 .to_owned()
         )]
+    );
+}
+
+#[test]
+fn only_a_target_the_copy_made_is_noted_as_a_half_copy() {
+    let entries = vec![entry("a"), entry("b")];
+    let pairs = pairs(&["a", "b"]);
+    let progress = JobProgress::default();
+    let hear_line = |line: ScriptLine| heard_line(&line, "t", &entries, &pairs, &[1, 2], &progress);
+    hear_line(ScriptLine::Pid(77));
+    // a: the name was taken just before cp, so the script did not make it.
+    hear_line(ScriptLine::Started(0));
+    assert_eq!(progress.leftover(), None);
+    hear_line(ScriptLine::Failed(0));
+    // b: made by the script, then cp failed.
+    hear_line(ScriptLine::Started(1));
+    hear_line(ScriptLine::Made(1));
+    assert_eq!(progress.leftover().as_deref(), Some("/srv/b/b"));
+    hear_line(ScriptLine::Failed(1));
+    let earlier = progress.earlier_try();
+    assert_eq!(earlier.half_copies, ["/srv/b/b"]);
+    assert_eq!(earlier.cut, None);
+    assert_eq!(
+        earlier.process,
+        Some(RunningScript {
+            pid: 77,
+            token: "t".to_owned()
+        })
     );
 }

@@ -325,8 +325,8 @@ pub(super) async fn clear_earlier(
     earlier: EarlierTry,
     progress: &JobProgress,
 ) -> Result<(), String> {
-    if let Some(pid) = earlier.process
-        && let Err(reason) = remote::stop_earlier(&server.handle, pid).await
+    if let Some(script) = &earlier.process
+        && let Err(reason) = remote::stop_earlier(&server.handle, script).await
     {
         progress.keep_earlier(earlier);
         return Err(reason);

@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::progress::EarlierTry;
+use super::progress::{EarlierTry, RunningScript};
 use super::{JobList, JobRequest};
 use crate::paste::{PasteDone, PasteEntry, PasteKind};
 use crate::sftp::{Folder, Side};
@@ -265,7 +265,11 @@ fn a_lost_connection_keeps_the_item_being_copied_for_a_retry_without_the_arrived
     job.progress.finish_item("/var/www/a");
     job.progress
         .set_leftover(Some("/var/www/backup/b".to_owned()));
-    job.progress.set_process(Some(4242));
+    let script = RunningScript {
+        pid: 4242,
+        token: "0123abcd".to_owned(),
+    };
+    job.progress.set_process(Some(script.clone()));
     job.progress.add_half_copy("/var/www/backup/x".to_owned());
     assert_eq!(jobs.connection_lost(start), vec![1]);
     let failed = view(&jobs, start);
@@ -281,7 +285,7 @@ fn a_lost_connection_keeps_the_item_being_copied_for_a_retry_without_the_arrived
         again.cleanup,
         EarlierTry {
             cut: Some("/var/www/backup/b".to_owned()),
-            process: Some(4242),
+            process: Some(script),
             half_copies: vec!["/var/www/backup/x".to_owned()],
         },
         "the retry stops the old script first, then clears what it left"

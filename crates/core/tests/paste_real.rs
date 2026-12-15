@@ -116,7 +116,7 @@ fn copy_a_folder_with_links_and_odd_names_into_a_folder_and_beside_itself() {
     );
     assert_eq!(row.note, "on the server");
     let place = format!("'{}'", dest.text());
-    let stat = "stat -c '%Y %a' site/sub/old.txt site/f1.txt site/sub ./-x site/f2.txt";
+    let stat = "stat -c '%Y %a' site/sub/old.txt site/f1.txt site/sub ./-x site/f2.txt site";
     let source = remote_shell(&format!("cd {root} && {stat}"));
     let copied = remote_shell(&format!("cd {place} && {stat}"));
     assert_eq!(copied, source, "modes and times are kept");

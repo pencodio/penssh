@@ -21,11 +21,19 @@ pub struct JobProgress {
     /// A paste on the server: the sources of the items that arrived, which a Retry leaves out
     /// (also after a lost connection, when the job's task is stopped before it reports).
     finished: Mutex<Vec<String>>,
-    /// A paste on the server: the script's process id while it may run.
-    process: Mutex<Option<u32>>,
+    /// A paste on the server: its script while it may run.
+    process: Mutex<Option<RunningScript>>,
     /// A copy on the server: the targets of the items that failed (their half copies stay
     /// until a Retry).
     half_copies: Mutex<Vec<String>>,
+}
+
+/// The script of a paste on the server: its process id and the try's random word in its
+/// command line (so a reused process id is never taken for it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningScript {
+    pub pid: u32,
+    pub token: String,
 }
 
 /// What an earlier try of a job on the server may have left, which the next try clears first.
@@ -34,8 +42,8 @@ pub struct EarlierTry {
     /// The file the try left cut: its part file, the file the tool named last, or the item a
     /// copy was writing.
     pub cut: Option<String>,
-    /// A paste whose connection broke: its script's process id, which may still run.
-    pub process: Option<u32>,
+    /// A paste whose connection broke: its script, which may still run.
+    pub process: Option<RunningScript>,
     /// A copy: the half copies of the items that failed.
     pub half_copies: Vec<String>,
 }
@@ -130,10 +138,11 @@ impl JobProgress {
     pub fn earlier_try(&self) -> EarlierTry {
         EarlierTry {
             cut: self.leftover(),
-            process: *self
+            process: self
                 .process
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
             half_copies: self
                 .half_copies
                 .lock()
@@ -142,14 +151,14 @@ impl JobProgress {
         }
     }
 
-    /// Notes the process id of a paste's script while it may run.
+    /// Notes a paste's script while it may run.
     ///
-    /// @param pid the id, or None once it ended.
-    pub(crate) fn set_process(&self, pid: Option<u32>) {
+    /// @param script the script, or None once it ended.
+    pub(crate) fn set_process(&self, script: Option<RunningScript>) {
         *self
             .process
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = pid;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = script;
     }
 
     /// Notes the half copy of a copy item that failed.

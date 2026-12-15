@@ -15,8 +15,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use russh::ChannelMsg;
-use russh::client::Handle;
+use russh::client::{Handle, Msg};
+use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
 use russh_sftp::client::SftpSession;
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::protocol::StatusCode;
@@ -675,15 +675,7 @@ pub(crate) async fn run<O: CommandOutput>(
     progress: &JobProgress,
     mut heard: impl FnMut(&O, &[O::Line]),
 ) -> Result<Ran, String> {
-    let channel = handle
-        .channel_open_session()
-        .await
-        .map_err(|error| command_stopped(&errors::ssh_text(&error)))?;
-    let (mut reading, writing) = channel.split();
-    writing
-        .exec(true, command)
-        .await
-        .map_err(|error| command_stopped(&errors::ssh_text(&error)))?;
+    let (mut reading, writing) = open_exec(handle, command).await?;
     let sending = async {
         if !input.is_empty() {
             writing.data(input).await?;
@@ -742,14 +734,7 @@ pub(crate) async fn run<O: CommandOutput>(
         }
         // More input goes only after the first input went, in order.
         if sent && !input_closed {
-            let more = output.take_input();
-            if !more.is_empty() {
-                let _ = writing.data(more.as_slice()).await;
-            }
-            if output.input_complete() {
-                let _ = writing.eof().await;
-                input_closed = true;
-            }
+            input_closed = send_more(&writing, output).await;
         }
     };
     let _ = tokio::time::timeout(CLOSE_WAIT, writing.close()).await;
@@ -759,6 +744,46 @@ pub(crate) async fn run<O: CommandOutput>(
         return Ok(Ran::Stopped);
     }
     Ok(Ran::Ended(ended))
+}
+
+/// Opens an exec channel and starts a command on it.
+///
+/// @param handle the SSH session.
+/// @param command the command line.
+/// @return the channel's halves, or "The command stopped: <reason>".
+async fn open_exec(
+    handle: &Handle<Client>,
+    command: &str,
+) -> Result<(ChannelReadHalf, ChannelWriteHalf<Msg>), String> {
+    let channel = handle
+        .channel_open_session()
+        .await
+        .map_err(|error| command_stopped(&errors::ssh_text(&error)))?;
+    let (reading, writing) = channel.split();
+    writing
+        .exec(true, command)
+        .await
+        .map_err(|error| command_stopped(&errors::ssh_text(&error)))?;
+    Ok((reading, writing))
+}
+
+/// Sends the standard input a command's output asks for now, and the end of input once all of
+/// it went.
+///
+/// @param writing the channel's writing half.
+/// @param output what the command printed so far.
+/// @return true once the end of input was sent.
+async fn send_more<O: CommandOutput>(writing: &ChannelWriteHalf<Msg>, output: &mut O) -> bool {
+    let more = output.take_input();
+    if !more.is_empty() {
+        // A command that stopped reading ends with its own status.
+        let _ = writing.data(more.as_slice()).await;
+    }
+    if !output.input_complete() {
+        return false;
+    }
+    let _ = writing.eof().await;
+    true
 }
 
 /// Stops a tool: `kill -TERM <pid>` on another exec channel.
