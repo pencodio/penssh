@@ -22,6 +22,7 @@ use russh::client::Handle;
 use super::{TransferDone, Transfers, lock};
 use crate::archive::remote::{self, Server};
 use crate::archive::{self, ArchiveTools, CompressDone, ExtractDone, JobError, JobProgress, names};
+use crate::jobs::progress::EarlierTry;
 use crate::jobs::{JobRequest, JobStart};
 use crate::paste::{self, PasteDone, PasteEntry, PasteKind};
 use crate::sftp::{Folder, Side};
@@ -457,7 +458,8 @@ impl Transfers {
 /// @param request what to do.
 /// @param refresh the pane to list again when it ends.
 /// @param progress the try's counters and stop flag.
-/// @param cleanup a file an earlier try left cut.
+/// @param cleanup what an earlier try left: a cut file, and for a paste also a script that may
+///   still run and the half copies of failed items.
 /// @param done where Checking and the tool's messages report.
 /// @return the report of how the job ended.
 async fn run_remotely(
@@ -466,16 +468,19 @@ async fn run_remotely(
     request: JobRequest,
     refresh: PaneRefresh,
     progress: Arc<JobProgress>,
-    cleanup: Option<String>,
+    cleanup: EarlierTry,
     done: &tokio::sync::mpsc::UnboundedSender<TransferDone>,
 ) -> JobDone {
-    if let Some(path) = &cleanup {
-        if matches!(request, JobRequest::Paste { .. }) {
-            // The item a copy was writing when the connection broke (never a move's target).
-            let _ = crate::sftp::remote::delete(&server.sftp, path).await;
-        } else {
-            remote::remove_leftover(&server.sftp, path).await;
+    if matches!(request, JobRequest::Paste { .. }) {
+        if let Err(reason) = pasting::clear_earlier(server, cleanup, &progress).await {
+            return JobDone::Pasted {
+                row,
+                refresh,
+                result: Err(JobError::Failed(reason)),
+            };
         }
+    } else if let Some(path) = &cleanup.cut {
+        remote::remove_leftover(&server.sftp, path).await;
     }
     match request {
         JobRequest::Compress {

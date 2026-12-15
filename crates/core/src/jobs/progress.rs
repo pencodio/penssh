@@ -21,6 +21,23 @@ pub struct JobProgress {
     /// A paste on the server: the sources of the items that arrived, which a Retry leaves out
     /// (also after a lost connection, when the job's task is stopped before it reports).
     finished: Mutex<Vec<String>>,
+    /// A paste on the server: the script's process id while it may run.
+    process: Mutex<Option<u32>>,
+    /// A copy on the server: the targets of the items that failed (their half copies stay
+    /// until a Retry).
+    half_copies: Mutex<Vec<String>>,
+}
+
+/// What an earlier try of a job on the server may have left, which the next try clears first.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EarlierTry {
+    /// The file the try left cut: its part file, the file the tool named last, or the item a
+    /// copy was writing.
+    pub cut: Option<String>,
+    /// A paste whose connection broke: its script's process id, which may still run.
+    pub process: Option<u32>,
+    /// A copy: the half copies of the items that failed.
+    pub half_copies: Vec<String>,
 }
 
 /// What a job has done so far.
@@ -105,6 +122,55 @@ impl JobProgress {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(source.to_owned());
+    }
+
+    /// What this try leaves for the next one to clear.
+    ///
+    /// @return the cut file, the script that may still run and the half copies.
+    pub fn earlier_try(&self) -> EarlierTry {
+        EarlierTry {
+            cut: self.leftover(),
+            process: *self
+                .process
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            half_copies: self
+                .half_copies
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        }
+    }
+
+    /// Notes the process id of a paste's script while it may run.
+    ///
+    /// @param pid the id, or None once it ended.
+    pub(crate) fn set_process(&self, pid: Option<u32>) {
+        *self
+            .process
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = pid;
+    }
+
+    /// Notes the half copy of a copy item that failed.
+    ///
+    /// @param target the item's target path.
+    pub(crate) fn add_half_copy(&self, target: String) {
+        self.half_copies
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(target);
+    }
+
+    /// Keeps what an earlier try left, for the next try, when this try could not clear it.
+    ///
+    /// @param earlier what the earlier try left.
+    pub(crate) fn keep_earlier(&self, earlier: EarlierTry) {
+        self.set_leftover(earlier.cut);
+        self.set_process(earlier.process);
+        for half in earlier.half_copies {
+            self.add_half_copy(half);
+        }
     }
 
     /// Sets the bytes to do.

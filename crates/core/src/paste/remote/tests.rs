@@ -1,15 +1,17 @@
 //! Unit tests of a paste on the server: the script and its input, reading what it prints and
-//! how a job ends, the line-break refusal, and which failed renames `mv` may take over.
+//! how a job ends, the line-break refusal, which failed renames `mv` may take over, and how the
+//! script of a try that broke is stopped.
 
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::protocol::{Status, StatusCode};
 
 use super::{
-    ItemOutcome, RenameFailure, ScriptLine, ScriptOutput, command, line_break_refusal, paths_input,
-    rename_failure, script,
+    EARLIER_RUNNING, ItemOutcome, ScriptLine, ScriptOutput, command, job_or_refuse,
+    line_break_refusal, pair_input, script, stop_answer, stop_command,
 };
 use crate::archive::remote::{CONNECTION_LOST, CommandOutput, Ended};
-use crate::paste::{PasteEntry, PasteKind};
+use crate::paste::{PasteEntry, PasteKind, Prepared};
+use crate::sftp::remote::RenameError;
 use crate::transfer::conflict::FILE_EXISTS;
 
 /// An item of a job.
@@ -24,6 +26,17 @@ fn entry(name: &str) -> PasteEntry {
         folder: false,
         here: false,
     }
+}
+
+/// The (source, target) pairs of items copied from /srv/www into /srv/b.
+///
+/// @param names the target names.
+/// @return the pairs.
+fn pairs(names: &[&str]) -> Vec<(String, String)> {
+    names
+        .iter()
+        .map(|name| (format!("/srv/www/{name}"), format!("/srv/b/{name}")))
+        .collect()
 }
 
 /// Reads a piece of standard output.
@@ -47,6 +60,9 @@ fn the_script_copies_or_moves_each_pair_and_never_over_a_name() {
         "trap 'if [ -n \"$c\" ]; then kill \"$c\" 2>/dev/null; wait \"$c\" 2>/dev/null; fi; if \
          [ -n \"$w\" ]; then rm -rf -- \"$d\"; fi; exit 143' TERM;"
     ));
+    // A copy that failed keeps its half copy (owner, 2026-12-15): rm only in the trap.
+    assert_eq!(copy.matches("rm -rf").count(), 1);
+    assert!(copy.contains("else c=; w=; printf 'penssh-failed %s\\n'"));
     let moving = script(PasteKind::Move);
     assert!(moving.contains("mv -- \"$s\" \"$d\" 2>&1 >/dev/null & c=$!;"));
     // A move never removes its target.
@@ -60,47 +76,53 @@ fn the_script_copies_or_moves_each_pair_and_never_over_a_name() {
 
 #[test]
 fn the_paths_go_on_standard_input_as_they_are() {
-    let pairs = vec![
-        ("/srv/www/it's.txt".to_owned(), "/srv/b/it's.txt".to_owned()),
-        ("/srv/www/-x".to_owned(), "/srv/b/-x".to_owned()),
-        (
-            "/srv/www/Ảnh \\ 1".to_owned(),
-            "/srv/b/Ảnh \\ 1 (1)".to_owned(),
-        ),
-    ];
     assert_eq!(
-        String::from_utf8(paths_input(&pairs)).unwrap(),
-        "/srv/www/it's.txt\n/srv/b/it's.txt\n/srv/www/-x\n/srv/b/-x\n/srv/www/Ảnh \\ 1\n/srv/b/Ảnh \
-         \\ 1 (1)\n"
+        String::from_utf8(pair_input("/srv/www/it's.txt", "/srv/b/it's.txt")).unwrap(),
+        "/srv/www/it's.txt\n/srv/b/it's.txt\n"
+    );
+    assert_eq!(
+        String::from_utf8(pair_input("/srv/www/Ảnh \\ -1", "/srv/b/Ảnh \\ -1 (1)")).unwrap(),
+        "/srv/www/Ảnh \\ -1\n/srv/b/Ảnh \\ -1 (1)\n"
+    );
+}
+
+#[test]
+fn the_next_item_goes_to_the_script_only_after_the_last_one_ended() {
+    let mut output = ScriptOutput::new(PasteKind::Copy, pairs(&["a", "b"]));
+    assert_eq!(
+        String::from_utf8(output.take_input()).unwrap(),
+        "/srv/www/a\n/srv/b/a\n"
+    );
+    assert!(!output.input_complete());
+    hear(&mut output, "penssh-pid 9\npenssh-start /srv/b/a\n");
+    assert!(
+        output.take_input().is_empty(),
+        "nothing more while a is copied"
+    );
+    hear(&mut output, "penssh-failed /srv/b/a\n");
+    assert_eq!(
+        String::from_utf8(output.take_input()).unwrap(),
+        "/srv/www/b\n/srv/b/b\n"
+    );
+    assert!(
+        output.input_complete(),
+        "b was the last item: the input can end"
     );
 }
 
 #[test]
 fn names_with_a_line_break_are_refused() {
-    let entries = vec![entry("a.txt"), entry("b\nc.txt")];
-    let pairs: Vec<(String, String)> = entries
-        .iter()
-        .map(|item| (item.source.clone(), format!("/srv/b/{}", item.name)))
-        .collect();
     assert_eq!(
-        line_break_refusal(&pairs, &entries).as_deref(),
+        line_break_refusal(&entry("b\nc.txt"), "/srv/b").as_deref(),
         Some("b\nc.txt has a line break in its name, which the server's tools cannot take.")
     );
-    let plain = vec![entry("a.txt")];
-    let into_odd = vec![("/srv/www/a.txt".to_owned(), "/srv/x\ny/a.txt".to_owned())];
-    assert!(line_break_refusal(&into_odd, &plain).is_some());
-    let fine = vec![("/srv/www/a.txt".to_owned(), "/srv/b/a.txt".to_owned())];
-    assert_eq!(line_break_refusal(&fine, &plain), None);
+    assert!(line_break_refusal(&entry("a.txt"), "/srv/x\ny").is_some());
+    assert_eq!(line_break_refusal(&entry("a.txt"), "/srv/b"), None);
 }
 
 #[test]
 fn the_output_ends_each_item_with_its_reason() {
-    let targets = vec![
-        "/srv/b/it's".to_owned(),
-        "/srv/b/-x".to_owned(),
-        "/srv/b/Ảnh".to_owned(),
-    ];
-    let mut output = ScriptOutput::new(PasteKind::Copy, targets);
+    let mut output = ScriptOutput::new(PasteKind::Copy, pairs(&["it's", "-x", "Ảnh"]));
     assert_eq!(
         hear(&mut output, "penssh-pid 4242\npenssh-start /srv/b/it"),
         vec![ScriptLine::Pid(4242)]
@@ -143,8 +165,7 @@ fn the_output_ends_each_item_with_its_reason() {
 
 #[test]
 fn a_job_that_did_not_end_every_item_fails() {
-    let targets = vec!["/srv/b/a".to_owned(), "/srv/b/c".to_owned()];
-    let mut output = ScriptOutput::new(PasteKind::Move, targets.clone());
+    let mut output = ScriptOutput::new(PasteKind::Move, pairs(&["a", "c"]));
     hear(
         &mut output,
         "penssh-pid 7\npenssh-start /srv/b/a\npenssh-failed /srv/b/a\n",
@@ -169,7 +190,7 @@ fn a_job_that_did_not_end_every_item_fails() {
         output.end(Ended::Exited(2)),
         Err("sh: 1: Syntax error".to_owned())
     );
-    let mut whole = ScriptOutput::new(PasteKind::Move, targets);
+    let mut whole = ScriptOutput::new(PasteKind::Move, pairs(&["a", "c"]));
     hear(
         &mut whole,
         "penssh-pid 7\npenssh-start /srv/b/a\npenssh-done /srv/b/a\npenssh-start /srv/b/c\n\
@@ -191,16 +212,47 @@ fn only_the_generic_failure_of_a_rename_goes_to_mv() {
             language_tag: String::new(),
         })
     };
-    assert!(matches!(
-        rename_failure(&status(StatusCode::Failure)),
-        RenameFailure::Generic(_)
-    ));
-    assert!(matches!(
-        rename_failure(&status(StatusCode::PermissionDenied)),
-        RenameFailure::Other(_)
-    ));
-    assert!(matches!(
-        rename_failure(&status(StatusCode::NoSuchFile)),
-        RenameFailure::Other(_)
-    ));
+    assert!(RenameError::of(&status(StatusCode::Failure)).generic);
+    assert!(!RenameError::of(&status(StatusCode::PermissionDenied)).generic);
+    assert!(!RenameError::of(&status(StatusCode::NoSuchFile)).generic);
+}
+
+#[test]
+fn a_retry_stops_the_script_of_the_try_that_broke_and_waits_for_its_end() {
+    let line = stop_command(4242);
+    // The id is an argument of the script, never part of it.
+    assert!(line.starts_with("sh -c '"));
+    assert!(line.ends_with("' sh 4242"));
+    // Only a PenSSH script is touched; TERM first, KILL later, and it waits for the end.
+    assert!(line.contains("*penssh-pid*"));
+    assert!(line.contains("kill -TERM \"$p\""));
+    assert!(line.contains("kill -KILL \"$p\""));
+    assert!(line.contains("while kill -0 \"$p\""));
+    assert_eq!(stop_answer(b"penssh-ended\n"), Ok(()));
+    assert_eq!(
+        stop_answer(b"penssh-alive\n"),
+        Err(EARLIER_RUNNING.to_owned())
+    );
+    assert_eq!(
+        stop_answer(b"penssh-unknown\n"),
+        Err(EARLIER_RUNNING.to_owned())
+    );
+    assert_eq!(stop_answer(b""), Err(EARLIER_RUNNING.to_owned()));
+}
+
+#[test]
+fn an_item_with_a_line_break_is_refused_before_the_job_is_made() {
+    let mut prepared = Prepared::default();
+    job_or_refuse(&mut prepared, entry("a.txt"), "/srv/b");
+    job_or_refuse(&mut prepared, entry("b\nc.txt"), "/srv/b");
+    let names: Vec<&str> = prepared.job.iter().map(|item| item.name.as_str()).collect();
+    assert_eq!(names, ["a.txt"]);
+    assert_eq!(
+        prepared.failed,
+        [(
+            "b\nc.txt".to_owned(),
+            "b\nc.txt has a line break in its name, which the server's tools cannot take."
+                .to_owned()
+        )]
+    );
 }

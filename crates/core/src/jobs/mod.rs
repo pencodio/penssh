@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use crate::archive::remote::CONNECTION_LOST;
 use crate::archive::{CompressDone, ExtractDone, JobProgress};
+use crate::jobs::progress::EarlierTry;
 use crate::paste::{PasteDone, PasteEntry, PasteKind, not_removed_line};
 use crate::sftp::{Folder, Side};
 use crate::ssh::LogLevel;
@@ -93,8 +94,8 @@ pub struct JobStart {
     pub request: JobRequest,
     /// The try's counters and stop flag.
     pub progress: Arc<JobProgress>,
-    /// A file on the server an earlier try left cut, to delete before this try runs.
-    pub cleanup: Option<String>,
+    /// What an earlier try left on the server, to clear before this try runs.
+    pub cleanup: EarlierTry,
 }
 
 /// The job rows of one window.
@@ -167,7 +168,7 @@ impl JobList {
             started: None,
             samples: VecDeque::new(),
             last: None,
-            leftover: None,
+            leftover: EarlierTry::default(),
         });
     }
 
@@ -211,7 +212,7 @@ impl JobList {
                 side,
                 request: row.request.clone(),
                 progress: row.progress.clone(),
-                cleanup: row.leftover.take(),
+                cleanup: std::mem::take(&mut row.leftover),
             });
         }
         started
@@ -300,7 +301,7 @@ impl JobList {
             return None;
         }
         found.last = Some(found.progress.counts());
-        found.leftover = found.progress.leftover();
+        found.leftover = found.progress.earlier_try();
         // A Retry of a paste on the server leaves out the items that arrived.
         let finished = found.progress.finished_items();
         if phase == Phase::Failed

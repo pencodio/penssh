@@ -613,6 +613,21 @@ pub(crate) trait CommandOutput {
     ///
     /// @return the id, or None before the line came.
     fn process_id(&self) -> Option<u32>;
+
+    /// Standard input to send now, after the output heard so far (a paste on the server hands
+    /// over its next item once the last one ended).
+    ///
+    /// @return the bytes; empty when there is nothing new.
+    fn take_input(&mut self) -> Vec<u8> {
+        Vec::new()
+    }
+
+    /// Tells whether all the standard input was handed over, so the end of input can be sent.
+    ///
+    /// @return true once nothing more will come.
+    fn input_complete(&self) -> bool {
+        true
+    }
 }
 
 impl CommandOutput for Output {
@@ -646,7 +661,8 @@ pub(crate) enum Ran {
 ///
 /// @param handle the SSH session.
 /// @param command the command line.
-/// @param input the standard input (then end of input).
+/// @param input the first standard input; then what [`CommandOutput::take_input`] gives, and
+///   the end of input once [`CommandOutput::input_complete`] says so.
 /// @param output what the tool printed so far.
 /// @param progress the try's stop flag.
 /// @param heard called after each piece of output with the lines it finished.
@@ -672,10 +688,11 @@ pub(crate) async fn run<O: CommandOutput>(
         if !input.is_empty() {
             writing.data(input).await?;
         }
-        writing.eof().await
+        Ok::<(), russh::Error>(())
     };
     tokio::pin!(sending);
     let mut sent = false;
+    let mut input_closed = false;
     let mut ticks = tokio::time::interval(STOP_CHECK);
     let mut status: Option<u32> = None;
     // Once stopping: the time to give up waiting (for the pid line, then for the end).
@@ -721,6 +738,17 @@ pub(crate) async fn run<O: CommandOutput>(
                     kill(handle, pid).await;
                     give_up = Some(Instant::now() + KILL_WAIT);
                 }
+            }
+        }
+        // More input goes only after the first input went, in order.
+        if sent && !input_closed {
+            let more = output.take_input();
+            if !more.is_empty() {
+                let _ = writing.data(more.as_slice()).await;
+            }
+            if output.input_complete() {
+                let _ = writing.eof().await;
+                input_closed = true;
             }
         }
     };

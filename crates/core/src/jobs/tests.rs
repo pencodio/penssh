@@ -604,7 +604,7 @@ fn a_lost_connection_fails_remote_rows_and_retry_deletes_what_they_left() {
     jobs.add(2, Side::Local, compress("Holiday.zip"));
     jobs.add(3, Side::Remote, extract("site.tar.gz", Some(10)));
     let started = jobs.start(now);
-    assert!(started.iter().all(|job| job.cleanup.is_none()));
+    assert!(started.iter().all(|job| job.cleanup.cut.is_none()));
     let remote = started
         .iter()
         .find(|job| job.row == 1)
@@ -648,7 +648,7 @@ fn a_lost_connection_fails_remote_rows_and_retry_deletes_what_they_left() {
     let again = jobs.start(now).pop().expect("the retried compress starts");
     assert_eq!(again.row, 1);
     assert_eq!(
-        again.cleanup.as_deref(),
+        again.cleanup.cut.as_deref(),
         Some("/srv/.logs.tar.gz.penssh-part")
     );
     assert_eq!(again.progress.leftover(), None, "a new try starts clean");

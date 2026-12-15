@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::progress::EarlierTry;
 use super::{JobRequest, ON_THE_SERVER};
 use crate::archive::{JobProgress, ProgressCounts};
 use crate::paste::{PasteKind, items_text, not_removed_note, renamed_note};
@@ -52,9 +53,9 @@ pub struct JobRow {
     pub(super) samples: VecDeque<(Instant, u64)>,
     /// The counters when the try ended (a Done or Failed row keeps its bar).
     pub(super) last: Option<ProgressCounts>,
-    /// A job on the server whose try was cut (a lost connection): its part file or the file
-    /// the tool named last, which the next try deletes first.
-    pub(super) leftover: Option<String>,
+    /// A job on the server whose try was cut (a lost connection) or a copy with failed items:
+    /// what the next try clears first.
+    pub(super) leftover: EarlierTry,
 }
 
 impl JobRow {

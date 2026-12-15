@@ -484,12 +484,54 @@ pub async fn create_folder(sftp: &SftpSession, path: &str) -> Result<(), String>
 /// @param to the new path.
 /// @return the reason as a sentence when it failed.
 pub async fn rename(sftp: &SftpSession, from: &str, to: &str) -> Result<(), String> {
-    match sftp.symlink_metadata(to).await {
-        Ok(_) => return Err("A file or folder with that name already exists.".to_owned()),
-        Err(Error::Status(status)) if status.status_code == StatusCode::NoSuchFile => {}
-        Err(error) => return Err(text(&error)),
+    rename_entry(sftp, from, to)
+        .await
+        .map_err(|error| error.reason)
+}
+
+/// Why a rename failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenameError {
+    /// The reason as a sentence.
+    pub reason: String,
+    /// The server answered with its generic failure (most often: another file system), which
+    /// a paste of a cut hands to `mv` (docs/spec.md, Milestone 13, "Server copy and move").
+    pub generic: bool,
+}
+
+impl RenameError {
+    /// The error of a failed SFTP request.
+    ///
+    /// @param error the error.
+    /// @return its sentence, and whether it is the generic failure.
+    pub fn of(error: &Error) -> RenameError {
+        RenameError {
+            reason: text(error),
+            generic: matches!(error, Error::Status(status) if status.status_code == StatusCode::Failure),
+        }
     }
-    sftp.rename(from, to).await.map_err(|error| text(&error))
+}
+
+/// Renames an entry, never over an existing one, and tells the generic failure apart.
+///
+/// @param sftp the session.
+/// @param from the current path.
+/// @param to the new path.
+/// @return why it failed, if it did.
+pub async fn rename_entry(sftp: &SftpSession, from: &str, to: &str) -> Result<(), RenameError> {
+    match sftp.symlink_metadata(to).await {
+        Ok(_) => {
+            return Err(RenameError {
+                reason: "A file or folder with that name already exists.".to_owned(),
+                generic: false,
+            });
+        }
+        Err(Error::Status(status)) if status.status_code == StatusCode::NoSuchFile => {}
+        Err(error) => return Err(RenameError::of(&error)),
+    }
+    sftp.rename(from, to)
+        .await
+        .map_err(|error| RenameError::of(&error))
 }
 
 /// Deletes an entry for good: a folder with everything in it, a symlink as a link (never

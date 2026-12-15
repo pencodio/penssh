@@ -5,21 +5,26 @@
 //! `archive::remote::run`), so nothing travels through the PC.
 //!
 //! - The script prints `penssh-pid $$` first, then reads the source and target paths from
-//!   standard input, two lines per item (the login shell never parses a path). For each item it
-//!   prints `penssh-exists <target>` (the name was taken meanwhile), or `penssh-start <target>`
-//!   and then `penssh-done` or `penssh-failed`. The tool's error output goes to standard output
-//!   too, so its first line comes before the item's `penssh-failed` line.
+//!   standard input, two lines per item (the login shell never parses a path). PenSSH sends the
+//!   next item only once the last one ended, so a script whose connection broke does at most
+//!   the item it is on. For each item it prints `penssh-exists <target>` (the name was taken
+//!   meanwhile), or `penssh-start <target>` and then `penssh-done` or `penssh-failed`. The
+//!   tool's error output goes to standard output too, so its first line comes before the item's
+//!   `penssh-failed` line. A failed item keeps what the tool wrote.
 //! - The tool runs in the background and the script waits for it, with a trap that passes
-//!   `kill -TERM` (Cancel, a closing window) on to it. A copy then removes the item it was
-//!   writing; a copy that failed removes its half copy too (only a target the script made). A
-//!   move never removes its target: `mv` across file systems removes the source only after the
-//!   copy, so a target it stopped in may already hold files that left the source.
+//!   `kill -TERM` (Cancel, a closing window, a Retry after a lost connection) on to it. A copy
+//!   then removes the item it was writing. A move never removes its target (owner, 2026-12-15):
+//!   `mv` across file systems removes the source only after the copy, so a target it stopped in
+//!   may already hold files that left the source.
+//! - A Retry after a lost connection first stops the script of the try that broke, which the
+//!   server keeps running, and waits until it ended ([`stop_command`]).
 
 use std::collections::HashMap;
 
+use russh::ChannelMsg;
+use russh::client::Handle;
 use russh_sftp::client::SftpSession;
-use russh_sftp::client::error::Error as SftpError;
-use russh_sftp::protocol::{FileAttributes, StatusCode};
+use russh_sftp::protocol::FileAttributes;
 
 use super::{
     ClashChoice, INTO_ITSELF, PasteDone, PasteEntry, PasteItems, PasteKind, Prepared,
@@ -29,14 +34,13 @@ use crate::archive::names::line_break_problem;
 use crate::archive::remote::{CONNECTION_LOST, CommandOutput, Ended, Ran, Server, command_stopped};
 use crate::errors;
 use crate::jobs::progress::{JobError, JobProgress};
-use crate::sftp::remote::{RemoteFs, join};
+use crate::sftp::remote::{RemoteFs, join, rename_entry};
 use crate::sftp::{Folder, Side};
+use crate::ssh::connect::Client;
 use crate::transfer::conflict::FILE_EXISTS;
 use crate::transfer::tar_stream::quote;
 use crate::transfer::walk::walk_remote;
 
-/// Why a rename fails when the name is taken.
-const NAME_TAKEN: &str = "A file or folder with that name already exists.";
 /// A line longer than this is cut (a path is never this long).
 const LINE_LIMIT: usize = 64 * 1024;
 
@@ -45,13 +49,9 @@ const LINE_LIMIT: usize = 64 * 1024;
 /// @param kind copy (`cp -RPp`) or move (`mv`).
 /// @return the script, one line.
 pub fn script(kind: PasteKind) -> String {
-    let (tool, stop_cleanup, failed_cleanup) = match kind {
-        PasteKind::Copy => (
-            "cp -RPp",
-            " if [ -n \"$w\" ]; then rm -rf -- \"$d\"; fi;",
-            " rm -rf -- \"$d\";",
-        ),
-        PasteKind::Move => ("mv", "", ""),
+    let (tool, stop_cleanup) = match kind {
+        PasteKind::Copy => ("cp -RPp", " if [ -n \"$w\" ]; then rm -rf -- \"$d\"; fi;"),
+        PasteKind::Move => ("mv", ""),
     };
     format!(
         "echo \"penssh-pid $$\"; c=; w=; \
@@ -62,7 +62,7 @@ pub fn script(kind: PasteKind) -> String {
          w=1; printf 'penssh-start %s\\n' \"$d\"; \
          {tool} -- \"$s\" \"$d\" 2>&1 >/dev/null & c=$!; \
          if wait \"$c\"; then c=; w=; printf 'penssh-done %s\\n' \"$d\"; \
-         else c=;{failed_cleanup} w=; printf 'penssh-failed %s\\n' \"$d\"; fi; \
+         else c=; w=; printf 'penssh-failed %s\\n' \"$d\"; fi; \
          done"
     )
 }
@@ -76,37 +76,25 @@ pub fn command(kind: PasteKind) -> String {
     format!("sh -c {}", quote(&script(kind)))
 }
 
-/// The standard input of a job: the source and the target path of each item, a line each.
+/// The standard input of one item: its source and target path, a line each.
 ///
-/// @param pairs (source, target) per item, without line breaks.
+/// @param source the source path, without line breaks.
+/// @param target the target path, without line breaks.
 /// @return the bytes.
-pub fn paths_input(pairs: &[(String, String)]) -> Vec<u8> {
-    let mut input = String::new();
-    for (source, target) in pairs {
-        input.push_str(source);
-        input.push('\n');
-        input.push_str(target);
-        input.push('\n');
-    }
-    input.into_bytes()
+pub fn pair_input(source: &str, target: &str) -> Vec<u8> {
+    format!("{source}\n{target}\n").into_bytes()
 }
 
-/// The refusal of items whose names or paths have a line break, which the script cannot read.
+/// The refusal of an item whose name or paths have a line break, which the script cannot read
+/// (checked before the job is made).
 ///
-/// @param pairs (source, target) per item.
-/// @param entries the items, in the same order.
+/// @param entry the item.
+/// @param to the destination folder's path.
 /// @return "<name> has a line break in its name, which the server's tools cannot take.", or
 ///   None.
-pub fn line_break_refusal(pairs: &[(String, String)], entries: &[PasteEntry]) -> Option<String> {
-    let names: Vec<String> = entries
-        .iter()
-        .flat_map(|entry| [entry.original.clone(), entry.name.clone()])
-        .collect();
-    let paths: Vec<String> = pairs
-        .iter()
-        .flat_map(|(source, target)| [source.clone(), target.clone()])
-        .collect();
-    line_break_problem(&names).or_else(|| line_break_problem(&paths))
+pub fn line_break_refusal(entry: &PasteEntry, to: &str) -> Option<String> {
+    line_break_problem(&[entry.original.clone(), entry.name.clone()])
+        .or_else(|| line_break_problem(&[entry.source.clone(), join(to, &entry.name)]))
 }
 
 /// One whole line the script printed.
@@ -139,8 +127,12 @@ pub enum ItemOutcome {
 pub struct ScriptOutput {
     /// "cp" or "mv", for the reasons.
     program: &'static str,
-    /// The items' target paths, in order.
-    targets: Vec<String>,
+    /// (source, target) per item, in order.
+    pairs: Vec<(String, String)>,
+    /// The items handed to the script so far.
+    sent: usize,
+    /// Standard input to send next.
+    input: Vec<u8>,
     pid: Option<u32>,
     /// Standard output after the last whole line.
     output: Vec<u8>,
@@ -157,18 +149,20 @@ pub struct ScriptOutput {
 }
 
 impl ScriptOutput {
-    /// Nothing heard yet.
+    /// Nothing heard yet; the first item waits to be sent.
     ///
     /// @param kind copy or move.
-    /// @param targets the items' target paths, in the order of the input.
+    /// @param pairs (source, target) per item, in order.
     /// @return the output.
-    pub fn new(kind: PasteKind, targets: Vec<String>) -> ScriptOutput {
-        ScriptOutput {
+    pub fn new(kind: PasteKind, pairs: Vec<(String, String)>) -> ScriptOutput {
+        let mut output = ScriptOutput {
             program: match kind {
                 PasteKind::Copy => "cp",
                 PasteKind::Move => "mv",
             },
-            targets,
+            pairs,
+            sent: 0,
+            input: Vec::new(),
             pid: None,
             output: Vec::new(),
             errors: Vec::new(),
@@ -176,6 +170,16 @@ impl ScriptOutput {
             next: 0,
             reason: None,
             outcomes: Vec::new(),
+        };
+        output.send_next();
+        output
+    }
+
+    /// Queues the next item for the script's standard input.
+    fn send_next(&mut self) {
+        if let Some((source, target)) = self.pairs.get(self.sent) {
+            self.input.extend(pair_input(source, target));
+            self.sent += 1;
         }
     }
 
@@ -202,7 +206,7 @@ impl ScriptOutput {
             return ScriptLine::Pid(id);
         }
         let index = self.next;
-        if let Some(target) = self.targets.get(index) {
+        if let Some((_, target)) = self.pairs.get(index) {
             let names = |word: &str| line == format!("penssh-{word} {target}").as_bytes();
             if names("start") {
                 self.reason = None;
@@ -232,13 +236,14 @@ impl ScriptOutput {
         ScriptLine::Other
     }
 
-    /// Ends the item the script is on.
+    /// Ends the item the script is on and queues the next one.
     ///
     /// @param outcome how it ended.
     fn finish(&mut self, outcome: ItemOutcome) {
         self.outcomes.push(outcome);
         self.next += 1;
         self.reason = None;
+        self.send_next();
     }
 
     /// Decides how the job ended: every item ended (each with its outcome), or the job fails
@@ -258,7 +263,7 @@ impl ScriptOutput {
             }
             Ended::Closed => return Err(CONNECTION_LOST.to_owned()),
         };
-        if self.outcomes.len() == self.targets.len() {
+        if self.outcomes.len() == self.pairs.len() {
             return Ok(self.outcomes.clone());
         }
         Err(self
@@ -290,6 +295,14 @@ impl CommandOutput for ScriptOutput {
     fn process_id(&self) -> Option<u32> {
         self.pid
     }
+
+    fn take_input(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.input)
+    }
+
+    fn input_complete(&self) -> bool {
+        self.sent == self.pairs.len() && self.input.is_empty()
+    }
 }
 
 /// Moves the whole lines of a stream out of its buffer.
@@ -313,46 +326,6 @@ fn whole_lines(pending: &mut Vec<u8>, data: &[u8]) -> Vec<Vec<u8>> {
     lines
 }
 
-/// How a rename into the destination failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RenameFailure {
-    /// The generic SFTP failure (most often another file system): `mv` may do it.
-    Generic(String),
-    /// Any other reason, for the error banner.
-    Other(String),
-}
-
-/// Sorts a failed SFTP rename.
-///
-/// @param error the error.
-/// @return Generic for the status "failure", Other with the reason otherwise.
-pub fn rename_failure(error: &SftpError) -> RenameFailure {
-    let reason = errors::sftp_text(error);
-    match error {
-        SftpError::Status(status) if status.status_code == StatusCode::Failure => {
-            RenameFailure::Generic(reason)
-        }
-        _ => RenameFailure::Other(reason),
-    }
-}
-
-/// Renames an item into the destination, never over an existing name.
-///
-/// @param sftp the session.
-/// @param from the item's path.
-/// @param to the new path.
-/// @return how it failed, if it did.
-async fn rename_into(sftp: &SftpSession, from: &str, to: &str) -> Result<(), RenameFailure> {
-    match sftp.symlink_metadata(to).await {
-        Ok(_) => return Err(RenameFailure::Other(NAME_TAKEN.to_owned())),
-        Err(SftpError::Status(status)) if status.status_code == StatusCode::NoSuchFile => {}
-        Err(error) => return Err(RenameFailure::Other(errors::sftp_text(&error))),
-    }
-    sftp.rename(from, to)
-        .await
-        .map_err(|error| rename_failure(&error))
-}
-
 /// The names in a folder on the server.
 ///
 /// @param sftp the session.
@@ -370,7 +343,8 @@ async fn names_in(sftp: &SftpSession, folder: &str) -> Result<Vec<String>, Strin
 /// Prepares a paste of server items into a folder of the same server: plans the names against
 /// the folder's entries and, for a cut, moves each item with an SFTP rename. When a rename fails
 /// with the generic failure and the server has `mv`, that item and the rest go to a move job.
-/// An item that cannot be read is left out with its reason.
+/// An item that cannot be read, or that goes to the job with a line break in its name or path,
+/// is left out with its reason.
 ///
 /// @param sftp the window's first session.
 /// @param folder the folder the items were cut or copied in.
@@ -436,24 +410,33 @@ pub async fn prepare(
     }
     let (planned, skipped) = plan(Side::Remote, entries, &existing, clash);
     prepared.skipped = skipped;
-    if kind == PasteKind::Copy {
-        prepared.job = planned;
-        return Ok(prepared);
-    }
     for entry in planned {
-        if !prepared.job.is_empty() {
-            prepared.job.push(entry);
+        let to_job = kind == PasteKind::Copy || !prepared.job.is_empty();
+        if !to_job {
+            match rename_entry(sftp, &entry.source, &join(&destination, &entry.name)).await {
+                Ok(()) => prepared.moved.push(entry),
+                Err(error) if error.generic && mv => {
+                    job_or_refuse(&mut prepared, entry, &destination)
+                }
+                Err(error) => prepared.failed.push((entry.original, error.reason)),
+            }
             continue;
         }
-        match rename_into(sftp, &entry.source, &join(&destination, &entry.name)).await {
-            Ok(()) => prepared.moved.push(entry),
-            Err(RenameFailure::Generic(_)) if mv => prepared.job.push(entry),
-            Err(RenameFailure::Generic(reason) | RenameFailure::Other(reason)) => {
-                prepared.failed.push((entry.original, reason));
-            }
-        }
+        job_or_refuse(&mut prepared, entry, &destination);
     }
     Ok(prepared)
+}
+
+/// Puts an item in the job, or leaves it out when its name or a path has a line break.
+///
+/// @param prepared the paste so far.
+/// @param entry the item.
+/// @param to the destination folder's path.
+fn job_or_refuse(prepared: &mut Prepared, entry: PasteEntry, to: &str) {
+    match line_break_refusal(&entry, to) {
+        Some(refusal) => prepared.failed.push((entry.original, refusal)),
+        None => prepared.job.push(entry),
+    }
 }
 
 /// The check when a job first starts: an item whose name was taken since the paste gets the
@@ -488,8 +471,8 @@ pub async fn check(sftp: &std::sync::Arc<SftpSession>, entries: &[PasteEntry]) -
 }
 
 /// Runs a copy or move job on the server. Each item that arrived is noted in `progress` (a
-/// Retry leaves it out); while a copy writes an item, its target is the try's leftover, which
-/// a Retry after a lost connection deletes first.
+/// Retry leaves it out). For a Retry, `progress` also keeps the script's process id while it may
+/// run, the target a copy is writing, and the half copies of the copies that failed.
 ///
 /// @param server the connection.
 /// @param entries the items with their names.
@@ -510,18 +493,15 @@ pub async fn paste(
         .iter()
         .map(|entry| (entry.source.clone(), join(to, &entry.name)))
         .collect();
-    if let Some(refusal) = line_break_refusal(&pairs, entries) {
-        return Err(JobError::Failed(refusal));
-    }
     let bytes: u64 = sizes.iter().sum();
     progress.set_files_total(u64::try_from(entries.len()).unwrap_or(u64::MAX));
     progress.set_bytes_total(bytes);
-    let targets: Vec<String> = pairs.iter().map(|(_, target)| target.clone()).collect();
-    let mut output = ScriptOutput::new(kind, targets);
+    let mut output = ScriptOutput::new(kind, pairs.clone());
+    let first = output.take_input();
     let ran = crate::archive::remote::run(
         &server.handle,
         &command(kind),
-        &paths_input(&pairs),
+        &first,
         &mut output,
         progress,
         |_, lines| {
@@ -534,7 +514,13 @@ pub async fn paste(
     let outcomes = match ran {
         Ok(Ran::Stopped) => return Err(JobError::Stopped),
         Ok(Ran::Ended(_)) if progress.stopped() => return Err(JobError::Stopped),
-        Ok(Ran::Ended(ended)) => output.end(ended).map_err(JobError::Failed)?,
+        Ok(Ran::Ended(ended)) => {
+            // Without an exit status the script may still run: a Retry stops it first.
+            if ended != Ended::Closed {
+                progress.set_process(None);
+            }
+            output.end(ended).map_err(JobError::Failed)?
+        }
         Err(reason) => return Err(JobError::Failed(reason)),
     };
     let mut done = PasteDone {
@@ -571,11 +557,13 @@ fn heard_line(
     sizes: &[u64],
     progress: &JobProgress,
 ) {
+    let target = |index: &usize| pairs.get(*index).map(|(_, target)| target.clone());
     match line {
+        ScriptLine::Pid(pid) => progress.set_process(Some(*pid)),
         ScriptLine::Started(index) => {
-            // A move's target is never deleted (see the module's doc).
+            // A move's target is never deleted (owner, 2026-12-15).
             if kind == PasteKind::Copy {
-                progress.set_leftover(pairs.get(*index).map(|(_, target)| target.clone()));
+                progress.set_leftover(target(index));
             }
         }
         ScriptLine::Done(index) => {
@@ -586,11 +574,99 @@ fn heard_line(
             }
             progress.set_leftover(None);
         }
-        ScriptLine::Failed(_) | ScriptLine::Exists(_) => {
+        ScriptLine::Failed(index) => {
+            progress.add_file();
+            progress.set_leftover(None);
+            // The half copy stays until a Retry (owner, 2026-12-15).
+            if kind == PasteKind::Copy
+                && let Some(half) = target(index)
+            {
+                progress.add_half_copy(half);
+            }
+        }
+        ScriptLine::Exists(_) => {
             progress.add_file();
             progress.set_leftover(None);
         }
-        ScriptLine::Pid(_) | ScriptLine::Other => {}
+        ScriptLine::Other => {}
+    }
+}
+
+/// Why a Retry cannot start while the script of the try that broke may still run.
+pub const EARLIER_RUNNING: &str =
+    "The earlier try may still be running on the server. Try again later.";
+/// How long stopping an earlier script may take, its own waits included.
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+/// At most this much of the stop command's answer is read.
+const STOP_ANSWER_LIMIT: usize = 4096;
+
+/// The command that stops the script of a try whose connection broke (the server does not stop
+/// a command whose connection is gone) and waits until it ended: `kill -TERM` (its trap stops
+/// the tool, and a copy removes the item it was writing), then after 5 s `kill -KILL` of its
+/// children and itself. A process is only touched when its command line is a PenSSH script
+/// (`penssh-pid`), as a process id may have been given to another program since.
+///
+/// @param pid the script's process id.
+/// @return the command line; it prints `penssh-ended`, `penssh-alive` (still running after
+///   10 s) or `penssh-unknown` (its command line could not be read).
+pub fn stop_command(pid: u32) -> String {
+    let script = "p=$1; \
+         if ! kill -0 \"$p\" 2>/dev/null; then echo penssh-ended; exit 0; fi; \
+         a=$( (tr '\\000' ' ' < /proc/\"$p\"/cmdline) 2>/dev/null || ps -o args= -p \"$p\" \
+         2>/dev/null ); \
+         case \"$a\" in *penssh-pid*) ;; '') echo penssh-unknown; exit 0;; \
+         *) echo penssh-ended; exit 0;; esac; \
+         kill -TERM \"$p\" 2>/dev/null; i=0; \
+         while kill -0 \"$p\" 2>/dev/null; do i=$((i+1)); \
+         if [ \"$i\" -eq 5 ]; then pkill -KILL -P \"$p\" 2>/dev/null; kill -KILL \"$p\" \
+         2>/dev/null; fi; \
+         if [ \"$i\" -gt 10 ]; then echo penssh-alive; exit 0; fi; sleep 1; done; \
+         echo penssh-ended";
+    format!("sh -c {} sh {pid}", quote(script))
+}
+
+/// Reads the answer of [`stop_command`].
+///
+/// @param printed what it printed.
+/// @return Ok when the script has ended, else [`EARLIER_RUNNING`].
+pub fn stop_answer(printed: &[u8]) -> Result<(), String> {
+    let ended = String::from_utf8_lossy(printed)
+        .lines()
+        .any(|line| line.trim() == "penssh-ended");
+    if ended {
+        Ok(())
+    } else {
+        Err(EARLIER_RUNNING.to_owned())
+    }
+}
+
+/// Stops the script of a try whose connection broke and waits until it ended.
+///
+/// @param handle the window's SSH session.
+/// @param pid the script's process id.
+/// @return Ok once it ended, else [`EARLIER_RUNNING`].
+pub async fn stop_earlier(handle: &Handle<Client>, pid: u32) -> Result<(), String> {
+    let asking = async {
+        let channel = handle.channel_open_session().await.ok()?;
+        let (mut reading, writing) = channel.split();
+        writing.exec(true, stop_command(pid)).await.ok()?;
+        let mut printed = Vec::new();
+        while let Some(message) = reading.wait().await {
+            match message {
+                ChannelMsg::Data { data } => {
+                    let room = STOP_ANSWER_LIMIT.saturating_sub(printed.len());
+                    printed.extend_from_slice(data.get(..data.len().min(room)).unwrap_or_default());
+                }
+                ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        let _ = writing.close().await;
+        Some(printed)
+    };
+    match tokio::time::timeout(STOP_WAIT, asking).await {
+        Ok(Some(printed)) => stop_answer(&printed),
+        _ => Err(EARLIER_RUNNING.to_owned()),
     }
 }
 

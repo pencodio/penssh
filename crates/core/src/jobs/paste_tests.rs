@@ -2,6 +2,7 @@
 
 use std::time::{Duration, Instant};
 
+use super::progress::EarlierTry;
 use super::{JobList, JobRequest};
 use crate::paste::{PasteDone, PasteEntry, PasteKind};
 use crate::sftp::{Folder, Side};
@@ -264,6 +265,8 @@ fn a_lost_connection_keeps_the_item_being_copied_for_a_retry_without_the_arrived
     job.progress.finish_item("/var/www/a");
     job.progress
         .set_leftover(Some("/var/www/backup/b".to_owned()));
+    job.progress.set_process(Some(4242));
+    job.progress.add_half_copy("/var/www/backup/x".to_owned());
     assert_eq!(jobs.connection_lost(start), vec![1]);
     let failed = view(&jobs, start);
     assert_eq!(failed.state, RowState::Failed);
@@ -274,7 +277,20 @@ fn a_lost_connection_keeps_the_item_being_copied_for_a_retry_without_the_arrived
     jobs.set_server_online(true);
     jobs.retry(1);
     let again = jobs.start(start).pop().expect("the retry starts");
-    assert_eq!(again.cleanup.as_deref(), Some("/var/www/backup/b"));
+    assert_eq!(
+        again.cleanup,
+        EarlierTry {
+            cut: Some("/var/www/backup/b".to_owned()),
+            process: Some(4242),
+            half_copies: vec!["/var/www/backup/x".to_owned()],
+        },
+        "the retry stops the old script first, then clears what it left"
+    );
+    assert_eq!(
+        again.progress.earlier_try(),
+        EarlierTry::default(),
+        "a new try starts clean"
+    );
     match again.request {
         JobRequest::Paste { entries, .. } => {
             let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();

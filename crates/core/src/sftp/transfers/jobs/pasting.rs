@@ -14,6 +14,7 @@ use super::{JobDone, PaneRefresh, STOPPED_UNEXPECTEDLY, TransferDone, Transfers}
 use crate::archive::remote::Server;
 use crate::archive::{JobError, JobProgress};
 use crate::jobs::JobRequest;
+use crate::jobs::progress::EarlierTry;
 use crate::paste::{
     ClashChoice, PasteDone, PasteEntry, PasteKind, Prepared, local, remote, what_text,
 };
@@ -307,6 +308,33 @@ pub(super) async fn name_remotely(
         entries: entries.clone(),
     }));
     Ok(entries)
+}
+
+/// Clears what an earlier try of a paste on the server left, before a Retry: first stops its
+/// script if the connection broke while it ran (the server keeps it running) and waits until it
+/// ended, then deletes the item a copy was writing and the half copies of the items that
+/// failed. A move's target is never deleted (it is never noted).
+///
+/// @param server the window's connection.
+/// @param earlier what the earlier try left.
+/// @param progress this try: it keeps `earlier` for the next Retry when the script's end
+///   cannot be confirmed.
+/// @return the row's reason when the earlier script may still run.
+pub(super) async fn clear_earlier(
+    server: &Server,
+    earlier: EarlierTry,
+    progress: &JobProgress,
+) -> Result<(), String> {
+    if let Some(pid) = earlier.process
+        && let Err(reason) = remote::stop_earlier(&server.handle, pid).await
+    {
+        progress.keep_earlier(earlier);
+        return Err(reason);
+    }
+    for path in earlier.cut.iter().chain(&earlier.half_copies) {
+        let _ = crate::sftp::remote::delete(&server.sftp, path).await;
+    }
+    Ok(())
 }
 
 /// Runs a paste job on the server after its names were checked: Checking walks the items over

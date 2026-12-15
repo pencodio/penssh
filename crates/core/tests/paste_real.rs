@@ -232,6 +232,67 @@ fn cancel_of_a_copy_stops_cp_and_leaves_no_target() {
 
 #[test]
 #[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
+fn a_retry_after_a_lost_connection_stops_the_old_script_before_it_copies_again() {
+    let (mut window, _) = ready_window();
+    let root = quoted(&window);
+    let name = window.remote.parts.last().cloned().unwrap();
+    remote_shell(&format!(
+        "cd {root} && mkdir c && head -c 1073741824 /dev/urandom > big.bin"
+    ));
+    window.handle.send(server_paste(
+        &window,
+        &["big.bin"],
+        below(&window, "c"),
+        false,
+    ));
+    // Freeze cp as soon as it starts, so the script outlives its connection, then end the
+    // connection on the server: the sshd process above the script goes, the script and cp stay.
+    let cp = format!("pgrep -f '^cp -RPp -- .*{name}/big.bi[n]'");
+    let script = remote_shell(&format!(
+        "i=0; until c=$({cp}); do i=$((i+1)); [ $i -gt 600 ] && exit 1; sleep 0.05; done; \
+         c=$(echo \"$c\" | head -n 1); kill -STOP $c; s=$(ps -o ppid= -p $c | tr -d ' '); \
+         p=$s; while [ \"$(ps -o comm= -p $p)\" != sshd ] && [ \"$p\" -gt 1 ]; do \
+         p=$(ps -o ppid= -p $p | tr -d ' '); done; kill -KILL $p; echo $s"
+    ));
+    wait_for(&window.handle, 30, "the row to fail", |snapshot| {
+        snapshot
+            .queue
+            .first()
+            .is_some_and(|row| row.state == RowState::Failed)
+    });
+    assert_eq!(
+        remote_shell(&format!("kill -0 {script} && echo running")),
+        "running",
+        "the server keeps the old script"
+    );
+    let row = wait_for(&window.handle, 5, "the failed row", |snapshot| {
+        !snapshot.queue.is_empty()
+    })
+    .queue[0]
+        .id;
+    window.handle.send(SftpCommand::RetryRow { row });
+    wait_for(&window.handle, 10, "the row to wait again", |snapshot| {
+        snapshot
+            .queue
+            .first()
+            .is_some_and(|row| row.state != RowState::Failed)
+    });
+    window.handle.send(SftpCommand::Reconnect);
+    let snapshot = wait_finished(&window, 120);
+    let log = log_of(&snapshot);
+    assert_eq!(snapshot.queue[0].state, RowState::Done, "{log:#?}");
+    assert_eq!(
+        remote_shell(&format!(
+            "kill -0 {script} 2>/dev/null || echo ended; {cp} || true; cd {root} && cmp big.bin \
+             c/big.bin && ls -A c"
+        )),
+        "ended\nbig.bin",
+        "the old script was stopped and the copy is whole, under its own name"
+    );
+}
+
+#[test]
+#[ignore = "needs ~/.ssh/servers_rsa and the cayhost-buondua server"]
 fn a_cut_pasted_into_the_local_pane_removes_the_server_files_only_when_whole() {
     let (mut window, _) = ready_window();
     let root = quoted(&window);
