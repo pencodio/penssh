@@ -20,6 +20,7 @@ use penssh_core::window_layout::{SavedWindow, WindowKind};
 use crate::main_window::folder_terminal::TerminalOrigin;
 use crate::main_window::quit::BusyWindow;
 use crate::main_window::{Banner, MainAction, MainWindow};
+use crate::sftp::clipboard::Clipboard;
 use crate::sftp::window::{SftpAction, SftpWindow};
 use crate::sftp_viewport::{EventSender, SftpEvent, SftpViewport};
 use crate::window_layout::{LayoutStart, PlacedWindow, WindowPlaces};
@@ -39,6 +40,8 @@ pub struct PensshApp {
     layout_banners: Vec<Banner>,
     /// Counts the SFTP windows opened, for their ids.
     opened: u64,
+    /// What Cut and Copy put aside, shared by every SFTP window.
+    clipboard: Clipboard,
     /// The user answered Quit in the 1.5 dialog (or nothing was left to stop): the next close
     /// request of the main window goes through.
     quit_confirmed: bool,
@@ -71,6 +74,7 @@ impl PensshApp {
             main_place: None,
             layout_banners: Vec::new(),
             opened: 0,
+            clipboard: Clipboard::new(),
             quit_confirmed: false,
             #[cfg(feature = "design-preview")]
             root_sftp: None,
@@ -170,6 +174,7 @@ impl PensshApp {
             main_place: Some(PlacedWindow::new(layout.main)),
             layout_banners,
             opened: 0,
+            clipboard: Clipboard::new(),
             quit_confirmed: false,
             #[cfg(feature = "design-preview")]
             root_sftp: None,
@@ -192,7 +197,7 @@ impl PensshApp {
             .repaint
             .clone()
             .map(|repaint| crate::sftp_viewport::window_notify(repaint, id));
-        let window = match (plan, self._engine.as_ref(), notify) {
+        let mut window = match (plan, self._engine.as_ref(), notify) {
             (Ok(plan), Some(engine), Some(notify)) => {
                 SftpWindow::connect(engine, plan, self.main.agent.keys(), places, notify)
             }
@@ -207,6 +212,7 @@ impl PensshApp {
                 notify,
             ),
         };
+        window.share_clipboard(self.clipboard.clone());
         let newest_open = self
             .sftp_windows
             .iter()

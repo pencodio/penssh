@@ -1,5 +1,5 @@
 // Design screens: 2.6, 2.6b, 2.6c, 2.6d, 2.11, 2.13, 2.16 (the row, drive and bookmark menus, with
-// the Open in terminal line).
+// the Open in terminal line and the Cut, Copy and Paste lines).
 
 //! The menus of the SFTP window: opening the context, drive and bookmarks menus and running the
 //! chosen item.
@@ -78,6 +78,21 @@ impl SftpWindow {
             );
             actions.push(MenuAction::DownloadTo);
         }
+        // Cut, Copy and Paste (screens 2.6, 2.6d, 2.16).
+        let paste_off = self.paste_blocker(side);
+        items.extend([
+            MenuItem::separator(),
+            MenuItem::new("Cut", "Ctrl+X", Some(Icon::Cut)).off_when(off, ""),
+            MenuItem::new("Copy", "Ctrl+C", Some(Icon::Copy)).off_when(off, ""),
+            MenuItem::new("Paste", "Ctrl+V", Some(Icon::Paste))
+                .off_when(paste_off.is_some(), paste_off.as_deref().unwrap_or("")),
+        ]);
+        actions.extend([
+            MenuAction::None,
+            MenuAction::Cut,
+            MenuAction::Copy,
+            MenuAction::Paste,
+        ]);
         // Compress… and, on archives, Extract here and Extract to… (screens 2.6, 2.16).
         let (archive_items, archive_actions) = self.archive_menu_lines(side);
         items.push(MenuItem::separator());
@@ -104,7 +119,7 @@ impl SftpWindow {
             actions.push(MenuAction::Permissions);
         }
         items.extend([
-            MenuItem::new("Copy path", "", Some(Icon::Copy)),
+            MenuItem::new("Copy path", "", None),
             MenuItem::separator(),
             MenuItem {
                 danger: true,
@@ -123,9 +138,12 @@ impl SftpWindow {
     /// @return the lines and what each does.
     fn empty_menu_lines(&self, side: Side, off: bool) -> (Vec<MenuItem>, Vec<MenuAction>) {
         let (terminal_line, terminal_action) = self.terminal_menu_line(side);
+        let paste_off = self.paste_blocker(side);
         (
             vec![
                 MenuItem::new("New folder", "", Some(Icon::NewFolder)).off_when(off, ""),
+                MenuItem::new("Paste", "Ctrl+V", Some(Icon::Paste))
+                    .off_when(paste_off.is_some(), paste_off.as_deref().unwrap_or("")),
                 terminal_line,
                 MenuItem::new("Refresh", "F5", Some(Icon::Refresh)).off_when(off, ""),
                 MenuItem::new("Up", "Backspace", Some(Icon::Up)).off_when(off, ""),
@@ -137,6 +155,7 @@ impl SftpWindow {
             ],
             vec![
                 MenuAction::NewFolder,
+                MenuAction::Paste,
                 terminal_action,
                 MenuAction::Refresh,
                 MenuAction::Up,
@@ -349,6 +368,9 @@ impl SftpWindow {
             MenuAction::Transfer => self.start_transfer(side, None),
             MenuAction::DownloadTo => self.pick_download_folder(),
             MenuAction::Rename => self.show_rename(side),
+            MenuAction::Cut => self.cut_or_copy(side, true),
+            MenuAction::Copy => self.cut_or_copy(side, false),
+            MenuAction::Paste => self.paste(side),
             MenuAction::OpenInTerminal => self.open_menu_terminal(side),
             MenuAction::Compress => self.show_compress(side),
             MenuAction::ExtractHere => self.extract_here(side),

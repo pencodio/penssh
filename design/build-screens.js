@@ -2051,8 +2051,13 @@ function archiveRemoteRows(selected) {
 
 var archiveMenu = menu([
   ['Open', 'Enter', '', 'file'],
+  ['Open in terminal', '', '', 'terminal'],
   ['Download to D:\\Photos\\2026', '', '', 'download'],
   ['Download to…', '', '', 'download'],
+  'sep',
+  ['Cut', 'Ctrl+X', '', 'cut'],
+  ['Copy', 'Ctrl+C', '', 'copy'],
+  ['Paste', 'Ctrl+V', '', 'paste'],
   'sep',
   ['Compress…', '', '', 'archive'],
   ['Extract here', '', 'hov', 'archive'],
@@ -2060,10 +2065,10 @@ var archiveMenu = menu([
   'sep',
   ['Rename', 'F2', '', ''],
   ['Permissions…', '', '', 'lock'],
-  ['Copy path', '', '', 'copy'],
+  ['Copy path', '', '', ''],
   'sep',
   ['Delete', 'Del', 'danger', 'trash']
-], 760, 179, 236);
+], 760, 99, 236);
 
 screens.push({
   number: '2.16', file: '2.16-archive-menu.html', title: 'SFTP · Right-click on an archive', size: [1100, 640],

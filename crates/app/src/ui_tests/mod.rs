@@ -38,6 +38,7 @@ use crate::sftp::window::{BottomTab, SftpDialog, SftpWindow};
 
 mod archives;
 mod bookmarks;
+mod clipboard;
 mod dialogs;
 mod drag_out;
 mod explorer_drop;

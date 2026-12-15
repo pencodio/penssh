@@ -4135,6 +4135,24 @@ for all of "Questions for the owner" that day.
     taken after that, before the job starts, gets the next free name whatever the choice.
   - Until step 5, a `Paste` of server items into the remote pane only logs "Pasting on the server
     is not available yet." (the fixture window already answers it in memory).
+- Built in step 3 (app, internal clipboard only), for step 4 to plug the Windows side into:
+  - `crates/app/src/sftp/clipboard.rs`: `Clipboard` (`Arc<Mutex<..>>`, made once by `PensshApp`
+    and given to each window with `SftpWindow::share_clipboard`), `ClipContent { items, cut,
+    origin }` with `Origin { window: Option<u64>, server, host }` (`window: None` is for items
+    another program copied: no window fades them), `Clipboard::set`, `clear`, `read`,
+    `content`, `summary`, and `ClipboardLink` (drops a window's server items when the window
+    closes). `paste_blocker(&PasteCheck)` gives the Paste tooltips.
+  - Step 4 adds: the write of `CF_HDROP` and text next to `Clipboard::set` in
+    `SftpWindow::cut_or_copy` (`window/clip.rs`); a read of the Windows clipboard (sequence
+    number rule) before `paste_blocker` and `paste` that replaces the content with
+    `Clipboard::set` (`origin.window: None`); and clearing the Windows clipboard in
+    `Clipboard::clear` callers (`clear_clipboard`, the paste of a cut).
+  - Ctrl+X, Ctrl+C and Ctrl+V arrive from winit as `Event::Cut`, `Copy` and `Paste(text)`, not
+    as key events, and `Paste` only when the Windows clipboard holds text (`clipboard_keys`,
+    `window/clip.rs`, reads both). Files copied in Explorer have no text, so step 4 must turn
+    `egui_winit`'s `clipboard_shortcuts` off or read the Ctrl+V key itself for Explorer's files.
+  - `cp` and `mv` in `ArchiveTools` (step 5) give the "cp was not found" tooltips; until then
+    Paste of server items is off only for `NoCommands`.
 
 ### Secrets
 

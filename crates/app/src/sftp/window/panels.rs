@@ -55,12 +55,13 @@ enum LogTool {
 impl SftpWindow {
     // ------------------------------------------------------------------ status bar and banners
 
-    /// Draws the status bar at the bottom of the window: only the connection status, at the
-    /// right (`.statusbar`, `.status`). Each pane has its own terminal button.
+    /// Draws the status bar at the bottom of the window: what waits on the clipboard at the
+    /// left and the connection status at the right (`.statusbar`, `.status`). Each pane has
+    /// its own terminal button.
     ///
     /// @param ui the window.
     /// @param rect the status bar.
-    pub(super) fn status_bar(&self, ui: &mut Ui, rect: Rect) {
+    pub(super) fn status_bar(&mut self, ui: &mut Ui, rect: Rect) {
         let theme = theme();
         ui.painter().rect_filled(rect, 0.0, theme.surface);
         pen::hline(ui, rect.left(), rect.right(), rect.top(), theme.line);
@@ -72,6 +73,18 @@ impl SftpWindow {
             |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.with_layout(pen::row_from_right(), |ui| self.status(ui));
+            },
+        );
+        // What waits on the clipboard sits at the left end (screens 2.21, 2.21b); its 28-point
+        // clear button needs the whole height of the bar.
+        pen::place(
+            ui,
+            rect.shrink2(Vec2::new(12.0, 0.0)),
+            pen::row(),
+            "sftp-clipboard-status",
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                self.clipboard_status(ui);
             },
         );
     }

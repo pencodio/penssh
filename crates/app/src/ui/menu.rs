@@ -25,7 +25,7 @@ pub struct MenuItem {
     /// A tick in front (the chosen drive, "Show hidden files").
     pub checked: bool,
     /// Off: grey, not clickable, and this text as a tooltip ("" for none).
-    pub disabled: Option<&'static str>,
+    pub disabled: Option<String>,
     /// A tooltip of a line that is on (the full path of a bookmark).
     pub tooltip: Option<String>,
     /// A long label is cut in the middle instead of at the end (paths).
@@ -71,9 +71,9 @@ impl MenuItem {
     /// @param off true to turn it off.
     /// @param tooltip why it is off ("" for no tooltip).
     /// @return the line.
-    pub fn off_when(mut self, off: bool, tooltip: &'static str) -> MenuItem {
+    pub fn off_when(mut self, off: bool, tooltip: &str) -> MenuItem {
         if off {
-            self.disabled = Some(tooltip);
+            self.disabled = Some(tooltip.to_owned());
         }
         self
     }
@@ -276,7 +276,7 @@ impl Menu {
             Vec2::new(self.width - 12.0, theme.menu_item_height),
             if off { Sense::hover() } else { Sense::click() },
         );
-        let response = match (item.disabled, item.tooltip.as_deref()) {
+        let response = match (item.disabled.as_deref(), item.tooltip.as_deref()) {
             (Some(tooltip), _) if !tooltip.is_empty() => response.on_hover_text(tooltip),
             (None, Some(tooltip)) => response.on_hover_text(tooltip),
             _ => response,

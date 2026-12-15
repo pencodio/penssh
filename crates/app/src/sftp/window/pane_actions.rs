@@ -1,9 +1,11 @@
-// Design screens: 2.1, 2.6, 2.6b, 2.9, 2.14, 2.15 (what a click, a key or a button does in a pane).
+// Design screens: 2.1, 2.6, 2.6b, 2.9, 2.14, 2.15 (what a click, a key or a button does in a pane),
+// 2.20 and 2.21 (Ctrl+X, Ctrl+C and Ctrl+V).
 
 //! What the SFTP window does with the events of its panes and its keys: opening, going up and
 //! back, refreshing, copying paths, and starting a transfer.
 
 use super::BottomTab;
+use super::clip::ClipKey;
 use super::{
     Event, Folder, Key, KeyOutcome, ListKind, Modifiers, Opened, Pane, PaneEvent, PathBuf,
     SftpCommand, SftpWindow, Side, describe, egui,
@@ -116,6 +118,14 @@ impl SftpWindow {
         }
         if ctx.memory(|memory| memory.focused().is_some()) {
             return;
+        }
+        for key in ctx.input(super::clip::clipboard_keys) {
+            let side = self.active_side;
+            match key {
+                ClipKey::Cut => self.cut_or_copy(side, true),
+                ClipKey::Copy => self.cut_or_copy(side, false),
+                ClipKey::Paste => self.paste(side),
+            }
         }
         let presses = ctx.input(key_presses);
         for (key, modifiers) in presses {

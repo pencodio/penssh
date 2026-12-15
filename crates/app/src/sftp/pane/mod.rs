@@ -7,6 +7,7 @@
 //! core for it and the pane changes when the listing arrives.
 
 use std::cell::OnceCell;
+use std::collections::HashSet;
 
 mod rows;
 mod shown;
@@ -93,6 +94,8 @@ pub struct Pane {
     pub cursor: Option<usize>,
     /// A message for the footer until the next change.
     pub notice: Option<String>,
+    /// The names of the rows cut for a paste, drawn faded (screen 2.21).
+    cut: HashSet<String>,
     /// The serial of the listing shown.
     serial: u64,
     /// The listing, its row texts, the rows shown and the selection.
@@ -138,6 +141,7 @@ impl Pane {
             descending: false,
             cursor: None,
             notice: None,
+            cut: HashSet::new(),
             serial: 0,
             list: ShownList::empty(),
             footer_text: OnceCell::new(),
@@ -775,6 +779,35 @@ impl Pane {
     #[cfg(test)]
     pub fn rows(&self) -> impl Iterator<Item = &FileRow> {
         (0..self.list.len()).filter_map(|row| self.list.row(row))
+    }
+
+    /// The names of every entry of the listing, shown or hidden by the filter (what a paste
+    /// checks its names against).
+    ///
+    /// @return the names.
+    pub fn entry_names(&self) -> Vec<String> {
+        self.list
+            .entries()
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect()
+    }
+
+    /// Sets which rows are drawn faded because they were cut.
+    ///
+    /// @param names the names of the cut rows in this folder; empty for none.
+    pub fn set_cut(&mut self, names: &[String]) {
+        if self.cut.len() != names.len() || !names.iter().all(|name| self.cut.contains(name)) {
+            self.cut = names.iter().cloned().collect();
+        }
+    }
+
+    /// Tells whether a row was cut.
+    ///
+    /// @param name the row's name.
+    /// @return true when it waits for a paste as cut.
+    pub fn is_cut(&self, name: &str) -> bool {
+        !self.cut.is_empty() && self.cut.contains(name)
     }
 
     /// Finds the row of an entry.

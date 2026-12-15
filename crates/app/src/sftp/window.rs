@@ -1,6 +1,6 @@
 // Design screens: 2.1, 2.1b, 2.1c, 2.1d, 2.1e, 2.1f, 2.2, 2.2b, 2.3, 2.3b, 2.4, 2.5, 2.5b, 2.6,
 // 2.6b, 2.6c, 2.6d, 2.7, 2.8, 2.9, 2.10, 2.11, 2.12, 2.12b, 2.12c, 2.13, 2.14, 2.16, 2.17,
-// 2.17b, 2.18, 2.19.
+// 2.17b, 2.18, 2.19, 2.20, 2.21, 2.21b.
 
 //! The SFTP window: the banners (connect failed, lost connection, a failed operation), the status
 //! bar with the connection status, the local and remote panes, the Queue and Log tabs, the
@@ -41,11 +41,13 @@ use penssh_core::transfer::queue::{self, QueueRow, QueueSummary};
 
 use crate::main_window::quit::BusyWindow;
 use crate::sftp::archive_dialogs::ArchiveDialog;
+use crate::sftp::clipboard::{Clipboard, ClipboardLink};
 use crate::sftp::explorer_drag::{DragOutcome, Shell};
 use crate::sftp::explorer_drop;
 use crate::sftp::loading_cover::{cover, cover_due_in};
 use crate::sftp::pane::{KeyOutcome, Opened, Pane, group_thousands};
 use crate::sftp::pane_view::{self, PaneEvent, PaneLook, PaneView};
+use crate::sftp::paste_dialog::{self, PasteClash};
 use crate::sftp::permissions_dialog::{self, PermissionsDialog};
 use crate::sftp::queue_view;
 use crate::sftp::restored::{self, BannerButton, DiscardAnswer};
@@ -60,6 +62,7 @@ use crate::ui::theme::theme;
 use crate::win::drag_out::WindowsShell;
 
 mod archive;
+mod clip;
 mod connect_dialogs;
 mod describe;
 mod dialogs;
@@ -102,6 +105,8 @@ pub enum SftpDialog {
     Permissions,
     /// Screens 2.17, 2.17b and 2.18: the Compress and Extract to… dialogs.
     Archive,
+    /// Screen 2.20: a paste into a folder that has some of the names.
+    PasteClash,
 }
 
 /// What the window asks the app to do.
@@ -178,6 +183,10 @@ enum MenuAction {
     ToggleHidden,
     /// Open in terminal (screens 2.6, 2.6b, 2.6d and 2.16).
     OpenInTerminal,
+    /// Cut, Copy and Paste (screens 2.6, 2.6b, 2.6d and 2.16).
+    Cut,
+    Copy,
+    Paste,
     /// Compress… (screens 2.6, 2.6d and 2.16).
     Compress,
     /// Extract here (screen 2.16).
@@ -227,6 +236,10 @@ pub struct SftpWindow {
     permissions: Option<PermissionsDialog>,
     /// The open Compress or Extract to… dialog.
     archive: Option<ArchiveDialog>,
+    /// The open items-already-exist question of a paste.
+    paste_clash: Option<PasteClash>,
+    /// This window has a claim on the clipboard shared by all SFTP windows.
+    clip: ClipboardLink,
     /// The tab shown in the bottom panel.
     pub bottom_tab: BottomTab,
     drag: Option<Drag>,
@@ -323,6 +336,8 @@ impl SftpWindow {
             name: None,
             permissions: None,
             archive: None,
+            paste_clash: None,
+            clip: ClipboardLink::join(Clipboard::new()),
             bottom_tab: BottomTab::Queue,
             drag: None,
             explorer: None,
@@ -608,6 +623,7 @@ impl SftpWindow {
             Pos2::new(whole.left(), whole.bottom() - STATUS_BAR_HEIGHT),
             whole.max,
         );
+        self.sync_cut_rows();
         self.status_bar(ui, status_bar);
         let mut top = whole.top();
         if !matches!(

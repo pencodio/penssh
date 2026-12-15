@@ -1,6 +1,6 @@
 // Design screens: 2.1, 2.1b, 2.1c, 2.1d, 2.1e, 2.1f, 2.2, 2.2b, 2.3, 2.3b, 2.4, 2.5, 2.5b, 2.6,
 // 2.6b, 2.6c, 2.6d, 2.7, 2.8, 2.9, 2.10, 2.11, 2.12, 2.12b, 2.12c, 2.13, 2.14, 2.16, 2.17,
-// 2.17b, 2.18, 2.19, 2.21 (its Queue tab; the cut rows come with the clipboard UI).
+// 2.17b, 2.18, 2.19, 2.20, 2.21, 2.21b.
 
 //! The design-preview and test side of the SFTP window: fixture rows and screens for
 //! `show_screen` and the accessors the tests read.
@@ -14,6 +14,7 @@ use super::{
     QueueRow, QueueSummary, SftpCommand, SftpSnapshot, SftpWindow, Side, egui, fixtures, queue,
 };
 use crate::sftp::archive_dialogs::ArchiveDialog;
+use penssh_core::paste::PasteItems;
 
 /// The archive on the server in screens 2.16, 2.17b and 2.18.
 #[cfg(any(test, feature = "design-preview"))]
@@ -182,7 +183,14 @@ impl SftpWindow {
             "2.21" => {
                 let (rows, summary) = fixtures::queue_2_21();
                 self.show_fixture_queue(rows, summary);
+                // index.php and robots.txt of the server are cut and wait for a paste.
+                self.select_remote_rows(&[6, 7]);
+                self.cut_or_copy(Side::Remote, true);
+                self.remote.select_only(None);
+                self.active_side = Side::Local;
             }
+            // The three selected photos are copied.
+            "2.21b" => self.cut_or_copy(Side::Local, false),
             "2.10" => {
                 let (rows, summary) = fixtures::queue_2_1f();
                 self.show_fixture_queue(rows, summary);
@@ -281,8 +289,8 @@ impl SftpWindow {
     #[cfg(any(test, feature = "design-preview"))]
     fn show_menu_screen(&mut self, ctx: &egui::Context, screen: &str) -> bool {
         match screen {
-            "2.6" => self.open_context_menu(ctx, Side::Local, Some(4), Pos2::new(236.0, 320.0)),
-            "2.6b" => self.open_context_menu(ctx, Side::Remote, None, Pos2::new(760.0, 334.0)),
+            "2.6" => self.open_context_menu(ctx, Side::Local, Some(4), Pos2::new(236.0, 143.0)),
+            "2.6b" => self.open_context_menu(ctx, Side::Remote, None, Pos2::new(760.0, 281.0)),
             // Under the drive box, which sits after the Bookmarks button (milestone 9).
             "2.6c" => self.open_drive_menu(ctx, Pos2::new(122.0, 102.0)),
             // The remote Bookmarks list under its button; /var/www/shop is bookmarked.
@@ -297,12 +305,12 @@ impl SftpWindow {
                 self.remote_view.show_cursor = true;
                 self.active_side = Side::Remote;
             }
-            "2.6d" => self.open_context_menu(ctx, Side::Remote, Some(5), Pos2::new(760.0, 364.0)),
+            "2.6d" => self.open_context_menu(ctx, Side::Remote, Some(5), Pos2::new(760.0, 99.0)),
             // A server archive: the menu with Extract here and Extract to… (milestone 12).
             "2.16" => {
                 self.show_remote_archive();
                 let row = self.remote.cursor;
-                self.open_context_menu(ctx, Side::Remote, row, Pos2::new(760.0, 232.0));
+                self.open_context_menu(ctx, Side::Remote, row, Pos2::new(760.0, 99.0));
             }
             "2.11" => {
                 self.select_remote_rows(&[6]);
@@ -323,6 +331,22 @@ impl SftpWindow {
         match screen {
             "2.1" => {}
             "2.17" => self.show_compress(Side::Local),
+            // index.php and robots.txt of /var/www/shop are copied and pasted into
+            // /var/www/backup, which has them already.
+            "2.20" => {
+                self.select_remote_rows(&[6, 7]);
+                self.cut_or_copy(Side::Remote, false);
+                // A third item that the backup folder does not have.
+                if let Some(mut content) = self.clip.clipboard().content() {
+                    if let PasteItems::Remote { names, .. } = &mut content.items {
+                        names.push("styles.css".to_owned());
+                    }
+                    self.clip.clipboard().set(content);
+                }
+                self.remote.select_only(None);
+                self.remote.path = vec!["var".to_owned(), "www".to_owned(), "backup".to_owned()];
+                self.paste(Side::Remote);
+            }
             // The server has no zip, and the typed name is taken.
             "2.17b" => {
                 self.show_remote_archive();
@@ -578,6 +602,22 @@ impl SftpWindow {
     #[cfg(test)]
     pub fn menu_open(&self) -> bool {
         self.menu.is_some()
+    }
+
+    /// What waits on the clipboard (tests).
+    ///
+    /// @return the count and kind, or None when nothing waits.
+    #[cfg(test)]
+    pub fn clipboard_summary(&self) -> Option<crate::sftp::clipboard::Summary> {
+        self.clip.clipboard().summary()
+    }
+
+    /// The option chosen in the open items-already-exist question (tests).
+    ///
+    /// @return the option, or None when the question is not open.
+    #[cfg(test)]
+    pub fn paste_choice(&self) -> Option<penssh_core::paste::ClashChoice> {
+        self.paste_clash.as_ref().map(|question| question.choice)
     }
 
     /// Gives the store of the window's bookmarks (tests fill it).

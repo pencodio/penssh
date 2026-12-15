@@ -268,15 +268,13 @@ pub(super) fn draw_list(
                         Vec2::new(ui.available_width(), row_height),
                         Sense::click_and_drag(),
                     );
-                    draw_row(
-                        ui,
-                        line,
-                        row,
-                        edges,
+                    let state = RowState {
                         selected,
-                        cursor == Some(index),
+                        cursor: cursor == Some(index),
                         active,
-                    );
+                        cut: pane.is_cut(&row.name),
+                    };
+                    draw_row(ui, line, row, edges, state);
                     if let Some((permissions_x, _)) = edges.rights
                         && response
                             .hover_pos()
@@ -331,24 +329,34 @@ pub(super) fn draw_list(
     }
 }
 
+/// How one row is marked this frame.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RowState {
+    /// The row is selected.
+    pub(super) selected: bool,
+    /// The row has the keyboard cursor.
+    pub(super) cursor: bool,
+    /// The pane has the keyboard: blue selection and cursor, else grey.
+    pub(super) active: bool,
+    /// The row was cut and waits for a paste: its icon and name are faded (screen 2.21).
+    pub(super) cut: bool,
+}
+
 /// Draws one row (`.row`).
 ///
 /// @param ui the list.
 /// @param line the row.
 /// @param row what it shows.
 /// @param edges the left edges of the columns.
-/// @param selected true for a selected row.
-/// @param cursor true for the keyboard cursor row.
-/// @param active true when the pane has the keyboard: blue selection and cursor, else grey.
-pub(super) fn draw_row(
-    ui: &Ui,
-    line: Rect,
-    row: &FileRow,
-    edges: ColumnEdges,
-    selected: bool,
-    cursor: bool,
-    active: bool,
-) {
+/// @param state selected, cursor, active pane and cut.
+pub(super) fn draw_row(ui: &Ui, line: Rect, row: &FileRow, edges: ColumnEdges, state: RowState) {
+    let RowState {
+        selected,
+        cursor,
+        active,
+        cut,
+    } = state;
+    let fade = if cut { 0.5 } else { 1.0 };
     let (size_x, modified_x) = (edges.size, edges.modified);
     let theme = theme();
     let (fill, ink, outline) = if active {
@@ -381,7 +389,7 @@ pub(super) fn draw_row(
     icon.paint(
         ui,
         Rect::from_center_size(Pos2::new(left + 8.0, line.center().y), Vec2::splat(16.0)),
-        icon_color,
+        icon_color.gamma_multiply(fade),
     );
     let name_color = if selected {
         ink
@@ -397,7 +405,7 @@ pub(super) fn draw_row(
     ui.painter().galley(
         Pos2::new(name_left, line.center().y - name_size.y / 2.0),
         galley,
-        name_color,
+        name_color.gamma_multiply(fade),
     );
     if !row.link_target.is_empty() && name_size.x + 20.0 < name_width {
         let target = format!("→ {}", row.link_target);
@@ -414,7 +422,7 @@ pub(super) fn draw_row(
                 line.center().y - size.y / 2.0,
             ),
             galley,
-            theme.muted,
+            theme.muted.gamma_multiply(fade),
         );
     }
     pen::paint_text(

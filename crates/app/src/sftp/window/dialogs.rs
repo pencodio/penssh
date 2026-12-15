@@ -187,6 +187,7 @@ impl SftpWindow {
             SftpDialog::Name => self.name_dialog(ctx, id),
             SftpDialog::Permissions => self.permissions_dialog(ctx, id),
             SftpDialog::Archive => self.archive_dialog(ctx, id),
+            SftpDialog::PasteClash => self.paste_clash_dialog(ctx, id),
             SftpDialog::FileExists => self.file_exists_dialog(ctx, id),
             SftpDialog::EditChanged => self.edit_changed_dialog(ctx, id),
             SftpDialog::CloseBusy => self.close_busy_dialog(ctx, id),
@@ -200,6 +201,7 @@ impl SftpWindow {
             self.name = None;
             self.permissions = None;
             self.archive = None;
+            self.paste_clash = None;
             self.wipe_password();
             if open == SftpDialog::CloseBusy {
                 // Cancel: a prompt the close dialog covered comes back.
