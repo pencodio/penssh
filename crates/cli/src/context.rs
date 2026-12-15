@@ -6,6 +6,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use penssh_core::other_programs::command_copy::{self, AppNote};
 use penssh_core::other_programs::control::{ControlAnswer, ControlError, ControlRequest};
 use penssh_core::other_programs::system_ssh::SshVersion;
 use penssh_core::profiles::store::KeySources;
@@ -36,8 +37,8 @@ pub struct Places {
     pub agent_pipe: String,
     /// `<System32>\OpenSSH\ssh.exe`, or None when the OpenSSH Client of Windows is missing.
     pub system_ssh: Option<PathBuf>,
-    /// The PenSSH app to start, or None when this program's own path is unknown.
-    pub app_exe: Option<PathBuf>,
+    /// The PenSSH app to start: found, gone, or unknown ([`app_lookup`]).
+    pub app_exe: AppLookup,
     /// This `penssh` command, by its full path, for ssh's `KnownHostsCommand`; None when unknown.
     pub command_exe: Option<PathBuf>,
     /// `penssh-askpass.exe` next to this command, for the password profiles of `penssh ssh`;
@@ -55,7 +56,7 @@ impl Places {
     /// @return the places.
     pub fn from_environment() -> Places {
         let command_exe = std::env::current_exe().ok();
-        let app_exe = command_exe.as_deref().and_then(app_exe_for);
+        let app_exe = command_exe.as_deref().map_or(AppLookup::NoNote, app_lookup);
         Places {
             profiles_file: penssh_core::paths::profiles_file(),
             key_sources: KeySources::from_environment(),
@@ -77,18 +78,34 @@ impl Places {
     }
 }
 
-/// The PenSSH app next to this command: `penssh.exe` in the folder above `cli` in the package,
-/// or in the command's own folder in a build from source (where both are in `target\<profile>`).
+/// Where the PenSSH app is, for starting it: `Found(path)`, `Gone(path)` (the app named is not
+/// there) or `NoNote` (this command does not know).
+pub type AppLookup = AppNote;
+
+/// Finds the PenSSH app of this command. `penssh-cli.exe` (the zip folder, or `target\<profile>`
+/// of a build from source) has the app next to itself; any other name is the copy that Add to
+/// PATH made (`penssh.exe` in `%LOCALAPPDATA%\penssh\cli`), which finds the app through the note
+/// next to it and never takes the `penssh.exe` next to itself, which is itself.
 ///
 /// @param command_exe this command's own path.
-/// @return the app's path, or None when the path has no folder.
-pub fn app_exe_for(command_exe: &Path) -> Option<PathBuf> {
-    let folder = command_exe.parent()?;
-    let in_cli = folder
-        .file_name()
-        .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("cli"));
-    let app_folder = if in_cli { folder.parent()? } else { folder };
-    Some(app_folder.join("penssh.exe"))
+/// @return where the app is.
+pub fn app_lookup(command_exe: &Path) -> AppLookup {
+    let is_source = command_exe.file_name().is_some_and(|name| {
+        name.to_string_lossy()
+            .eq_ignore_ascii_case(command_copy::SOURCE_COMMAND)
+    });
+    if !is_source {
+        return command_copy::read_app_note(command_exe);
+    }
+    let Some(folder) = command_exe.parent() else {
+        return AppLookup::NoNote;
+    };
+    let app = folder.join("penssh.exe");
+    if app.is_file() {
+        AppLookup::Found(app)
+    } else {
+        AppLookup::Gone(app)
+    }
 }
 
 /// The held start lock; dropping it lets the next command take it.
@@ -227,22 +244,53 @@ impl Context<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::app_exe_for;
-    use std::path::{Path, PathBuf};
+    use super::{AppLookup, app_lookup};
+    use penssh_core::other_programs::command_copy::APP_NOTE;
+    use std::path::PathBuf;
+
+    /// A new empty folder under the temp folder.
+    fn temp_folder(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!(
+            "penssh-test-cli-lookup-{name}-{}",
+            penssh_core::profiles::new_id(&[])
+        ));
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
 
     #[test]
-    fn the_app_is_above_cli_in_the_package_and_next_to_the_command_in_a_build() {
+    fn penssh_cli_exe_finds_the_app_next_to_itself() {
+        let folder = temp_folder("source");
+        let command = folder.join("PENSSH-CLI.exe");
+        let app = folder.join("penssh.exe");
+        assert_eq!(app_lookup(&command), AppLookup::Gone(app.clone()));
+        std::fs::write(&app, b"").unwrap();
+        assert_eq!(app_lookup(&command), AppLookup::Found(app));
+        // A note next to penssh-cli.exe is not read.
+        std::fs::write(folder.join(APP_NOTE), "C:\\Other\\penssh.exe\n").unwrap();
         assert_eq!(
-            app_exe_for(Path::new(r"C:\Apps\PenSSH\cli\penssh.exe")),
-            Some(PathBuf::from(r"C:\Apps\PenSSH\penssh.exe"))
+            app_lookup(&command),
+            AppLookup::Found(folder.join("penssh.exe"))
         );
-        assert_eq!(
-            app_exe_for(Path::new(r"C:\Apps\PenSSH\CLI\penssh.exe")),
-            Some(PathBuf::from(r"C:\Apps\PenSSH\penssh.exe"))
-        );
-        assert_eq!(
-            app_exe_for(Path::new(r"E:\penssh\target\debug\penssh-cli.exe")),
-            Some(PathBuf::from(r"E:\penssh\target\debug\penssh.exe"))
-        );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn the_copy_finds_the_app_through_its_note() {
+        let folder = temp_folder("copy");
+        let copy_folder = folder.join("cli");
+        std::fs::create_dir_all(&copy_folder).unwrap();
+        let command = copy_folder.join("penssh.exe");
+        std::fs::write(&command, b"").unwrap();
+        // Without a note: unknown, never the penssh.exe next to itself.
+        assert_eq!(app_lookup(&command), AppLookup::NoNote);
+
+        let app = folder.join("PenSSH").join("penssh.exe");
+        std::fs::write(copy_folder.join(APP_NOTE), format!("{}\n", app.display())).unwrap();
+        assert_eq!(app_lookup(&command), AppLookup::Gone(app.clone()));
+        std::fs::create_dir_all(folder.join("PenSSH")).unwrap();
+        std::fs::write(&app, b"").unwrap();
+        assert_eq!(app_lookup(&command), AppLookup::Found(app));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

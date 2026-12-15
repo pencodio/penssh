@@ -12,7 +12,7 @@ use penssh_core::other_programs::control::{
 use penssh_core::profiles::store::KeySources;
 use penssh_core::profiles::{Login, Profile};
 
-use crate::context::{Context, Places, SshRun, SshWatch, StartLock, System};
+use crate::context::{AppLookup, Context, Places, SshRun, SshWatch, StartLock, System};
 use penssh_core::other_programs::system_ssh::SshVersion;
 
 /// The process id of every ssh the fake system runs.
@@ -263,7 +263,8 @@ pub struct TestSetup {
 }
 
 impl TestSetup {
-    /// Makes the folders: `home\.ssh`, `roaming\penssh` and `local\penssh\public`.
+    /// Makes the folders: `home\.ssh`, `roaming\penssh`, `local\penssh\public` and the copy
+    /// folder `local\penssh\cli`, where the command is the copy that Add to PATH makes.
     ///
     /// @param name a name for the folder.
     /// @return the setup.
@@ -278,8 +279,9 @@ impl TestSetup {
         let public_dir = folder.join("local").join("penssh").join("public");
         std::fs::create_dir_all(&public_dir).unwrap();
         // The askpass helper next to the command, for password profiles of `penssh ssh`.
-        std::fs::create_dir_all(folder.join("cli")).unwrap();
-        std::fs::write(folder.join("cli").join("penssh-askpass.exe"), b"").unwrap();
+        let copy_folder = folder.join("local").join("penssh").join("cli");
+        std::fs::create_dir_all(&copy_folder).unwrap();
+        std::fs::write(copy_folder.join("penssh-askpass.exe"), b"").unwrap();
         let places = Places {
             profiles_file: Some(folder.join("roaming").join("penssh").join("profiles.toml")),
             key_sources: KeySources {
@@ -294,9 +296,9 @@ impl TestSetup {
             control_pipe: r"\\.\pipe\penssh-control-test".to_owned(),
             agent_pipe: r"\\.\pipe\penssh-agent-test".to_owned(),
             system_ssh: Some(folder.join("System32").join("OpenSSH").join("ssh.exe")),
-            app_exe: Some(folder.join("penssh.exe")),
-            command_exe: Some(folder.join("cli").join("penssh.exe")),
-            askpass_exe: Some(folder.join("cli").join("penssh-askpass.exe")),
+            app_exe: AppLookup::Found(folder.join("penssh.exe")),
+            command_exe: Some(copy_folder.join("penssh.exe")),
+            askpass_exe: Some(copy_folder.join("penssh-askpass.exe")),
             start_mutex: r"Local\penssh-start-test".to_owned(),
             start_wait: Duration::from_millis(50),
         };
@@ -342,8 +344,12 @@ impl TestSetup {
         self.places.borrow().system_ssh.clone().unwrap()
     }
 
+    /// The app the places find.
     pub fn app_exe(&self) -> PathBuf {
-        self.places.borrow().app_exe.clone().unwrap()
+        match &self.places.borrow().app_exe {
+            AppLookup::Found(app) => app.clone(),
+            other => panic!("the test places find no app: {other:?}"),
+        }
     }
 
     pub fn home(&self) -> PathBuf {

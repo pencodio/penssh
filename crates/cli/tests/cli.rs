@@ -14,7 +14,7 @@ use penssh_core::profiles::{Login, Profile};
 /// The program under test.
 const PENSSH: &str = env!("CARGO_BIN_EXE_penssh-cli");
 
-/// The askpass helper, copied next to the command where a test needs a package folder.
+/// The askpass helper, copied next to the command where a test needs the copy folder.
 const ASKPASS: &str = env!("CARGO_BIN_EXE_penssh-askpass");
 
 /// A plain ED25519 test key (the agent's test key of penssh-core).
@@ -248,20 +248,36 @@ fn ssh_runs_the_system_ssh_even_when_another_is_first_on_path() {
 }
 
 #[test]
-fn ssh_ends_with_3_when_penssh_cannot_be_started() {
+fn the_copy_on_path_ends_with_3_when_its_note_names_a_penssh_that_is_gone() {
     let user = TestUser::new("not-started").unwrap();
     user.write_profiles(&[profile("db", Login::Password, "")])
         .unwrap();
-    // The command in a `cli` folder with no penssh.exe above it.
-    let cli = user.folder.join("package").join("cli");
-    std::fs::create_dir_all(&cli).unwrap();
-    let copy = cli.join("penssh.exe");
+    // The copy that Add to PATH makes, in this user's copy folder, with a note naming a
+    // penssh.exe that is not there.
+    let copy_folder = user
+        .folder
+        .join("home")
+        .join("AppData")
+        .join("Local")
+        .join("penssh")
+        .join("cli");
+    std::fs::create_dir_all(&copy_folder).unwrap();
+    let copy = copy_folder.join("penssh.exe");
     std::fs::copy(PENSSH, &copy).unwrap();
-    std::fs::copy(ASKPASS, cli.join("penssh-askpass.exe")).unwrap();
+    std::fs::copy(ASKPASS, copy_folder.join("penssh-askpass.exe")).unwrap();
+    let gone = user.folder.join("PenSSH").join("penssh.exe");
+    std::fs::write(
+        copy_folder.join(penssh_core::other_programs::command_copy::APP_NOTE),
+        format!("{}\n", gone.display()),
+    )
+    .unwrap();
     let output = user.command(&copy, &["ssh", "db"]).output().unwrap();
     assert_eq!(output.status.code(), Some(3));
     assert_eq!(
         text(&output.stderr),
-        "penssh: starting PenSSH...\npenssh: PenSSH could not be started. Ask the user to start it.\n"
+        format!(
+            "penssh: PenSSH was not found at {}. Ask the user to start PenSSH; it updates the penssh command.\n",
+            gone.display()
+        )
     );
 }

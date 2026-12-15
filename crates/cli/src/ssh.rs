@@ -84,7 +84,7 @@ pub fn check_profile(context: &Context, profile: &Profile) -> Result<(), Failure
 }
 
 /// The failure when `penssh-askpass.exe` is not next to the `penssh` command.
-pub const NO_ASKPASS: &str = "penssh-askpass.exe was not found next to the penssh command, so password profiles cannot log in. Download PenSSH again.";
+pub const NO_ASKPASS: &str = "penssh-askpass.exe was not found next to the penssh command, so password profiles cannot log in. Ask the user to start PenSSH; it updates the penssh command.";
 
 /// The failure when the ssh of Windows is older than 8.4: it would ask for the password on the
 /// console instead of asking PenSSH.

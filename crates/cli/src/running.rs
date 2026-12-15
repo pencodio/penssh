@@ -7,7 +7,7 @@ use penssh_core::other_programs::control::{
     ANSWER_TIME, ControlAnswer, ControlError, ControlRequest, PongAnswer,
 };
 
-use crate::context::Context;
+use crate::context::{AppLookup, Context};
 use crate::exit::{Exit, Failure};
 
 /// The line printed before PenSSH is started.
@@ -15,6 +15,20 @@ pub const STARTING: &str = "starting PenSSH...";
 
 /// The failure when PenSSH did not come up.
 pub const NOT_STARTED: &str = "PenSSH could not be started. Ask the user to start it.";
+
+/// The failure when this command does not know where PenSSH is (the copy has no usable note).
+pub const NO_APP_NOTE: &str = "this penssh command does not know where PenSSH is. Ask the user to start PenSSH; it updates the penssh command.";
+
+/// The failure when the PenSSH this command knows is not there any more.
+///
+/// @param app the app's path.
+/// @return the line after `penssh: `.
+pub fn app_gone_text(app: &std::path::Path) -> String {
+    format!(
+        "PenSSH was not found at {}. Ask the user to start PenSSH; it updates the penssh command.",
+        app.display()
+    )
+}
 
 /// How long to wait between two looks at the control pipe of a starting PenSSH.
 const POLL_TIME: Duration = Duration::from_millis(100);
@@ -61,7 +75,7 @@ pub fn ping(context: &mut Context) -> Result<Option<PongAnswer>, Failure> {
 /// @param context the command's context.
 /// @param start_as how to start PenSSH when it does not run.
 /// @return PenSSH's process id once it answers (at once, or after it was started), or the exit
-///   3 failure.
+///   3 failure (also when this command does not know where PenSSH is, without starting anything).
 pub fn ensure_running(context: &mut Context, start_as: StartAs) -> Result<u32, Failure> {
     if let Some(pong) = ping(context)? {
         return Ok(pong.pid);
@@ -79,10 +93,12 @@ pub fn ensure_running(context: &mut Context, start_as: StartAs) -> Result<u32, F
     if let Some(pong) = ping(context)? {
         return Ok(pong.pid);
     }
-    context.say(STARTING);
-    let Some(exe) = context.places.app_exe.clone() else {
-        return Err(not_started());
+    let exe = match &context.places.app_exe {
+        AppLookup::Found(exe) => exe.clone(),
+        AppLookup::Gone(app) => return Err(Failure::new(Exit::NotRunning, app_gone_text(app))),
+        AppLookup::NoNote => return Err(Failure::new(Exit::NotRunning, NO_APP_NOTE)),
     };
+    context.say(STARTING);
     if context
         .system
         .start_app(&exe, start_as == StartAs::Minimized)
@@ -104,7 +120,8 @@ pub fn ensure_running(context: &mut Context, start_as: StartAs) -> Result<u32, F
 
 #[cfg(test)]
 mod tests {
-    use super::NOT_STARTED;
+    use super::{NO_APP_NOTE, NOT_STARTED, app_gone_text};
+    use crate::context::AppLookup;
     use crate::test_support::{Call, TestSetup};
     use penssh_core::other_programs::control::ControlRequest;
 
@@ -140,5 +157,47 @@ mod tests {
             setup.system.calls(),
             vec![Call::Ask(ControlRequest::Ping), Call::LockStart]
         );
+    }
+
+    #[test]
+    fn an_app_that_is_gone_or_unknown_is_not_started_by_open_or_ssh() {
+        let gone = std::path::PathBuf::from(r"D:\Old\PenSSH\penssh.exe");
+        let cases = [
+            (AppLookup::Gone(gone.clone()), app_gone_text(&gone)),
+            (AppLookup::NoNote, NO_APP_NOTE.to_owned()),
+        ];
+        for (lookup, text) in cases {
+            for args in [&["open"][..], &["ssh", "db"][..]] {
+                let setup = TestSetup::new("running-no-app");
+                setup.write_profiles(&[crate::test_support::profile(
+                    "db",
+                    penssh_core::profiles::Login::Password,
+                    "",
+                )]);
+                setup.system.start_makes_running(true);
+                setup.set_places(|places| places.app_exe = lookup.clone());
+                let result = setup.run(args);
+                assert_eq!(result.code, 3, "{args:?}: {}", result.err);
+                // No "starting PenSSH..." line and no start.
+                assert_eq!(result.err, format!("penssh: {text}\n"), "{args:?}");
+                // `penssh ssh` asks PenSSH once more before (for the ssh version); both end
+                // after the second look under the start lock.
+                let calls = setup.system.calls();
+                assert!(
+                    calls.ends_with(&[
+                        Call::Ask(ControlRequest::Ping),
+                        Call::LockStart,
+                        Call::Ask(ControlRequest::Ping),
+                    ]),
+                    "{args:?}: {calls:?}"
+                );
+                assert!(
+                    !calls
+                        .iter()
+                        .any(|call| matches!(call, Call::StartApp(..) | Call::Ssh(..))),
+                    "{args:?}: {calls:?}"
+                );
+            }
+        }
     }
 }

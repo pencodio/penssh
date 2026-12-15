@@ -1,7 +1,8 @@
 //! `penssh`: PenSSH's profiles from the command line (docs/spec.md, Milestone 11, "penssh and
-//! penssh-askpass"). A console program of its own, built as `penssh-cli.exe` and shipped as
-//! `cli\penssh.exe` next to the app. It reads PenSSH's files and talks to the running PenSSH
-//! through its control pipe; keys and passwords never pass through it.
+//! penssh-askpass"). A console program of its own, built and shipped as `penssh-cli.exe` next to
+//! the app; Add to PATH copies it as `penssh.exe` into `%LOCALAPPDATA%\penssh\cli` (Milestone
+//! 17). It reads PenSSH's files and talks to the running PenSSH through its control pipe; keys
+//! and passwords never pass through it.
 //!
 //! All output is ASCII. Every exit of PenSSH's own (2 to 12) ends with a `penssh: ` line on
 //! stderr.
