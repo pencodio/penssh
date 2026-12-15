@@ -1,4 +1,4 @@
-//! The fixture rows of the Queue tab (screens 2.1b, 2.1f, 2.1g, 2.1h, 2.19).
+//! The fixture rows of the Queue tab (screens 2.1b, 2.1f, 2.1g, 2.1h, 2.19, 2.21).
 
 use crate::archive::jobs::{ON_THE_SERVER, job_buttons_for};
 use crate::transfer::queue::{self, QueueRow, QueueSummary, RowIcon, RowState};
@@ -465,10 +465,126 @@ pub fn queue_2_19() -> (Vec<QueueRow>, QueueSummary) {
     (rows, summary)
 }
 
+/// Builds one fixture copy or move row (screen 2.21): a job row with its icon and the buttons
+/// of job rows.
+///
+/// @param id the row id.
+/// @param icon the copy or move icon.
+/// @param name the name.
+/// @param state the state.
+/// @param bytes (done, total).
+/// @param speed bytes per second while running.
+/// @param status the status text.
+/// @return the row.
+fn paste_row(
+    id: u64,
+    icon: RowIcon,
+    name: &str,
+    state: RowState,
+    bytes: (u64, u64),
+    speed: u64,
+    status: &str,
+) -> QueueRow {
+    let mut row = queue_row(id, icon, name, state, bytes, speed, status);
+    row.buttons = job_buttons_for(state);
+    row.files_done = 0;
+    row.files_total = 0;
+    row.files_known = false;
+    row
+}
+
+/// The Queue tab of screen 2.21: a copy on the server counted by items, a move between two
+/// drives of this PC, a done copy under a free name, a failed move on the server, and an
+/// upload of a cut whose sources are removed when it is done.
+///
+/// @return the rows and the summary as the mockup shows them.
+pub fn queue_2_21() -> (Vec<QueueRow>, QueueSummary) {
+    let mut copy = paste_row(
+        1,
+        RowIcon::Copy,
+        "Copy 3 items to /var/www/backup (1 of 3 items)",
+        RowState::Running,
+        (879, 2_662),
+        0,
+        "Copying…",
+    );
+    ON_THE_SERVER.clone_into(&mut copy.note);
+    let mut moving = paste_row(
+        2,
+        RowIcon::Move,
+        "Move Holiday/ to E:\\Backup (37 of 128 files)",
+        RowState::Running,
+        (186_000_000, 641_728_512),
+        92_274_688,
+        "5 s",
+    );
+    moving.files_done = 37;
+    moving.files_total = 128;
+    moving.files_known = true;
+    let mut copied = paste_row(
+        3,
+        RowIcon::Copy,
+        "Copy IMG_20261124_181530.jpg to D:\\Photos\\2026",
+        RowState::Done,
+        (5_138_022, 5_138_022),
+        0,
+        "Done",
+    );
+    "pasted as IMG_20261124_181530 (1).jpg".clone_into(&mut copied.note);
+    let mut failed = paste_row(
+        4,
+        RowIcon::Move,
+        "Move logs/ to /srv/archive",
+        RowState::Failed,
+        (0, 0),
+        0,
+        "Failed",
+    );
+    failed.size.clear();
+    failed.note = format!("{ON_THE_SERVER} · Permission denied · logs/ was not removed");
+    let mut upload = queue_row(
+        5,
+        RowIcon::Upload,
+        "IMG_20261124_181744.jpg",
+        RowState::Running,
+        (3_288_335, 5_557_452),
+        3_355_443,
+        "1 s",
+    );
+    "moved: removed from this PC when done".clone_into(&mut upload.note);
+    let rows = vec![copy, moving, copied, failed, upload];
+    let summary = queue::summarize(&rows, false).unwrap_or(QueueSummary {
+        counts: String::new(),
+        progress: 0.0,
+        rate: String::new(),
+    });
+    (rows, summary)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::queue_2_19;
+    use super::{queue_2_19, queue_2_21};
     use crate::transfer::queue::{RowButton, RowIcon, RowState};
+
+    #[test]
+    fn the_rows_of_screen_2_21_have_the_copy_and_move_kinds() {
+        let (rows, _) = queue_2_21();
+        let icons: Vec<RowIcon> = rows.iter().map(|row| row.icon).collect();
+        assert_eq!(
+            icons,
+            [
+                RowIcon::Copy,
+                RowIcon::Move,
+                RowIcon::Copy,
+                RowIcon::Move,
+                RowIcon::Upload
+            ]
+        );
+        assert_eq!(rows[0].buttons, vec![RowButton::Cancel]);
+        assert!(rows[2].buttons.is_empty());
+        assert_eq!(rows[3].buttons, vec![RowButton::Retry]);
+        assert_eq!(rows[4].buttons, vec![RowButton::Pause, RowButton::Cancel]);
+    }
 
     #[test]
     fn the_rows_of_screen_2_19() {

@@ -1,4 +1,4 @@
-// Design screens: 2.1b, 2.1f, 2.1g, 2.1h, 2.5, 2.5b, 2.19 (the Queue tab, its summary line, the
+// Design screens: 2.1b, 2.1f, 2.1g, 2.1h, 2.5, 2.5b, 2.19, 2.21 (the Queue tab, its summary line, the
 // Pause and Resume buttons of the rows and the Pause all / Resume all button of the header).
 
 //! The Queue tab of the SFTP window: the summary next to the tabs, the Pause all / Resume all,
@@ -246,8 +246,8 @@ fn hatched_bar(ui: &Ui, rect: Rect) {
     );
 }
 
-/// The icon at the start of a row: upload, download, the eye of an opened file or the box of an
-/// archive job.
+/// The icon at the start of a row: upload, download, the eye of an opened file, the box of an
+/// archive job, or the copy and arrow icons of a copy and a move job.
 ///
 /// @param icon the row's icon from core.
 /// @return the drawing icon.
@@ -257,6 +257,8 @@ fn direction_icon(icon: RowIcon) -> Icon {
         RowIcon::Download => Icon::Download,
         RowIcon::Edit => Icon::Eye,
         RowIcon::Archive => Icon::Archive,
+        RowIcon::Copy => Icon::Copy,
+        RowIcon::Move => Icon::ArrowRight,
     }
 }
 
@@ -464,6 +466,12 @@ mod tests {
     fn archive_rows_are_drawn_with_the_archive_icon() {
         assert_eq!(direction_icon(RowIcon::Archive), Icon::Archive);
         assert_ne!(direction_icon(RowIcon::Upload), Icon::Archive);
+    }
+
+    #[test]
+    fn copy_and_move_rows_get_their_own_icons() {
+        assert_eq!(direction_icon(RowIcon::Copy), Icon::Copy);
+        assert_eq!(direction_icon(RowIcon::Move), Icon::ArrowRight);
     }
 
     #[test]

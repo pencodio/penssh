@@ -39,6 +39,10 @@ pub enum RowIcon {
     Edit,
     /// A compress or extract job (Milestone 12).
     Archive,
+    /// A copy job in one pane (Milestone 13): the copy icon.
+    Copy,
+    /// A move job in one pane (Milestone 13): the arrow icon.
+    Move,
 }
 
 /// A button at the end of a queue row (screen 2.1g).

@@ -9,6 +9,7 @@ use eframe::egui::{self, ImageSource, Rect, Ui, include_image};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
     Archive,
+    ArrowRight,
     Back,
     Bookmark,
     Check,
@@ -50,6 +51,7 @@ impl Icon {
     pub fn source(self) -> ImageSource<'static> {
         match self {
             Icon::Archive => include_image!("../../assets/icons/archive.svg"),
+            Icon::ArrowRight => include_image!("../../assets/icons/arrowRight.svg"),
             Icon::Back => include_image!("../../assets/icons/back.svg"),
             Icon::Bookmark => include_image!("../../assets/icons/bookmark.svg"),
             Icon::Check => include_image!("../../assets/icons/check.svg"),
