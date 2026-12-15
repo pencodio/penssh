@@ -14,6 +14,7 @@ use crate::archive::remote::{self, Server};
 use crate::archive::{ArchiveTools, JobError, JobProgress};
 use crate::delete::{self, DeleteDone};
 use crate::jobs::JobRequest;
+use crate::sftp::remote::RemoteFs;
 use crate::sftp::{Folder, Side};
 use crate::ssh::LogLevel;
 use crate::transfer::queue::RowId;
@@ -164,19 +165,23 @@ pub(super) fn refresh_after(folder: &Folder, names: &[String]) -> PaneRefresh {
 /// @param folder the pane's folder.
 /// @param names the selected names.
 /// @param progress the try's counters and stop flag.
+/// @param done where the Log lines of refused items go.
 /// @return what was deleted, or how the job stopped.
 pub(super) async fn delete_remotely(
     server: &Server,
     folder: &Folder,
     names: &[String],
     progress: &JobProgress,
+    done: &tokio::sync::mpsc::UnboundedSender<TransferDone>,
 ) -> Result<DeleteDone, JobError> {
-    let home = server.home.as_ref();
-    let paths = delete::check_targets(folder, names, home).map_err(first_refusal)?;
-    let refused = delete::check_real_paths(server.sftp.as_ref(), &paths, home).await;
-    if !refused.is_empty() {
-        return Err(first_refusal(refused));
-    }
+    let checked = checked_paths(server.sftp.as_ref(), folder, names, server.home.as_ref()).await;
+    let paths = match checked {
+        Ok(paths) => paths,
+        Err((reason, lines)) => {
+            super::send_messages(done, lines);
+            return Err(JobError::Failed(reason));
+        }
+    };
     let tools = match server.tools {
         ArchiveTools::Unknown => remote::probe(&server.handle).await,
         known => known,
@@ -187,16 +192,82 @@ pub(super) async fn delete_remotely(
     delete::remote::delete(server, &paths, tools, progress).await
 }
 
-/// The row's reason when the safety rules refused items.
+/// The safety rules of a delete job, checked again when it starts.
 ///
-/// @param refused each refused name with its sentence.
-/// @return the first sentence as a failure.
-fn first_refusal(refused: Vec<(String, String)>) -> JobError {
-    JobError::Failed(
-        refused
-            .into_iter()
-            .next()
-            .map(|(_, reason)| reason)
-            .unwrap_or_default(),
-    )
+/// @param sftp the window's first session.
+/// @param folder the pane's folder.
+/// @param names the selected names.
+/// @param home the login folder, if known.
+/// @return the paths, or the row's reason (the first refusal) with a "Did not delete" Log
+///   line per refused item.
+async fn checked_paths<S: RemoteFs>(
+    sftp: &S,
+    folder: &Folder,
+    names: &[String],
+    home: Option<&Folder>,
+) -> Result<Vec<String>, (String, Vec<String>)> {
+    let refusal = |refused: Vec<(String, String)>| {
+        let lines = refused
+            .iter()
+            .map(|(name, reason)| refused_line(&folder.path_of(name), reason))
+            .collect();
+        let first = refused.into_iter().next().map(|(_, reason)| reason);
+        (first.unwrap_or_default(), lines)
+    };
+    let paths = delete::check_targets(folder, names, home).map_err(refusal)?;
+    let refused = delete::check_real_paths(sftp, &paths, home).await;
+    if refused.is_empty() {
+        Ok(paths)
+    } else {
+        Err(refusal(refused))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::checked_paths;
+    use crate::sftp::Folder;
+    use crate::sftp::fake_fs::FakeFs;
+
+    #[test]
+    fn a_refusal_when_the_job_starts_gives_a_log_line_per_refused_item() {
+        // `/data` is a link to `/home`, so `/data/me` is the home folder by its real path.
+        let tree = FakeFs::default()
+            .folder("/home", 1)
+            .folder("/home/me", 1)
+            .link("/data", "/home")
+            .folder("/srv", 1)
+            .folder("/srv/old", 1);
+        let home = Folder::from_remote_path("/home/me");
+        let names =
+            |list: &[&str]| -> Vec<String> { list.iter().map(|name| (*name).to_owned()).collect() };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let data = Folder::from_remote_path("/data");
+        let refused = runtime.block_on(checked_paths(&tree, &data, &names(&["me"]), Some(&home)));
+        let reason = "me is your home folder on the server. PenSSH does not delete it.";
+        assert_eq!(
+            refused,
+            Err((
+                reason.to_owned(),
+                vec![format!("Did not delete /data/me: {reason}")]
+            ))
+        );
+        let srv = Folder::from_remote_path("/srv");
+        let refused = runtime.block_on(checked_paths(&tree, &srv, &names(&["old", ".."]), None));
+        assert_eq!(
+            refused,
+            Err((
+                "Not connected.".to_owned(),
+                vec![
+                    "Did not delete /srv/old: Not connected.".to_owned(),
+                    "Did not delete /srv/..: .. is not a name PenSSH can delete.".to_owned(),
+                ]
+            ))
+        );
+        let checked = runtime.block_on(checked_paths(&tree, &srv, &names(&["old"]), Some(&home)));
+        assert_eq!(checked, Ok(vec!["/srv/old".to_owned()]));
+        assert!(tree.has("/srv/old"));
+    }
 }

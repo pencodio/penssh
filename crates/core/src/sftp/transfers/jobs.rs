@@ -589,7 +589,7 @@ async fn run_remotely(
         JobRequest::Delete { folder, names, .. } => JobDone::Deleted {
             row,
             refresh,
-            result: deleting::delete_remotely(server, &folder, &names, &progress).await,
+            result: deleting::delete_remotely(server, &folder, &names, &progress, done).await,
         },
     }
 }
