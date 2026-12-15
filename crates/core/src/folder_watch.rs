@@ -51,12 +51,13 @@ const STACK_SIZE: usize = 64 * 1024;
 pub enum WatchReport {
     /// Something in the folder changed: list it again.
     Changed,
-    /// The folder no longer opens (deleted, renamed, moved, its drive went away). The watch has
-    /// closed its handles and ended.
+    /// The folder no longer opens (deleted, renamed, moved) while its drive root still does.
+    /// The watch has closed its handles and ended.
     Gone,
     /// The watch could not start, or stopped, while the folder still opens (access denied, a
-    /// network server that refuses change notices). The reason is a sentence with its final
-    /// period. The watch has closed its handles and ended.
+    /// network server that refuses change notices), or neither the folder nor its drive root
+    /// opens (a network drive that went away). The reason is a sentence with its final period.
+    /// The watch has closed its handles and ended.
     NotFollowed(String),
 }
 
@@ -290,14 +291,14 @@ fn watch(folder: &Path, stop: &Stop, report: &impl Fn(WatchReport)) {
             let what = if opens(folder) {
                 WatchReport::NotFollowed(errors::io_text(&error))
             } else {
-                WatchReport::Gone
+                gone_report(open_folder(&drive_root(folder)))
             };
             stop.deliver(report, what);
             return;
         }
         if !opens(folder) {
             drop(handles);
-            stop.deliver(report, WatchReport::Gone);
+            stop.deliver(report, gone_report(open_folder(&drive_root(folder))));
             return;
         }
         // A change of the parent's folder names that leaves the folder there says nothing.
@@ -350,14 +351,56 @@ fn wait(stop: &Stop, handles: &Handles) -> Woken {
 /// @param folder the folder.
 /// @return true when it opens.
 fn opens(folder: &Path) -> bool {
+    open_folder(folder).is_ok()
+}
+
+/// Opens a folder as [`opens`] does.
+///
+/// @param folder the folder.
+/// @return Ok when it opens as a folder, else the error.
+fn open_folder(folder: &Path) -> std::io::Result<()> {
     use std::os::windows::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
+    let metadata = std::fs::OpenOptions::new()
         .access_mode(0)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(folder)
-        .and_then(|opened| opened.metadata())
-        .is_ok_and(|metadata| metadata.is_dir())
+        .and_then(|opened| opened.metadata())?;
+    if metadata.is_dir() {
+        Ok(())
+    } else {
+        Err(std::io::Error::from(std::io::ErrorKind::NotADirectory))
+    }
+}
+
+/// The drive root of a folder: `C:\`, `\\server\share\`.
+///
+/// @param folder an absolute local folder.
+/// @return the root (the folder itself for a path without one).
+fn drive_root(folder: &Path) -> PathBuf {
+    folder.ancestors().last().unwrap_or(folder).to_path_buf()
+}
+
+/// What a watch reports when its folder no longer opens: [`WatchReport::Gone`], or
+/// [`WatchReport::NotFollowed`] when the drive root does not open either (a network drive that
+/// went away keeps the pane where it is instead of opening a folder above).
+///
+/// @param root whether the folder's drive root opens.
+/// @return the report.
+fn gone_report(root: std::io::Result<()>) -> WatchReport {
+    match root {
+        Ok(()) => WatchReport::Gone,
+        Err(error) => WatchReport::NotFollowed(errors::io_text(&error)),
+    }
+}
+
+/// Whether a local folder is gone: it does not open while its drive root does (the same rule
+/// as [`WatchReport::Gone`]). It opens the folder and its root, so run it on a blocking thread.
+///
+/// @param folder the folder.
+/// @return true when it is gone.
+pub fn is_gone(folder: &Path) -> bool {
+    !opens(folder) && opens(&drive_root(folder))
 }
 
 /// The drive part of a local folder, as [`followable`] takes it and the Log names it: `C:` for a

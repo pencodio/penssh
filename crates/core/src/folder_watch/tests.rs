@@ -322,17 +322,53 @@ fn removable_cd_and_usb_drives_are_not_followed() {
     assert_eq!(decide(remote, None), Ok(()));
 }
 
-#[test]
-fn a_drive_letter_that_does_not_exist_is_followable() {
+/// A drive letter no drive uses, as `X:`.
+fn free_drive() -> String {
     let taken: Vec<String> = crate::local::drives()
         .into_iter()
         .map(|drive| drive.letter)
         .collect();
-    let free = ('D'..='Z')
+    ('D'..='Z')
         .map(|letter| format!("{letter}:"))
         .find(|letter| !taken.contains(letter))
-        .expect("a free drive letter");
-    assert_eq!(followable(&free), Ok(()));
+        .expect("a free drive letter")
+}
+
+#[test]
+fn a_drive_letter_that_does_not_exist_is_followable() {
+    assert_eq!(followable(&free_drive()), Ok(()));
+}
+
+#[test]
+fn the_drive_root_of_a_folder() {
+    assert_eq!(
+        super::drive_root(Path::new(r"C:\Users\me")),
+        PathBuf::from(r"C:\")
+    );
+    assert_eq!(
+        super::drive_root(Path::new(r"\\server\share\a\b")),
+        PathBuf::from(r"\\server\share\")
+    );
+}
+
+#[test]
+fn a_folder_whose_drive_root_does_not_open_either_is_not_followed_instead_of_gone() {
+    assert_eq!(super::gone_report(Ok(())), WatchReport::Gone);
+    // ERROR_BAD_NETPATH: a network drive that went away.
+    let away = || std::io::Error::from_raw_os_error(53);
+    assert_eq!(
+        super::gone_report(Err(away())),
+        WatchReport::NotFollowed(errors::io_text(&away()))
+    );
+}
+
+#[test]
+fn a_folder_is_gone_only_while_its_drive_root_opens() {
+    let root = TempRoot::new();
+    assert!(!super::is_gone(&root.watched()));
+    assert!(super::is_gone(&root.0.join("missing")));
+    let away = PathBuf::from(format!(r"{}\Photos", free_drive()));
+    assert!(!super::is_gone(&away), "{}", away.display());
 }
 
 #[test]
