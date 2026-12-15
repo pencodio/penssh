@@ -650,8 +650,8 @@ function hostsPage(search, banner) {
  * @param {boolean} open - true while the lock time list is open (focus frame).
  * @returns {string} HTML of the body.
  */
-function settingsBody(open, setUp, noCli) {
-  return settingsKeysAndTerminal(open) + otherPrograms(setUp, noCli) +
+function settingsBody(open, setUp, noCli, pathNote) {
+  return settingsKeysAndTerminal(open) + otherPrograms(setUp, noCli, pathNote) +
     '<div class="note note-info" style="font-size:12px">' + icon('info', 16, '#6B6B66') + '<div>Unlocked keys stay in PenSSH\'s memory only. Terminals PenSSH opens use a pipe of their own; other programs use <span class="mono">\\\\.\\pipe\\penssh-agent-dev</span>, open to your Windows account only, and ask first.</div></div>';
 }
 
@@ -659,9 +659,12 @@ function settingsBody(open, setUp, noCli) {
  * Builds the "Other programs" section of the Settings dialog (milestone 11).
  * @param {boolean} setUp - true when ~/.ssh/config includes PenSSH's hosts and the penssh
  *   command is on PATH.
+ * @param {boolean} noCli - true for a debug build: the PATH row is not available.
+ * @param {string} pathNote - optional warning text under the PATH row (milestone 17: the copy
+ *   on PATH could not be updated).
  * @returns {string} HTML of the section.
  */
-function otherPrograms(setUp, noCli) {
+function otherPrograms(setUp, noCli, pathNote) {
   function row(iconName, title, state, ok, button) {
     return '<div style="display:flex;align-items:center;gap:10px;padding:6px 10px;border:1px solid #E7E6E0;border-radius:8px">' +
       icon(iconName, 16, '#6B6B66') + '<div style="flex:1;min-width:0"><div style="font-weight:600">' + title + '</div>' +
@@ -674,8 +677,13 @@ function otherPrograms(setUp, noCli) {
     ? row('file', 'The penssh command on PATH', 'On PATH', true, '<span class="btn btn-s">Remove from PATH</span>')
     : row('file', 'The penssh command on PATH', 'Not on PATH', false, '<span class="btn btn-s">Add to PATH…</span>');
   if (noCli) {
-    // A build from source has no cli folder next to penssh.exe.
+    // A debug build never copies the penssh command (milestone 17).
     path = row('file', 'The penssh command on PATH', 'Not available in this build', false, '');
+  }
+  if (pathNote) {
+    // Milestone 17: the copy of the command on PATH could not be updated.
+    path += '<div class="small" style="color:#7A5200;display:flex;align-items:center;gap:6px;margin-top:-2px">' +
+      icon('warn', 12, '#E3AE34') + '<span>' + pathNote + '</span></div>';
   }
   return '<div class="field"><label>Other programs</label>' + ssh + path +
     '<div class="hint">Programs ask before they use a profile\'s key or password. Run <span class="mono">penssh --help</span> in a terminal to see the commands.</div></div>';
@@ -1731,14 +1739,28 @@ var SETTINGS_UNDER = dialog({
 });
 
 screens.push({
-  number: '1.7f', file: '1.7f-settings-no-cli.html', title: 'Settings, build from source', size: [900, 600],
-  description: 'Settings in a build from source, which has no cli folder next to penssh.exe (milestone 11): the PATH row says "Not available in this build" and has no button.',
+  number: '1.7f', file: '1.7f-settings-no-cli.html', title: 'Settings, debug build', size: [900, 600],
+  description: 'Settings in a debug build, which never copies the penssh command (milestone 11; since milestone 17 a release build from source has the row like the zip): the PATH row says "Not available in this build" and has no button.',
   css: MAIN_CSS,
   body: mainWindow({
     search: '',
     overlay: dialog({
       title: 'Settings', icon: icon('settings', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 560,
       body: settingsBody(false, false, true),
+      foot: '<span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Save</span>'
+    })
+  })
+});
+
+screens.push({
+  number: '1.7g', file: '1.7g-settings-command-stale.html', title: 'Settings, the penssh command not updated', size: [900, 600],
+  description: 'Settings when the penssh command is on PATH but PenSSH could not update its copy (milestone 17): here penssh-cli.exe is missing next to penssh.exe. The row stays On PATH with Remove from PATH; the amber line under it says why the copy is old. A copy that could not be written shows "The copy on PATH could not be updated: <reason>." the same way.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    search: '',
+    overlay: dialog({
+      title: 'Settings', icon: icon('settings', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 560,
+      body: settingsBody(false, true, false, 'penssh-cli.exe is missing next to penssh.exe, so the copy on PATH is old.'),
       foot: '<span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Save</span>'
     })
   })
@@ -1762,18 +1784,18 @@ screens.push({
 
 screens.push({
   number: '1.7e', file: '1.7e-add-path.html', title: 'Add the penssh command to PATH', size: [900, 600],
-  description: 'Confirmation before PenSSH adds the folder of the penssh command to the user PATH (milestone 11). Here PenSSH was moved: the folder an older PenSSH added is still on PATH, ahead of the new one, so a note names it with Remove old folder (only a folder PenSSH recorded when it added it; without one the note is left out).',
+  description: 'Confirmation before PenSSH copies the penssh command into its own data folder and adds that folder to the user PATH (milestones 11 and 17). Here the folder an older PenSSH added (the cli folder of a 0.1.0 zip) is still on PATH, so a note names it with Remove old folder (only a folder PenSSH recorded when it added it; without one the note is left out).',
   css: MAIN_CSS,
   body: mainWindow({
     search: '',
     overlay: SETTINGS_UNDER + dialog({
       title: 'Add the penssh command to PATH?', icon: icon('settings', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 460,
-      body: '<div>PenSSH adds this folder to your user PATH (HKCU\\Environment):</div>' +
-        '<div class="code">C:\\Users\\dev\\Apps\\PenSSH\\cli</div>' +
-        '<div class="hint">Terminals and programs started after this find the penssh command. Nothing else changes.</div>' +
-        // Milestone 11: the recorded folder of a PenSSH that was moved, still on PATH.
+      body: '<div>PenSSH copies the penssh command into this folder and adds the folder to your user PATH (HKCU\\Environment):</div>' +
+        '<div class="code">C:\\Users\\dev\\AppData\\Local\\penssh\\cli</div>' +
+        '<div class="hint">Terminals and programs started after this find the penssh command. PenSSH updates the copy each time it starts. Nothing else changes.</div>' +
+        // Milestones 11 and 17: a recorded folder of an older PenSSH, still on PATH.
         '<div class="small" style="color:#7A5200;display:flex;align-items:center;gap:6px">' + icon('warn', 12, '#E3AE34') +
-        '<span>PATH still has the folder of a moved PenSSH: <span class="mono">D:\\Old\\PenSSH\\cli</span></span>' +
+        '<span>PATH still has the folder of an older PenSSH: <span class="mono">C:\\Users\\dev\\Apps\\PenSSH\\cli</span></span>' +
         '<span style="flex:1"></span><span class="btn btn-t">Remove old folder</span></div>',
       foot: '<span style="flex:1"></span><span class="btn">Cancel</span><span class="btn btn-p">Add to PATH</span>'
     })

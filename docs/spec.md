@@ -5246,3 +5246,367 @@ One after another: they share `jobs/`, the task and the test server.
    2.22; UI tests. About 1.5 h plus review.
 4. Docs (penssh-docs): the user guide (delete on the server, what Cancel and a lost connection
    leave, the refused folders), changelog. About 0.5 h.
+
+## Milestone 17: The penssh command lives in PenSSH's data
+
+Asked by the owner on 2026-12-15: package and put the command on PATH the way PenDevo does
+(`E:\pendevo`, `crates/core/src/pendevo_command.rs`). Today the zip ships the command as
+`cli\penssh.exe` next to the app (`scripts/package.ps1:108`-`:112`), Add to PATH puts that
+`cli` folder on the user PATH (`user_path::cli_folder`,
+`crates/core/src/other_programs/user_path.rs:58`), and the command finds the app as the
+`penssh.exe` in the folder above `cli` (`app_exe_for`, `crates/cli/src/context.rs:85`). The zip
+also holds README.md, CHANGELOG.md and `docs\guide\` (`scripts/package.ps1:114`-`:119`).
+
+After this milestone:
+- the zip holds only the three programs, flat, and the licence files;
+- Add to PATH copies `penssh-cli.exe` as `penssh.exe`, and `penssh-askpass.exe` beside it, into
+  `%LOCALAPPDATA%\penssh\cli\`, and puts that folder (never the app folder) on the user PATH, so
+  the app `penssh.exe` and the command `penssh.exe` never meet on PATH;
+- a small note next to the copy names the app, so `penssh open` and `penssh ssh` can start it;
+- PenSSH makes the copy again at each start when it differs from the files next to the app;
+- a PenSSH 0.1.0 `cli` folder that PenSSH put on PATH is swapped for the new folder at the first
+  start.
+
+Nothing about SSH, SFTP, the agent, access control or the generated ssh config changes for the
+user. Left for later: an installer, an updater (PenDevo's "replace in place"), winget or Scoop.
+
+Needs M8 (packaging) and M11 (the command, Add to PATH). Changes screens 1.7e and 1.7f and adds
+1.7g.
+
+### Decisions
+
+Points marked "owner, 2026-12-15" come from the owner's request; points marked "planner" are
+proposals listed again under "Questions for the owner". After approval this milestone replaces
+M8 "What the zip holds" (the file list), the `cli\` layout in M11's "The command is `penssh`, a
+console program of its own" (the name and the reasons stay) and the folder of M11's "Add to
+PATH". M11's other PATH rules (editing, records, `WM_SETTINGCHANGE`, errors) stay.
+
+- **The zip** (owner, 2026-12-15): programs and licence files only, flat in one top folder.
+  README, the changelog and the guide are read on GitHub. The licence files stay: MIT (PenSSH's
+  own and e-sh's) asks that the notice goes with every copy, the SIL OFL asks that its text goes
+  with the fonts in the exe, and the About dialog opens `THIRD-PARTY-NOTICES.html` next to
+  `penssh.exe` (screen 1.4b covers it missing).
+- **The copy folder is `%LOCALAPPDATA%\penssh\cli`** (planner): next to the generated ssh config
+  (`paths::local_data_dir`, `crates/core/src/paths.rs:41`), local not roaming (programs must not
+  roam to other PCs), and named `cli`, so the process walk, which takes a `penssh.exe` in a
+  folder named `cli` for the command (`process::is_penssh_command`,
+  `crates/core/src/other_programs/process.rs:101`), needs no change. It holds `penssh.exe` (the
+  copy of `penssh-cli.exe`), `penssh-askpass.exe` and `penssh-app.txt`. Its ACL is inherited
+  from `%LOCALAPPDATA%\penssh`.
+- **The note `penssh-app.txt`** (planner, as PenDevo's `pendevo-app.txt`): one line, the full
+  path of the app's `penssh.exe`, UTF-8 without BOM, then a line end. A path only, never a
+  secret. Written atomically (`file_write::write_replacing`,
+  `crates/core/src/file_write.rs:11`).
+- **The last PenSSH started owns the command** (planner): user data is shared by every PenSSH
+  folder of the user, so each start of a release PenSSH whose copy folder is on PATH makes the
+  copy and the note match itself. A moved PenSSH needs no new PATH entry any more.
+- **Debug builds never copy** (planner): a debug `penssh.exe` (`cfg!(debug_assertions)`, as for
+  the test pipe suffix, `crates/core/src/pipe_names.rs:41`) shows the row as "Not available in
+  this build" (1.7f) and checks, copies and changes nothing, so `cargo run` never replaces the
+  user's command. A release build from source (`target\release`, `target\dist`) has
+  `penssh-cli.exe` and `penssh-askpass.exe` next to `penssh.exe` and works like the zip.
+- **`KnownHostsCommand` of the generated config names `<app folder>\penssh-cli.exe`** (planner):
+  `penssh_command` (`crates/core/src/other_programs/mod.rs:138`) looks only for that file (not
+  `cli\penssh.exe` any more), so plain `ssh` through the Include works without the command on
+  PATH, and a leftover 0.1.0 `cli` folder is never named.
+- **Migration from 0.1.0 is automatic** (planner): see "First start after 0.1.0".
+- **No split of `user_path.rs` first**: it is 844 lines, of which 637 are code before its tests
+  (`crates/core/src/other_programs/user_path.rs:638`), under the guide of about 800, and its
+  tests (206 lines) are under the 300 that would move them to `tests.rs`. This milestone takes
+  `cli_folder` out and adds one function. The new copy code goes in a file of its own.
+
+### What the zip holds (replaces M8's list)
+
+`dist\penssh-<version>-windows-x64.zip`, one top folder of the same name:
+
+```
+penssh-<version>-windows-x64\
+  penssh.exe                     the app (GUI), dist build, no design-preview
+  penssh-cli.exe                 the penssh command (console); Add to PATH copies it as penssh.exe
+  penssh-askpass.exe             ssh's askpass helper for password profiles (console)
+  LICENSE                        penssh's MIT licence
+  LICENSES\e-sh-MIT.txt          e-sh's licence word for word
+  LICENSES\Noto-fonts-OFL.txt    copy of crates\app\assets\fonts\OFL.txt
+  THIRD-PARTY-NOTICES.html       every crate compiled into the programs, with its licence text
+```
+
+The `.sha256` file, the notices (cargo-about on `crates/app/Cargo.toml`, whose crates include
+everything `penssh-cli` and `penssh-askpass` use) and "never in the zip" stay as M8 says.
+Running `penssh-cli.exe` from the zip folder works too: it finds `penssh.exe` next to itself.
+
+### Settings › Other programs, the PATH row (screens 1.7, 1.7c, 1.7f, 1.7g)
+
+The row's look stays (file icon, "The penssh command on PATH", state, button at the right). Its
+states (`PathRow`, `crates/core/src/other_programs/settings_rows.rs:35`):
+- `Checking`: "Checking…", no button (as today).
+- `NotOnPath`: the copy folder is not on the user PATH. "Not on PATH" (muted), "Add to PATH…".
+- `OnPath`: the copy folder is on the user PATH. "On PATH" (green), "Remove from PATH". Also
+  when the files next to the app are missing (then with the command line below).
+- `NotAvailable(reason)`, muted, no button:
+  - `DebugBuild`: "Not available in this build" (1.7f);
+  - `Missing(file)`: "<file> is missing next to penssh.exe" (`penssh-cli.exe` first, then
+    `penssh-askpass.exe`), when the copy folder is not on PATH;
+  - `NoDataFolder`: "Not available: LOCALAPPDATA is not set".
+
+Under the row, in this order: the row's red error (as M11), then the amber **command line**
+(`RowsView::command_problem`; warning icon 12 px and text `#7A5200`, as the old-folder line but
+without a button; screen 1.7g), then the old-folder line (M11). Texts of the command line:
+- "<file> is missing next to penssh.exe, so the copy on PATH is old." (on PATH, a source file
+  missing; the copy stays as it is);
+- "The copy on PATH could not be updated: <reason>." (on PATH, the copy failed);
+- "The penssh command could not be moved to PenSSH's data folder: <reason>." (the migration
+  failed; the old-folder line shows under it).
+
+`command_problem` is set by the start work and by every Check, and cleared when the next of them
+finds nothing wrong. Unlike `RowsView::error` it is not cleared by other commands.
+
+### Add the penssh command to PATH? (screen 1.7e)
+
+Same dialog, title and buttons as M11 (`path_dialog`,
+`crates/app/src/main_window/settings_programs.rs:504`). Texts:
+- "PenSSH copies the penssh command into this folder and adds the folder to your user PATH
+  (HKCU\Environment):"
+- the code box: the copy folder, `C:\Users\dev\AppData\Local\penssh\cli` in fixtures
+  (`RowsView::copy_folder`, today `cli_folder`, `settings_rows.rs:93`);
+- the hint: "Terminals and programs started after this find the penssh command. PenSSH updates
+  the copy each time it starts. Nothing else changes."
+- the old-folder line (M11, `old_folder_line`, `settings_programs.rs:260`) now says "PATH still
+  has the folder of an older PenSSH: <folder>", with "Remove old folder" as before.
+
+Add to PATH (`RowsCommand::AddToPath`), on the rows' thread:
+1. make the copy ("Making the copy" below); on failure the red line "PATH could not be changed:
+   the penssh command could not be copied: <reason>." and PATH is not touched;
+2. add the copy folder to the user PATH (`user_path::add_folder`, `user_path.rs:260`); on failure
+   the copy is removed again (best effort) and the error is M11's;
+3. record the copy folder in `settings.toml` (`record_folder`, `settings_rows.rs:420`) as M11
+   does.
+
+Remove from PATH (`RowsCommand::RemoveFromPath`, no confirmation): takes the copy folder out of
+PATH (`user_path::remove_folder`, `user_path.rs:316`), then removes the copy ("Making the copy",
+`remove`), and forgets the record. A copy that can be neither removed nor renamed gives "PATH
+was changed, but the copy could not be removed: <reason>." under the row
+(`RowAction::RemoveFromPath`); the PATH entry is gone all the same.
+
+### Making the copy (core, new `crates/core/src/other_programs/command_copy.rs`)
+
+Names: `COPY_FOLDER` `cli`, `SOURCE_COMMAND` `penssh-cli.exe`, `COPY_COMMAND` `penssh.exe`,
+`ASKPASS` `penssh-askpass.exe`, `APP_NOTE` `penssh-app.txt`. The sources are the two files next
+to the running `penssh.exe`.
+
+`install(sources, folder, app_exe)`:
+1. Create the folder when missing. Remove leftover `*.old` and `*.new` files in it (best effort:
+   one still in use stays).
+2. For each pair, askpass first, then the command: the copy is **current** when size and modified
+   time equal the source's; when only the times differ the bytes are compared, and when they
+   match the copy gets the source's time (best effort) and counts as current. So an unchanged
+   start reads four file entries and no file.
+3. Each pair that is not current is copied to `<name>.new` first. Then the old file is moved out
+   of the way: removed, or, when that fails (a running `penssh ssh`, or ssh running the askpass
+   helper), renamed to `<name>.old` (then `<name>.1.old` up to `<name>.99.old`); Windows allows
+   renaming a running exe. Then `<name>.new` is renamed to `<name>`. If that rename fails the
+   `.old` is renamed back and the step fails. Between the two renames `penssh` is missing for a
+   moment; a terminal that starts it in that moment gets Windows' "not recognized" and can try
+   again.
+4. Write the note when its text differs (`write_replacing`).
+5. Return `Unchanged`, `Copied` or `ReplacedInUse`, or the reason, in lower case, of the first
+   failure (the system's text, or "<file> is missing next to penssh.exe").
+
+`remove(folder)`: moves the two exes out of the way as above, deletes the note, the `.old` and
+`.new` files it can, then the folder when it is empty. An `.old` left by a running copy goes at a
+later start.
+
+`read_app_note(command_exe) -> AppNote` (also used by the command): `Found(path)` when the note
+next to `command_exe` has a first line that is an absolute path whose file name is `penssh.exe`
+(any case), that is not `command_exe` itself (compared as `gate::is_same_program` compares,
+`crates/core/src/other_programs/gate/processes.rs:164`) and that exists; `Gone(path)` when such a
+path does not exist; `NoNote` otherwise (missing, unreadable, empty, relative, another file
+name, itself).
+
+### At each start (the rows' thread)
+
+`SettingsRows::start` (`settings_rows.rs:245`) today checks nothing until Settings sends Check.
+It now does the **start work** first, then waits for commands. Check (when Settings opens) does
+step 2 again. A debug build does none of it.
+1. Migration, below.
+2. When the copy folder is on the user PATH: `install`. When a source file is missing, nothing is
+   copied and `command_problem` says so; on failure `command_problem` says why. When the folder
+   is not on PATH nothing is created or changed.
+3. The row states, the old folders and `old_copy_left`, as after Check today.
+The work reads the PATH value once or twice and four file entries; it never waits on the UI.
+
+### First start after 0.1.0 (migration)
+
+0.1.0 recorded the `cli` folder it put on PATH in `settings.toml`
+(`[other_programs] path_folders`, `settings::read_path_folders`,
+`crates/core/src/settings.rs:350`). At start, when the recorded folders still on PATH
+(`recorded_on_path`, `settings_rows.rs:440`) include any other than the copy folder, and both
+source files are there:
+1. `install` the copy; on failure stop here, with the migration text in `command_problem`; the
+   old entries stay and the old-folder line offers "Remove old folder".
+2. One PATH write (new `user_path::replace_folders(environment, add, remove)`, with the same
+   re-read, three tries, length check and `WM_SETTINGCHANGE` as `change_path`,
+   `user_path.rs:279`): the old folders out, the copy folder appended when it is not there. On
+   failure the copy is removed again (best effort) and `command_problem` has the migration text.
+3. The records become exactly the copy folder; a record that cannot be saved gives
+   `RECORD_FAILED_START` (`settings_rows.rs:62`) and the message in `command_problem`.
+
+Only recorded folders count, never one guessed from its name (M11). The old `cli` folder's files
+are left as they are; the guide says the folder can be deleted. Terminals that were already open
+keep their old PATH until they are opened again.
+
+### How the command finds the app (`crates/cli`)
+
+`Places::from_environment` (`crates/cli/src/context.rs:56`) keeps `command_exe` (its own path)
+and `askpass_exe` (next to itself); `app_exe` comes from a new lookup that replaces `app_exe_for`
+(`context.rs:85`):
+- own file name `penssh-cli.exe` (any case): `penssh.exe` in the same folder (the zip folder, or
+  `target\<profile>`);
+- any other name (the copy, `penssh.exe`): the note, `command_copy::read_app_note`. It never
+  takes the `penssh.exe` next to itself, which is itself.
+
+`Places::app_exe` becomes `AppLookup`: `Found(path)`, `Gone(path)`, `NoNote`. Only starting
+PenSSH needs it (`running::ensure_running`, `crates/cli/src/running.rs:65`, which reads it at
+`:83`; used by `penssh open` and by `penssh ssh` when PenSSH does not run); a running PenSSH is
+reached through its pipe as before. When it is not `Found`, "starting PenSSH..." is not printed and the command ends with
+exit 3 (as `NOT_STARTED`, `running.rs:17`) and:
+- `Gone`: "penssh: PenSSH was not found at <path>. Ask the user to start PenSSH; it updates the
+  penssh command."
+- `NoNote`: "penssh: this penssh command does not know where PenSSH is. Ask the user to start
+  PenSSH; it updates the penssh command."
+
+`NO_ASKPASS` (`crates/cli/src/ssh.rs:87`) becomes "penssh-askpass.exe was not found next to the
+penssh command, so password profiles cannot log in. Ask the user to start PenSSH; it updates the
+penssh command." Everything else, `KnownHostsCommand` from `command_exe` (`ssh.rs:171`)
+included, is unchanged. The `crates/cli/Cargo.toml` descriptions and comments and the comment at
+`crates/cli/src/main.rs:1`-`:4` name `penssh-cli.exe` and the copy instead of `cli\penssh.exe`.
+
+### PenSSH's own programs (access control)
+
+`TrustedPrograms` (`crates/core/src/other_programs/gate/processes.rs:129`) holds one command and
+one askpass today (`TrustedPrograms::new`, `:145`, given `penssh_command` at `mod.rs:240`). It
+becomes lists: the commands `<app folder>\penssh-cli.exe` and `<copy folder>\penssh.exe`, the
+helpers `penssh-askpass.exe` next to each. `penssh_ssh_of` and `watch_ssh`
+(`crates/core/src/other_programs/gate/watch.rs:25`, `:166`) accept a starter from the command
+list and an askpass from the helper list. `OtherProgramsSetup` (`mod.rs:44`) gets the copy
+folder. A copy renamed to `.old` while its ssh ran is no longer recognised; that ssh already told
+PenSSH about itself when it started.
+
+### Package and check scripts
+
+- `scripts/package.ps1`: copies `penssh.exe`, `penssh-cli.exe` and `penssh-askpass.exe` flat,
+  `LICENSE`, `LICENSES\` with the OFL copy, and the notices; no `cli\`, README, changelog or
+  `docs\guide\`. The checks that the three exes exist and are newer than the sources stay. Its
+  comment block says so.
+- `scripts/check-package.ps1`: the expected list is exactly the seven files above (no
+  `docs\guide` walk). Smoke tests: `penssh-cli.exe --version` prints `penssh <version>` (exit 0);
+  `penssh-askpass.exe` refuses the host key question as today; FileVersion, checksum, notices and
+  licence texts as today. `-Launch` starts `penssh.exe` with `APPDATA` and `LOCALAPPDATA` set to
+  new folders inside its work folder (a `ProcessStartInfo` with its own environment), so the
+  start work never sees the user's records, copy or PATH entry and changes nothing of theirs.
+- `.github/workflows/release.yml`: no change (it builds `-p penssh -p penssh-cli` and runs both
+  scripts).
+
+### Secrets
+
+None of this handles a secret. The note and `settings.toml` hold paths only; nothing new goes on
+a command line or in a variable. The limits of M11 ("Not a security boundary") still hold: a
+program of the same user can replace the copy or edit the note, as it could replace
+`cli\penssh.exe` before.
+
+### Tests
+
+Core unit tests (temp folders, `MemoryEnvironment` and a test `settings.toml`, never the user's
+PATH or `%LOCALAPPDATA%`):
+- `command_copy::install` into an empty folder: both copies equal their sources, the note names
+  the app, `Copied`; again: nothing written (times unchanged), `Unchanged`.
+- Same size, other time, same bytes: `Unchanged`, the copy gets the source's time. Same size,
+  other bytes: copied again.
+- A copy in use (a copy of `%SystemRoot%\System32\cmd.exe` placed as `penssh.exe` and kept
+  running with an open stdin, ended by the test): renamed to `penssh.exe.old`, the new copy in
+  place, `ReplacedInUse`; the next `install` after the process ended removes the `.old`.
+- A missing source: the reason names it; nothing in the folder changes.
+- `remove`: copy, helper, note and folder gone; a running copy is renamed and the folder stays.
+- `read_app_note`: found; no note; empty; relative path; another file name; the note naming the
+  copy itself (`NoNote`); a missing app (`Gone`).
+- `user_path::replace_folders`: removes the old entries and appends the new one in one write,
+  keeps the others as written; when the new one is already there it only removes.
+- Rows (`settings_rows/tests.rs`): Add to PATH copies, adds and records; Add when the copy folder
+  cannot be made (a file in its place) fails with the copy text and PATH unchanged; Remove from
+  PATH removes entry, files and record; start work with the folder on PATH and an outdated copy
+  refreshes it; with a source missing gives `OnPath` and the missing text; with the folder not on
+  PATH creates nothing; migration of a recorded `D:\Old\PenSSH\cli` swaps it for the copy folder
+  in one write and leaves `old_path_folders` empty; a failed PATH write in the migration leaves
+  the old entry, removes the copy and sets the migration text; places of a debug build (no
+  command places) give `NotAvailable(DebugBuild)` and write nothing.
+- `penssh_command` finds only `penssh-cli.exe` next to the app (a folder with only
+  `cli\penssh.exe` gives None).
+- `TrustedPrograms`: an askpass and a starter from the copy folder fit; the same names in another
+  folder do not.
+
+CLI tests:
+- Lookup: `penssh-cli.exe` gives its sibling; `penssh.exe` with a note gives the note's app;
+  without a note `NoNote`; a note naming a missing file `Gone`.
+- `penssh open` and `penssh ssh` with `Gone` and `NoNote`: exit 3, the texts above, no
+  "starting PenSSH..." and no start (`test_support`).
+- `crates/cli/tests/cli.rs:251` (today a fake `package\cli`): the real `penssh-cli.exe` copied as
+  `penssh.exe` into `<test folder>\local\penssh\cli` with a note naming a missing `penssh.exe`;
+  `penssh ssh db` ends with exit 3 and the `Gone` text. `test_support.rs:281`-`:299` fake the copy
+  folder instead of `cli`.
+
+UI tests (fixed rows): `NotAvailable(Missing)` and `NotAvailable(DebugBuild)` have no button;
+1.7g's state has Remove from PATH, which sends `RemoveFromPath`.
+
+Preview: 1.7e, 1.7f and 1.7g from fixtures (`MainWindow::show_settings_screen`,
+`crates/app/src/main_window/settings.rs:388`), compared with the mockups.
+
+Packaging: `scripts/package.ps1` and `scripts/check-package.ps1 -Launch` on a dist build pass.
+
+No real-server tests: nothing here talks to a server.
+
+By hand (owner): with a 0.1.0 zip whose `cli` folder is on PATH, unpack the new zip elsewhere
+and start it: Settings says On PATH, a new terminal's `penssh --version` gives the new version,
+`where penssh` names `%LOCALAPPDATA%\penssh\cli\penssh.exe`; close PenSSH and run `penssh open`;
+keep a `penssh ssh` session open, start a newer build and see the copy replaced and the `.old`
+gone after the next start.
+
+### Questions for the owner
+
+The owner chose the recommended option of all six on 2026-12-15.
+
+1. Copy folder: `%LOCALAPPDATA%\penssh\cli` / `%LOCALAPPDATA%\penssh\bin` (then
+   `is_penssh_command` must learn the path) / `%LOCALAPPDATA%\Programs\penssh`. Recommended: the
+   first.
+2. How the copy finds the app: a note next to the copy (PenDevo's way) / a value in
+   `HKCU\Software\penssh` / no lookup (the command only talks to a running PenSSH and never
+   starts it). Recommended: the note.
+3. 0.1.0 users: swap the recorded `cli` entry for the new folder at the first start, without a
+   question / show Not on PATH with the old-folder line and let them add it again. Recommended:
+   the swap (they already chose to have `penssh` on PATH, and the old folder would run an old
+   command or none).
+4. Two PenSSH folders of one user: the last one started owns the command / only the one that
+   added it (another folder does not rewrite the note). Recommended: the last one started.
+5. A release build from source: works like the zip / "Not available" as today. Recommended: like
+   the zip (debug builds stay "Not available").
+6. Licence files in the zip: keep them / drop them. Recommended: keep (MIT and the OFL require
+   it; About opens the notices).
+
+### Steps
+
+One after another: steps 1 to 4 share the build and the `crates/cli` tests.
+1. Core (penssh-coder, Opus): `command_copy.rs`, `user_path::replace_folders` with `cli_folder`
+   taken out, the `RowsPlaces`, `RowsView` and `PathRow` changes, Add and Remove with the copy,
+   the start work and migration in `settings_rows.rs`, `penssh_command`, the `TrustedPrograms`
+   lists and the copy folder in `OtherProgramsSetup`; the core tests above. About 3.5 h.
+2. Command (penssh-coder, Opus): the app lookup through the note, `AppLookup` in `Places`, the
+   exit 3 texts, `NO_ASKPASS`, Cargo descriptions and comments, `test_support` and `cli.rs`; the
+   CLI tests. About 1.5 h.
+3. Settings UI (penssh-coder, Sonnet): `path_state` for the new states, 1.7e texts and folder,
+   the old-folder text, the amber command line (1.7g), fixtures for 1.7e, 1.7f and 1.7g, previews
+   and UI tests. About 1.5 h.
+4. Package (penssh-coder, Sonnet): `scripts/package.ps1`, `scripts/check-package.ps1` with the
+   isolated `-Launch`; the dry run of `docs/release.md`. About 1 h.
+5. Docs (penssh-docs): README (Install: what the zip holds, the guide on GitHub, upgrading,
+   `%LOCALAPPDATA%\penssh\cli` in the data list, Remove from PATH before deleting the folder),
+   `docs/guide/other-programs.md` ("The penssh command on PATH", "Password profiles", the limits
+   line), `docs/release.md` (the zip), CHANGELOG (the next version's section), and the brief's
+   "shipped as `cli\penssh.exe`" line. About 1 h.
