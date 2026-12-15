@@ -4663,8 +4663,9 @@ Win32 and a thread; it knows nothing of SFTP.
   dropped and a new one starts if `followable` allows (`followable` runs on a blocking thread,
   since it opens the volume). A listing of the same folder keeps the watch. A folder that fails
   to open leaves the pane, and the watch, on the folder shown before.
-- Asking a quiet listing (a watch `Changed`, or a quiet `PaneRefresh`): it is due 200 ms after
-  the first ask, and no sooner than 500 ms after the pane's last quiet listing started; more
+- Asking a quiet listing (a watch `Changed`, or a quiet `PaneRefresh`): a watch `Changed` is
+  due at once (the watch thread already waited 200 ms), a quiet `PaneRefresh` 200 ms after the
+  first ask; either is due no sooner than 500 ms after the pane's last quiet listing started; more
   asks before it is due change nothing. The watch thread keeps its own pace too, so the local
   pane's first listing comes about 200 ms after the change. `Core::tick` (`task.rs:614`, every
   100 ms, `PUBLISH_EVERY`, `crates/core/src/sftp/transfers.rs:68`) starts a due listing.
