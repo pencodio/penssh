@@ -12,6 +12,7 @@ pub mod entry;
 pub mod errors;
 pub mod file_write;
 pub mod fixtures;
+pub mod folder_watch;
 pub mod jobs;
 pub mod local;
 pub mod openssh;

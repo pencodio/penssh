@@ -29,11 +29,11 @@ use crate::entry::{Entry, EntryKind};
 use crate::errors;
 
 /// `GetDriveTypeW`: a removable drive.
-const DRIVE_REMOVABLE: u32 = 2;
+pub(crate) const DRIVE_REMOVABLE: u32 = 2;
 /// `GetDriveTypeW`: a network drive.
 const DRIVE_REMOTE: u32 = 4;
 /// `GetDriveTypeW`: a CD or DVD drive.
-const DRIVE_CDROM: u32 = 5;
+pub(crate) const DRIVE_CDROM: u32 = 5;
 
 /// One drive of the drive list (screen 2.6c).
 #[derive(Debug, Clone, PartialEq, Eq)]

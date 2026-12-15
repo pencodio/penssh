@@ -26,6 +26,9 @@ zeroize.workspace = true
 # Milestone 11, access control: the process id of a pipe client (Pipes), its parents (ToolHelp),
 # a process's command line (Wdk_System_Threading, NtQueryInformationProcess), the program's
 # Authenticode signer (WinTrust, Cryptography and its Catalog for files signed in a catalog).
+#
+# Milestone 15, the folder watch: the bus of a drive's disk (IO for DeviceIoControl, Ioctl for
+# IOCTL_STORAGE_QUERY_PROPERTY), so USB drives are not watched.
 windows-sys = { workspace = true, features = [
     "Wdk_System_Threading",
     "Win32_Security",
@@ -38,6 +41,8 @@ windows-sys = { workspace = true, features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
     "Win32_System_Pipes",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
