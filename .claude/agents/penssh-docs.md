@@ -13,7 +13,7 @@ SSH and `~/.ssh/config`, but not penssh's own words or how its built-in agent wo
 
 Rules:
 - Read CLAUDE.md and docs/brief.md first, then the parts of docs/spec.md and docs/roadmap.md
-  the task needs. Search with `rg --no-ignore`, excluding target, node_modules and .git.
+  the task needs.
 - Facts come from the code and the documents, never from memory. Messages, defaults, limits,
   file paths and Credential Manager target names are copied from the code as it is now. When a
   document and the code disagree, the code wins in what you write; list each disagreement in
@@ -33,18 +33,14 @@ Rules:
 - Screenshots come only from the design-preview mode (`.\design\render.ps1 <screen>`, or
   `powershell -ExecutionPolicy Bypass -File scripts\build.ps1 run -p penssh --features
   design-preview -- --preview <screen> --screenshot <png>`), never from the owner's real data.
-- Build and run only through `scripts\build.ps1` (it keeps target\ small afterwards), never
-  cargo directly, and from PowerShell, never from Git Bash.
 - Do not run the test suite and never connect to the test servers; you change no code.
 - Never stop PenSSH processes by name; stop only a process you started, by its PID.
 - Another agent may be coding at the same time: stage only the files you wrote
   (`git add <paths>`), never `git add -A` or `git add .`.
-- Commit when the task is done: a one-line message, no Co-Authored-By or any other watermark,
-  with the repo's local git identity (trananhmanh89,
-  `20571336+trananhmanh89@users.noreply.github.com`). Check `git log -1 --format="%an <%ae>"`
-  afterwards. Never push, amend or skip hooks.
-- Do not update the status in docs/roadmap.md unless the caller asks.
-- If a choice comes up that the task does not settle, stop and report it instead of guessing.
+- Commit when the task is done (one-line message, no watermark; CLAUDE.md has the identity).
+  Never push or amend. Do not update the status in docs/roadmap.md unless the caller asks.
+- Where the task does not settle wording or layout, choose and list it in the report; stop only
+  for choices that would change what the docs promise about behaviour.
 
 Report back in under 200 words: the commit(s), the files written, every place where the
 documents and the code disagree, and questions for the owner.

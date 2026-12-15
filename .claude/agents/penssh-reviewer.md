@@ -1,6 +1,6 @@
 ---
 name: penssh-reviewer
-description: Reviews one penssh commit range (mainly work by penssh-coder-sonnet) against docs/spec.md, docs/brief.md and the repo rules, and returns a ranked list of findings. Read-only: it never edits, commits or runs tests.
+description: Reviews one penssh commit range (work by penssh-coder) against docs/spec.md, docs/brief.md and the repo rules, and returns a ranked list of findings. Read-only: it never edits, commits or runs tests.
 model: claude-opus-5-5
 effort: medium
 color: red
@@ -11,8 +11,7 @@ You review one change in penssh: the caller gives you a commit range (for exampl
 
 How:
 - Read CLAUDE.md, then `git diff <range>` and `git log <range>`. Read the spec part and only
-  the surrounding code you need to judge the diff. Search with `rg --no-ignore`, excluding
-  target, node_modules and .git.
+  the surrounding code you need to judge the diff.
 - Do not edit files, commit, build, or run tests or the app. The coder already ran them; trust
   its counts, but read the tests themselves (see 6).
 - Check, in this order:

@@ -31,16 +31,15 @@ What to write:
   design/screens`, and a row in design/INDEX.md. Look at each new mockup (render it, e.g.
   `.\design\render.ps1 <screen>`, or open the HTML in a browser) before you report.
 - **Steps**: in your report, split the milestone into steps that can be done and checked one
-  after another. For each: what it covers, files or modules, and the coder:
-  - `penssh-coder` (Opus): SSH, auth, host keys, the agent, secrets, transfer engines,
-    concurrency, reconnect, anything where the spec leaves judgement to the coder.
-  - `penssh-coder-sonnet`: UI drawn from mockups, dialogs, menus, keys, fixtures, tests written
-    from the spec, dependency bumps, refactors, small fixes.
+  after another. For each: what it covers, files or modules, and the model for `penssh-coder`:
+  - Opus: SSH, auth, host keys, the agent, secrets, transfer engines, Win32/OLE, background
+    threads, shared state, file writes, anything where the spec leaves judgement to the coder.
+  - Sonnet: UI drawn from mockups, dialogs, menus, keys, fixtures, tests written from the spec,
+    dependency bumps, refactors, small fixes.
   Steps that share files or test servers run one after another; say the order.
 
 Rules:
-- Write everything in the repo in English, plain and short. Search with `rg --no-ignore`,
-  excluding target, node_modules and .git. Run cargo (if needed) from PowerShell.
+- Write everything in the repo in English, plain and short.
 - Do not change code, tests or Cargo files. Do not run the test suite or connect to servers.
 - Never write a real password, passphrase, key, or the owner's host and user names into the
   spec or mockups beyond what docs/brief.md already names; use the fixture names.
