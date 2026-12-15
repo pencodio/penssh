@@ -235,14 +235,41 @@ fn exists(window: &Window, relative: &str) -> bool {
     )) == "yes"
 }
 
-/// The `rm` processes of a delete script still running on the server (their script has
-/// `penssh-try-` in its command line).
+/// The processes of a delete still running on the server: its script (`penssh-try-` in its
+/// command line) and any `rm` on a path in the test folder (an orphaned `rm` has no
+/// `penssh-try-` in its own command line).
 ///
+/// @param window the window.
 /// @return how many.
-fn running_scripts() -> usize {
-    remote_shell("ps -eo args | grep -c '[p]enssh-try-' || true")
+fn running_deletes(window: &Window) -> usize {
+    remote_shell(&format!(
+        "ps -eo args | grep -c -e '[p]enssh-try-' -e '[r]m .*{}' || true",
+        window.remote.text()
+    ))
+    .parse()
+    .unwrap_or(0)
+}
+
+/// Counts the entries left of a tree in the test folder twice, 3 s apart, and checks that
+/// nothing deletes them any more.
+///
+/// @param window the window.
+/// @param name the tree's name.
+/// @return how many entries are left.
+fn left_and_still(window: &Window, name: &str) -> usize {
+    let count = || -> usize {
+        remote_shell(&format!(
+            "find {}/{name} 2>/dev/null | wc -l",
+            quoted(window)
+        ))
         .parse()
-        .unwrap_or(0)
+        .unwrap()
+    };
+    let first = count();
+    std::thread::sleep(Duration::from_secs(3));
+    let second = count();
+    assert_eq!(first, second, "something still deletes {name}");
+    second
 }
 
 /// Checks that no `pwned` file was made in the test folder or the home folder, and that the
@@ -628,10 +655,8 @@ fn cancel_stops_rm_and_leaves_the_rest() {
         "cancelled row after its task ended: {}",
         delete_row(&ended).unwrap().note
     );
-    assert_eq!(running_scripts(), 0, "no rm of the delete is left");
-    let left: usize = remote_shell(&format!("find {}/big | wc -l", quoted(&window)))
-        .parse()
-        .unwrap();
+    assert_eq!(running_deletes(&window), 0, "no rm of the delete is left");
+    let left = left_and_still(&window, "big");
     println!("left after Cancel: {left} of 301 001 entries");
     assert!(left > 0, "part of the tree is left");
 }
@@ -693,16 +718,14 @@ fn a_lost_connection_fails_the_row_and_says_rm_may_still_run() {
     assert!(row.buttons.is_empty());
     // The server closes the channel at once on a clean drop, so rm stops at its next line.
     let deadline = Instant::now() + Duration::from_secs(20);
-    while running_scripts() > 0 {
+    while running_deletes(&window) > 0 {
         assert!(
             Instant::now() < deadline,
             "rm still runs 20 s after the drop"
         );
         std::thread::sleep(Duration::from_millis(500));
     }
-    let left: usize = remote_shell(&format!("find {}/big 2>/dev/null | wc -l", quoted(&window)))
-        .parse()
-        .unwrap();
+    let left = left_and_still(&window, "big");
     println!("left after the drop: {left} of 301 001 entries");
     // After the reconnect a second delete finishes.
     wait_for(&window.handle, 60, "the reconnect", |snapshot| {
