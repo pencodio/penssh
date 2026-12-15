@@ -179,6 +179,8 @@ pub struct PasteDone {
     pub failures: Vec<(String, String)>,
     /// Moved items whose source stayed: (shown name, why), in order.
     pub not_removed: Vec<(String, String)>,
+    /// Moved items whose source went to the Recycle Bin: their source paths.
+    pub removed: Vec<String>,
 }
 
 impl PasteDone {
@@ -200,16 +202,27 @@ impl PasteDone {
 /// Why a moved item's source stays (docs/spec.md, "A cut source is removed only after it
 /// arrived"), or None when it can go.
 ///
-/// @param failed the item's files and folders that failed.
+/// @param failed the item's files that failed.
+/// @param folders_failed its folders that could not be made.
 /// @param skipped its files skipped (they existed and the user chose Skip).
 /// @param links_skipped links inside it were skipped.
-/// @return the sentence ("2 files failed.", "1 file was skipped.", [`LINKS_SKIPPED`]), or None.
-pub fn kept_reason(failed: usize, skipped: usize, links_skipped: bool) -> Option<String> {
+/// @return the sentence ("2 files failed.", "1 folder could not be made.", "1 file was
+///   skipped.", [`LINKS_SKIPPED`]), or None.
+pub fn kept_reason(
+    failed: usize,
+    folders_failed: usize,
+    skipped: usize,
+    links_skipped: bool,
+) -> Option<String> {
     if failed > 0 {
         Some(format!(
             "{} failed.",
             crate::transfer::queue::files_text(failed)
         ))
+    } else if folders_failed == 1 {
+        Some("1 folder could not be made.".to_owned())
+    } else if folders_failed > 1 {
+        Some(format!("{folders_failed} folders could not be made."))
     } else if skipped == 1 {
         Some("1 file was skipped.".to_owned())
     } else if skipped > 1 {
@@ -380,7 +393,8 @@ pub fn comes_from(items: &PasteItems, to: &Folder) -> bool {
 
 /// The plan of a paste in one pane: the name each item gets. An item in the destination
 /// folder already always takes a free name; another item whose name exists takes a free name
-/// (Keep both) or is left out (Skip). Free names never take a name that exists or that another
+/// (Keep both) or is left out (Skip). Of two items with the same name (from different folders),
+/// the later one takes a free name. Free names never take a name that exists or that another
 /// pasted item has.
 ///
 /// @param side the pane.
@@ -397,15 +411,20 @@ pub fn plan(
     let existing_keys: HashSet<String> = existing.iter().map(|name| name_key(side, name)).collect();
     let mut taken = existing_keys.clone();
     taken.extend(entries.iter().map(|entry| name_key(side, &entry.original)));
-    let mut planned = Vec::new();
+    let mut planned: Vec<PasteEntry> = Vec::new();
     let mut skipped = Vec::new();
     for mut entry in entries {
-        let clashes = entry.here || existing_keys.contains(&name_key(side, &entry.original));
-        if !clashes {
+        let key = name_key(side, &entry.original);
+        let clashes = entry.here || existing_keys.contains(&key);
+        // Two items of the same name from different folders: the later one takes a free name.
+        let twin = planned
+            .iter()
+            .any(|earlier| name_key(side, &earlier.name) == key);
+        if !clashes && !twin {
             planned.push(entry);
             continue;
         }
-        if !entry.here && clash == ClashChoice::Skip {
+        if clashes && !entry.here && clash == ClashChoice::Skip {
             skipped.push(entry.original);
             continue;
         }

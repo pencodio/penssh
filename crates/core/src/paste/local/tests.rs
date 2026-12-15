@@ -266,9 +266,12 @@ fn cancel_stops_the_copy_and_leaves_no_part() {
 }
 
 #[test]
-fn a_file_that_cannot_be_read_fails_alone_and_a_move_keeps_its_source() {
+fn a_file_that_cannot_be_read_fails_alone_and_a_move_keeps_only_its_source() {
     let temp = temp_folder();
     let site = make_site(&temp.pane());
+    let other = temp.pane().join("Other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("o.txt"), "o").unwrap();
     let locked_path = site.join("sub").join("a.txt");
     let locked = std::fs::File::options()
         .read(true)
@@ -277,7 +280,7 @@ fn a_file_that_cannot_be_read_fails_alone_and_a_move_keeps_its_source() {
         .unwrap();
     let mut prepared = Prepared {
         job: prepare(
-            std::slice::from_ref(&site),
+            &[site.clone(), other.clone()],
             &folder_of(&temp.out()),
             PasteKind::Copy,
             ClashChoice::KeepBoth,
@@ -298,4 +301,8 @@ fn a_file_that_cannot_be_read_fails_alone_and_a_move_keeps_its_source() {
         vec![("Site/".to_owned(), "1 file failed.".to_owned())]
     );
     assert!(site.is_dir(), "the source stays");
+    // The item that arrived whole goes to the Recycle Bin.
+    assert!(temp.out().join("Other").join("o.txt").is_file());
+    assert!(!other.exists());
+    assert_eq!(done.removed, vec![other.display().to_string()]);
 }

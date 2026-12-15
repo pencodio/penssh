@@ -2,9 +2,7 @@
 //! `remove_sources` asks the window to remove its sources once it ended Done with no file
 //! failed or skipped; otherwise they stay, with a Log line and a row note.
 
-use super::{
-    Direction, ItemState, LogLevel, Queue, Removal, Row, RowId, SourceRemoval, failure_note,
-};
+use super::{Direction, ItemState, LogLevel, Queue, Removal, Row, RowId, SourceRemoval};
 use crate::paste::{kept_reason, not_removed_line, not_removed_note};
 
 impl Queue {
@@ -19,17 +17,17 @@ impl Queue {
         if !row.request.remove_sources || row.removal != Removal::NotAsked {
             return;
         }
-        let failed = if failure_note(row).is_some() {
-            row.tally.failed.len()
-        } else {
-            0
-        };
+        let failed_files = row
+            .items
+            .iter()
+            .filter(|item| matches!(item.state, ItemState::Failed(_)))
+            .count();
         let skipped = row
             .items
             .iter()
             .filter(|item| item.state == ItemState::Skipped)
             .count();
-        match kept_reason(failed, skipped, row.links_skipped) {
+        match kept_reason(failed_files, row.folders_failed, skipped, row.links_skipped) {
             Some(why) => {
                 row.removal = Removal::Kept;
                 let line = not_removed_line(&row.short_label(), &why);

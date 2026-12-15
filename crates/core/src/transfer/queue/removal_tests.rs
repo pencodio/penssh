@@ -247,3 +247,54 @@ fn a_failed_row_keeps_its_sources_until_a_retry_arrives_and_the_journal_keeps_th
     finish(&mut queue, &again, vec![FileOutcome::Done]);
     assert_eq!(queue.take_removals().len(), 1);
 }
+
+#[test]
+fn an_empty_folder_that_could_not_be_made_keeps_the_sources() {
+    let mut queue = Queue::new(4);
+    queue.set_online(true);
+    cut_row(&mut queue);
+    let mut plan = planned(false);
+    plan.folders.push(PlannedFolder {
+        relative: vec!["Holiday".to_owned(), "empty".to_owned()],
+        modified: Some(500),
+        create: true,
+    });
+    let now = Instant::now();
+    let row_id = queue
+        .next_work(now)
+        .iter()
+        .find_map(|work| match work {
+            Work::Check { row, .. } => Some(*row),
+            _ => None,
+        })
+        .expect("a check starts");
+    queue.checked(row_id, plan, Vec::new(), Some(true), now);
+    let folders = queue
+        .next_work(now)
+        .into_iter()
+        .find_map(|work| match work {
+            Work::Folders { job, .. } => Some(job),
+            _ => None,
+        })
+        .expect("the folder step starts");
+    queue.folders_made(
+        folders,
+        vec![(
+            vec!["Holiday".to_owned(), "empty".to_owned()],
+            "Permission denied.".to_owned(),
+        )],
+        now,
+    );
+    let jobs = run(&mut queue);
+    finish(
+        &mut queue,
+        &jobs,
+        vec![FileOutcome::Done, FileOutcome::Done],
+    );
+    assert_eq!(row(&queue).state, RowState::Done, "no file failed");
+    assert!(queue.take_removals().is_empty());
+    assert!(queue.take_logs().contains(&(
+        LogLevel::Warning,
+        "Holiday/ was not removed: 1 folder could not be made.".to_owned()
+    )));
+}

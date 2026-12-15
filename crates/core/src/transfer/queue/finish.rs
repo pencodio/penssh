@@ -88,6 +88,7 @@ impl Queue {
             return;
         }
         row.links_skipped = links_skipped;
+        row.folders_failed = 0;
         if let (Some(is_folder), RowLabel::One { folder, .. }) = (folder, &mut row.request.label) {
             *folder = is_folder;
         }
@@ -297,6 +298,7 @@ impl Queue {
             return;
         };
         row.folders_step = Step::Done;
+        row.folders_failed = row.folders_failed.saturating_add(failures.len());
         let mut lines = Vec::new();
         for (folder, reason) in &failures {
             lines.push(format!(

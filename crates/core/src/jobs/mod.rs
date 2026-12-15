@@ -398,7 +398,8 @@ impl JobList {
     }
 
     /// A paste job ended: Done, or Failed when files failed. Failed files and moved items whose
-    /// source stayed get their Log lines.
+    /// source stayed get their Log lines; moved items whose source is gone leave the request, so
+    /// a Retry sends only the rest.
     ///
     /// @param row the row.
     /// @param done what was copied.
@@ -416,6 +417,10 @@ impl JobList {
         };
         found.done_files = done.files;
         found.reason.clone_from(&note);
+        // A Retry copies only what stayed: an item already moved has no source left.
+        if let JobRequest::Paste { entries, .. } = &mut found.request {
+            entries.retain(|entry| !done.removed.contains(&entry.source));
+        }
         found.not_removed = done
             .not_removed
             .iter()

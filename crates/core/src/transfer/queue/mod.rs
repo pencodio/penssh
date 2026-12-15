@@ -163,6 +163,8 @@ struct Row {
     journal_changes: u64,
     /// Its last Checking skipped links inside a folder.
     links_skipped: bool,
+    /// Folders its last folder step could not make (empty ones fail no file).
+    folders_failed: usize,
     /// What became of the sources of a pasted cut.
     removal: Removal,
 }
@@ -354,6 +356,7 @@ impl Queue {
             kept_view: std::cell::OnceCell::new(),
             journal_changes: 0,
             links_skipped: false,
+            folders_failed: 0,
             removal: Removal::NotAsked,
         });
         self.journal_base += 1;

@@ -66,6 +66,7 @@ fn a_move_row_counts_its_files_and_notes_a_source_that_stayed() {
         bytes: 612 * MB,
         failures: Vec::new(),
         not_removed: vec![("Holiday/".to_owned(), "Access is denied.".to_owned())],
+        removed: Vec::new(),
     };
     jobs.pasted(1, &done, start + Duration::from_secs(3));
     let ended = view(&jobs, start);
@@ -120,6 +121,7 @@ fn a_copy_of_one_file_names_its_new_name_and_a_retry_keeps_it() {
             "There is not enough space on the disk.".to_owned(),
         )],
         not_removed: Vec::new(),
+        removed: Vec::new(),
     };
     jobs.pasted(1, &failed, start);
     let ended = view(&jobs, start);
@@ -138,6 +140,44 @@ fn a_copy_of_one_file_names_its_new_name_and_a_retry_keeps_it() {
         JobRequest::Paste { entries, named, .. } => {
             assert!(named, "a Retry does not check the names again");
             assert_eq!(entries[0].name, "IMG_1 (1).jpg");
+        }
+        other => panic!("expected a paste, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_retry_of_a_move_leaves_out_the_items_already_moved() {
+    let start = Instant::now();
+    let mut jobs = JobList::new();
+    jobs.add(
+        1,
+        Side::Local,
+        paste(
+            PasteKind::Move,
+            vec![entry("A", true), entry("B", true)],
+            "2 folders",
+        ),
+    );
+    let _ = jobs.start(start);
+    jobs.checked(1, Ok((2, 2, Vec::new())), start);
+    let done = PasteDone {
+        files: 2,
+        bytes: 2,
+        failures: vec![(
+            "D:\\Photos\\B\\b.txt".to_owned(),
+            "Access is denied.".to_owned(),
+        )],
+        not_removed: vec![("B/".to_owned(), "1 file failed.".to_owned())],
+        removed: vec!["D:\\Photos\\A".to_owned()],
+    };
+    jobs.pasted(1, &done, start);
+    assert_eq!(view(&jobs, start).state, RowState::Failed);
+    jobs.retry(1);
+    let again = jobs.start(start).pop().expect("the retry starts");
+    match again.request {
+        JobRequest::Paste { entries, .. } => {
+            let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+            assert_eq!(names, ["B"], "A has no source left");
         }
         other => panic!("expected a paste, got {other:?}"),
     }

@@ -208,6 +208,7 @@ pub fn copy(
     let mut removable: Vec<&PasteEntry> = Vec::new();
     for (entry, tree) in entries.iter().zip(&checked.trees) {
         let failed_before = done.failures.len();
+        let mut folders_failed = 0;
         for walked in &tree.entries {
             if progress.stopped() {
                 return Err(JobError::Stopped);
@@ -216,7 +217,10 @@ pub fn copy(
             match &walked.kind {
                 WalkKind::Folder { modified } => match make_folder(&target) {
                     Ok(()) => folder_times.extend(modified.map(|time| (target, time))),
-                    Err(reason) => done.failures.push((target.display().to_string(), reason)),
+                    Err(reason) => {
+                        folders_failed += 1;
+                        done.failures.push((target.display().to_string(), reason));
+                    }
                 },
                 WalkKind::Failed { source, reason } => {
                     done.failures.push((source.clone(), reason.clone()));
@@ -246,8 +250,8 @@ pub fn copy(
             }
         }
         if kind == PasteKind::Move {
-            let failed = done.failures.len() - failed_before;
-            match kept_reason(failed, 0, !tree.skipped.is_empty()) {
+            let failed = done.failures.len() - failed_before - folders_failed;
+            match kept_reason(failed, folders_failed, 0, !tree.skipped.is_empty()) {
                 Some(why) => done.not_removed.push((entry.shown_name(), why)),
                 None => removable.push(entry),
             }
@@ -260,8 +264,9 @@ pub fn copy(
         }
     }
     for entry in removable {
-        if let Err(reason) = local::recycle(&[PathBuf::from(&entry.source)]) {
-            done.not_removed.push((entry.shown_name(), reason));
+        match local::recycle(&[PathBuf::from(&entry.source)]) {
+            Ok(()) => done.removed.push(entry.source.clone()),
+            Err(reason) => done.not_removed.push((entry.shown_name(), reason)),
         }
     }
     Ok(done)

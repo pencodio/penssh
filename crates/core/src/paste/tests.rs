@@ -135,6 +135,23 @@ fn a_copy_in_its_own_folder_takes_free_names_and_skip_leaves_clashes_out() {
 }
 
 #[test]
+fn two_items_of_the_same_name_from_different_folders_get_two_names() {
+    let (planned, skipped) = plan(
+        Side::Local,
+        vec![
+            entry("x.txt", false, false),
+            entry("X.txt", false, false),
+            entry("y.txt", false, false),
+        ],
+        &owned(&["y.txt"]),
+        ClashChoice::Skip,
+    );
+    assert_eq!(skipped, owned(&["y.txt"]));
+    let names: Vec<&str> = planned.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(names, ["x.txt", "X (1).txt"]);
+}
+
+#[test]
 fn a_name_taken_since_the_paste_gets_the_next_free_name() {
     let mut entries = vec![entry("a.txt", false, false), entry("b.txt", false, false)];
     entries[0].name = "a (1).txt".to_owned();
@@ -231,16 +248,23 @@ fn the_texts_of_a_paste() {
         not_removed_note(&owned(&["a", "b", "c"])).as_deref(),
         Some("3 items were not removed")
     );
-    assert_eq!(kept_reason(2, 1, true).as_deref(), Some("2 files failed."));
     assert_eq!(
-        kept_reason(0, 1, true).as_deref(),
+        kept_reason(2, 1, 1, true).as_deref(),
+        Some("2 files failed.")
+    );
+    assert_eq!(
+        kept_reason(0, 0, 1, true).as_deref(),
         Some("1 file was skipped.")
     );
     assert_eq!(
-        kept_reason(0, 0, true).as_deref(),
+        kept_reason(0, 0, 0, true).as_deref(),
         Some("Links inside it were skipped.")
     );
-    assert_eq!(kept_reason(0, 0, false), None);
+    assert_eq!(kept_reason(0, 0, 0, false), None);
+    assert_eq!(
+        kept_reason(0, 2, 1, false).as_deref(),
+        Some("2 folders could not be made.")
+    );
     let done = PasteDone {
         files: 128,
         failures: vec![
