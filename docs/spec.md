@@ -5142,11 +5142,20 @@ listing in core (`PaneSnapshot::listing`, `snapshot.rs:169`).
     `delete::needs_job` with the listing's entries only to pick the Queue tab.
   - `delete::check_paths(paths, home)`: the rules 1 to 4 for full paths, each in its own folder
     (cut sources, half copies). `delete::remote::delete_paths(server, paths, progress) ->
-    Result<(), String>`: the engine without a row, after `check_paths` and `check_real_paths`.
+    Result<(), String>`: the engine without a row, after `check_paths` and `check_real_paths`
+    (`checked_delete` holds those checks, tested on `FakeFs`).
+    `delete::check_named_path(path, name)`: rule 1 where the listed name is known: a cut source
+    of a one-item Download row (`SourceRemoval::name`) and a paste target (a target whose name
+    is not plain is never noted as a half copy).
   - `archive::remote::Server` gains `home: Option<Folder>` and `tools: ArchiveTools`; a delete job
     whose tools were Unknown when it started runs the probe itself (it stays Checking).
-  - Log: a refused item is a Warning line "Did not delete <path>: <reason>"; a quick delete's
-    failed item a Warning line "<path>: <reason>".
+  - `ssh::connect::Live::home` is `Option<String>`: None when `realpath .` failed. Then
+    `snapshot.remote.home` and `Server.home` are None and every delete on the server is refused
+    with "Not connected."; the remote pane's start folder still falls back to `/`.
+  - Log: a refused item is a Warning line "Did not delete <path>: <reason>" (also when a job's
+    start re-check refuses); a failed item's line names its path once
+    (`delete::failure_line`: "/srv/www/uploads/2026/a.jpg: Permission denied"): an Error line
+    for a job, a Warning line for a quick delete.
 
 ### Secrets
 
