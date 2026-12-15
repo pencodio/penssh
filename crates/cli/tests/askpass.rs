@@ -76,6 +76,7 @@ fn start_penssh() -> std::io::Result<TestPenssh> {
         // The test process is the program that asks, so it is not PenSSH's own.
         own_pid: 0,
         known_hosts_command: None,
+        copy_folder: None,
         toast_icon: None,
         access_times: AccessTimes::default(),
         secrets: secrets.clone(),

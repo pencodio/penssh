@@ -46,9 +46,9 @@ impl Gate {
             .await
             .ok()?;
         let trusted = &self.inner.setup.trusted;
-        let programs_fit = is_same_program(askpass_path.as_deref(), trusted.askpass.as_deref())
+        let programs_fit = trusted.is_askpass(askpass_path.as_deref())
             && is_same_program(ssh_path.as_deref(), trusted.ssh.as_deref())
-            && is_same_program(starter_path.as_deref(), trusted.command.as_deref());
+            && trusted.is_command(starter_path.as_deref());
         if !programs_fit {
             return None;
         }
@@ -186,7 +186,7 @@ impl Gate {
         let trusted = &self.inner.setup.trusted;
         let fits = parent == Some(client)
             && ssh_started.is_some()
-            && is_same_program(client_path.as_deref(), trusted.command.as_deref())
+            && trusted.is_command(client_path.as_deref())
             && is_same_program(ssh_path.as_deref(), trusted.ssh.as_deref());
         if !fits {
             return SshWatch::NotYours;

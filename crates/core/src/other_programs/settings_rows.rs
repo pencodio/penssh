@@ -1,16 +1,19 @@
 //! The two rows of Settings › Other programs (docs/spec.md, Milestone 11, "Add to
-//! ~/.ssh/config", "Add to PATH", "Settings dialog"): whether `~/.ssh/config` includes the
-//! generated config and whether the `penssh` command's folder is on the user's PATH, and the
-//! edits behind their buttons.
+//! ~/.ssh/config", "Add to PATH", "Settings dialog", and Milestone 17): whether `~/.ssh/config`
+//! includes the generated config and whether the copy folder of the `penssh` command is on the
+//! user's PATH, and the edits behind their buttons.
 //!
-//! The checks and edits run on a thread of their own, one at a time; the UI reads
-//! [`SettingsRows::view`] every frame and sends [`RowsCommand`]s. A fixed handle shows a given
-//! state and keeps what it gets (the design preview and UI tests).
+//! The checks and edits run on a thread of their own, one at a time. When it starts, the thread
+//! swaps a PenSSH 0.1.0 `cli` folder on PATH for the copy folder and brings the copy up to date
+//! (the start work); then it waits for commands. The UI reads [`SettingsRows::view`] every frame
+//! and sends [`RowsCommand`]s. A fixed handle shows a given state and keeps what it gets (the
+//! design preview and UI tests).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
+use super::command_copy::{self, CopySources};
 use super::include::{self, IncludeAdded};
 use super::user_path::{self, UserEnvironment};
 use crate::agent::Notify;
@@ -35,12 +38,27 @@ pub enum IncludeRow {
 pub enum PathRow {
     /// Not checked yet.
     Checking,
-    /// "Not on PATH" (also when the value cannot be read).
+    /// The copy folder is not on the user PATH: "Not on PATH" (also when the value cannot be
+    /// read).
     NotOnPath,
-    /// "On PATH".
+    /// The copy folder is on the user PATH: "On PATH", also when the files next to the app are
+    /// missing ([`RowsView::command_problem`] says so then).
     OnPath,
-    /// A build from source: no `cli` folder next to `penssh.exe` (screen 1.7f).
-    NotAvailable,
+    /// No button.
+    NotAvailable(PathUnavailable),
+}
+
+/// Why the PATH row has no button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathUnavailable {
+    /// A debug build never copies: "Not available in this build" (screen 1.7f).
+    DebugBuild,
+    /// The copy folder is not on PATH and this file is not next to `penssh.exe`
+    /// (`penssh-cli.exe` first, then `penssh-askpass.exe`): "<file> is missing next to
+    /// penssh.exe".
+    Missing(&'static str),
+    /// "Not available: LOCALAPPDATA is not set".
+    NoDataFolder,
 }
 
 /// The button whose edit runs or failed.
@@ -50,9 +68,10 @@ pub enum RowAction {
     AddInclude,
     /// "Add to PATH" in "Add the penssh command to PATH?" (screen 1.7e).
     AddToPath,
-    /// "Remove from PATH" in the row (no confirmation).
+    /// "Remove from PATH" in the row (no confirmation); also when PATH was changed but the copy
+    /// could not be removed ([`REMOVE_COPY_FAILED_START`]).
     RemoveFromPath,
-    /// "Remove old folder" in the note about the folder of a PenSSH that moved.
+    /// "Remove old folder" in the note about the folder of an older PenSSH.
     RemoveOldFromPath,
     /// Not a button: after Add to PATH the folder is on PATH, but its record in settings.toml
     /// could not be saved. The confirmation closes; the error shows under the PATH row.
@@ -63,6 +82,32 @@ pub enum RowAction {
 /// settings.toml follows.
 pub const RECORD_FAILED_START: &str =
     "The folder is on PATH, but PenSSH could not note it to offer its removal after a move: ";
+
+/// The start of the error when Add to PATH could not make the copy (PATH is not touched); the
+/// reason and a full stop follow.
+pub const COPY_FAILED_START: &str =
+    "PATH could not be changed: the penssh command could not be copied: ";
+
+/// The start of the error when Remove from PATH took the folder out of PATH but could not remove
+/// the copy; the reason and a full stop follow.
+pub const REMOVE_COPY_FAILED_START: &str = "PATH was changed, but the copy could not be removed: ";
+
+/// The start of [`RowsView::command_problem`] when the copy on PATH could not be updated; the
+/// reason and a full stop follow.
+pub const UPDATE_FAILED_START: &str = "The copy on PATH could not be updated: ";
+
+/// The start of [`RowsView::command_problem`] when the first start after PenSSH 0.1.0 could not
+/// move the command; the reason and a full stop follow.
+pub const MIGRATION_FAILED_START: &str =
+    "The penssh command could not be moved to PenSSH's data folder: ";
+
+/// The command line when a file next to the app is missing while the copy folder is on PATH.
+///
+/// @param file the missing file's name.
+/// @return "<file> is missing next to penssh.exe, so the copy on PATH is old."
+pub fn source_missing_text(file: &str) -> String {
+    format!("{file} is missing next to penssh.exe, so the copy on PATH is old.")
+}
 
 /// An edit that failed, until the next command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,15 +134,21 @@ pub struct RowsView {
     /// The two lines of 1.7d's code block; None when they cannot be made (the error comes on
     /// Add).
     pub include_lines: Option<[String; 2]>,
-    /// The `cli` folder for 1.7e's code block; None in a build from source.
-    pub cli_folder: Option<PathBuf>,
+    /// The copy folder for 1.7e's code block (`%LOCALAPPDATA%\penssh\cli`); None in a debug
+    /// build or without `LOCALAPPDATA`.
+    pub copy_folder: Option<PathBuf>,
+    /// The amber line under the PATH row (screen 1.7g): the copy on PATH is old or could not be
+    /// updated, or the first start after PenSSH 0.1.0 could not move the command. Set by the
+    /// start work and by every Check, cleared when the next of them finds nothing wrong; other
+    /// commands leave it.
+    pub command_problem: Option<String>,
     /// `~/.ssh/config.penssh-old` is left by a change that did not finish: shown in red under
     /// the ssh row ([`include::old_copy_left_reason`] as a sentence); Add refuses until the
     /// user deleted it.
     pub old_copy_left: bool,
-    /// `cli` folders that PenSSH itself added to the user's PATH earlier, that are not this
-    /// PenSSH's folder and are still on PATH (PenSSH was moved): `penssh` may run the old
-    /// copy. Shown as a note under the PATH row with "Remove old folder"
+    /// Folders that PenSSH itself added to the user's PATH earlier, that are not the copy
+    /// folder and are still on PATH (the `cli` folder of PenSSH 0.1.0): `penssh` may run an
+    /// old command. Shown as a note under the PATH row with "Remove old folder"
     /// ([`RowsCommand::RemoveOldFromPath`]); empty when there is none.
     pub old_path_folders: Vec<PathBuf>,
 }
@@ -110,12 +161,13 @@ impl RowsView {
     pub fn unavailable() -> RowsView {
         RowsView {
             include: IncludeRow::Unavailable,
-            path: PathRow::NotAvailable,
+            path: PathRow::NotAvailable(PathUnavailable::DebugBuild),
             busy: None,
             error: None,
             ssh_config_file: None,
             include_lines: None,
-            cli_folder: None,
+            copy_folder: None,
+            command_problem: None,
             old_copy_left: false,
             old_path_folders: Vec::new(),
         }
@@ -125,18 +177,50 @@ impl RowsView {
 /// What the UI sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowsCommand {
-    /// Checks both rows again (when Settings opens).
+    /// Checks both rows again and brings the copy on PATH up to date (when Settings opens).
     Check,
     /// Adds the two lines to `~/.ssh/config`.
     AddInclude,
-    /// Adds the `cli` folder to the user's PATH.
+    /// Makes the copy and adds the copy folder to the user's PATH.
     AddToPath,
-    /// Takes the `cli` folder out of the user's PATH.
+    /// Takes the copy folder out of the user's PATH and removes the copy.
     RemoveFromPath,
     /// Takes the old folders of [`RowsView::old_path_folders`] out of the user's PATH.
     RemoveOldFromPath,
     /// Forgets the last error (a confirmation opened again or cancelled).
     ClearError,
+}
+
+/// Where the `penssh` command comes from and goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandPlaces {
+    /// The running `penssh.exe`: the sources are next to it, and the note names it.
+    pub app_exe: PathBuf,
+    /// The copy folder, `%LOCALAPPDATA%\penssh\cli`; None when `LOCALAPPDATA` is not set.
+    pub copy_folder: Option<PathBuf>,
+}
+
+impl CommandPlaces {
+    /// The places of this `penssh.exe`.
+    ///
+    /// @return the places; None in a debug build, which never copies (so `cargo run` never
+    ///   replaces the user's command), or when the exe's path is unknown.
+    pub fn from_environment() -> Option<CommandPlaces> {
+        if cfg!(debug_assertions) {
+            return None;
+        }
+        Some(CommandPlaces {
+            app_exe: std::env::current_exe().ok()?,
+            copy_folder: command_copy::copy_folder(),
+        })
+    }
+
+    /// The files the copy is made from.
+    ///
+    /// @return the sources next to the app.
+    fn sources(&self) -> CopySources {
+        CopySources::next_to(&self.app_exe)
+    }
 }
 
 /// Where the rows look and write.
@@ -146,8 +230,8 @@ pub struct RowsPlaces {
     pub home: Option<PathBuf>,
     /// The generated ssh config.
     pub generated: Option<PathBuf>,
-    /// The `cli` folder next to `penssh.exe`; None in a build from source.
-    pub cli_folder: Option<PathBuf>,
+    /// The `penssh` command's places; None in a debug build.
+    pub command: Option<CommandPlaces>,
     /// The user's PATH: the registry, or memory in tests.
     pub environment: Arc<dyn UserEnvironment>,
     /// `settings.toml`, where the folders PenSSH added to PATH are recorded; None records
@@ -163,7 +247,7 @@ impl RowsPlaces {
         RowsPlaces {
             home: crate::paths::home_dir(),
             generated: super::generated_config_file(),
-            cli_folder: user_path::cli_folder(),
+            command: CommandPlaces::from_environment(),
             environment: Arc::new(user_path::RegistryEnvironment::user()),
             settings_file: crate::paths::settings_file(),
         }
@@ -176,6 +260,15 @@ impl RowsPlaces {
         self.home
             .as_ref()
             .map(|home| home.join(".ssh").join("config"))
+    }
+
+    /// The command's places and the copy folder, when this build copies and `LOCALAPPDATA` is
+    /// set.
+    ///
+    /// @return them.
+    fn copying(&self) -> Option<(&CommandPlaces, &Path)> {
+        let command = self.command.as_ref()?;
+        Some((command, command.copy_folder.as_deref()?))
     }
 
     /// The view before any check.
@@ -192,16 +285,19 @@ impl RowsPlaces {
             } else {
                 IncludeRow::Unavailable
             },
-            path: if self.cli_folder.is_some() {
-                PathRow::Checking
-            } else {
-                PathRow::NotAvailable
+            path: match &self.command {
+                None => PathRow::NotAvailable(PathUnavailable::DebugBuild),
+                Some(command) if command.copy_folder.is_none() => {
+                    PathRow::NotAvailable(PathUnavailable::NoDataFolder)
+                }
+                Some(_) => PathRow::Checking,
             },
             busy: None,
             error: None,
             ssh_config_file: self.ssh_config_file(),
             include_lines,
-            cli_folder: self.cli_folder.clone(),
+            copy_folder: self.copying().map(|(_, folder)| folder.to_path_buf()),
+            command_problem: None,
             old_copy_left: false,
             old_path_folders: Vec::new(),
         }
@@ -226,7 +322,7 @@ enum RowsLink {
         commands: Sender<RowsCommand>,
     },
     Fixed {
-        view: RowsView,
+        view: Box<RowsView>,
         sent: Vec<RowsCommand>,
     },
 }
@@ -237,10 +333,12 @@ pub struct SettingsRows {
 }
 
 impl SettingsRows {
-    /// Starts the rows' thread. Nothing is checked until [`RowsCommand::Check`].
+    /// Starts the rows' thread. It does the start work (the move from PenSSH 0.1.0, the copy
+    /// brought up to date, both rows checked) and then waits for commands; a debug build does no
+    /// start work and checks nothing until [`RowsCommand::Check`].
     ///
     /// @param places where to look and write.
-    /// @param notify wakes the UI after each check or edit.
+    /// @param notify wakes the UI after the start work and after each check or edit.
     /// @return the handle; a fixed "not available" one when the thread cannot start.
     pub fn start(places: RowsPlaces, notify: Notify) -> SettingsRows {
         let view = Arc::new(Mutex::new(places.first_view()));
@@ -265,7 +363,7 @@ impl SettingsRows {
     pub fn fixed(view: RowsView) -> SettingsRows {
         SettingsRows {
             link: RowsLink::Fixed {
-                view,
+                view: Box::new(view),
                 sent: Vec::new(),
             },
         }
@@ -277,7 +375,7 @@ impl SettingsRows {
     pub fn view(&self) -> RowsView {
         match &self.link {
             RowsLink::Live { view, .. } => lock(view).clone(),
-            RowsLink::Fixed { view, .. } => view.clone(),
+            RowsLink::Fixed { view, .. } => view.as_ref().clone(),
         }
     }
 
@@ -324,7 +422,7 @@ fn action_of(command: RowsCommand) -> Option<RowAction> {
     }
 }
 
-/// The rows' thread: runs each command in turn until the handle is dropped.
+/// The rows' thread: the start work, then each command in turn until the handle is dropped.
 ///
 /// @param places where to look and write.
 /// @param view the shared view.
@@ -336,63 +434,188 @@ fn run(
     commands: &Receiver<RowsCommand>,
     notify: &Notify,
 ) {
+    if places.command.is_some() {
+        let problem = start_work(places);
+        show(places, view, None, None, Some(problem));
+        notify();
+    }
     while let Ok(command) = commands.recv() {
+        let mut problem = None;
         let failure = match command {
             RowsCommand::ClearError => None,
-            RowsCommand::Check => None,
+            RowsCommand::Check => {
+                problem = Some(refresh_copy(places));
+                None
+            }
             RowsCommand::AddInclude => add_include(places)
                 .err()
                 .map(|text| (RowAction::AddInclude, text)),
-            RowsCommand::AddToPath => match &places.cli_folder {
-                Some(folder) => match user_path::add_folder(places.environment.as_ref(), folder) {
-                    // On PATH now: the confirmation closes, and a record that could not be
-                    // saved shows under the PATH row.
-                    Ok(()) => record_folder(places, folder).err().map(|message| {
-                        (
-                            RowAction::RecordPathFolder,
-                            format!("{RECORD_FAILED_START}{message}"),
-                        )
-                    }),
-                    Err(text) => Some((RowAction::AddToPath, text)),
-                },
-                None => None,
-            },
-            RowsCommand::RemoveFromPath => match &places.cli_folder {
-                Some(folder) => user_path::remove_folder(places.environment.as_ref(), folder)
-                    .err()
-                    .map(|text| (RowAction::RemoveFromPath, text)),
-                None => None,
-            },
+            RowsCommand::AddToPath => add_to_path(places),
+            RowsCommand::RemoveFromPath => remove_from_path(places),
             RowsCommand::RemoveOldFromPath => {
-                let old = old_path_folders(places, &recorded_on_path(places));
-                user_path::remove_folders(places.environment.as_ref(), &old)
+                user_path::remove_folders(places.environment.as_ref(), &old_path_folders(places))
                     .err()
                     .map(|text| (RowAction::RemoveOldFromPath, text))
             }
         };
-        let include = include_row(places);
-        let path = path_row(places);
-        // Records whose entry is gone (removed here or by hand) are forgotten.
-        let recorded = recorded_on_path(places);
-        let old_path_folders = old_path_folders(places, &recorded);
-        let old_copy_left = places
-            .ssh_config_file()
-            .is_some_and(|config| include::old_copy_left(&config));
-        {
-            let mut shown = lock(view);
-            shown.include = include;
-            shown.path = path;
-            shown.old_copy_left = old_copy_left;
-            shown.old_path_folders = old_path_folders;
-            if shown.busy == action_of(command) {
-                shown.busy = None;
-            }
-            if let Some((action, text)) = failure {
-                shown.error = Some(RowError { action, text });
-            }
-        }
+        show(places, view, Some(command), failure, problem);
         notify();
     }
+}
+
+/// Checks both rows and puts the result in the view.
+///
+/// @param places where to look.
+/// @param view the shared view.
+/// @param handled the command just handled, or None after the start work.
+/// @param failure the failed edit's action and text, if any.
+/// @param problem the new [`RowsView::command_problem`], or None to keep it.
+fn show(
+    places: &RowsPlaces,
+    view: &Mutex<RowsView>,
+    handled: Option<RowsCommand>,
+    failure: Option<(RowAction, String)>,
+    problem: Option<Option<String>>,
+) {
+    let include = include_row(places);
+    let path = path_row(places);
+    // Records whose entry is gone (removed here or by hand) are forgotten.
+    let old_path_folders = old_path_folders(places);
+    let old_copy_left = places
+        .ssh_config_file()
+        .is_some_and(|config| include::old_copy_left(&config));
+    let mut shown = lock(view);
+    shown.include = include;
+    shown.path = path;
+    shown.old_copy_left = old_copy_left;
+    shown.old_path_folders = old_path_folders;
+    if let Some(problem) = problem {
+        shown.command_problem = problem;
+    }
+    if let Some(command) = handled
+        && shown.busy == action_of(command)
+    {
+        shown.busy = None;
+    }
+    if let Some((action, text)) = failure {
+        shown.error = Some(RowError { action, text });
+    }
+}
+
+/// The start work: the move from PenSSH 0.1.0, then the copy on PATH brought up to date.
+///
+/// @param places where to look and write.
+/// @return the command line to show, or None.
+fn start_work(places: &RowsPlaces) -> Option<String> {
+    let moved = migrate(places);
+    let refreshed = refresh_copy(places);
+    moved.or(refreshed)
+}
+
+/// The first start after PenSSH 0.1.0: when recorded folders other than the copy folder are
+/// still on PATH and both sources are there, makes the copy, swaps the old folders for the copy
+/// folder in one PATH write and records only the copy folder.
+///
+/// @param places where to look and write.
+/// @return the command line when something failed.
+fn migrate(places: &RowsPlaces) -> Option<String> {
+    let (command, copy_folder) = places.copying()?;
+    let old = old_path_folders(places);
+    let sources = command.sources();
+    if old.is_empty() || sources.missing().is_some() {
+        return None;
+    }
+    let environment = places.environment.as_ref();
+    let was_on_path = user_path::folder_on_path(environment, copy_folder);
+    if let Err(reason) = command_copy::install(&sources, copy_folder, &command.app_exe) {
+        return Some(format!("{MIGRATION_FAILED_START}{reason}."));
+    }
+    if let Err(text) = user_path::replace_folders(environment, copy_folder, &old) {
+        if !was_on_path {
+            // Best effort: a copy left over is used again by the next try.
+            let _ = command_copy::remove(copy_folder);
+        }
+        return Some(format!("{MIGRATION_FAILED_START}{}.", path_reason(&text)));
+    }
+    let settings_file = places.settings_file.as_ref()?;
+    crate::settings::save_path_folders(settings_file, &[copy_folder.to_path_buf()])
+        .err()
+        .map(|message| format!("{RECORD_FAILED_START}{message}"))
+}
+
+/// The reason inside a PATH error text.
+///
+/// @param text "PATH could not be changed: <reason>."
+/// @return "<reason>".
+fn path_reason(text: &str) -> &str {
+    let reason = text
+        .strip_prefix(user_path::CHANGE_FAILED_START)
+        .unwrap_or(text);
+    reason.strip_suffix('.').unwrap_or(reason)
+}
+
+/// Brings the copy up to date when the copy folder is on PATH; when it is not, nothing is
+/// created or changed.
+///
+/// @param places where to look and write.
+/// @return the command line when a source is missing or the copy failed, or None.
+fn refresh_copy(places: &RowsPlaces) -> Option<String> {
+    let (command, copy_folder) = places.copying()?;
+    if !user_path::folder_on_path(places.environment.as_ref(), copy_folder) {
+        return None;
+    }
+    let sources = command.sources();
+    if let Some(file) = sources.missing() {
+        return Some(source_missing_text(file));
+    }
+    command_copy::install(&sources, copy_folder, &command.app_exe)
+        .err()
+        .map(|reason| format!("{UPDATE_FAILED_START}{reason}."))
+}
+
+/// Add to PATH: makes the copy, adds the copy folder to PATH and records it.
+///
+/// @param places where to look and write.
+/// @return the failed edit's action and text, or None.
+fn add_to_path(places: &RowsPlaces) -> Option<(RowAction, String)> {
+    let (command, copy_folder) = places.copying()?;
+    if let Err(reason) = command_copy::install(&command.sources(), copy_folder, &command.app_exe) {
+        return Some((
+            RowAction::AddToPath,
+            format!("{COPY_FAILED_START}{reason}."),
+        ));
+    }
+    if let Err(text) = user_path::add_folder(places.environment.as_ref(), copy_folder) {
+        // Best effort: a copy left over is used again by the next Add.
+        let _ = command_copy::remove(copy_folder);
+        return Some((RowAction::AddToPath, text));
+    }
+    // On PATH now: the confirmation closes, and a record that could not be saved shows under
+    // the PATH row.
+    record_folder(places, copy_folder).err().map(|message| {
+        (
+            RowAction::RecordPathFolder,
+            format!("{RECORD_FAILED_START}{message}"),
+        )
+    })
+}
+
+/// Remove from PATH: takes the copy folder out of PATH, then removes the copy. The record is
+/// forgotten when the rows are checked after it.
+///
+/// @param places where to look and write.
+/// @return the failed edit's action and text, or None.
+fn remove_from_path(places: &RowsPlaces) -> Option<(RowAction, String)> {
+    let (_, copy_folder) = places.copying()?;
+    if let Err(text) = user_path::remove_folder(places.environment.as_ref(), copy_folder) {
+        return Some((RowAction::RemoveFromPath, text));
+    }
+    command_copy::remove(copy_folder).err().map(|reason| {
+        (
+            RowAction::RemoveFromPath,
+            format!("{REMOVE_COPY_FAILED_START}{reason}."),
+        )
+    })
 }
 
 /// Adds the two lines to `~/.ssh/config`.
@@ -415,9 +638,9 @@ fn add_include(places: &RowsPlaces) -> Result<IncludeAdded, String> {
 /// before that are still on PATH.
 ///
 /// @param places where to look and write.
-/// @param folder this PenSSH's `cli` folder.
+/// @param folder the copy folder.
 /// @return the message when `settings.toml` could not be written.
-fn record_folder(places: &RowsPlaces, folder: &std::path::Path) -> Result<(), String> {
+fn record_folder(places: &RowsPlaces, folder: &Path) -> Result<(), String> {
     let Some(settings_file) = &places.settings_file else {
         return Ok(());
     };
@@ -462,20 +685,18 @@ fn recorded_on_path(places: &RowsPlaces) -> Vec<PathBuf> {
     kept
 }
 
-/// The recorded folders on PATH that are not this PenSSH's own.
+/// The recorded folders on PATH that are not the copy folder.
 ///
-/// @param places where this PenSSH's folder is.
-/// @param recorded the recorded folders still on PATH.
-/// @return the old folders; none in a build from source, which has no folder of its own on
-///   PATH and must never offer to remove the folder of an installed PenSSH.
-fn old_path_folders(places: &RowsPlaces, recorded: &[PathBuf]) -> Vec<PathBuf> {
-    let Some(current) = &places.cli_folder else {
+/// @param places where the copy folder is.
+/// @return the old folders; none in a debug build or without `LOCALAPPDATA`, which have no
+///   folder of their own and change nothing (the records are not even read then).
+fn old_path_folders(places: &RowsPlaces) -> Vec<PathBuf> {
+    let Some((_, current)) = places.copying() else {
         return Vec::new();
     };
-    recorded
-        .iter()
+    recorded_on_path(places)
+        .into_iter()
         .filter(|folder| !user_path::same_folder(folder, current))
-        .cloned()
         .collect()
 }
 
@@ -502,12 +723,18 @@ fn include_row(places: &RowsPlaces) -> IncludeRow {
 /// @param places where to look.
 /// @return the row's state.
 fn path_row(places: &RowsPlaces) -> PathRow {
-    match &places.cli_folder {
-        Some(folder) if user_path::folder_on_path(places.environment.as_ref(), folder) => {
-            PathRow::OnPath
-        }
-        Some(_) => PathRow::NotOnPath,
-        None => PathRow::NotAvailable,
+    let Some(command) = &places.command else {
+        return PathRow::NotAvailable(PathUnavailable::DebugBuild);
+    };
+    let Some(copy_folder) = &command.copy_folder else {
+        return PathRow::NotAvailable(PathUnavailable::NoDataFolder);
+    };
+    if user_path::folder_on_path(places.environment.as_ref(), copy_folder) {
+        return PathRow::OnPath;
+    }
+    match command.sources().missing() {
+        Some(file) => PathRow::NotAvailable(PathUnavailable::Missing(file)),
+        None => PathRow::NotOnPath,
     }
 }
 

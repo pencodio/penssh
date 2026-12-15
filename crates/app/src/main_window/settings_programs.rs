@@ -9,7 +9,7 @@
 
 use eframe::egui::{self, Align, Layout, Margin, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use penssh_core::other_programs::settings_rows::{
-    IncludeRow, PathRow, RowAction, RowsCommand, RowsView,
+    IncludeRow, PathRow, PathUnavailable, RowAction, RowsCommand, RowsView,
 };
 
 use super::MainWindow;
@@ -235,7 +235,7 @@ fn path_state(path: PathRow) -> (&'static str, bool) {
         PathRow::Checking => ("Checking…", false),
         PathRow::NotOnPath => ("Not on PATH", false),
         PathRow::OnPath => ("On PATH", true),
-        PathRow::NotAvailable => ("Not available in this build", false),
+        PathRow::NotAvailable(_) => ("Not available in this build", false),
     }
 }
 
@@ -259,7 +259,9 @@ fn error_of<'a>(view: &'a RowsView, actions: &[RowAction]) -> Option<&'a str> {
 /// @return true when "Remove old folder" was clicked.
 fn old_folder_line(ui: &mut Ui, view: &RowsView) -> bool {
     // A build from source has no folder of its own on PATH: it never offers to remove one.
-    if view.old_path_folders.is_empty() || view.path == PathRow::NotAvailable {
+    if view.old_path_folders.is_empty()
+        || view.path == PathRow::NotAvailable(PathUnavailable::DebugBuild)
+    {
         return false;
     }
     let theme = theme();
@@ -363,7 +365,7 @@ pub(super) fn section(ui: &mut Ui, view: &RowsView, covered: bool) -> SectionCli
     let path_button = match view.path {
         PathRow::NotOnPath => Some(Button::new("Add to PATH…")),
         PathRow::OnPath => Some(Button::new("Remove from PATH")),
-        PathRow::Checking | PathRow::NotAvailable => None,
+        PathRow::Checking | PathRow::NotAvailable(_) => None,
     };
     let clicked = row(
         ui,
@@ -376,7 +378,7 @@ pub(super) fn section(ui: &mut Ui, view: &RowsView, covered: bool) -> SectionCli
     match view.path {
         PathRow::NotOnPath => clicks.add_to_path = clicked,
         PathRow::OnPath => clicks.remove_from_path = clicked,
-        PathRow::Checking | PathRow::NotAvailable => {}
+        PathRow::Checking | PathRow::NotAvailable(_) => {}
     }
     if !covered {
         // The row's own errors right under it, then the moved-folder line with its error.
@@ -508,7 +510,7 @@ fn path_dialog(
 ) -> Option<ConfirmAnswer> {
     let theme = theme();
     let folder = view
-        .cli_folder
+        .copy_folder
         .as_ref()
         .map(|folder| folder.display().to_string())
         .unwrap_or_default();

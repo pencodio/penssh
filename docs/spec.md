@@ -5480,6 +5480,21 @@ penssh command." Everything else, `KnownHostsCommand` from `command_exe` (`ssh.r
 included, is unchanged. The `crates/cli/Cargo.toml` descriptions and comments and the comment at
 `crates/cli/src/main.rs:1`-`:4` name `penssh-cli.exe` and the copy instead of `cli\penssh.exe`.
 
+### Core API for the UI
+
+Written in step 1 (`crates/core/src/other_programs/settings_rows.rs`, `command_copy.rs`):
+- `PathRow::NotAvailable(PathUnavailable)` with `PathUnavailable::{DebugBuild, Missing(&'static
+  str), NoDataFolder}`; `Missing` holds `command_copy::SOURCE_COMMAND` or `ASKPASS`.
+- `RowsView::copy_folder: Option<PathBuf>` (was `cli_folder`) and
+  `RowsView::command_problem: Option<String>`, the whole amber sentence.
+- `RowsPlaces::command: Option<CommandPlaces>` (`app_exe`, `copy_folder: Option<PathBuf>`); None
+  is a debug build. `CommandPlaces::from_environment()`.
+- Texts as constants: `COPY_FAILED_START`, `REMOVE_COPY_FAILED_START`, `UPDATE_FAILED_START`,
+  `MIGRATION_FAILED_START`, `source_missing_text(file)`; the red error of a failed Remove keeps
+  `RowAction::RemoveFromPath`.
+- For the command (step 2): `command_copy::read_app_note(command_exe) -> AppNote`
+  (`Found(PathBuf)`, `Gone(PathBuf)`, `NoNote`), `command_copy::SOURCE_COMMAND`.
+
 ### PenSSH's own programs (access control)
 
 `TrustedPrograms` (`crates/core/src/other_programs/gate/processes.rs:129`) holds one command and

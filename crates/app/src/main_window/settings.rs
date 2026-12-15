@@ -13,7 +13,9 @@ use eframe::egui;
 use penssh_core::agent::{AgentCommand, LockAfter};
 use penssh_core::other_programs::settings_rows::RowsCommand;
 #[cfg(any(test, feature = "design-preview"))]
-use penssh_core::other_programs::settings_rows::{IncludeRow, PathRow, RowsView, SettingsRows};
+use penssh_core::other_programs::settings_rows::{
+    IncludeRow, PathRow, PathUnavailable, RowsView, SettingsRows,
+};
 use penssh_core::settings::{SettingsChange, SettingsWriter};
 use penssh_core::terminal::TerminalKind;
 #[cfg(any(test, feature = "design-preview"))]
@@ -396,7 +398,8 @@ impl MainWindow {
                 "# PenSSH profiles. Run \"penssh --help\" to learn more.".to_owned(),
                 "Include \"~/AppData/Local/penssh/ssh_config\"".to_owned(),
             ]),
-            cli_folder: Some(PathBuf::from(r"C:\Users\dev\Apps\PenSSH\cli")),
+            copy_folder: Some(PathBuf::from(r"C:\Users\dev\Apps\PenSSH\cli")),
+            command_problem: None,
             old_copy_left: false,
             old_path_folders: Vec::new(),
         };
@@ -407,8 +410,8 @@ impl MainWindow {
             }
             "1.7e" => view.old_path_folders = vec![PathBuf::from(r"D:\Old\PenSSH\cli")],
             "1.7f" => {
-                view.path = PathRow::NotAvailable;
-                view.cli_folder = None;
+                view.path = PathRow::NotAvailable(PathUnavailable::DebugBuild);
+                view.copy_folder = None;
             }
             _ => {}
         }

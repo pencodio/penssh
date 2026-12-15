@@ -172,6 +172,7 @@ fn other_programs_are_asked_and_host_keys_shown_on_a_real_server() {
         // The test process is the program that asks, so it is not PenSSH's own.
         own_pid: 0,
         known_hosts_command: Some(PathBuf::from(PENSSH)),
+        copy_folder: None,
         toast_icon: None,
         access_times: AccessTimes {
             deny_hold: Duration::from_secs(2),

@@ -1,7 +1,7 @@
-//! The `penssh` command on the user's PATH (docs/spec.md, Milestone 11, "Add to PATH"): the
-//! `cli` folder next to the running `penssh.exe` is added to or taken out of the `Path` value of
-//! `HKCU\Environment`, keeping the value's other entries, their order and the value's registry
-//! type, and Windows is told with `WM_SETTINGCHANGE` "Environment".
+//! The `penssh` command on the user's PATH (docs/spec.md, Milestone 11, "Add to PATH", and
+//! Milestone 17): the copy folder `%LOCALAPPDATA%\penssh\cli` is added to or taken out of the
+//! `Path` value of `HKCU\Environment`, keeping the value's other entries, their order and the
+//! value's registry type, and Windows is told with `WM_SETTINGCHANGE` "Environment".
 //!
 //! The edits are plain functions on the value's text, so tests check them on strings; the
 //! registry sits behind [`UserEnvironment`], so tests never touch the real user PATH.
@@ -50,15 +50,6 @@ pub trait UserEnvironment: Send + Sync {
     /// @param name the variable's name.
     /// @return its value, or None.
     fn variable(&self, name: &str) -> Option<String>;
-}
-
-/// The cli folder next to this `penssh.exe`: the folder of the `penssh` command in a package.
-///
-/// @return the folder, or None in a build from source (no `cli\penssh.exe` next to the app).
-pub fn cli_folder() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let folder = exe.parent()?.join("cli");
-    folder.join("penssh.exe").is_file().then_some(folder)
 }
 
 /// Splits a PATH text into its entries as Windows does: `;` separates them, except inside
@@ -339,6 +330,37 @@ pub fn remove_folders(
                 current = Some(new);
                 changed = true;
             }
+        }
+        if changed { current } else { None }
+    })
+}
+
+/// Takes folders out of the user's PATH and appends another when it is not there, in one write
+/// (the first start after PenSSH 0.1.0 swaps its old `cli` folder for the copy folder), and tells
+/// Windows. Every other entry stays as written. Nothing is written when nothing changes.
+///
+/// @param environment the user's environment.
+/// @param add the folder to append.
+/// @param remove the folders to take out.
+/// @return the error text: "PATH could not be changed: <reason>."
+pub fn replace_folders(
+    environment: &dyn UserEnvironment,
+    add: &Path,
+    remove: &[PathBuf],
+) -> Result<(), String> {
+    let variable = |name: &str| environment.variable(name);
+    change_path(environment, &|value| {
+        let mut current = value.cloned();
+        let mut changed = false;
+        for folder in remove {
+            if let Some(new) = without_folder(current.as_ref(), folder, &variable) {
+                current = Some(new);
+                changed = true;
+            }
+        }
+        if let Some(new) = with_folder(current.as_ref(), add, &variable) {
+            current = Some(new);
+            changed = true;
         }
         if changed { current } else { None }
     })
@@ -639,9 +661,9 @@ impl UserEnvironment for MemoryEnvironment {
 mod tests {
     use super::{
         MemoryEnvironment, PathValue, RegistryEnvironment, UserEnvironment, add_folder,
-        folder_on_path, has_folder, remove_folder, with_folder, without_folder,
+        folder_on_path, has_folder, remove_folder, replace_folders, with_folder, without_folder,
     };
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     const FOLDER: &str = r"C:\Users\dev\Apps\PenSSH\cli";
 
@@ -756,6 +778,37 @@ mod tests {
         assert_eq!(environment.announced_now(), 2);
         remove_folder(&environment, folder).unwrap();
         assert_eq!(environment.announced_now(), 2);
+    }
+
+    #[test]
+    fn replace_swaps_old_folders_for_the_new_one_in_one_write() {
+        let old = PathBuf::from(r"D:\Old\PenSSH\cli");
+        let environment = MemoryEnvironment::with_path(Some(value(
+            r"C:\Tools;d:\old\penssh\CLI\;%USERPROFILE%\bin",
+            true,
+        )));
+        replace_folders(&environment, Path::new(FOLDER), std::slice::from_ref(&old)).unwrap();
+        assert_eq!(
+            environment.path_now(),
+            Some(value(
+                &format!(r"C:\Tools;%USERPROFILE%\bin;{FOLDER}"),
+                true
+            ))
+        );
+        assert_eq!(environment.announced_now(), 1);
+
+        // The new one is there already: only the old one goes.
+        let environment = MemoryEnvironment::with_path(Some(value(
+            &format!(r"{FOLDER};D:\Old\PenSSH\cli"),
+            false,
+        )));
+        replace_folders(&environment, Path::new(FOLDER), std::slice::from_ref(&old)).unwrap();
+        assert_eq!(environment.path_now(), Some(value(FOLDER, false)));
+        assert_eq!(environment.announced_now(), 1);
+
+        // Nothing to change: nothing written.
+        replace_folders(&environment, Path::new(FOLDER), std::slice::from_ref(&old)).unwrap();
+        assert_eq!(environment.announced_now(), 1);
     }
 
     #[test]

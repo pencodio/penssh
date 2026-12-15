@@ -91,9 +91,9 @@ fn listed(list: &[&str], name: &str) -> bool {
     list.iter().any(|entry| entry.eq_ignore_ascii_case(name))
 }
 
-/// Tells whether a process is the `penssh` command: `penssh-cli.exe` (a build from source), or
-/// `penssh.exe` in a folder named `cli` (the package). The app itself is `penssh.exe` too, in
-/// the folder above.
+/// Tells whether a process is the `penssh` command: `penssh-cli.exe` (next to the app), or
+/// `penssh.exe` in a folder named `cli` (the copy in `%LOCALAPPDATA%\penssh\cli`, or a PenSSH
+/// 0.1.0 package). The app itself is `penssh.exe` too, in another folder.
 ///
 /// @param name the exe's file name.
 /// @param path its full image path, when known.

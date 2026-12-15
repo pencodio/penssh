@@ -298,7 +298,7 @@ fn fixture(wait: Duration) -> Fixture {
             notify: Arc::new(|| {}),
             secrets: secrets.clone(),
             trusted: TrustedPrograms::new(
-                Some(PathBuf::from(r"C:\Programs\penssh-cli.exe")),
+                vec![PathBuf::from(r"C:\Programs\penssh-cli.exe")],
                 Some(PathBuf::from(r"C:\Programs\ssh.exe")),
             ),
         },
@@ -1527,7 +1527,7 @@ fn bare_gate(processes: Arc<FakeTable>) -> Gate {
             notify: Arc::new(|| {}),
             secrets: Arc::new(MemorySecrets::default()),
             trusted: TrustedPrograms::new(
-                Some(PathBuf::from(r"C:\Programs\penssh-cli.exe")),
+                vec![PathBuf::from(r"C:\Programs\penssh-cli.exe")],
                 Some(PathBuf::from(r"C:\Programs\ssh.exe")),
             ),
         },

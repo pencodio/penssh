@@ -127,31 +127,52 @@ pub struct GateSetup {
 /// of another program under the same name elsewhere is none of them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TrustedPrograms {
-    /// The `penssh` command next to the app (`cli\penssh.exe`, or `penssh-cli.exe` in a build
-    /// from source).
-    pub command: Option<PathBuf>,
-    /// `penssh-askpass.exe` next to that command.
-    pub askpass: Option<PathBuf>,
+    /// The `penssh` commands: `penssh-cli.exe` next to the app and `penssh.exe` in the copy
+    /// folder.
+    pub commands: Vec<PathBuf>,
+    /// `penssh-askpass.exe` next to each command.
+    pub askpass: Vec<PathBuf>,
     /// The ssh of Windows, `<System32>\OpenSSH\ssh.exe`.
     pub ssh: Option<PathBuf>,
 }
 
 impl TrustedPrograms {
-    /// The programs from the `penssh` command's path and the ssh of Windows.
+    /// The programs from the `penssh` commands' paths and the ssh of Windows.
     ///
-    /// @param command the `penssh` command, or None.
+    /// @param commands the `penssh` commands.
     /// @param ssh the ssh of Windows, or None.
-    /// @return them; the helper is next to the command.
-    pub fn new(command: Option<PathBuf>, ssh: Option<PathBuf>) -> TrustedPrograms {
-        let askpass = command
-            .as_deref()
-            .and_then(Path::parent)
-            .map(|folder| folder.join(ASKPASS_EXE));
+    /// @return them; a helper is next to each command.
+    pub fn new(commands: Vec<PathBuf>, ssh: Option<PathBuf>) -> TrustedPrograms {
+        let askpass = commands
+            .iter()
+            .filter_map(|command| command.parent())
+            .map(|folder| folder.join(ASKPASS_EXE))
+            .collect();
         TrustedPrograms {
-            command,
+            commands,
             askpass,
             ssh,
         }
+    }
+
+    /// Tells whether a process is one of PenSSH's `penssh` commands.
+    ///
+    /// @param image the process's image path.
+    /// @return true when it is.
+    pub fn is_command(&self, image: Option<&str>) -> bool {
+        self.commands
+            .iter()
+            .any(|command| is_same_program(image, Some(command)))
+    }
+
+    /// Tells whether a process is one of PenSSH's askpass helpers.
+    ///
+    /// @param image the process's image path.
+    /// @return true when it is.
+    pub fn is_askpass(&self, image: Option<&str>) -> bool {
+        self.askpass
+            .iter()
+            .any(|helper| is_same_program(image, Some(helper)))
     }
 }
 
@@ -182,4 +203,33 @@ pub(super) fn comparable_path(path: &Path) -> String {
         .or_else(|| text.strip_prefix(r"\\?\").map(str::to_owned))
         .unwrap_or(text);
     plain.to_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TrustedPrograms;
+    use std::path::PathBuf;
+
+    #[test]
+    fn programs_from_the_copy_folder_fit_and_the_same_names_elsewhere_do_not() {
+        let copy_folder = PathBuf::from(r"C:\Users\dev\AppData\Local\penssh\cli");
+        let trusted = TrustedPrograms::new(
+            vec![
+                PathBuf::from(r"D:\Apps\PenSSH\penssh-cli.exe"),
+                copy_folder.join("penssh.exe"),
+            ],
+            None,
+        );
+        assert!(trusted.is_command(Some(r"C:\Users\dev\AppData\Local\penssh\cli\penssh.exe")));
+        assert!(trusted.is_command(Some(r"d:\apps\penssh\PENSSH-CLI.EXE")));
+        assert!(trusted.is_askpass(Some(
+            r"C:\Users\dev\AppData\Local\penssh\cli\penssh-askpass.exe"
+        )));
+        assert!(trusted.is_askpass(Some(r"D:\Apps\PenSSH\penssh-askpass.exe")));
+        assert!(!trusted.is_command(Some(r"E:\Other\cli\penssh.exe")));
+        assert!(!trusted.is_askpass(Some(r"E:\Other\cli\penssh-askpass.exe")));
+        assert!(!trusted.is_command(None));
+        // The app is not the command.
+        assert!(!trusted.is_command(Some(r"D:\Apps\PenSSH\penssh.exe")));
+    }
 }

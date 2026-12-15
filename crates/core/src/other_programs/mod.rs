@@ -8,6 +8,7 @@
 
 pub mod access;
 pub mod alias;
+pub mod command_copy;
 pub mod control;
 pub mod gate;
 pub mod generated_config;
@@ -57,8 +58,11 @@ pub struct OtherProgramsSetup {
     /// This PenSSH's process id: requests from its own processes never ask. Tests that act as
     /// PenSSH and as the program at once give another id.
     pub own_pid: u32,
-    /// The `penssh` command for `KnownHostsCommand` (`<app folder>\cli\penssh.exe`), or None.
+    /// The `penssh` command for `KnownHostsCommand` (`<app folder>\penssh-cli.exe`), or None.
     pub known_hosts_command: Option<PathBuf>,
+    /// The copy folder of the `penssh` command (`%LOCALAPPDATA%\penssh\cli`): its `penssh.exe`
+    /// and `penssh-askpass.exe` are PenSSH's own programs too. None when unknown.
+    pub copy_folder: Option<PathBuf>,
     /// The window icon (PNG) for the toasts' app id; None sends no toasts.
     pub toast_icon: Option<&'static [u8]>,
     /// The waits of access control.
@@ -81,6 +85,7 @@ impl OtherProgramsSetup {
             system_ssh: system_ssh::find(),
             own_pid: std::process::id(),
             known_hosts_command: penssh_command(),
+            copy_folder: command_copy::copy_folder(),
             toast_icon: None,
             access_times: AccessTimes::default(),
             secrets: Arc::new(crate::secrets::CredentialManager),
@@ -131,19 +136,22 @@ pub fn control_failed_detail(pipe: &str, error: &std::io::Error) -> String {
     }
 }
 
-/// The `penssh` command next to this app, for `KnownHostsCommand`: `cli\penssh.exe` in a
-/// package, `penssh-cli.exe` in a build from source.
+/// The `penssh` command next to this app, for `KnownHostsCommand`: `penssh-cli.exe`, so plain
+/// `ssh` through the Include works without the command on PATH.
 ///
-/// @return the full path, or None when neither file is there.
+/// @return the full path, or None when the file is not there.
 pub fn penssh_command() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let folder = exe.parent()?;
-    [
-        folder.join("cli").join("penssh.exe"),
-        folder.join("penssh-cli.exe"),
-    ]
-    .into_iter()
-    .find(|candidate| candidate.is_file())
+    penssh_command_next_to(&std::env::current_exe().ok()?)
+}
+
+/// The `penssh-cli.exe` next to an app (only that file, never a `cli\penssh.exe` of PenSSH
+/// 0.1.0).
+///
+/// @param app_exe the app's `penssh.exe`.
+/// @return the full path, or None when the file is not there.
+pub fn penssh_command_next_to(app_exe: &std::path::Path) -> Option<PathBuf> {
+    let command = app_exe.parent()?.join(command_copy::SOURCE_COMMAND);
+    command.is_file().then_some(command)
 }
 
 /// Access control as the app sees it: the live gate, or a fixed view (fixtures, UI tests).
@@ -238,7 +246,17 @@ impl OtherPrograms {
                 notify: notify.clone(),
                 secrets: setup.secrets.clone(),
                 trusted: gate::TrustedPrograms::new(
-                    setup.known_hosts_command.clone(),
+                    setup
+                        .known_hosts_command
+                        .iter()
+                        .cloned()
+                        .chain(
+                            setup
+                                .copy_folder
+                                .iter()
+                                .map(|folder| folder.join(command_copy::COPY_COMMAND)),
+                        )
+                        .collect(),
                     setup.system_ssh.clone(),
                 ),
             },
@@ -521,6 +539,7 @@ mod tests {
             system_ssh: None,
             own_pid: std::process::id(),
             known_hosts_command: None,
+            copy_folder: None,
             toast_icon: None,
             access_times: super::access::AccessTimes::default(),
             secrets: Arc::new(crate::secrets::MemorySecrets::default()),
@@ -596,6 +615,25 @@ mod tests {
         drop(second);
         drop(programs);
         drop(engine);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn the_known_hosts_command_is_only_penssh_cli_next_to_the_app() {
+        let folder = std::env::temp_dir().join(format!(
+            "penssh-test-command-{}",
+            crate::profiles::new_id(&[])
+        ));
+        std::fs::create_dir_all(folder.join("cli")).unwrap();
+        let app_exe = folder.join("penssh.exe");
+        // A PenSSH 0.1.0 layout: only `cli\penssh.exe`.
+        std::fs::write(folder.join("cli").join("penssh.exe"), b"old").unwrap();
+        assert_eq!(super::penssh_command_next_to(&app_exe), None);
+        std::fs::write(folder.join("penssh-cli.exe"), b"new").unwrap();
+        assert_eq!(
+            super::penssh_command_next_to(&app_exe),
+            Some(folder.join("penssh-cli.exe"))
+        );
         let _ = std::fs::remove_dir_all(folder);
     }
 

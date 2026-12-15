@@ -26,6 +26,7 @@ pub(super) fn other_programs_setup(
         system_ssh: None,
         own_pid: std::process::id(),
         known_hosts_command: None,
+        copy_folder: None,
         toast_icon: None,
         access_times: penssh_core::other_programs::access::AccessTimes::default(),
         secrets: std::sync::Arc::new(penssh_core::secrets::MemorySecrets::default()),
