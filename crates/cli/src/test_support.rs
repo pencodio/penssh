@@ -345,6 +345,8 @@ impl TestSetup {
     }
 
     /// The app the places find.
+    ///
+    /// @return the app's path; panics when the places find no app.
     pub fn app_exe(&self) -> PathBuf {
         match &self.places.borrow().app_exe {
             AppLookup::Found(app) => app.clone(),

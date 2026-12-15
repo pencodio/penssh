@@ -248,19 +248,35 @@ mod tests {
     use penssh_core::other_programs::command_copy::APP_NOTE;
     use std::path::PathBuf;
 
-    /// A new empty folder under the temp folder.
-    fn temp_folder(name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!(
-            "penssh-test-cli-lookup-{name}-{}",
-            penssh_core::profiles::new_id(&[])
-        ));
-        std::fs::create_dir_all(&folder).unwrap();
-        folder
+    /// A new empty folder under the temp folder, removed when dropped (also after a failed
+    /// assert).
+    struct TempFolder(PathBuf);
+
+    impl TempFolder {
+        /// Makes the folder.
+        ///
+        /// @param name a name for the folder.
+        /// @return the folder.
+        fn new(name: &str) -> TempFolder {
+            let folder = std::env::temp_dir().join(format!(
+                "penssh-test-cli-lookup-{name}-{}",
+                penssh_core::profiles::new_id(&[])
+            ));
+            std::fs::create_dir_all(&folder).unwrap();
+            TempFolder(folder)
+        }
+    }
+
+    impl Drop for TempFolder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]
     fn penssh_cli_exe_finds_the_app_next_to_itself() {
-        let folder = temp_folder("source");
+        let temp = TempFolder::new("source");
+        let folder = &temp.0;
         let command = folder.join("PENSSH-CLI.exe");
         let app = folder.join("penssh.exe");
         assert_eq!(app_lookup(&command), AppLookup::Gone(app.clone()));
@@ -272,12 +288,12 @@ mod tests {
             app_lookup(&command),
             AppLookup::Found(folder.join("penssh.exe"))
         );
-        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
     fn the_copy_finds_the_app_through_its_note() {
-        let folder = temp_folder("copy");
+        let temp = TempFolder::new("copy");
+        let folder = &temp.0;
         let copy_folder = folder.join("cli");
         std::fs::create_dir_all(&copy_folder).unwrap();
         let command = copy_folder.join("penssh.exe");
@@ -291,6 +307,5 @@ mod tests {
         std::fs::create_dir_all(folder.join("PenSSH")).unwrap();
         std::fs::write(&app, b"").unwrap();
         assert_eq!(app_lookup(&command), AppLookup::Found(app));
-        std::fs::remove_dir_all(&folder).unwrap();
     }
 }
