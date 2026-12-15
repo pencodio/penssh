@@ -1,7 +1,7 @@
 # Release
 
-Everything below runs on the owner's PC except the GitHub steps. The GitHub repository
-`trananhmanh89/penssh` does not exist yet; nothing in the dry run needs it.
+Everything below runs on the owner's PC except the GitHub steps. The GitHub repository is
+`pencodio/penssh` (remote and credentials as in the pencodio notes of the owner's `CLAUDE.md`).
 
 ## What is set up
 
@@ -53,9 +53,8 @@ A zip built here is only for the dry run; release zips come from CI.
 
 ## First release
 
-1. Create the public GitHub repo `trananhmanh89/penssh` (MIT) and add the remote with the
-   trananhmanh89 account rules from `CLAUDE.md` (username in the URL, wincred helper override,
-   check with `git push --dry-run`). Push; both CI jobs must be green. If a test fails only on
+1. The repo `pencodio/penssh` and its remote exist (2026-12-15). Push; both CI jobs must be
+   green. If a test fails only on
    the runner, fix it or mark it `#[ignore = "<reason>"]`.
 2. In `CHANGELOG.md` change `## 0.1.0 - unreleased` to `## 0.1.0 - <YYYY-MM-DD>`; commit.
 3. Tag and push:
