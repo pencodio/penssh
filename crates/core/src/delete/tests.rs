@@ -78,11 +78,11 @@ fn names_that_are_not_plain_names_are_refused() {
 fn the_root_and_top_level_folders_are_refused() {
     assert_eq!(
         one("/", "usr"),
-        Err("usr is a top-level folder of the server. PenSSH does not delete it.".to_owned())
+        Err("usr is a top-level item of the server. PenSSH does not delete it.".to_owned())
     );
     assert_eq!(
         one("/", "swapfile"),
-        Err("swapfile is a top-level folder of the server. PenSSH does not delete it.".to_owned())
+        Err("swapfile is a top-level item of the server. PenSSH does not delete it.".to_owned())
     );
     // A folder whose parts would name the root or end with `/`.
     let odd = Folder::remote(names(&["", "srv"]));
@@ -231,6 +231,42 @@ fn a_real_path_that_is_the_home_folder_is_refused() {
     let refused = runtime().block_on(check_real_paths(&tree, &names(&["/data"]), Some(&home)));
     // `/data` itself is a link: only the link is deleted, it is not resolved.
     assert_eq!(refused, Vec::new());
+}
+
+#[test]
+fn an_item_of_unknown_kind_is_resolved_so_the_rule_fails_closed() {
+    // A server that sends no permissions: every folder looks like a file.
+    let tree = linked_home().without_kinds();
+    let home = home();
+    let refused = runtime().block_on(check_real_paths(
+        &tree,
+        &names(&["/data/me", "/srv/www/old"]),
+        Some(&home),
+    ));
+    assert_eq!(
+        refused,
+        vec![(
+            "me".to_owned(),
+            "me is your home folder on the server. PenSSH does not delete it.".to_owned()
+        )]
+    );
+    // A file through the link to the root's folder is a top-level item.
+    let tree = FakeFs::default()
+        .link("/data", "/")
+        .file("/swapfile", 1)
+        .without_kinds();
+    let refused = runtime().block_on(check_real_paths(
+        &tree,
+        &names(&["/data/swapfile"]),
+        Some(&home),
+    ));
+    assert_eq!(
+        refused,
+        vec![(
+            "swapfile".to_owned(),
+            "swapfile is a top-level item of the server. PenSSH does not delete it.".to_owned()
+        )]
+    );
 }
 
 #[test]

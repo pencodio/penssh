@@ -4,7 +4,7 @@
 //!
 //! - [`check_targets`] and [`check_real_paths`] hold the safety rules: only plain names of the
 //!   pane's own folder, never the root folder, the home folder or a folder holding it, never a
-//!   top-level folder, also when a folder's real path is one of them. If any item breaks a rule,
+//!   top-level item, also when an item's real path is one of them. If any item breaks a rule,
 //!   nothing is deleted.
 //! - `remote.rs` deletes the checked paths: with the server's own `rm -rf` in one script on an
 //!   exec channel (`script.rs`), or over SFTP with many requests in flight (`sftp.rs`) on a
@@ -55,9 +55,9 @@ pub fn not_a_name(name: &str) -> String {
 
 /// Checks the items of a delete on the server before anything is deleted (rules 1 to 4 and 6
 /// of the spec's "Safety rules"): each item is `<folder>/<name>` with a plain name, is not the
-/// root folder, the home folder or a folder holding it, and is not directly under `/`. The
-/// kinds are not known here, so an item directly under `/` is refused whatever it is (a link
-/// there, such as `/bin`, is as needed as a folder).
+/// root folder, the home folder or a folder holding it, and is not directly under `/`. Every
+/// item directly under `/` is refused, whatever it is (a link there, such as `/bin`, is as
+/// needed as a folder).
 ///
 /// @param folder the pane's folder.
 /// @param names the selected names in it.
@@ -141,16 +141,18 @@ fn path_problem(path: &str, name: &str, home: Option<&Folder>) -> Option<String>
     }
     if parts.len() == 1 {
         return Some(format!(
-            "{name} is a top-level folder of the server. PenSSH does not delete it."
+            "{name} is a top-level item of the server. PenSSH does not delete it."
         ));
     }
     None
 }
 
-/// Rule 5 of the safety rules: each item that is a folder (not a link) is resolved with SFTP
+/// Rule 5 of the safety rules: each item that is not known to be a link is resolved with SFTP
 /// `realpath` (several in flight), and its real path meets rules 2 to 4, so `/data/me`, where
-/// `/data` is a link to `/home`, is caught as the home folder. A link is never resolved: only
-/// the link is deleted. An item that is gone passes (a delete counts it as done).
+/// `/data` is a link to `/home`, is caught as the home folder. Only an item whose `lstat` says
+/// it is a link is not resolved (only the link is deleted); an item of unknown kind (a server
+/// that sends no permissions) is resolved, so the rule fails closed. An item that is gone
+/// passes (a delete counts it as done).
 ///
 /// @param sftp the window's first session.
 /// @param paths the paths [`check_targets`] gave.
@@ -188,7 +190,9 @@ async fn real_path_problem<S: RemoteFs>(
         Err(reason) if is_gone(&reason) => return None,
         Err(reason) => return Some(reason),
     };
-    if !attributes.is_dir() || attributes.is_symlink() {
+    // `is_symlink` is true only when the server sent the kind; the real path of a file is as
+    // safe to ask for as a folder's.
+    if attributes.is_symlink() {
         return None;
     }
     match sftp.real_path(path).await {

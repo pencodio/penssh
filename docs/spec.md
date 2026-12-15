@@ -4912,12 +4912,17 @@ with today's title ("Could not delete <name>." / "Could not delete <n> items.",
    `crates/core/src/sftp/task/connection.rs:149`-`:150`) and does not hold it: "<name> is your
    home folder on the server. PenSSH does not delete it." / "<name> holds your home folder on the
    server. PenSSH does not delete it." Without a known home folder: "Not connected."
-4. A folder directly under `/`: "<name> is a top-level folder of the server. PenSSH does not
-   delete it." (question 3).
-5. The same checks 2 to 4 on the real path: each top-level item that is a folder (not a link) is
-   resolved with SFTP `realpath` (`canonicalize`, several in flight), so `/data/me`, where
-   `/data` is a link to `/home`, is caught as the home folder. A link is never resolved: only the
-   link is deleted. A `realpath` that fails refuses that item with its SFTP sentence.
+4. An item directly under `/`: "<name> is a top-level item of the server. PenSSH does not
+   delete it." (question 3). This covers every item right under `/`, files and links included
+   (`check_targets` does not know the kinds, and a link such as `/bin` matters as much as a
+   folder).
+5. The same checks 2 to 4 on the real path: each top-level item that is not known to be a link
+   is resolved with SFTP `realpath` (`canonicalize`, several in flight), so `/data/me`, where
+   `/data` is a link to `/home`, is caught as the home folder. Only an item whose `lstat` says it
+   is a link is not resolved: only the link is deleted. An item of unknown kind (a server that
+   sends no permissions, so russh-sftp's `is_dir` is false for a folder) is resolved too, so the
+   rule fails closed; the real path of a file is as harmless to ask for. A `realpath` that fails
+   refuses that item with its SFTP sentence.
 6. Only names from the pane's own folder: every target is `<pane folder>/<name>`, so nothing above
    the pane's folder can be named (rules 1 and 2 make sure).
 
@@ -4928,10 +4933,11 @@ like `lstat`); the SFTP path uses `lstat` (`symlink_metadata`) and `remove_file`
 ### Tools probe
 
 - `TOOLS_COMMAND` (`crates/core/src/archive/remote.rs:42`) also looks for `rm` and `find`, and
-  tries the two options on a path that cannot exist (`/dev/null` is not a folder, so `rm -f`
-  finds nothing and removes nothing): `rm -rfv -- /dev/null/penssh-probe >/dev/null 2>&1 && echo
-  rm-v; rm -rf --one-file-system -- /dev/null/penssh-probe >/dev/null 2>&1 && echo rm-one-fs`.
-  An `rm` that does not know an option exits with an error, so the word is not printed. The real
+  tries the two options without any path, so nothing is ever touched: `rm -fv >/dev/null 2>&1
+  && echo rm-v; rm -f --one-file-system >/dev/null 2>&1 && echo rm-one-fs`. `rm -f` with no
+  operand ends well (GNU, BusyBox, BSD); a path such as `/dev/null/penssh-probe` would not do,
+  as BusyBox and BSD `rm -f` report its "Not a directory". An `rm` that does not know an option
+  exits with an error, so the word is not printed. The real
   test checks this on `cayhost-buondua`.
 - `ToolSet` (`crates/core/src/archive/tools.rs:34`) gains `rm`, `find`, `rm_verbose` and
   `rm_one_fs`; `ToolSet::all()` (`:49`) sets them for the fixture window.
@@ -4962,6 +4968,11 @@ done
   Only whole lines `penssh-TOKEN …` are markers, so a file named to look like a marker inside a
   deleted tree cannot fake one.
 - `-v` only when `rm_verbose`, `--one-file-system` only when `rm_one_fs`.
+- Known limit: the checks run on the path as it is when PenSSH checks it. A folder above an item
+  that another user owns (`/tmp/evil`) can be swapped for a link between the check and `rm`
+  (`/tmp/evil` → `/home`, so `/tmp/evil/me` is the home folder by then); `rm` follows links in the
+  folders above its operand, and `--one-file-system` does not stop that. Deleting in folders
+  other users can change is as risky with any SFTP client; PenSSH does not guard against it.
 - The script text has no `'`, no `\`, no `!` and no line break (a unit test checks it), so
   `quote` gives one plain single-quoted word that every login shell reads the same way (fish
   reads `\` in single quotes, csh may expand `!`; M14 "Remote terminal").

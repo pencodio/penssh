@@ -56,6 +56,8 @@ pub struct FakeFs {
     /// Per kind of request ("read", "remove", …): (in flight now, most in flight at once).
     by_kind: Mutex<HashMap<String, (usize, usize)>>,
     on_request: Option<RequestHook>,
+    /// The answers carry no permissions, so no kind (a server that sends none).
+    without_kinds: bool,
 }
 
 /// Locks a mutex, also after a panic elsewhere.
@@ -162,6 +164,27 @@ impl FakeFs {
     pub fn on_request(mut self, hook: impl Fn(usize) + Send + Sync + 'static) -> FakeFs {
         self.on_request = Some(Box::new(hook));
         self
+    }
+
+    /// Makes the answers carry no permissions, so the kinds are unknown (`is_dir` and
+    /// `is_symlink` are false for everything), as on a server that sends none.
+    ///
+    /// @return the tree.
+    pub fn without_kinds(mut self) -> FakeFs {
+        self.without_kinds = true;
+        self
+    }
+
+    /// The attributes the tree sends for an entry.
+    ///
+    /// @param node the entry.
+    /// @return its attributes, without permissions when the kinds are hidden.
+    fn sent(&self, node: &Node) -> FileAttributes {
+        let mut attributes = attributes_of(node);
+        if self.without_kinds {
+            attributes.permissions = None;
+        }
+        attributes
     }
 
     /// The most requests of one kind that were in flight at once.
@@ -333,7 +356,7 @@ impl RemoteFs for FakeFs {
         for (child, node) in nodes.iter().rev() {
             if child != path && parent_of(child) == path {
                 let name = child.rsplit('/').next().unwrap_or_default();
-                items.push((name.to_owned(), attributes_of(node)));
+                items.push((name.to_owned(), self.sent(node)));
             }
         }
         Ok(items)
@@ -379,7 +402,7 @@ impl RemoteFs for FakeFs {
         let folder = resolve(&nodes, parent_of(path), 0)?;
         nodes
             .get(&super::remote::join(&folder, name))
-            .map(attributes_of)
+            .map(|node| self.sent(node))
             .ok_or_else(|| MISSING.to_owned())
     }
 
