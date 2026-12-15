@@ -4604,6 +4604,10 @@ Win32 and a thread; it knows nothing of SFTP.
 - `WatchReport::Changed`, `WatchReport::Gone` (the folder no longer opens),
   `WatchReport::NotFollowed(reason)` (it could not start, or stopped). After `Gone` or
   `NotFollowed` the thread has closed its handles and ends.
+- Wherever a step below reports `Gone`, it reports `NotFollowed` instead when the folder's drive
+  root (`C:\`, `\\server\share\`) does not open either: a network drive that went away keeps the
+  pane where it is and gives the "not followed" Log line, it does not jump to a folder above
+  (owner, 2026-12-15).
 - The thread: `std::thread::Builder`, named `penssh-folder-watch`, stack 64 KiB. It opens
   `FindFirstChangeNotificationW(folder, FALSE, FILE_NAME | DIR_NAME | ATTRIBUTES | SIZE |
   LAST_WRITE)`, unless the folder is a drive root `FindFirstChangeNotificationW(parent, FALSE,
