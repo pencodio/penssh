@@ -15,11 +15,11 @@ use windows_sys::Win32::Foundation::{
     HANDLE, INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BusTypeMmc, BusTypeSd, BusTypeUsb, CreateFileW, FILE_NOTIFY_CHANGE,
+    BusTypeMmc, BusTypeSd, BusTypeUsb, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_NOTIFY_CHANGE,
     FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME,
-    FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
-    GetDriveTypeW, OPEN_EXISTING, STORAGE_BUS_TYPE,
+    FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FindCloseChangeNotification, FindFirstChangeNotificationW,
+    FindNextChangeNotification, GetDriveTypeW, OPEN_EXISTING, STORAGE_BUS_TYPE,
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{
@@ -344,10 +344,20 @@ fn wait(stop: &Stop, handles: &Handles) -> Woken {
 /// Whether the folder still opens as a folder. A folder deleted while handles are open on it
 /// ("delete pending") does not.
 ///
+/// The folder itself is opened: `std::fs::metadata` falls back to the parent's listing when the
+/// open is refused, and that still shows a delete pending folder.
+///
 /// @param folder the folder.
 /// @return true when it opens.
 fn opens(folder: &Path) -> bool {
-    std::fs::metadata(folder).is_ok_and(|metadata| metadata.is_dir())
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .access_mode(0)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(folder)
+        .and_then(|opened| opened.metadata())
+        .is_ok_and(|metadata| metadata.is_dir())
 }
 
 /// The drive part of a local folder, as [`followable`] takes it and the Log names it: `C:` for a
