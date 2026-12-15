@@ -1,6 +1,7 @@
 //! Listing folders in the SFTP task: the start folder tries, the local and remote listings, the
 //! gate that orders listings against file operations.
 
+use super::watching::gone_after;
 use super::{
     Arc, Core, Done, Duration, Entry, ErrorBanner, Folder, ListKind, ListResult, Lister, Listing,
     LogLevel, PaneSnapshot, Side, local, mpsc,
@@ -81,13 +82,20 @@ impl Core {
     /// by a running operation (see [`ListGate`]).
     ///
     /// @param folder the folder.
-    /// @param kind why.
+    /// @param kind why; a [`ListKind::Changed`] listing ends as [`Done::Quiet`].
     /// @param select an entry to select (a new archive), or None.
-    pub(super) fn list_remote(&mut self, folder: Folder, kind: ListKind, select: Option<String>) {
+    /// @param cover whether the pane is marked as loading.
+    pub(super) fn list_remote(
+        &mut self,
+        folder: Folder,
+        kind: ListKind,
+        select: Option<String>,
+        cover: Cover,
+    ) {
         if self.lister().is_none() {
             return;
         }
-        let request = self.request(Side::Remote);
+        let request = self.take_request(Side::Remote, cover);
         if let Some(listing) = self.gate.ask(HeldList {
             folder,
             kind,
@@ -109,7 +117,8 @@ impl Core {
             select,
         } = listing;
         let Some(lister) = self.lister() else {
-            if request == self.latest_remote {
+            self.answered(Side::Remote, request);
+            if request == self.latest_remote && kind != ListKind::Changed {
                 self.snapshot.remote.loading = false;
                 self.snapshot.remote.failed_lists += 1;
             }
@@ -117,9 +126,18 @@ impl Core {
         };
         let done = self.done.clone();
         tokio::spawn(async move {
-            let listing = remote_list(&lister, folder.clone())
-                .await
-                .map_err(|reason| open_error(&folder, reason));
+            let result = remote_list(&lister, folder.clone()).await;
+            if kind == ListKind::Changed {
+                let _ = done.send(Done::Quiet {
+                    side: Side::Remote,
+                    request,
+                    folder,
+                    result,
+                    gone: false,
+                });
+                return;
+            }
+            let listing = result.map_err(|reason| open_error(&folder, reason));
             let _ = done.send(Done::Pane {
                 side: Side::Remote,
                 request,
@@ -177,15 +195,32 @@ impl Core {
     /// Lists a local folder.
     ///
     /// @param folder the folder, as typed or clicked.
-    /// @param kind why.
+    /// @param kind why; a [`ListKind::Changed`] listing ends as [`Done::Quiet`].
     /// @param select an entry to select (a new archive), or None.
-    pub(super) fn list_local(&mut self, folder: Folder, kind: ListKind, select: Option<String>) {
-        let request = self.request(Side::Local);
+    /// @param cover whether the pane is marked as loading.
+    pub(super) fn list_local(
+        &mut self,
+        folder: Folder,
+        kind: ListKind,
+        select: Option<String>,
+        cover: Cover,
+    ) {
+        let request = self.take_request(Side::Local, cover);
         let done = self.done.clone();
         tokio::spawn(async move {
-            let listing = local_list(folder.clone())
-                .await
-                .map_err(|reason| open_error(&folder, reason));
+            let result = local_list(folder.clone()).await;
+            if kind == ListKind::Changed {
+                let gone = gone_after(&folder, &result).await;
+                let _ = done.send(Done::Quiet {
+                    side: Side::Local,
+                    request,
+                    folder,
+                    result,
+                    gone,
+                });
+                return;
+            }
+            let listing = result.map_err(|reason| open_error(&folder, reason));
             let _ = done.send(Done::Pane {
                 side: Side::Local,
                 request,
@@ -240,6 +275,7 @@ impl Core {
         if side == Side::Remote {
             self.remote_folder = Some(folder.clone());
         }
+        self.listing_shown(side, &folder);
         self.serial += 1;
         self.snapshot.pane_mut(side).listing = Some(Listing {
             serial: self.serial,
@@ -248,6 +284,29 @@ impl Core {
             kind,
             select,
         });
+    }
+}
+
+/// Whether a listing marks its pane as loading, so the app covers the pane after a short while.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Cover {
+    /// Opening a folder, Back, Up, F5: the pane is marked as loading.
+    Shown,
+    /// The quiet listings of Milestone 15, and the listings after the pane's own operations: the
+    /// old rows stay usable until the new listing replaces them.
+    Quiet,
+}
+
+/// Tells whether two folders of a pane are the same: letter case ignored on this PC.
+///
+/// @param side the pane.
+/// @param first a folder.
+/// @param second another folder.
+/// @return true when they are the same folder.
+pub(super) fn same_folder(side: Side, first: &Folder, second: &Folder) -> bool {
+    match side {
+        Side::Local => first.text().to_lowercase() == second.text().to_lowercase(),
+        Side::Remote => first == second,
     }
 }
 

@@ -1,7 +1,7 @@
 //! The file operations of a pane in the SFTP task: New folder, Rename and Delete, each followed
 //! by a listing of the folder.
 
-use super::listing::{local_list, open_error, remote_list};
+use super::listing::{Cover, local_list, open_error, remote_list};
 use super::{
     Core, Done, ErrorBanner, Folder, ListKind, Lister, LogLevel, SftpCommand, SftpSession, Side,
     local, remote,
@@ -68,7 +68,7 @@ impl Core {
         }
     }
 
-    /// Runs a file operation, then lists the folder again.
+    /// Runs a file operation, then lists the folder again without marking the pane as loading.
     ///
     /// @param side the pane.
     /// @param folder the folder.
@@ -105,7 +105,8 @@ impl Core {
         if side == Side::Remote {
             self.gate.begin_operation();
         }
-        let request = self.request(side);
+        // Quiet: the old rows stay usable while the operation and its listing run.
+        let request = self.take_request(side, Cover::Quiet);
         let done = self.done.clone();
         tokio::spawn(async move {
             let result = match sftp.as_ref() {

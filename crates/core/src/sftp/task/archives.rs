@@ -2,6 +2,7 @@
 //! transfers' archive rows with what the pane listing knows (folders, sizes), and a pane is
 //! listed again after a job when it still shows the job's folder.
 
+use super::listing::{Cover, same_folder};
 use super::transfers::{PaneRefresh, selection_text};
 use super::{Core, Folder, ListKind};
 use crate::entry::Entry;
@@ -75,7 +76,8 @@ impl Core {
     }
 
     /// Lists the panes again that show a folder an archive job wrote to: with the new archive
-    /// selected after a compress, keeping the selection by name after an extract.
+    /// selected after a compress, keeping the selection by name after an extract. The listing
+    /// is quiet (no loading cover).
     pub(super) fn refresh_after_jobs(&mut self) {
         for refresh in self.transfers.take_refreshes() {
             let side = refresh.side;
@@ -92,9 +94,9 @@ impl Core {
                 continue;
             };
             match side {
-                Side::Local => self.list_local(shown, ListKind::Refresh, select),
+                Side::Local => self.list_local(shown, ListKind::Refresh, select, Cover::Quiet),
                 Side::Remote if self.link.is_connected() => {
-                    self.list_remote(shown, ListKind::Refresh, select);
+                    self.list_remote(shown, ListKind::Refresh, select, Cover::Quiet);
                 }
                 Side::Remote => {}
             }
@@ -114,19 +116,6 @@ fn listing_after(refresh: &PaneRefresh, shown: &Folder) -> Option<Option<String>
         .iter()
         .any(|folder| same_folder(refresh.side, folder, shown))
         .then(|| refresh.select.clone())
-}
-
-/// Tells whether two folders of a pane are the same: letter case ignored on this PC.
-///
-/// @param side the pane.
-/// @param first a folder.
-/// @param second another folder.
-/// @return true when they are the same folder.
-fn same_folder(side: Side, first: &Folder, second: &Folder) -> bool {
-    match side {
-        Side::Local => first.text().to_lowercase() == second.text().to_lowercase(),
-        Side::Remote => first == second,
-    }
 }
 
 #[cfg(test)]

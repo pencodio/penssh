@@ -144,6 +144,10 @@ pub enum ListKind {
     /// The same folder again (Refresh, after an operation, after reconnecting): the selection
     /// is kept by name.
     Refresh,
+    /// The same folder again, listed on its own (the folder changed on disk, or an upload into
+    /// it ended): like Refresh, but the view does not scroll to the cursor and the window may
+    /// hold it while the user presses, drags or has a menu open.
+    Changed,
 }
 
 /// A folder listing, handed over in one piece.

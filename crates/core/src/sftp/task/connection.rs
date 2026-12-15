@@ -15,6 +15,8 @@ impl Core {
     /// opened files are deleted (a copy its app still holds stays until PenSSH starts again).
     /// The engine waits for this before it stops.
     pub(super) async fn close(&mut self) {
+        // First, so no listing starts while the window closes.
+        self.watching.stop();
         if let Some(attempt) = self.attempt.take() {
             attempt.abort();
         }

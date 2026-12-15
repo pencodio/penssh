@@ -23,6 +23,7 @@ use super::{
 };
 use crate::agent::{AgentKeys, Notify};
 use crate::entry::Entry;
+use crate::folder_watch::{Unfollowed, WatchReport};
 use crate::local;
 use crate::places::PlacesError;
 use crate::ssh::connect::{self, Attempt, Failure, Live};
@@ -36,13 +37,14 @@ mod connection;
 mod listing;
 mod operations;
 mod queue_commands;
+mod watching;
 
 #[cfg(test)]
 use listing::{HeldList, StartOutcome, StartTry, remote_folder_while_connecting};
 
 use listing::{
-    ListGate, finish_request, first_that_lists, opening_sender, remote_list, remote_start_tries,
-    save_last_folders_within, show_opening, start_folder, start_request,
+    Cover, ListGate, finish_request, first_that_lists, opening_sender, remote_list,
+    remote_start_tries, save_last_folders_within, show_opening, start_folder, start_request,
 };
 
 /// What a window's task needs to start.
@@ -111,6 +113,31 @@ enum Done {
         add: bool,
         result: Result<bool, PlacesError>,
     },
+    /// A quiet listing of a pane ended (Milestone 15).
+    Quiet {
+        side: Side,
+        request: u64,
+        /// The folder listed.
+        folder: Folder,
+        result: ListResult,
+        /// It failed because the local folder is gone.
+        gone: bool,
+    },
+    /// The drive of the local pane's folder was checked before its watch starts.
+    WatchChecked {
+        serial: u64,
+        drive: String,
+        followable: Result<(), Unfollowed>,
+    },
+    /// A report of the local pane's watch.
+    Watch { serial: u64, report: WatchReport },
+    /// The folder to show instead of the local pane's folder that is gone.
+    GoneFound {
+        /// The local pane's newest request number when the folder was found gone.
+        request: u64,
+        gone: Folder,
+        found: Folder,
+    },
 }
 
 /// The permissions change that runs.
@@ -161,6 +188,8 @@ struct Core {
     lister: Option<Lister>,
     /// The bookmarks and last folders of the window's host.
     places: WindowPlaces,
+    /// The local folder watch and the quiet listings of the panes.
+    watching: watching::Watching,
 }
 
 /// Without transfers moving, the timer publishes (the reconnect countdown) this often.
@@ -239,6 +268,7 @@ pub(crate) async fn run(
         gate: ListGate::default(),
         lister: None,
         places,
+        watching: watching::Watching::default(),
     };
     core.begin();
     if let Some((folder, instances)) = journal_place {
@@ -332,10 +362,10 @@ impl Core {
     fn command(&mut self, command: SftpCommand) {
         match command {
             SftpCommand::List { side, folder, kind } => match side {
-                Side::Local => self.list_local(folder, kind, None),
+                Side::Local => self.list_local(folder, kind, None, Cover::Shown),
                 Side::Remote => {
                     if self.sftp().is_some() {
-                        self.list_remote(folder, kind, None);
+                        self.list_remote(folder, kind, None, Cover::Shown);
                     }
                 }
             },
@@ -441,17 +471,29 @@ impl Core {
         self.lister.clone()
     }
 
-    /// Takes a new request number for a pane; older requests of that pane are then dropped.
+    /// Takes a new request number for a pane and marks the pane as loading; older requests of
+    /// that pane are then dropped.
     ///
     /// @param side the pane.
     /// @return the number.
     fn request(&mut self, side: Side) -> u64 {
+        self.take_request(side, Cover::Shown)
+    }
+
+    /// Takes a new request number for a pane; older requests of that pane are then dropped.
+    ///
+    /// @param side the pane.
+    /// @param cover whether the pane is marked as loading (the app's cover).
+    /// @return the number.
+    fn take_request(&mut self, side: Side, cover: Cover) -> u64 {
         self.requests += 1;
         match side {
             Side::Local => self.latest_local = self.requests,
             Side::Remote => self.latest_remote = self.requests,
         }
-        start_request(self.snapshot.pane_mut(side));
+        if cover == Cover::Shown {
+            start_request(self.snapshot.pane_mut(side));
+        }
         self.requests
     }
 
@@ -503,7 +545,27 @@ impl Core {
             Done::Bookmark { path, add, result } => {
                 super::report_bookmark(&mut self.snapshot, &path, add, &result);
             }
+            Done::Quiet {
+                side,
+                request,
+                folder,
+                result,
+                gone,
+            } => self.quiet_done(side, request, folder, result, gone),
+            Done::WatchChecked {
+                serial,
+                drive,
+                followable,
+            } => self.watch_checked(serial, &drive, followable),
+            Done::Watch { serial, report } => self.watch_report(serial, report),
+            Done::GoneFound {
+                request,
+                gone,
+                found,
+            } => self.gone_found(request, &gone, found),
         }
+        // A listing that ended may let a due quiet listing start.
+        self.start_due_listings(Instant::now());
     }
 
     /// A connection attempt ended.
@@ -544,6 +606,7 @@ impl Core {
         else {
             return;
         };
+        self.answered(side, request);
         if let Some(banner) = failed {
             self.snapshot.show_error(&banner.title, &banner.reason);
         }
@@ -641,6 +704,7 @@ impl Core {
             self.transfers.fill(&mut self.snapshot, connected, now);
             changed = true;
         }
+        self.start_due_listings(now);
         if changed || now.saturating_duration_since(self.last_tick_publish) >= QUIET_PUBLISH {
             self.last_tick_publish = now;
             return true;

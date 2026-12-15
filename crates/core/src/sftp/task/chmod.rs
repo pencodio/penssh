@@ -1,6 +1,7 @@
 //! Changing permissions in the SFTP task: starting a change, and ending it when it is done or the
 //! connection is lost.
 
+use super::listing::Cover;
 use super::{
     ChmodItem, ChmodOutcome, ChmodProgress, ChmodRequest, Core, Done, Folder, ListKind, LogLevel,
     ModeChange, RunningChmod, Scope, permissions,
@@ -136,7 +137,7 @@ impl Core {
         if self.link.is_connected()
             && let Some(folder) = self.remote_folder.clone()
         {
-            self.list_remote(folder, ListKind::Refresh, None);
+            self.list_remote(folder, ListKind::Refresh, None, Cover::Quiet);
         }
     }
 }
