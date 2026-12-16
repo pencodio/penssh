@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0 - 2026-12-16
+
+- On the Hosts page, drag the borders between Name, User and host, and Login in the column
+  heads to change the column widths. Both lists follow, and PenSSH remembers the widths.
+- A name or address that is cut shows in full in a tooltip.
+- In an SFTP window, a part of the address bar clicked (or a path typed) while the window is
+  still connecting now opens once it is connected, instead of doing nothing.
+
 ## 0.2.0 - 2026-12-16
 
 - The zip is flat and smaller: `penssh.exe`, `penssh-cli.exe`, `penssh-askpass.exe` and the
