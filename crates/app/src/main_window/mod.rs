@@ -188,7 +188,7 @@ pub struct MainWindow {
     pub front_requested: bool,
     /// The dialog seen last frame (key and wrong), to notice it opening and closing.
     prompt_seen: Option<(String, bool)>,
-    /// The terminal of config hosts and new profiles.
+    /// The terminal of every terminal PenSSH opens (Settings).
     default_terminal: TerminalKind,
     /// The selected profile, by id.
     pub selected: Option<String>,
@@ -346,7 +346,7 @@ impl MainWindow {
     /// @param store the profiles.
     /// @param config the hosts of `~/.ssh/config`.
     /// @param agent the built-in agent.
-    /// @param default_terminal the terminal of config hosts and new profiles.
+    /// @param default_terminal the terminal of every terminal PenSSH opens (Settings).
     /// @param selected the selected profile id.
     /// @param ssh_tools the look-up for `ssh.exe` and the install launcher.
     /// @return the window state.

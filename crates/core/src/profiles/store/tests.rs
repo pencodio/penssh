@@ -445,5 +445,9 @@ fn an_old_terminal_field_loads_and_the_next_save_drops_it() {
     let mut store = ProfileStore::open(path.clone(), KeySources::default());
     assert_eq!(store.profiles()[0].name, "pi");
     store.save_profile(profile("y", "web-01")).unwrap();
-    assert!(!std::fs::read_to_string(&path).unwrap().contains("terminal"));
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("terminal"), "{text}");
+    let again = ProfileStore::open(path, KeySources::default());
+    let pi = again.profiles().iter().find(|profile| profile.name == "pi");
+    assert_eq!(pi.map(|profile| profile.host.as_str()), Some("10.0.0.2"));
 }

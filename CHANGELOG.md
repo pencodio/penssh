@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- A profile no longer has its own terminal. Every terminal PenSSH opens uses **Default
+  terminal** in Settings, so changing it there now changes the terminal of every profile. Edit
+  profile has no Terminal field any more.
+
 ## 0.3.0 - 2026-12-16
 
 - On the Hosts page, drag the borders between Name, User and host, and Login in the column

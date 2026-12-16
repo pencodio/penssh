@@ -352,7 +352,7 @@ impl MainWindow {
         no_key
     }
 
-    /// Starts `ssh` for a profile in its terminal.
+    /// Starts `ssh` for a profile in the default terminal of Settings.
     ///
     /// @param profile the profile.
     /// @param public_file the public file of its unlocked key, or None.

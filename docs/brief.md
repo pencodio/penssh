@@ -63,8 +63,8 @@ Follow the approach of `E:\pendevo` (read its `CLAUDE.md`, `Cargo.toml`, `design
    sortable Name/Size/Modified columns, multi-select, drag-and-drop; bottom panel with tabs
    "Queue" (progress, speed, cancel) and "Log".
 3. **Terminal**: no built-in terminal. "New terminal" runs `ssh <Host>` in Windows Terminal
-   (`wt.exe`), `pwsh` or Windows PowerShell (`powershell`), one window per server. A default in
-   the settings, overridable per profile. Login is automatic through the built-in agent
+   (`wt.exe`), `pwsh` or Windows PowerShell (`powershell`), one window per server. One setting
+   in Settings for every terminal (M18: profiles no longer choose one). Login is automatic through the built-in agent
    (`-o IdentityAgent=<pipe>`); for password hosts, later through `SSH_ASKPASS` (see below).
 
 Also in the prototype screens (fake data, no real actions):
@@ -149,7 +149,7 @@ big).
 ## Profiles, secrets and keys (decided)
 
 - **Profile store**: plain TOML in `%APPDATA%\penssh\profiles.toml` (host, port, user, key path,
-  terminal, default folders…). Not encrypted: it holds no secrets, like `~/.ssh/config`.
+  default folders…). Not encrypted: it holds no secrets, like `~/.ssh/config`.
 - **Passwords and key passphrases**: only in Windows Credential Manager (DPAPI), written, read and
   deleted by the app itself (`CredWriteW` / `CredReadW` / `CredDeleteW`), target name
   `penssh/<profile-id>`. Saved only when the user ticks "Remember" and the login succeeded; asked

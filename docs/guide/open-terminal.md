@@ -11,8 +11,7 @@ to see what it does.
 
 - **Left pane (your PC).** The tooltip says "Open Windows Terminal in this folder". The name
   follows the **Default terminal** of Settings: Windows Terminal, PowerShell 7 (pwsh) or Windows
-  PowerShell. The profile's own terminal choice is not used here, because the folder belongs to
-  your PC and not to a server.
+  PowerShell.
 - **Right pane (the server).** The tooltip says "Open an SSH terminal in this folder". It runs
   `ssh.exe` for the server of the window, the same way **Terminal** on the Hosts page does, and
   logs in with the profile's key or the `~/.ssh/config` host. Terminals need the OpenSSH Client;

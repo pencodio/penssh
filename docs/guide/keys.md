@@ -113,8 +113,8 @@ the timer of that key starts again for a full period, so `ssh.exe` can still log
 
 Closing PenSSH always wipes every key, whatever you chose.
 
-**Default terminal** in the same dialog is the terminal for `~/.ssh/config` hosts and for
-profiles that do not choose one. The section **Other programs** is described in
+**Default terminal** in the same dialog is used by every terminal PenSSH opens: for profiles,
+`~/.ssh/config` hosts and the SFTP window. The section **Other programs** is described in
 [Other programs and AI agents](other-programs.md). Click **Save** to apply the values. They are written to
 `%APPDATA%\penssh\settings.toml`:
 
