@@ -178,8 +178,6 @@ big).
     Include) and used by `penssh ssh`. PenSSH asks the user before a program uses a profile.
     Only Windows OpenSSH can use the pipe (Git's MSYS ssh cannot).
   - No Keys screen; the status bar shows the unlocked keys and Lock all.
-  - Later: a "Rotate key" helper (add the new public key to the servers, test, remove the old one
-    from `authorized_keys`).
 - **Host keys**: `~/.ssh/known_hosts` through russh's `check_known_hosts_path` /
   `learn_known_hosts_path`, shared with `ssh.exe`.
 - Other leak points: temp files of "open remote file" live in `%LOCALAPPDATA%\penssh\temp` and

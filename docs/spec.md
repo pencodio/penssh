@@ -1956,7 +1956,7 @@ dialog behind a gear button, and a status bar at the bottom shows the unlocked k
 all. The built-in agent stays, out of sight: the first time a terminal or SFTP window uses a
 locked key, PenSSH asks for the passphrase once, keeps the key in memory until the lock timer
 runs out, and terminals reach it through the agent, so `ssh.exe` never asks. Left out:
-generating keys, copying a public key to a server, the brief's "Rotate key" helper, settings
+generating keys, copying a public key to a server, a "Rotate key" helper, settings
 other than the two in the dialog.
 
 This is a milestone of its own, not a step of milestone 9: it touches the main window, the
