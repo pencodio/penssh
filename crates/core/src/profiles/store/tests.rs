@@ -2,7 +2,6 @@
 
 use super::{KeySources, ProfileStore, StoreError, backup_path, make_backup};
 use crate::profiles::{Login, Profile};
-use crate::terminal::TerminalKind;
 use std::path::PathBuf;
 
 /// A fresh folder under the system temp folder, removed when dropped.
@@ -35,7 +34,6 @@ fn profile(id: &str, name: &str) -> Profile {
         login: Login::Key,
         key_file: "~/.ssh/id_ed25519".to_owned(),
         proxy_jump: String::new(),
-        terminal: Some(TerminalKind::WindowsTerminal),
         remote_folder: "/srv".to_owned(),
     }
 }
@@ -57,7 +55,7 @@ fn saves_reads_and_deletes() {
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.starts_with("# PenSSH profiles."));
     assert!(text.contains("[[profile]]"));
-    assert!(text.contains("terminal = \"windows-terminal\""));
+    assert!(!text.contains("terminal"));
 
     let again = ProfileStore::open(path.clone(), KeySources::default());
     let names: Vec<&str> = again.profiles().iter().map(|p| p.name.as_str()).collect();
@@ -87,7 +85,6 @@ fn missing_fields_take_defaults() {
     assert_eq!(pi.port, 22);
     assert_eq!(pi.login, Login::Key);
     assert_eq!(pi.key_file, "");
-    assert_eq!(pi.terminal, None);
     // A missing login is not a migration: nothing is written.
     assert!(
         std::fs::read_to_string(&path)
@@ -434,4 +431,19 @@ fn a_read_older_than_a_save_does_not_undo_the_save() {
     assert!(store.take_read(newer));
     let names: Vec<&str> = store.profiles().iter().map(|p| p.name.as_str()).collect();
     assert_eq!(names, ["db-01", "cache-01"]);
+}
+
+#[test]
+fn an_old_terminal_field_loads_and_the_next_save_drops_it() {
+    let folder = TempFolder::new("old-terminal");
+    let path = folder.0.join("profiles.toml");
+    std::fs::write(
+        &path,
+        "[[profile]]\nid = \"x\"\nname = \"pi\"\nhost = \"10.0.0.2\"\nterminal = \"pwsh\"\n",
+    )
+    .unwrap();
+    let mut store = ProfileStore::open(path.clone(), KeySources::default());
+    assert_eq!(store.profiles()[0].name, "pi");
+    store.save_profile(profile("y", "web-01")).unwrap();
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("terminal"));
 }

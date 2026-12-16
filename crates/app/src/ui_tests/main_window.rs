@@ -284,6 +284,35 @@ fn import_and_terminal_buttons() {
     );
 }
 
+#[test]
+fn terminal_on_a_profile_follows_the_settings_default() {
+    let mut harness = main_window();
+    harness.run_steps(STEPS);
+    harness.state_mut().show_screen("1.7");
+    harness.run_steps(STEPS);
+    harness.get_by_label("Windows Terminal").click();
+    harness.run_steps(STEPS);
+    harness.get_by_label("Windows PowerShell").click();
+    harness.run_steps(STEPS);
+    harness.get_by_label("Save").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().dialog, None);
+
+    harness.get_all_by_label("Terminal").next().unwrap().click();
+    harness.run_steps(STEPS);
+    let id = terminal_request(&harness, "web-01");
+    harness.state().agent.end_fixed_request(
+        id,
+        TerminalOutcome::Ready {
+            identity_file: PathBuf::from(
+                r"C:\Users\dev\AppData\Local\penssh\public\q3Vt-R0h_N6l.pub",
+            ),
+        },
+    );
+    run_until(&mut harness, |window| !window.launched.is_empty());
+    assert_eq!(harness.state().launched[0].program, "powershell.exe");
+}
+
 /// The one terminal request sent to the fixture agent.
 ///
 /// @param harness the main window.
@@ -651,13 +680,13 @@ fn save_in_settings_applies_the_lock_time_and_the_terminal_at_once() {
         harness.state().default_terminal(),
         penssh_core::terminal::TerminalKind::Powershell
     );
-    // A new profile starts with the new default terminal.
+    // The profile dialog has no Terminal field: the Settings default is the only choice.
+    // The host cards behind it keep their Terminal buttons, so the count must not grow.
+    let before = harness.get_all_by_label("Terminal").count();
     harness.get_by_label("New profile").click();
     harness.run_steps(STEPS);
-    assert_eq!(
-        harness.state().profile.fields.terminal,
-        Some(penssh_core::terminal::TerminalKind::Powershell)
-    );
+    assert_eq!(harness.state().dialog, Some(MainDialog::Profile));
+    assert_eq!(harness.get_all_by_label("Terminal").count(), before);
 }
 
 #[test]

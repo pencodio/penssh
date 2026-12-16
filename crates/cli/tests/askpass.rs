@@ -115,7 +115,6 @@ fn password_profile(name: &str) -> Profile {
         login: Login::Password,
         key_file: String::new(),
         proxy_jump: String::new(),
-        terminal: None,
         remote_folder: String::new(),
     }
 }

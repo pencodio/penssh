@@ -8,8 +8,8 @@ use penssh_core::profiles::Profile;
 
 use super::{
     Badge, Button, ButtonKind, Head, Icon, InputStyle, Key, KeyFieldView, Login, MainDialog,
-    MainWindow, MenuItem, OpenList, Pos2, Rect, Segment, Sense, TerminalKind, Ui, Vec2, dialog,
-    dropdown_box, egui, field, field_width, key_field, pen, theme,
+    MainWindow, Pos2, Rect, Segment, Sense, Ui, Vec2, dialog, egui, field, field_width, key_field,
+    pen, theme,
 };
 
 impl MainWindow {
@@ -26,9 +26,7 @@ impl MainWindow {
         let mut pick_key = false;
         let mut forget_key = false;
         let mut forget = false;
-        let mut terminal_box = None;
         let focus = std::mem::take(&mut self.focus_dialog);
-        let default_terminal = self.default_terminal;
         let editing = self.profile.editing.is_some();
         let saving = self.profile_save.is_some();
         let key_info = self.key_box.info.clone();
@@ -212,24 +210,15 @@ impl MainWindow {
                         );
                         error_text(ui, errors.proxy_jump.as_deref());
                     });
-                    ui.horizontal_top(|ui| {
-                        field_width(ui, half, "Terminal", |ui| {
-                            let label = form.terminal.unwrap_or(default_terminal).label();
-                            let response = dropdown_box(ui, half, 32.0, label, false);
-                            if response.clicked() {
-                                terminal_box = Some(response.rect);
-                            }
-                        });
-                        field_width(ui, half, "Remote folder", |ui| {
-                            pen::text_input(
-                                ui,
-                                "remote-folder",
-                                &mut form.remote_folder,
-                                "",
-                                half,
-                                marked(mono, &errors.remote_folder),
-                            );
-                        });
+                    field(ui, "Remote folder", |ui| {
+                        pen::text_input(
+                            ui,
+                            "remote-folder",
+                            &mut form.remote_folder,
+                            "",
+                            full,
+                            marked(mono, &errors.remote_folder),
+                        );
                     });
                     joined_errors(ui, &[&errors.remote_folder]);
                     if let Some(error) = dialog_state.save_error.as_deref() {
@@ -265,17 +254,6 @@ impl MainWindow {
                 });
             },
         );
-        if let Some(rect) = terminal_box {
-            let chosen = self.profile.fields.terminal.unwrap_or(default_terminal);
-            let items = TerminalKind::ALL
-                .iter()
-                .map(|kind| MenuItem {
-                    checked: *kind == chosen,
-                    ..MenuItem::new(kind.label(), "", None)
-                })
-                .collect();
-            self.open_list(ctx, OpenList::Terminal, rect, items);
-        }
         if forget && let Some(id) = self.profile.editing.clone() {
             self.forget_password(&id);
         }

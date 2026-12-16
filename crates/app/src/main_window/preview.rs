@@ -145,7 +145,6 @@ impl MainWindow {
                     detail: penssh_core::terminal::TerminalError::NotFound {
                         terminal: TerminalKind::WindowsTerminal.label(),
                         program: TerminalKind::WindowsTerminal.program(),
-                        side: penssh_core::sftp::Side::Remote,
                     }
                     .to_string(),
                 });

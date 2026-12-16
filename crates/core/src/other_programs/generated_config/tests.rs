@@ -21,7 +21,6 @@ fn profile(name: &str, host: &str, login: Login) -> Profile {
         login,
         key_file: String::new(),
         proxy_jump: String::new(),
-        terminal: None,
         remote_folder: String::new(),
     }
 }

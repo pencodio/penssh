@@ -269,7 +269,7 @@ impl MainWindow {
                     }
                     pen::wrapped(
                         ui,
-                        "For ~/.ssh/config hosts and profiles that do not choose a terminal.",
+                        "Every terminal PenSSH opens uses it.",
                         theme.body(12.0),
                         theme.muted,
                     );

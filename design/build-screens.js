@@ -711,7 +711,7 @@ function settingsKeysAndTerminal(open) {
       'PenSSH asks for a key\'s passphrase the first time a terminal, SFTP window or other program uses it, then keeps the key in memory for this long. Closing PenSSH always locks every key.') +
     field('Default terminal',
       '<span class="input" style="justify-content:space-between">Windows Terminal' + icon('chevron', 14, '#6B6B66') + '</span>',
-      'For ~/.ssh/config hosts and profiles that do not choose a terminal.');
+      'Every terminal PenSSH opens uses it.');
 }
 
 // ---------------------------------------------------------------- screens
@@ -747,7 +747,7 @@ screens.push({
 });
 
 var terminalErrorBanner = '<div class="banner note-err">' + icon('warn', 16, '#C2372B') +
-  '<span><b style="font-weight:600">Could not open a terminal for web-01.</b> Windows Terminal (wt.exe) was not found. Pick another terminal in Edit profile.</span>' +
+  '<span><b style="font-weight:600">Could not open a terminal for web-01.</b> Windows Terminal (wt.exe) was not found. Pick another terminal in Settings.</span>' +
   '<span style="flex:1"></span><span class="btn btn-t btn-i" style="width:24px;background:transparent;border-color:transparent" aria-label="Dismiss">' + icon('x', 14, '#A3301F') + '</span></div>';
 
 screens.push({
@@ -884,8 +884,7 @@ function profileForm(f) {
     field('Login with', loginSeg, '') + '</div>' +
     keyOrPassword +
     field('ProxyJump', '<span class="input"><span class="ph">none</span></span>', '') +
-    '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' + field('Terminal', '<span class="input" style="justify-content:space-between">Windows Terminal' + icon('chevron', 14, '#6B6B66') + '</span>', '') +
-    field('Remote folder', '<span class="input mono small">/var/www/shop</span>', '') + '</div></div>';
+    field('Remote folder', '<span class="input mono small">/var/www/shop</span>', '') + '</div>';
 }
 
 /** The key of the fixture profiles web-01 and shop-staging, with the loose-ACL warning. */

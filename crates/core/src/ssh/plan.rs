@@ -372,7 +372,6 @@ mod tests {
             login: Login::Key,
             key_file: "~/.ssh/shop".to_owned(),
             proxy_jump: proxy_jump.to_owned(),
-            terminal: None,
             remote_folder: " /var/www ".to_owned(),
         }
     }

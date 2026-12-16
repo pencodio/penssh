@@ -521,7 +521,6 @@ mod tests {
             login: Login::Password,
             key_file: String::new(),
             proxy_jump: String::new(),
-            terminal: None,
             remote_folder: String::new(),
         }
     }

@@ -85,8 +85,6 @@ enum OpenList {
     LockAfter,
     /// The default terminal list of the Settings dialog.
     SettingsTerminal,
-    /// The terminal list of the profile dialog.
-    Terminal,
 }
 
 /// The File menu lines, in order.

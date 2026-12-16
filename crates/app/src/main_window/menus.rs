@@ -197,11 +197,6 @@ impl MainWindow {
                             self.settings_dialog.terminal = *kind;
                         }
                     }
-                    OpenList::Terminal => {
-                        if let Some(kind) = TerminalKind::ALL.get(index) {
-                            self.profile.fields.terminal = Some(*kind);
-                        }
-                    }
                     OpenList::Help => self.open_dialog(MainDialog::About),
                     OpenList::File => match index {
                         file_menu::NEW_PROFILE => self.open_new_profile(),

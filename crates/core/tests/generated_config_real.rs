@@ -84,7 +84,6 @@ fn ssh_reads_the_generated_config_through_an_include() {
         login: Login::Key,
         key_file: "~/.ssh/servers_rsa".to_owned(),
         proxy_jump: String::new(),
-        terminal: None,
         remote_folder: String::new(),
     };
     let password = Profile {

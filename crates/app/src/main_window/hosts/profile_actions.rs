@@ -14,12 +14,11 @@ use crate::main_window::folder_terminal::{TerminalOrigin, TerminalWait};
 impl MainWindow {
     // ------------------------------------------------------------------ actions
 
-    /// Opens the New profile dialog with port 22, a key login with no key yet and the default
-    /// terminal.
+    /// Opens the New profile dialog with port 22, a key login with no key yet.
     pub fn open_new_profile(&mut self) {
         self.profile = ProfileDialog {
             editing: None,
-            fields: ProfileFields::new_profile(self.default_terminal),
+            fields: ProfileFields::new_profile(),
             ..ProfileDialog::default()
         };
         self.open_key_box("");
@@ -33,8 +32,7 @@ impl MainWindow {
         let Some(profile) = self.store.profiles().get(index) else {
             return;
         };
-        let mut fields = ProfileFields::from_profile(profile);
-        fields.terminal = Some(profile.terminal.unwrap_or(self.default_terminal));
+        let fields = ProfileFields::from_profile(profile);
         self.selected = Some(profile.id.clone());
         // Credential Manager is asked on a thread of its own; the answer fills the field in.
         let password_saved = match self.source {
@@ -278,7 +276,7 @@ impl MainWindow {
             return;
         };
         let id = profiles::new_id(self.store.profiles());
-        let profile = profiles::import(host, &id, self.store.profiles(), self.default_terminal);
+        let profile = profiles::import(host, &id, self.store.profiles());
         let name = profile.name.clone();
         match self.store.save_profile(profile) {
             Ok(()) => self.selected = Some(id),
@@ -366,7 +364,7 @@ impl MainWindow {
         origin: Option<TerminalOrigin>,
     ) {
         let home = penssh_core::paths::home_dir();
-        let kind = profile.terminal.unwrap_or(self.default_terminal);
+        let kind = self.default_terminal;
         let remote_command = origin
             .as_ref()
             .and_then(|origin| origin.remote_command.as_deref());

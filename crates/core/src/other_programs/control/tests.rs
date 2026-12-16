@@ -31,7 +31,6 @@ fn profile(name: &str, login: Login, key_file: &str) -> Profile {
         login,
         key_file: key_file.to_owned(),
         proxy_jump: String::new(),
-        terminal: None,
         remote_folder: String::new(),
     }
 }

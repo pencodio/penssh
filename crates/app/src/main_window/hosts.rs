@@ -13,17 +13,16 @@ use penssh_core::profiles::ssh_config::ConfigHost;
 use penssh_core::profiles::{self, Login, Profile, ProfileFields};
 use penssh_core::secrets;
 use penssh_core::ssh::plan::{self, HostRef, Plan};
-use penssh_core::terminal::{self, TerminalCommand, TerminalKind};
+use penssh_core::terminal::{self, TerminalCommand};
 
 use super::config_open::MISSING_TOOLTIP;
 use super::key_field::{self, KeyFieldView, file_name};
 use super::ssh_setup::BannerButton;
 use super::{
-    Banner, MainAction, MainDialog, MainWindow, OpenList, ProfileDialog, Source, field, field_width,
+    Banner, MainAction, MainDialog, MainWindow, ProfileDialog, Source, field, field_width,
 };
 use crate::ui::dialog::{self, Badge, Head};
 use crate::ui::icons::Icon;
-use crate::ui::menu::{MenuItem, dropdown_box};
 use crate::ui::pen::{self, Button, ButtonKind, ButtonSize, ChipKind, InputStyle, Segment};
 use crate::ui::theme::theme;
 

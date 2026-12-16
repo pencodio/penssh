@@ -14,7 +14,6 @@ use crate::other_programs::access::{
 use crate::other_programs::signer::Signer;
 use crate::profiles::ssh_config::ConfigHost;
 use crate::profiles::{Login, Profile};
-use crate::terminal::TerminalKind;
 use crate::time::{format_minutes, unix_time};
 use crate::transfer::Direction;
 use crate::transfer::conflict::{ClashAnswer, FileExistsQuestion};
@@ -281,16 +280,8 @@ pub fn remote_folder(path: &[&str]) -> Option<Vec<Entry>> {
 /// @param port the port.
 /// @param login how it logs in.
 /// @param key_file the key file for `Login::Key`, else empty.
-/// @param terminal the terminal.
 /// @return the profile.
-fn profile(
-    name: &str,
-    user_host: &str,
-    port: u16,
-    login: Login,
-    key_file: &str,
-    terminal: TerminalKind,
-) -> Profile {
+fn profile(name: &str, user_host: &str, port: u16, login: Login, key_file: &str) -> Profile {
     let (user, host) = user_host.split_once('@').unwrap_or(("", user_host));
     Profile {
         id: name.to_owned(),
@@ -301,7 +292,6 @@ fn profile(
         login,
         key_file: key_file.to_owned(),
         proxy_jump: String::new(),
-        terminal: Some(terminal),
         remote_folder: if name == "shop-staging" {
             "/var/www/shop".to_owned()
         } else {
@@ -321,7 +311,6 @@ pub fn profiles() -> Vec<Profile> {
             22,
             Login::Key,
             "~/.ssh/servers_ed25519",
-            TerminalKind::WindowsTerminal,
         ),
         profile(
             "shop-staging",
@@ -329,32 +318,16 @@ pub fn profiles() -> Vec<Profile> {
             2222,
             Login::Key,
             "~/.ssh/servers_ed25519",
-            TerminalKind::WindowsTerminal,
         ),
-        profile(
-            "db-backup",
-            "backup@10.0.4.17",
-            22,
-            Login::Password,
-            "",
-            TerminalKind::Pwsh,
-        ),
+        profile("db-backup", "backup@10.0.4.17", 22, Login::Password, ""),
         profile(
             "storage",
             "files@storage.example.net",
             22,
             Login::Key,
             r"D:\keys\storage.ppk",
-            TerminalKind::WindowsTerminal,
         ),
-        profile(
-            "web-02",
-            "deploy@web-02.example.com",
-            22,
-            Login::Key,
-            "",
-            TerminalKind::WindowsTerminal,
-        ),
+        profile("web-02", "deploy@web-02.example.com", 22, Login::Key, ""),
     ]
 }
 

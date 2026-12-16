@@ -610,7 +610,6 @@ fn the_local_terminal_opens_the_default_terminal_in_the_folder() {
     assert_eq!(launched.len(), 1);
     let default = harness.state().default_terminal();
     assert_eq!(launched[0].program, default.program());
-    assert_eq!(launched[0].side, Side::Local);
     let text = launched[0].args.join(" ");
     assert!(text.contains(r"D:\Photos\2026"), "{text}");
     assert!(text.contains("2026"), "{text}");

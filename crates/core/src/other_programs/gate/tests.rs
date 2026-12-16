@@ -211,7 +211,6 @@ fn profile(name: &str, key_file: &std::path::Path) -> Profile {
         login: Login::Key,
         key_file: key_file.display().to_string(),
         proxy_jump: String::new(),
-        terminal: None,
         remote_folder: String::new(),
     }
 }

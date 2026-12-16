@@ -9,7 +9,6 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::terminal::TerminalKind;
 use ssh_config::ConfigHost;
 
 /// How a profile logs in. A missing `login` means a key.
@@ -49,9 +48,6 @@ pub struct Profile {
     /// ProxyJump hops, as ssh takes them; empty for none.
     #[serde(default)]
     pub proxy_jump: String,
-    /// The terminal to open; None means the default terminal.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub terminal: Option<TerminalKind>,
     /// The folder the SFTP window opens on the server; empty for the home folder.
     #[serde(default)]
     pub remote_folder: String,
@@ -102,7 +98,6 @@ pub struct ProfileFields {
     pub login: Login,
     pub key_file: String,
     pub proxy_jump: String,
-    pub terminal: Option<TerminalKind>,
     pub remote_folder: String,
 }
 
@@ -120,20 +115,17 @@ impl ProfileFields {
             login: profile.login,
             key_file: profile.key_file.clone(),
             proxy_jump: profile.proxy_jump.clone(),
-            terminal: profile.terminal,
             remote_folder: profile.remote_folder.clone(),
         }
     }
 
     /// The fields of a new profile: port 22, login with a key.
     ///
-    /// @param terminal the default terminal.
     /// @return the fields.
-    pub fn new_profile(terminal: TerminalKind) -> ProfileFields {
+    pub fn new_profile() -> ProfileFields {
         ProfileFields {
             port: "22".to_owned(),
             login: Login::Key,
-            terminal: Some(terminal),
             ..ProfileFields::default()
         }
     }
@@ -265,7 +257,6 @@ pub fn validate(
             String::new()
         },
         proxy_jump: proxy_jump.to_owned(),
-        terminal: fields.terminal,
         remote_folder: remote_folder.to_owned(),
     })
 }
@@ -314,9 +305,8 @@ fn is_ssh_word(value: &str, allowed: &str) -> bool {
 /// @param host the config host.
 /// @param id the new profile's id.
 /// @param others the existing profiles, so the name can be made unique.
-/// @param terminal the default terminal.
 /// @return the new profile.
-pub fn import(host: &ConfigHost, id: &str, others: &[Profile], terminal: TerminalKind) -> Profile {
+pub fn import(host: &ConfigHost, id: &str, others: &[Profile]) -> Profile {
     let login = Login::Key;
     let key_file = host.identity_files.first().cloned().unwrap_or_default();
     Profile {
@@ -328,7 +318,6 @@ pub fn import(host: &ConfigHost, id: &str, others: &[Profile], terminal: Termina
         login,
         key_file,
         proxy_jump: host.proxy_jump.clone().unwrap_or_default(),
-        terminal: Some(terminal),
         remote_folder: String::new(),
     }
 }
@@ -386,7 +375,6 @@ pub fn new_id(others: &[Profile]) -> String {
 mod tests {
     use super::{Login, Profile, ProfileFields, import, new_id, unique_name, validate};
     use crate::profiles::ssh_config::ConfigHost;
-    use crate::terminal::TerminalKind;
     use std::path::Path;
 
     fn existing() -> Vec<Profile> {
@@ -399,7 +387,6 @@ mod tests {
             login: Login::Key,
             key_file: String::new(),
             proxy_jump: String::new(),
-            terminal: None,
             remote_folder: String::new(),
         }]
     }
@@ -413,7 +400,6 @@ mod tests {
             login: Login::Key,
             key_file: "~/.ssh/id_ed25519".to_owned(),
             proxy_jump: "ops@bastion:22,jump2".to_owned(),
-            terminal: Some(TerminalKind::Pwsh),
             remote_folder: "/var/www".to_owned(),
         }
     }
@@ -423,7 +409,6 @@ mod tests {
         let profile = validate(&fields(), "b", &existing(), None, &|_| true).unwrap();
         assert_eq!(profile.name, "web-02");
         assert_eq!(profile.port, 2222);
-        assert_eq!(profile.terminal, Some(TerminalKind::Pwsh));
     }
 
     #[test]
@@ -482,7 +467,7 @@ mod tests {
             identity_files: vec!["~/.ssh/ops_rsa".to_owned()],
             ..ConfigHost::default()
         };
-        let profile = import(&host, "n", &existing(), TerminalKind::Powershell);
+        let profile = import(&host, "n", &existing());
         assert_eq!(profile.name, "web-01 (2)");
         assert_eq!(profile.host, "10.0.0.5");
         assert_eq!(profile.port, 2200);
@@ -511,7 +496,7 @@ mod tests {
             name: "pi".to_owned(),
             ..ConfigHost::default()
         };
-        let profile = import(&host, "n", &existing(), TerminalKind::Powershell);
+        let profile = import(&host, "n", &existing());
         assert_eq!(profile.login, Login::Key);
         assert_eq!(profile.key_file, "");
         assert_eq!(Login::default(), Login::Key);

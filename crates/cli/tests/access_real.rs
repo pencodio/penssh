@@ -145,7 +145,6 @@ fn other_programs_are_asked_and_host_keys_shown_on_a_real_server() {
         login: Login::Key,
         key_file: home.join(".ssh").join("servers_rsa").display().to_string(),
         proxy_jump: String::new(),
-        terminal: None,
         remote_folder: String::new(),
     };
     let host_alias = alias::aliases(std::slice::from_ref(&profile))[0].clone();

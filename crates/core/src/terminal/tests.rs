@@ -6,7 +6,7 @@ use super::{
     ssh_args_for_config_host, ssh_args_for_profile,
 };
 use crate::profiles::{Login, Profile};
-use crate::sftp::{Folder, Side};
+use crate::sftp::Folder;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -132,7 +132,6 @@ fn profile(login: Login) -> Profile {
         login,
         key_file: "~/.ssh/servers_ed25519".to_owned(),
         proxy_jump: "bastion".to_owned(),
-        terminal: None,
         remote_folder: String::new(),
     }
 }
@@ -402,11 +401,6 @@ fn a_key_profile_with_a_port_and_proxy_jump_starts_in_the_folder() {
     assert_eq!(pwsh.args, ["-NoLogo", "-NoExit", "-Command", script]);
     assert_eq!(powershell.program, "powershell.exe");
     assert_eq!(powershell.args, pwsh.args);
-    assert!(
-        [wt, pwsh, powershell]
-            .iter()
-            .all(|built| built.side == Side::Remote)
-    );
 }
 
 #[test]
@@ -499,11 +493,6 @@ fn a_local_terminal_opens_in_a_drive_root() {
     assert_eq!(pwsh.args, ["-NoLogo", "-NoExit", "-Command", script]);
     assert_eq!(powershell.program, "powershell.exe");
     assert_eq!(powershell.args, pwsh.args);
-    assert!(
-        [wt, pwsh, powershell]
-            .iter()
-            .all(|built| built.side == Side::Local)
-    );
 }
 
 #[test]
@@ -548,20 +537,18 @@ fn a_local_terminal_takes_a_path_over_260_characters() {
 }
 
 #[test]
-fn a_missing_terminal_names_where_to_pick_another() {
+fn a_missing_terminal_names_settings_for_every_terminal() {
     let remote = TerminalError::NotFound {
         terminal: TerminalKind::WindowsTerminal.label(),
         program: TerminalKind::WindowsTerminal.program(),
-        side: Side::Remote,
     };
     assert_eq!(
         remote.to_string(),
-        "Windows Terminal (wt.exe) was not found. Pick another terminal in Edit profile."
+        "Windows Terminal (wt.exe) was not found. Pick another terminal in Settings."
     );
     let local = TerminalError::NotFound {
         terminal: TerminalKind::Pwsh.label(),
         program: TerminalKind::Pwsh.program(),
-        side: Side::Local,
     };
     assert_eq!(
         local.to_string(),

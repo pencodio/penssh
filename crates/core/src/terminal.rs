@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::profiles::{Login, Profile};
-use crate::sftp::{Folder, Side};
+use crate::sftp::Folder;
 
 /// A terminal program PenSSH can open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,7 +33,7 @@ impl TerminalKind {
         TerminalKind::Powershell,
     ];
 
-    /// The name people see in Edit profile and in errors.
+    /// The name people see in Settings and in errors.
     ///
     /// @return "Windows Terminal", "PowerShell 7 (pwsh)" or "Windows PowerShell".
     pub fn label(self) -> &'static str {
@@ -99,8 +99,6 @@ fn find_on_path_with(
 pub struct TerminalCommand {
     /// The terminal it runs in.
     pub kind: TerminalKind,
-    /// Where its shell runs: `Remote` for `ssh`, `Local` for a terminal in a local folder.
-    pub side: Side,
     /// The program: "wt.exe", "pwsh.exe" or "powershell.exe".
     pub program: &'static str,
     /// The arguments, each passed to the program as one argument.
@@ -328,7 +326,6 @@ pub fn command(
     };
     TerminalCommand {
         kind,
-        side: Side::Remote,
         program: kind.program(),
         args,
     }
@@ -365,7 +362,6 @@ pub fn local_command(kind: TerminalKind, title: &str, folder: &Folder) -> Termin
     };
     TerminalCommand {
         kind,
-        side: Side::Local,
         program: kind.program(),
         args,
     }
@@ -509,7 +505,6 @@ pub fn spawn(command: &TerminalCommand) -> Result<(), TerminalError> {
             Err(TerminalError::NotFound {
                 terminal: command.kind.label(),
                 program: command.program,
-                side: command.side,
             })
         }
         Err(source) => Err(TerminalError::Start {
@@ -525,16 +520,11 @@ pub enum TerminalError {
     /// The OpenSSH Client of Windows is not installed. Shown after `SSH_MISSING_TITLE`.
     #[error("{}", SSH_INSTALL_STEPS)]
     SshMissing,
-    /// The program is not installed or not on `PATH`. The text sends the user where that
-    /// terminal is chosen: Edit profile for an `ssh` terminal, Settings for a local one.
-    #[error(
-        "{terminal} ({program}) was not found. Pick another terminal in {}.",
-        terminal_choice_place(*side)
-    )]
+    /// The program is not installed or not on `PATH`. The terminal is chosen in Settings.
+    #[error("{terminal} ({program}) was not found. Pick another terminal in Settings.")]
     NotFound {
         terminal: &'static str,
         program: &'static str,
-        side: Side,
     },
     /// The program is there but did not start.
     #[error("{terminal} did not start: {source}")]
@@ -542,17 +532,6 @@ pub enum TerminalError {
         terminal: &'static str,
         source: std::io::Error,
     },
-}
-
-/// Where the user picks the terminal of a side.
-///
-/// @param side where the terminal's shell runs.
-/// @return "Edit profile" for `Remote`, "Settings" for `Local`.
-fn terminal_choice_place(side: Side) -> &'static str {
-    match side {
-        Side::Remote => "Edit profile",
-        Side::Local => "Settings",
-    }
 }
 
 /// Escapes `;` for Windows Terminal, which treats it as a command separator.

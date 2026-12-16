@@ -25,7 +25,6 @@ agent card still show fixture data (milestones 5 and 6).
   login = "key"                    # key | password | agent
   key_file = "~/.ssh/servers_ed25519"
   proxy_jump = ""
-  terminal = "windows-terminal"    # windows-terminal | pwsh | powershell
   remote_folder = "/var/www/shop"
   ```
 
@@ -5727,3 +5726,44 @@ One after another: steps 1 to 4 share the build and the `crates/cli` tests.
    `docs/guide/other-programs.md` ("The penssh command on PATH", "Password profiles", the limits
    line), `docs/release.md` (the zip), CHANGELOG (the next version's section), and the brief's
    "shipped as `cli\penssh.exe`" line. About 1 h.
+
+## Milestone 18: One terminal setting
+
+Owner, 2026-12-16: a profile no longer chooses its terminal; every terminal PenSSH opens uses the
+default terminal of Settings. Why: profiles saved the default of the day as their own choice
+(New profile, Import, Save in Edit profile), so changing Settings did nothing for them, and the
+terminals differ little for `ssh` (on Windows 11 all of them show inside Windows Terminal; only
+what is left after `ssh` exits differs).
+
+### Behaviour
+
+- Edit profile and New profile (screens 1.2, 1.2b, 1.2c) lose the Terminal drop-down; Remote
+  folder takes the whole row.
+- Terminal on a profile or a config host, and both terminal buttons of the SFTP window, use the
+  Settings default (`MainWindow::default_terminal`).
+- Settings, Default terminal: the hint becomes "Every terminal PenSSH opens uses it."
+- `TerminalError::NotFound` says "Pick another terminal in Settings." for every terminal; its
+  `side` and `TerminalCommand::side` go if nothing else needs them.
+- `profiles.toml`: `terminal` is no longer read or written. An old file that has it still loads
+  (unknown fields are ignored, M4); the field goes at the next save. The example in M4 loses the
+  line.
+- Import from `~/.ssh/config` sets no terminal.
+
+### Core
+
+- `Profile::terminal`, `ProfileFields::terminal` go; `ProfileFields::new_profile()` and
+  `profiles::import(host, id, others)` lose their terminal parameter. Fixtures and test profiles
+  follow.
+
+### Tests
+
+- An old `profiles.toml` with `terminal = "pwsh"` loads, and a save writes no `terminal`.
+- Terminal on a profile opens the Settings default; changing Settings changes the next terminal of
+  an existing profile.
+- The profile dialog has no Terminal field (UI test by label).
+- The not-found error text names Settings for a profile terminal.
+
+### Steps
+
+1. Code (penssh-coder, Sonnet): core, app, fixtures, previews and tests above. About 30-40 min.
+2. Docs (main): README and `docs/guide/` lines that name the profile's terminal; CHANGELOG.
