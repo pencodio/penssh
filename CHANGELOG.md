@@ -1,10 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 - 2026-12-16
 
 - A profile no longer has its own terminal. Every terminal PenSSH opens uses **Default
   terminal** in Settings, so changing it there now changes the terminal of every profile. Edit
   profile has no Terminal field any more.
+- The Refresh icon has two arrows, so it no longer looks like a circle at small sizes.
 
 ## 0.3.0 - 2026-12-16
 
