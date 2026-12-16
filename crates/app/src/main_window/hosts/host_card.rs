@@ -1,13 +1,16 @@
-// Design screens: 1.1, 1.1b, 1.1h (the card of hosts with their rows and buttons).
+// Design screens: 1.1, 1.1b, 1.1h, 1.1i (the card of hosts with their rows and buttons, the
+// tooltip of a cut name or address, the line of a hovered column handle).
 
 //! The card of hosts of the Hosts page: one row per profile or `~/.ssh/config` host, the matching
 //! text marked, and the buttons of a row.
 
+use super::host_columns::{Columns, HEAD_HEIGHT};
 use super::{
     Button, ButtonSize, ChipKind, Color32, ConfigHost, HostRow, Icon, LayoutJob, Login,
     MISSING_TOOLTIP, MainWindow, Pos2, Profile, Rect, RowAction, Sense, Ui, Vec2, egui, file_name,
     pen, theme,
 };
+use eframe::egui::Response;
 
 impl MainWindow {
     /// Draws one card of hosts.
@@ -89,7 +92,7 @@ impl MainWindow {
             );
         }
 
-        let columns = host_columns(rect);
+        let columns = Columns::of(rect, self.host_columns.widths());
         if rows.is_empty() {
             let area = Rect::from_min_max(
                 Pos2::new(rect.left() + 8.0, head.bottom() + 8.0),
@@ -100,7 +103,7 @@ impl MainWindow {
         }
         let header = Rect::from_min_size(
             Pos2::new(rect.left(), head.bottom()),
-            Vec2::new(rect.width(), 27.0),
+            Vec2::new(rect.width(), HEAD_HEIGHT),
         );
         pen::hline(
             ui,
@@ -110,9 +113,9 @@ impl MainWindow {
             theme.divider,
         );
         for (label, column) in [
-            ("Name", columns.0),
-            ("User and host", columns.1),
-            ("Login", columns.2),
+            ("Name", columns.name),
+            ("User and host", columns.address),
+            ("Login", columns.login),
         ] {
             pen::paint_text(
                 ui,
@@ -122,129 +125,248 @@ impl MainWindow {
                 theme.muted,
             );
         }
+        if let Some(handle) = self.host_columns.active() {
+            // The line of the handle that is hovered or dragged, in the head row of every card.
+            clip.rect_filled(columns.line(handle, header), 0.0, theme.primary);
+        }
+        let card = CardLook {
+            rect,
+            title: title.0,
+            from_config,
+            search,
+            columns,
+        };
         let mut y = header.bottom();
         for (position, row) in rows.iter().enumerate() {
-            let index = row.index;
             let line =
                 Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), 37.0));
-            let response = ui.interact(line, ui.scope_id().with((title.0, index)), Sense::click());
-            let selected =
-                !from_config && search.is_empty() && row.id.is_some() && row.id == self.selected;
-            if selected {
-                let bottom_round = if position + 1 == rows.len() { 9 } else { 0 };
-                clip.rect_filled(
-                    line.shrink2(Vec2::new(1.0, 0.0)),
-                    egui::CornerRadius {
-                        nw: 0,
-                        ne: 0,
-                        sw: bottom_round,
-                        se: bottom_round,
-                    },
-                    theme.primary_tint,
-                );
-            }
-            pen::hline(
-                ui,
-                rect.left() + 1.0,
-                rect.right() - 1.0,
-                line.top(),
-                theme.divider,
-            );
-            Icon::Server.paint(
-                ui,
-                Rect::from_center_size(
-                    Pos2::new(columns.0 + 8.0, line.center().y),
-                    Vec2::splat(16.0),
-                ),
-                theme.muted,
-            );
-            paint_marked(
-                ui,
-                Pos2::new(columns.0 + 24.0, line.center().y),
-                &row.name,
-                search,
-                theme.bold(13.0),
-                theme.ink,
-                columns.1 - columns.0 - 34.0,
-            );
-            paint_marked(
-                ui,
-                Pos2::new(columns.1, line.center().y),
-                &row.address,
-                search,
-                theme.mono(12.0),
-                theme.ink2,
-                columns.2 - columns.1 - 10.0,
-            );
-            let (chip_icon, chip_text, chip_kind) = &row.chip;
-            pen::place(
-                ui,
-                Rect::from_min_max(
-                    Pos2::new(columns.2, line.top()),
-                    Pos2::new(columns.2 + 124.0, line.bottom()),
-                ),
-                pen::row(),
-                ("chip", title.0, index),
-                |ui| {
-                    pen::chip(ui, *chip_icon, chip_text, *chip_kind, 128.0);
-                },
-            );
-            let actions = Rect::from_min_max(
-                Pos2::new(columns.3, line.top()),
-                Pos2::new(rect.right() - 12.0, line.bottom()),
-            );
-            pen::place(
-                ui,
-                actions,
-                pen::row_from_right(),
-                ("actions", title.0, index),
-                |ui| {
-                    if from_config {
-                        if Button::new("Import")
-                            .icon(Icon::Import)
-                            .size(ButtonSize::Tiny)
-                            .show(ui)
-                            .clicked()
-                        {
-                            action = Some(RowAction::Import(index));
-                        }
-                    } else if Button::new("")
-                        .icon(Icon::More)
-                        .icon_size(14.0)
-                        .size(ButtonSize::Tiny)
-                        .show(ui)
-                        .on_hover_text("Edit profile")
-                        .clicked()
-                    {
-                        action = Some(RowAction::Edit(index));
-                    }
-                    if Button::new("SFTP")
-                        .size(ButtonSize::Tiny)
-                        .show(ui)
-                        .clicked()
-                    {
-                        action = Some(RowAction::Sftp(index));
-                    }
-                    if Button::new("Terminal")
-                        .icon(Icon::Terminal)
-                        .size(ButtonSize::Tiny)
-                        .show(ui)
-                        .clicked()
-                    {
-                        action = Some(RowAction::Terminal(index));
-                    }
-                },
-            );
-            if action.is_none() {
-                if response.double_clicked() {
-                    action = Some(RowAction::Sftp(index));
-                } else if response.clicked() && !from_config {
-                    action = Some(RowAction::Select(index));
-                }
+            if let Some(found) = self.host_row(ui, &card, line, row, position + 1 == rows.len()) {
+                action = Some(found);
             }
             y = line.bottom();
         }
         action
+    }
+
+    /// Draws one row of a host card: the selection, the name, the address, the login chip and
+    /// the buttons, and tells what a click on it asks for.
+    ///
+    /// @param ui the window.
+    /// @param card what the rows of the card share.
+    /// @param line the row.
+    /// @param row the host.
+    /// @param last true for the card's last row, which has the card's rounded bottom corners.
+    /// @return what a click on the row or its buttons asked for, if anything.
+    fn host_row(
+        &self,
+        ui: &mut Ui,
+        card: &CardLook,
+        line: Rect,
+        row: &HostRow,
+        last: bool,
+    ) -> Option<RowAction> {
+        let theme = theme();
+        let columns = &card.columns;
+        let index = row.index;
+        let clip = ui.painter().with_clip_rect(card.rect.shrink(1.0));
+        let response = ui.interact(
+            line,
+            ui.scope_id().with((card.title, index)),
+            Sense::click(),
+        );
+        let selected = !card.from_config
+            && card.search.is_empty()
+            && row.id.is_some()
+            && row.id == self.selected;
+        if selected {
+            let bottom_round = if last { 9 } else { 0 };
+            clip.rect_filled(
+                line.shrink2(Vec2::new(1.0, 0.0)),
+                egui::CornerRadius {
+                    nw: 0,
+                    ne: 0,
+                    sw: bottom_round,
+                    se: bottom_round,
+                },
+                theme.primary_tint,
+            );
+        }
+        pen::hline(
+            ui,
+            card.rect.left() + 1.0,
+            card.rect.right() - 1.0,
+            line.top(),
+            theme.divider,
+        );
+        Icon::Server.paint(
+            ui,
+            Rect::from_center_size(
+                Pos2::new(columns.name + 8.0, line.center().y),
+                Vec2::splat(16.0),
+            ),
+            theme.muted,
+        );
+        let name_cut = paint_marked(
+            ui,
+            Pos2::new(columns.name + 24.0, line.center().y),
+            &row.name,
+            card.search,
+            theme.bold(13.0),
+            theme.ink,
+            columns.address - columns.name - 34.0,
+        );
+        let address_cut = paint_marked(
+            ui,
+            Pos2::new(columns.address, line.center().y),
+            &row.address,
+            card.search,
+            theme.mono(12.0),
+            theme.ink2,
+            columns.address_width(),
+        );
+        // A cut text shows in full when hovered. The hover-only areas let the row's clicks
+        // through.
+        let cells = [
+            (
+                name_cut,
+                columns.name + 24.0,
+                columns.address - 10.0,
+                &row.name,
+            ),
+            (
+                address_cut,
+                columns.address,
+                columns.login - 10.0,
+                &row.address,
+            ),
+        ];
+        for (cell, (cut, left, right, text)) in cells.into_iter().enumerate() {
+            if cut {
+                let area = Rect::from_min_max(
+                    Pos2::new(left, line.top()),
+                    Pos2::new(right, line.bottom()),
+                );
+                let id = ui.scope_id().with((card.title, index, "cut", cell));
+                let hover = ui.interact(area, id, Sense::hover());
+                let pinned =
+                    cell == 1 && !card.from_config && self.host_columns.pinned_tip == Some(index);
+                show_cut_text(&hover, text, pinned);
+            }
+        }
+        let (chip_icon, chip_text, chip_kind) = &row.chip;
+        pen::place(
+            ui,
+            Rect::from_min_max(
+                Pos2::new(columns.login, line.top()),
+                Pos2::new(columns.login + columns.login_width, line.bottom()),
+            ),
+            pen::row(),
+            ("chip", card.title, index),
+            |ui| {
+                // 4 points more than the column, as the fixed 128 was over the 124 before.
+                pen::chip(
+                    ui,
+                    *chip_icon,
+                    chip_text,
+                    *chip_kind,
+                    columns.login_width + 4.0,
+                );
+            },
+        );
+        let actions = Rect::from_min_max(
+            Pos2::new(columns.actions, line.top()),
+            Pos2::new(card.rect.right() - 12.0, line.bottom()),
+        );
+        let mut action = row_buttons(ui, card, actions, index);
+        if action.is_none() {
+            if response.double_clicked() {
+                action = Some(RowAction::Sftp(index));
+            } else if response.clicked() && !card.from_config {
+                action = Some(RowAction::Select(index));
+            }
+        }
+        action
+    }
+}
+
+/// Draws the buttons of a host row.
+///
+/// @param ui the window.
+/// @param card what the rows of the card share.
+/// @param area where the buttons go, ending at the right edge.
+/// @param index the host's place in its list.
+/// @return the button that was clicked, if any.
+fn row_buttons(ui: &mut Ui, card: &CardLook, area: Rect, index: usize) -> Option<RowAction> {
+    let mut action = None;
+    pen::place(
+        ui,
+        area,
+        pen::row_from_right(),
+        ("actions", card.title, index),
+        |ui| {
+            if card.from_config {
+                if Button::new("Import")
+                    .icon(Icon::Import)
+                    .size(ButtonSize::Tiny)
+                    .show(ui)
+                    .clicked()
+                {
+                    action = Some(RowAction::Import(index));
+                }
+            } else if Button::new("")
+                .icon(Icon::More)
+                .icon_size(14.0)
+                .size(ButtonSize::Tiny)
+                .show(ui)
+                .on_hover_text("Edit profile")
+                .clicked()
+            {
+                action = Some(RowAction::Edit(index));
+            }
+            if Button::new("SFTP")
+                .size(ButtonSize::Tiny)
+                .show(ui)
+                .clicked()
+            {
+                action = Some(RowAction::Sftp(index));
+            }
+            if Button::new("Terminal")
+                .icon(Icon::Terminal)
+                .size(ButtonSize::Tiny)
+                .show(ui)
+                .clicked()
+            {
+                action = Some(RowAction::Terminal(index));
+            }
+        },
+    );
+    action
+}
+
+/// What the rows of one host card share.
+struct CardLook<'a> {
+    /// The card.
+    rect: Rect,
+    /// The card's bold title, which also tells the cards apart in ids.
+    title: &'a str,
+    /// True for the card of `~/.ssh/config` hosts.
+    from_config: bool,
+    /// The search text, for marking matches.
+    search: &'a str,
+    /// Where the columns are drawn.
+    columns: Columns,
+}
+
+/// Shows the whole text of a cell that is drawn cut, in a tooltip while it is hovered.
+///
+/// @param hover the cell's hover-only response.
+/// @param text the whole text.
+/// @param pinned show it now, hovered or not (the design preview).
+fn show_cut_text(hover: &Response, text: &str, pinned: bool) {
+    if pinned {
+        egui::Tooltip::for_widget(hover).show(|ui| ui.label(text));
+    } else {
+        hover.clone().on_hover_text(text);
     }
 }
 
@@ -309,18 +431,6 @@ pub(super) fn card_height(rows: usize) -> f32 {
     34.0 + 27.0 + 37.0 * pen::count_f32(rows) + 2.0
 }
 
-/// The left edges of the host columns: name, address, login, actions.
-///
-/// @param card the card.
-/// @return the four x positions.
-pub(super) fn host_columns(card: Rect) -> (f32, f32, f32, f32) {
-    let left = card.left() + 12.0;
-    let actions = card.right() - 12.0 - 204.0;
-    let login = actions - 10.0 - 124.0;
-    let address = left + 136.0 + 10.0;
-    (left, address, login, actions)
-}
-
 /// Tells whether a host row matches the search text (name or address, any case).
 ///
 /// @param row the row.
@@ -343,6 +453,7 @@ pub(super) fn matches_row(row: &HostRow, search: &str) -> bool {
 /// @param font the font.
 /// @param color the colour.
 /// @param max_width the widest it may be; longer text is cut with "…".
+/// @return true when the text was cut.
 pub(super) fn paint_marked(
     ui: &Ui,
     pos: Pos2,
@@ -351,7 +462,7 @@ pub(super) fn paint_marked(
     font: egui::FontId,
     color: Color32,
     max_width: f32,
-) {
+) -> bool {
     let theme = theme();
     let (before, hit, after) = split_match(text, search);
     let mut job = LayoutJob::default();
@@ -375,8 +486,10 @@ pub(super) fn paint_marked(
     job.wrap.break_anywhere = true;
     let galley = ui.painter().layout_job(job);
     let size = galley.size();
+    let cut = galley.elided;
     ui.painter()
         .galley(Pos2::new(pos.x, pos.y - size.y / 2.0), galley, color);
+    cut
 }
 
 /// Splits a text around the first case-insensitive match of the search text.

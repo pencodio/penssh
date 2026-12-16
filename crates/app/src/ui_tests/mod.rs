@@ -43,6 +43,7 @@ mod delete;
 mod dialogs;
 mod drag_out;
 mod explorer_drop;
+mod host_columns;
 mod main_window;
 mod opened_files;
 mod other_programs;

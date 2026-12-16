@@ -46,6 +46,7 @@ use penssh_core::profiles::watch::{CHECK_INTERVAL, ConfigToWatch, FileChange, Fi
 use penssh_core::profiles::{FieldErrors, ProfileFields};
 use penssh_core::ssh::plan::HostRef;
 use penssh_core::terminal::{TerminalCommand, TerminalKind};
+use penssh_core::window_layout::HostColumns;
 
 use crate::main_window::config_open::ConfigOpen;
 use crate::main_window::folder_terminal::{TerminalReport, TerminalWait};
@@ -194,6 +195,9 @@ pub struct MainWindow {
     /// The selected profile, by id.
     pub selected: Option<String>,
     pub search: String,
+    /// The column widths of the two host lists, the handles that change them and the widths
+    /// waiting to be saved.
+    host_columns: hosts::ColumnState,
     pub profile: ProfileDialog,
     pub banner: Option<Banner>,
     /// The last agent message that went to the banner, so it shows once.
@@ -377,6 +381,7 @@ impl MainWindow {
             default_terminal,
             selected,
             search: String::new(),
+            host_columns: hosts::ColumnState::default(),
             profile: ProfileDialog::default(),
             banner: None,
             agent_message_seen: None,
@@ -616,6 +621,28 @@ impl MainWindow {
     /// @param programs the started handle.
     pub fn set_other_programs(&mut self, programs: OtherPrograms) {
         self.programs = programs;
+    }
+
+    /// Sets the widths of the host list columns, as the file had them at start.
+    ///
+    /// @param columns the widths.
+    pub fn set_host_columns(&mut self, columns: HostColumns) {
+        self.host_columns.set(columns);
+    }
+
+    /// Takes the widths a finished drag of a column handle changed.
+    ///
+    /// @return the widths to save, once per finished drag that changed a width.
+    pub fn take_host_columns_to_save(&mut self) -> Option<HostColumns> {
+        self.host_columns.take_to_save()
+    }
+
+    /// The widths of the host list columns (tests).
+    ///
+    /// @return the widths.
+    #[cfg(test)]
+    pub fn host_columns(&self) -> HostColumns {
+        self.host_columns.widths()
     }
 
     /// How many profile lists the config writer for other programs has handled (tests).

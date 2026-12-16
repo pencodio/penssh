@@ -134,6 +134,7 @@ impl PensshApp {
             },
             places,
         );
+        main.set_host_columns(layout.layout.hosts);
         // The control pipe and the generated ssh config for other programs.
         if let Some(engine) = engine.as_ref() {
             let repaint = ctx.clone();
@@ -244,6 +245,14 @@ impl PensshApp {
     fn store_layout(&mut self, kind: WindowKind, saved: Option<SavedWindow>) {
         if let Some(saved) = saved {
             self.places.store(kind, saved);
+        }
+    }
+
+    /// Records the host list column widths a finished drag changed, and hands the whole file to
+    /// the writer once.
+    fn store_host_columns(&mut self) {
+        if let Some(columns) = self.main.take_host_columns_to_save() {
+            self.places.store_hosts(columns);
         }
     }
 
@@ -472,7 +481,9 @@ impl eframe::App for PensshApp {
             }
         }
         self.show_layout_errors();
-        match self.main.show(ui) {
+        let action = self.main.show(ui);
+        self.store_host_columns();
+        match action {
             Some(MainAction::Quit) => self.quit(&ctx),
             Some(MainAction::QuitNow) => self.quit_now(&ctx),
             Some(MainAction::OpenSftp(target)) => self.open_sftp(&target),
@@ -510,6 +521,50 @@ mod tests {
         app.store_layouts_on_close();
         assert_eq!(app.places.layout(), WindowLayout::default());
         assert!(app.places.take_save_error().is_none());
+    }
+
+    #[test]
+    fn a_finished_drag_of_a_column_handle_hands_one_whole_layout_to_save() {
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size([900.0, 600.0])
+            .with_accessibility_check(false)
+            .with_context_setup(crate::ui::fonts::install)
+            .build_ui_state(
+                |ui, app: &mut PensshApp| {
+                    app.main.show(ui);
+                    app.store_host_columns();
+                },
+                PensshApp::with_fixtures(),
+            );
+        harness.run_steps(4);
+        // The Name handle of the Profiles card, in the test window.
+        let from = egui::pos2(173.0, 148.5);
+        let to = egui::pos2(213.0, 148.5);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        harness.event(egui::Event::PointerMoved(from));
+        harness.run_steps(1);
+        harness.event(button(from, true));
+        harness.run_steps(1);
+        harness.event(egui::Event::PointerMoved(to));
+        harness.run_steps(1);
+        assert!(
+            harness.state().places.saved_layouts().is_empty(),
+            "not while dragging"
+        );
+        harness.event(button(to, false));
+        harness.run_steps(4);
+        let places = &harness.state().places;
+        assert!(!places.saves(), "the fixture app has no file");
+        let saved = places.saved_layouts();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].hosts.name_width, 176.0);
+        assert_eq!(saved[0].hosts.login_width, 124.0);
+        assert_eq!(saved[0], places.layout());
     }
 
     /// A fixture app with one SFTP window per id.

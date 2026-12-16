@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use penssh_core::window_layout::{
-    LayoutSaver, Monitor, Placement, Rect, SavedWindow, Size, WindowKind, WindowLayout,
-    WindowMinimums, WindowSample, WindowTracker, cascade, place, read_layout, scale_pixels,
+    HostColumns, LayoutSaver, Monitor, Placement, Rect, SavedWindow, Size, WindowKind,
+    WindowLayout, WindowMinimums, WindowSample, WindowTracker, cascade, place, read_layout,
+    scale_pixels,
 };
 
 use crate::main_window::Banner;
@@ -372,6 +373,9 @@ pub struct WindowPlaces {
     /// Whether new windows ask Windows for the monitors (not for the fixtures, so previews and
     /// tests do not depend on the screens).
     read_monitors: bool,
+    /// Every layout handed to the writer, kept for tests because the fixtures have no writer.
+    #[cfg(test)]
+    recorded: Vec<WindowLayout>,
 }
 
 impl WindowPlaces {
@@ -385,6 +389,8 @@ impl WindowPlaces {
             layout: WindowLayout::default(),
             saver: None,
             read_monitors: false,
+            #[cfg(test)]
+            recorded: Vec::new(),
         }
     }
 
@@ -398,6 +404,8 @@ impl WindowPlaces {
             layout,
             saver: path.map(LayoutSaver::new),
             read_monitors: true,
+            #[cfg(test)]
+            recorded: Vec::new(),
         }
     }
 
@@ -423,9 +431,33 @@ impl WindowPlaces {
     /// @param window its layout.
     pub fn store(&mut self, kind: WindowKind, window: SavedWindow) {
         self.layout.set(kind, window);
+        self.save();
+    }
+
+    /// Records the host list column widths and hands the whole file to the writer.
+    ///
+    /// @param hosts the widths.
+    pub fn store_hosts(&mut self, hosts: HostColumns) {
+        self.layout.hosts = hosts;
+        self.save();
+    }
+
+    /// Hands the layout to the writer; the fixtures have none, so tests read what would be
+    /// written from `saved_layouts`.
+    fn save(&mut self) {
+        #[cfg(test)]
+        self.recorded.push(self.layout);
         if let Some(saver) = self.saver.as_ref() {
             saver.save(self.layout);
         }
+    }
+
+    /// The layouts handed to the writer so far (tests).
+    ///
+    /// @return the layouts, oldest first.
+    #[cfg(test)]
+    pub fn saved_layouts(&self) -> &[WindowLayout] {
+        &self.recorded
     }
 
     /// The first write error of this run, once.

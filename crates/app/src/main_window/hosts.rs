@@ -1,4 +1,4 @@
-// Design screens: 1.1, 1.1b, 1.1c, 1.1d, 1.1e, 1.1f, 1.1g, 1.1h (Hosts page), 1.2, 1.2b, 1.2d,
+// Design screens: 1.1, 1.1b, 1.1c, 1.1d, 1.1e, 1.1f, 1.1g, 1.1h, 1.1i (Hosts page), 1.2, 1.2b, 1.2d,
 // 1.2e, 1.2f (profile dialog), 1.2c (Delete profile); the Terminal list looks like 2.6c.
 
 //! The Hosts page of the main window: the profiles, the hosts of `~/.ssh/config`, the error
@@ -29,12 +29,16 @@ use crate::ui::theme::theme;
 
 mod banner;
 mod host_card;
+mod host_columns;
 mod profile_actions;
 mod profile_dialog;
 
 #[cfg(test)]
 use host_card::split_match;
 use host_card::{card_height, config_row, matches_row, profile_row};
+pub(super) use host_columns::ColumnState;
+#[cfg(any(test, feature = "design-preview"))]
+pub(super) use host_columns::Handle;
 
 /// What the save thread needs: a copy of the store and the fields to check.
 struct SaveWork {
@@ -244,6 +248,18 @@ impl MainWindow {
                             origin,
                             Vec2::new(width, card_height(profile_rows.len())),
                         );
+                        let config_card = Rect::from_min_size(
+                            Pos2::new(origin.x, card.bottom() + 12.0),
+                            Vec2::new(width, card_height(config_rows.len())),
+                        );
+                        // The handles of both cards are handled first, so a drag moves both.
+                        let with_head: Vec<Rect> =
+                            [(card, profile_rows.len()), (config_card, config_rows.len())]
+                                .into_iter()
+                                .filter(|(_, rows)| *rows > 0)
+                                .map(|(rect, _)| rect)
+                                .collect();
+                        self.host_columns.interact(ui, &with_head);
                         let mut clicked = self
                             .host_card(
                                 ui,
@@ -272,13 +288,9 @@ impl MainWindow {
                         } else {
                             format!("No host in ~/.ssh/config matches \"{search}\".")
                         };
-                        let card = Rect::from_min_size(
-                            Pos2::new(origin.x, card.bottom() + 12.0),
-                            Vec2::new(width, card_height(config_rows.len())),
-                        );
                         if let Some(action) = self.host_card(
                             ui,
-                            card,
+                            config_card,
                             ("From ~/.ssh/config", &config_title),
                             &config_rows,
                             true,

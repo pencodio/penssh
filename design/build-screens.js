@@ -565,9 +565,10 @@ var CONFIG_HOSTS = [
  * @param {boolean} fromConfig - true for a host read from ~/.ssh/config.
  * @param {string} cls - extra row class.
  * @param {string} highlight - text to mark in the name, or ''.
+ * @param {string} gridStyle - inline style that changes the column widths, or ''.
  * @returns {string} HTML of the row.
  */
-function hostRow(h, fromConfig, cls, highlight) {
+function hostRow(h, fromConfig, cls, highlight, gridStyle) {
   var name = h[0];
   var address = h[1] + (h[2] !== '22' ? ':' + h[2] : '');
   if (highlight) {
@@ -577,7 +578,7 @@ function hostRow(h, fromConfig, cls, highlight) {
   var extra = fromConfig
     ? '<span class="btn btn-t">' + icon('import', 12) + 'Import</span>'
     : '<span class="btn btn-t btn-i" style="width:24px" aria-label="More">' + icon('more', 14) + '</span>';
-  return '<div class="hrow' + (cls ? ' ' + cls : '') + '"><span class="hname"><span class="ic">' + icon('server') + '</span>' + name + '</span>' +
+  return '<div class="hrow' + (cls ? ' ' + cls : '') + '"' + gridStyle + '><span class="hname"><span class="ic">' + icon('server') + '</span>' + name + '</span>' +
     '<span class="addr">' + address + '</span><span><span class="chip ' + h[3][0] + '">' + h[3][1] + '</span></span>' +
     '<span class="acts"><span class="btn btn-t">' + icon('terminal', 12) + 'Terminal</span><span class="btn btn-t">SFTP</span>' + extra + '</span></div>';
 }
@@ -586,7 +587,7 @@ function hostRow(h, fromConfig, cls, highlight) {
  * Builds the main window.
  * @param {object} o - search (text or ''), banner (HTML or ''), overlay, menuOpen, fileMenu,
  *   keys ('unlocked' (default), 'none' (no status bar) or 'down' when the agent pipe could not be
- *   created).
+ *   created), columns (the options of hostsPage for the column widths).
  * @returns {string} HTML of the window.
  */
 function mainWindow(o) {
@@ -611,16 +612,20 @@ function mainWindow(o) {
     status ='<div class="status"><span class="dot" style="background:#267A4A"></span>2 keys unlocked<span class="muted">· the first locks in 12 min</span>' +
       '<span class="btn btn-t" style="height:20px">' + icon('lock', 12) + 'Lock all</span></div>';
   }
-  return '<div class="window">' + menubar + '<main>' + hostsPage(o.search, o.banner || '') + '</main>' + status + (o.overlay || '') + '</div>';
+  return '<div class="window">' + menubar + '<main>' + hostsPage(o.search, o.banner || '', o.columns) + '</main>' + status + (o.overlay || '') + '</div>';
 }
 
 /**
  * Builds the Hosts page.
  * @param {string} search - search text, or '' for no search.
  * @param {string} banner - HTML of an error banner above the cards, or ''.
+ * @param {object} columns - optional (host list column widths, screen 1.1i): nameWidth (default
+ *   136), line (true draws the hover line of the Name handle in both head rows), tip (text of the
+ *   tooltip of the cut address in the second profile row).
  * @returns {string} HTML of the page.
  */
-function hostsPage(search, banner) {
+function hostsPage(search, banner, columns) {
+  columns = columns || {};
   var searchBox = search
     ? '<span class="input focus" style="width:240px;height:32px">' + icon('search', 14, '#6B6B66') + '<span>' + search + '</span><span style="width:1px;height:16px;background:#2B2B28;margin-left:-5px"></span><span style="flex:1"></span>' + icon('x', 14, '#6B6B66') + '</span>'
     : '<span class="input" style="width:240px;height:32px">' + icon('search', 14, '#6B6B66') + '<span class="ph">Search hosts</span><span style="flex:1"></span><span class="small ph">Ctrl+F</span></span>';
@@ -633,15 +638,21 @@ function hostsPage(search, banner) {
     profiles = PROFILES.filter(function (h) { return (h[0] + h[1]).indexOf(search) >= 0; });
     hosts = CONFIG_HOSTS.filter(function (h) { return (h[0] + h[1]).indexOf(search) >= 0; });
   }
-  var cols = '<div class="hcols"><span>Name</span><span>User and host</span><span>Login</span><span></span></div>';
-  var profileRows = profiles.map(function (h, i) { return hostRow(h, false, (!search && i === 0) ? 'sel' : '', search); }).join('');
-  var hostRows = hosts.map(function (h) { return hostRow(h, true, '', search); }).join('');
+  var nameWidth = columns.nameWidth || 136;
+  var gridStyle = nameWidth === 136 ? '' : ' style="grid-template-columns:' + nameWidth + 'px minmax(0,1fr) 124px 204px"';
+  // The hover line of a handle: 2 points wide, centred on the border (12 padding + the column + 5).
+  var handleLine = columns.line ? '<i class="hline" style="left:' + (12 + nameWidth + 5 - 1) + 'px"></i>' : '';
+  var cols = '<div class="hcols"' + gridStyle + '><span>Name</span><span>User and host</span><span>Login</span><span></span>' + handleLine + '</div>';
+  var profileRows = profiles.map(function (h, i) { return hostRow(h, false, (!search && i === 0) ? 'sel' : '', search, gridStyle); }).join('');
+  var hostRows = hosts.map(function (h) { return hostRow(h, true, '', search, gridStyle); }).join('');
   var profileCard = '<div class="card"><div class="card-head">Profiles <span class="muted">· ' + profiles.length + (search ? ' of ' + PROFILES.length : '') + '</span></div>' + cols + profileRows + '</div>';
   var configCard = '<div class="card"><div class="card-head">From ~/.ssh/config <span class="muted">· ' + hosts.length + (search ? ' of ' + CONFIG_HOSTS.length : '') + ' · read only, Import makes a profile</span>' +
     // Milestone 10: opens the file in the user's editor; PenSSH reads it again when it changes.
     '<span style="flex:1"></span><span class="btn btn-t" style="font-weight:400">' + icon('file', 12) + 'Open ~/.ssh/config</span></div>' +
     (hosts.length ? cols + hostRows : '<div class="empty hatch" style="height:64px;margin:8px"><span>No host in ~/.ssh/config matches "' + search + '".</span></div>') + '</div>';
-  return toolbar + '<div class="content">' + banner + profileCard + configCard + '</div>';
+  // The tooltip of a cut address: below the address cell of the second profile row.
+  var tip = columns.tip ? '<div class="tip" style="left:' + (nameWidth + 34) + 'px;top:232px">' + columns.tip + '</div>' : '';
+  return toolbar + '<div class="content">' + banner + profileCard + configCard + '</div>' + tip;
 }
 
 /**
@@ -717,6 +728,22 @@ screens.push({
   number: '1.1b', file: '1.1b-main-search.html', title: 'Main window · Hosts, searching', size: [900, 600],
   description: 'Main window, Hosts page while searching "st": matches are marked, both lists are filtered.',
   css: MAIN_CSS, body: mainWindow({ search: 'st' })
+});
+
+var COLUMNS_CSS = [
+  ".hcols{position:relative}",
+  ".hline{position:absolute;top:0;bottom:0;width:2px;background:#2E54B8}",
+  ".tip{position:absolute;background:#FFFFFF;border-radius:10px;padding:6px;box-shadow:0 10px 28px rgba(43,43,40,.16);font-size:13px;color:#2B2B28;white-space:nowrap;z-index:4}"
+].join('\n');
+
+screens.push({
+  number: '1.1i', file: '1.1i-main-columns.html', title: 'Main window · Hosts, column widths', size: [900, 600],
+  description: 'Hosts page with the Name column dragged wider (240 points) in both lists. The pointer is on the Name handle: the 2-point line shows in the head row of both cards. The address of shop-staging is cut, so hovering it shows the whole address in a tooltip.',
+  css: MAIN_CSS + '\n' + COLUMNS_CSS,
+  body: mainWindow({
+    search: '',
+    columns: { nameWidth: 240, line: true, tip: 'deploy@staging.shop.example.com:2222' }
+  })
 });
 
 var terminalErrorBanner = '<div class="banner note-err">' + icon('warn', 16, '#C2372B') +
