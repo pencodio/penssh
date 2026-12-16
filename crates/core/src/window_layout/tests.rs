@@ -104,12 +104,16 @@ fn the_file_is_written_and_read_back() {
             maximized: true,
         }),
         sftp: Some(roomy(10, 20)),
+        hosts: HostColumns {
+            name_width: 210.5,
+            login_width: 96.0,
+        },
     };
     let text = layout.to_toml();
     assert!(text.starts_with(
         "# Window positions of PenSSH. Written by PenSSH; delete the file to reset them.\n"
     ));
-    assert!(text.contains("[main]") && text.contains("[sftp]"));
+    assert!(text.contains("[main]") && text.contains("[sftp]") && text.contains("[hosts]"));
     assert_eq!(WindowLayout::from_toml(&text, &MINIMUMS), Ok(layout));
 }
 
@@ -148,6 +152,7 @@ fn a_wrong_value_in_sftp_keeps_main() {
     let mut text = WindowLayout {
         main: Some(good),
         sftp: Some(good),
+        hosts: HostColumns::default(),
     }
     .to_toml();
     text = text.replace("[sftp]\nx = 1", "[sftp]\nx = \"left\"");
@@ -172,6 +177,7 @@ fn bad_numbers_and_missing_keys_drop_only_that_entry() {
         let good = WindowLayout {
             main: Some(saved_at(0, 0)),
             sftp: None,
+            hosts: HostColumns::default(),
         }
         .to_toml();
         for line in good.lines() {
@@ -199,6 +205,7 @@ fn sizes_below_the_minimum_are_raised() {
     let layout = WindowLayout {
         main: Some(small),
         sftp: Some(small),
+        hosts: HostColumns::default(),
     };
     let read = WindowLayout::from_toml(&layout.to_toml(), &MINIMUMS).unwrap();
     let main = read.main.unwrap();
@@ -213,11 +220,78 @@ fn unknown_tables_and_keys_are_ignored() {
     let mut text = WindowLayout {
         main: Some(saved_at(3, 4)),
         sftp: None,
+        hosts: HostColumns::default(),
     }
     .to_toml();
     text.push_str("future = true\n[terminal]\nx = 1\n");
     let layout = WindowLayout::from_toml(&text, &MINIMUMS).unwrap();
     assert_eq!(layout.main, Some(saved_at(3, 4)));
+}
+
+/// Reads a file that holds only the given `[hosts]` lines.
+fn hosts_from(lines: &str) -> HostColumns {
+    let text = format!("[hosts]\n{lines}\n");
+    WindowLayout::from_toml(&text, &MINIMUMS).unwrap().hosts
+}
+
+#[test]
+fn host_columns_without_the_table_are_the_defaults() {
+    let layout = WindowLayout::from_toml("", &MINIMUMS).unwrap();
+    assert_eq!(layout.hosts, HostColumns::default());
+    assert_eq!(
+        HostColumns::default(),
+        HostColumns {
+            name_width: 136.0,
+            login_width: 124.0,
+        }
+    );
+}
+
+#[test]
+fn a_wrong_host_column_width_gives_only_that_default() {
+    let cases = [
+        "",
+        "name_width = \"wide\"",
+        "name_width = nan",
+        "name_width = inf",
+        "name_width = 79.9",
+        "name_width = -200",
+    ];
+    for name_line in cases {
+        let hosts = hosts_from(&format!("{name_line}\nlogin_width = 150"));
+        assert_eq!(hosts.name_width, 136.0, "{name_line}");
+        assert_eq!(hosts.login_width, 150.0, "{name_line}");
+    }
+    let hosts = hosts_from("name_width = 80\nlogin_width = true");
+    assert_eq!(hosts.name_width, HOST_COLUMN_MIN_WIDTH);
+    assert_eq!(hosts.login_width, 124.0);
+}
+
+#[test]
+fn a_too_large_host_column_width_is_held_at_the_maximum() {
+    let hosts = hosts_from("name_width = 2000.5\nlogin_width = 1e30");
+    assert_eq!(hosts.name_width, HOST_COLUMN_MAX_WIDTH);
+    assert_eq!(hosts.login_width, HOST_COLUMN_MAX_WIDTH);
+    assert_eq!(hosts_from("name_width = 2000").name_width, 2000.0);
+}
+
+#[test]
+fn a_broken_hosts_table_keeps_main_and_sftp() {
+    let good = saved_at(5, 6);
+    let text = WindowLayout {
+        main: Some(good),
+        sftp: Some(roomy(7, 8)),
+        hosts: HostColumns::default(),
+    }
+    .to_toml();
+    let start = text.find("\n[hosts]").unwrap();
+    for broken in ["\nhosts = 5\n", "\n[hosts]\nname_width = [1, 2]\n"] {
+        let text = format!("{}{broken}", &text[..start]);
+        let layout = WindowLayout::from_toml(&text, &MINIMUMS).unwrap();
+        assert_eq!(layout.main, Some(good), "{broken}");
+        assert_eq!(layout.sftp, Some(roomy(7, 8)), "{broken}");
+        assert_eq!(layout.hosts, HostColumns::default(), "{broken}");
+    }
 }
 
 #[test]
@@ -576,6 +650,7 @@ fn the_saver_writes_the_newest_layout() {
         saver.save(WindowLayout {
             main: Some(saved_at(step, 0)),
             sftp: None,
+            hosts: HostColumns::default(),
         });
     }
     drop(saver);
@@ -592,6 +667,7 @@ fn dropping_the_saver_writes_what_is_pending() {
     saver.save(WindowLayout {
         main: None,
         sftp: Some(roomy(7, 8)),
+        hosts: HostColumns::default(),
     });
     drop(saver);
     let read = read_layout(Some(&path), &MINIMUMS);
@@ -610,6 +686,7 @@ fn a_failed_write_is_reported_once() {
     let layout = WindowLayout {
         main: Some(saved_at(1, 1)),
         sftp: None,
+        hosts: HostColumns::default(),
     };
     saver.save(layout);
     let first = wait_for_error(&saver).unwrap();

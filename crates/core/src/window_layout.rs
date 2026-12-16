@@ -155,6 +155,31 @@ pub struct WindowMinimums {
     pub sftp: Size,
 }
 
+/// The narrowest a Name or Login column of the host lists can be, in points.
+pub const HOST_COLUMN_MIN_WIDTH: f32 = 80.0;
+
+/// The widest a Name or Login column of the host lists is read from the file, in points.
+pub const HOST_COLUMN_MAX_WIDTH: f32 = 2000.0;
+
+/// The widths the user gave the columns of the host lists on the Hosts page (the `[hosts]`
+/// table). Both cards share them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HostColumns {
+    /// The Name column, in points.
+    pub name_width: f32,
+    /// The Login column, in points.
+    pub login_width: f32,
+}
+
+impl Default for HostColumns {
+    fn default() -> HostColumns {
+        HostColumns {
+            name_width: 136.0,
+            login_width: 124.0,
+        }
+    }
+}
+
 /// What the file holds.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct WindowLayout {
@@ -162,6 +187,8 @@ pub struct WindowLayout {
     pub main: Option<SavedWindow>,
     /// The `[sftp]` entry.
     pub sftp: Option<SavedWindow>,
+    /// The `[hosts]` table: the column widths of the host lists.
+    pub hosts: HostColumns,
 }
 
 impl WindowLayout {
@@ -189,7 +216,7 @@ impl WindowLayout {
 
     /// The text of the file.
     ///
-    /// @return the header line and one table per entry.
+    /// @return the header line, one table per entry and the `[hosts]` table.
     pub fn to_toml(&self) -> String {
         let mut text = String::from(HEADER);
         for (name, entry) in [("main", self.main), ("sftp", self.sftp)] {
@@ -208,11 +235,16 @@ impl WindowLayout {
                 ));
             }
         }
+        text.push_str(&format!(
+            "\n[hosts]\nname_width = {:?}\nlogin_width = {:?}\n",
+            self.hosts.name_width, self.hosts.login_width,
+        ));
         text
     }
 
-    /// Reads the text of the file. A table that is missing or wrong gives None for that kind
-    /// only; unknown tables and keys are ignored.
+    /// Reads the text of the file. A window table that is missing or wrong gives None for that
+    /// kind only; a missing or wrong `[hosts]` value gives that value's default; unknown tables
+    /// and keys are ignored.
     ///
     /// @param text the file's content.
     /// @param minimums the sizes the inner sizes are raised to when smaller.
@@ -228,6 +260,7 @@ impl WindowLayout {
             sftp: root
                 .get("sftp")
                 .and_then(|table| read_entry(table, minimums.sftp)),
+            hosts: read_host_columns(root.get("hosts")),
         })
     }
 }
@@ -339,6 +372,28 @@ fn read_entry(value: &toml::Value, minimum: Size) -> Option<SavedWindow> {
         window.height = minimum.height;
     }
     Some(window)
+}
+
+/// Reads the `[hosts]` table.
+///
+/// @param value the table's value, or None when the file has no such table.
+/// @return the widths; a width that is missing, not a number, not finite or below
+///   [`HOST_COLUMN_MIN_WIDTH`] is its default, one above [`HOST_COLUMN_MAX_WIDTH`] is held there.
+fn read_host_columns(value: Option<&toml::Value>) -> HostColumns {
+    let defaults = HostColumns::default();
+    let Some(table) = value.and_then(toml::Value::as_table) else {
+        return defaults;
+    };
+    let width = |key: &str, default: f32| match number(table, key) {
+        Some(width) if width >= f64::from(HOST_COLUMN_MIN_WIDTH) => {
+            to_points(width.min(f64::from(HOST_COLUMN_MAX_WIDTH)))
+        }
+        _ => default,
+    };
+    HostColumns {
+        name_width: width("name_width", defaults.name_width),
+        login_width: width("login_width", defaults.login_width),
+    }
 }
 
 /// The result of reading the file.

@@ -1190,6 +1190,96 @@ Plain types: `Rect { x, y, width, height }` (i32 pixels), `Size { width, height 
   start again; with a second monitor of another scale, leave a window there, unplug the
   monitor, start again.
 
+## Host list column widths
+
+Not a roadmap milestone: a small feature asked for by the owner on 2026-12-16. On the Hosts page
+the user can drag the borders between the columns of the host lists to make a column wider or
+narrower, and a cut name or address shows in full in a tooltip. The widths are remembered.
+
+Today the columns are fixed (`host_columns`, `crates/app/src/main_window/hosts/host_card.rs:316`):
+Name 136, Login 124 and the actions 204 points wide, with gaps of 10; "User and host" takes the
+rest. The Profiles card and the "From ~/.ssh/config" card both use it.
+
+### Decisions
+
+- **Two handles**: the border between Name and "User and host", and the border between "User
+  and host" and Login. The actions column stays fixed. "User and host" still takes the rest, so
+  the first handle sets the Name width and the second the Login width (dragging it left makes
+  Login wider).
+- **One set of widths for both cards**: dragging a handle in either card moves the same border
+  in the other card in the same frame, so their columns always line up.
+- **Double-click on a handle does nothing** (owner, 2026-12-16): no fit to the content.
+- **Saved in `windows.toml`** (`%LOCALAPPDATA%\penssh\windows.toml`, see "Window positions"),
+  not `settings.toml`: the widths are layout of this PC like the window positions, and that file
+  already has a reader that ignores unknown tables, an atomic writer off the UI thread and the
+  banners for a file that cannot be read or saved.
+- **Tooltip only when cut**: hovering a Name or "User and host" cell whose text is cut (drawn
+  shorter than it is) shows the whole text in a tooltip. A text that fits shows nothing.
+
+### Behaviour (screen 1.1i)
+
+- A handle is the column border in the column-head row of a card (the row with "Name", "User
+  and host", "Login"), 8 points wide, centred in the 10-point gap between the two columns. Only
+  the head row has it; the rows themselves do not.
+- Hovering a handle: the pointer becomes the column-resize cursor (`CursorIcon::ResizeColumn`)
+  and a 2-point vertical line in `primary` is drawn on the border over the head row of **both**
+  cards. While dragging, the line stays and the columns of both cards follow the pointer.
+- Limits: Name and Login are at least 80 points; "User and host" is at least 120 points at the
+  card's current width. A drag stops at these limits (the border does not follow the pointer
+  further). With the default 900-point window the defaults fit.
+- A card narrower than the stored widths allow (the window made smaller after a drag): the
+  stored widths are kept, but the columns are drawn narrower: Login first, then Name, each down
+  to 80, so "User and host" keeps 120 for as long as it can; below that "User and host" shrinks.
+  Making the window wider again gives back the stored widths.
+- What follows the widths: the Name text is cut at its column (as today, `columns.1 - columns.0
+  - 34`), the address at its column, and the Login chip at the Login column's width (its
+  maximum width is that width, not a fixed 128).
+- A card with no rows (only the empty state, or a search with no match) has no head row and no
+  handles; its widths still change with the other card.
+- Search, selection, clicks, double-clicks and right-clicks on rows do not change.
+- Tooltips: the egui tooltip on the hover of the cell (the text area of the Name or "User and
+  host" column in that row), with the whole name or address in the normal tooltip style. Hovering
+  the cell must not stop the row's click, double-click or right-click.
+
+### The file
+
+`windows.toml` gets one more table, written with the others:
+
+```toml
+[hosts]
+name_width = 136.0   # Name column, points
+login_width = 124.0  # Login column, points
+```
+
+- Saved once when a drag ends (the button is let go), not every frame, through the same
+  `LayoutSaver` as the window positions (the whole layout is handed to it). A drag that did not
+  change a width saves nothing.
+- Reading: no table, or a key missing, not a number, not finite or below 80: that key's default
+  (136 or 124). Above 2000: 2000. No banner for these (the other tables are kept as today). A
+  file that cannot be read at all gives the existing "Window positions could not be read."
+  banner, and the defaults.
+- An older PenSSH ignores the `[hosts]` table and, when it writes the file, drops it; the
+  defaults come back then. Acceptable.
+- The fixture app, the design preview and UI tests never write the file (as today).
+
+### Core API (`penssh_core::window_layout`)
+
+- `HostColumns { name_width: f32, login_width: f32 }` with `Default` (136, 124), and the
+  constants `HOST_COLUMN_MIN_WIDTH` (80.0) and `HOST_COLUMN_MAX_WIDTH` (2000.0).
+- `WindowLayout` gains `hosts: HostColumns`; `to_toml()` writes the `[hosts]` table and
+  `from_toml` reads it with the rules above.
+
+### Tests
+
+- Core: `[hosts]` written and read back; missing table and missing, wrong, non-finite, too small
+  and too large values; a broken `[hosts]` keeps `[main]` and `[sftp]`.
+- App (UI tests with the fixture app): dragging the Name handle of the Profiles card moves the
+  border in both cards; dragging the Login handle left widens Login; a drag stops at the limits;
+  a narrow window draws narrower columns but keeps the stored widths; a double-click on a handle
+  changes nothing; a drag hands one layout to save when it ends (the fixture app records it
+  instead of writing); a cut name shows its tooltip and a short name does not; a click on a cut
+  name still selects the row.
+
 ## Milestone 8: release
 
 After this milestone a tagged commit turns into a draft GitHub Release with a portable zip that a
