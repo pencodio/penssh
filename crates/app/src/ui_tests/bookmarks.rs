@@ -166,6 +166,29 @@ fn a_part_of_the_folder_being_tried_can_be_clicked_while_it_loads() {
 }
 
 #[test]
+fn a_part_clicked_while_connecting_is_opened_once_connected() {
+    let mut harness = window_trying_start_folders();
+    harness.state_mut().change_snapshot(|snapshot| {
+        snapshot.connection = ConnectionState::Connecting;
+        snapshot.remote.opening = Some(Folder::from_remote_path("/var/www/shop"));
+    });
+    harness.run_steps(STEPS);
+    // "www" of /var/www/shop: the bar shows it at once, the pane waits for the connection.
+    let www = remote_path_part(&harness, 1);
+    click_at(&mut harness, www, PointerButton::Primary);
+    let remote = harness.state().pane_state(Side::Remote);
+    assert!(!remote.loaded);
+    assert_eq!(remote.bar_folder().text(), "/var/www");
+    // Connected: the clicked folder is listed instead of the start folder.
+    harness.state_mut().change_snapshot(|snapshot| {
+        snapshot.connection = ConnectionState::Connected;
+    });
+    harness.run_steps(STEPS);
+    assert!(harness.state().pane_state(Side::Remote).loaded);
+    assert_eq!(remote_folder(harness.state()), "/var/www");
+}
+
+#[test]
 fn a_path_typed_while_the_start_folder_loads_is_opened() {
     let mut harness = window_trying_start_folders();
     // A click on the bar past its parts edits the folder being tried.

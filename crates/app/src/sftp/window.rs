@@ -232,6 +232,9 @@ pub struct SftpWindow {
     /// When each pane started waiting for a listing (egui time), for the spinner cover.
     local_waiting: Option<f64>,
     remote_waiting: Option<f64>,
+    /// A remote folder opened (a part of the address bar, a typed path) while the window was
+    /// still connecting: it is listed once the window is connected.
+    remote_after_connect: Option<(Folder, ListKind)>,
     /// A quiet (`Changed`) listing of each pane (local, remote) that waits while the user
     /// presses, drags or has a menu open on that pane.
     held: [Option<Listing>; 2],
@@ -345,6 +348,7 @@ impl SftpWindow {
             remote_view: PaneView::default(),
             local_waiting: None,
             remote_waiting: None,
+            remote_after_connect: None,
             held: [None, None],
             holding: [false, false],
             stale_press: false,
@@ -573,6 +577,13 @@ impl SftpWindow {
     /// @param kind why.
     fn list(&mut self, side: Side, folder: Folder, kind: ListKind) {
         if side == Side::Remote && !self.connected() {
+            if kind != ListKind::Refresh
+                && matches!(self.snapshot.connection, ConnectionState::Connecting)
+            {
+                // The address bar shows it now; `sync` asks for it once connected.
+                self.remote.request(folder.clone());
+                self.remote_after_connect = Some((folder, kind));
+            }
             return;
         }
         if kind != ListKind::Refresh {

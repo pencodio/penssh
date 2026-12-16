@@ -50,7 +50,9 @@ impl SftpWindow {
                 *waiting = Some(now);
             }
         }
-        if snapshot.connection.is_connected() && !self.snapshot.connection.is_connected() {
+        let just_connected =
+            snapshot.connection.is_connected() && !self.snapshot.connection.is_connected();
+        if just_connected {
             // Remote folders asked for while connecting had no answer: ask again.
             self.remote_view.ask_folder_names_again();
         }
@@ -61,6 +63,10 @@ impl SftpWindow {
             self.open_prompt(new_prompt);
         }
         self.snapshot = snapshot;
+        if just_connected && let Some((folder, kind)) = self.remote_after_connect.take() {
+            // A folder opened while connecting replaces the start folder.
+            self.list(Side::Remote, folder, kind);
+        }
     }
 
     /// Takes a listing from the snapshot: a quiet one waits while the user holds the pane,
