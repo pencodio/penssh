@@ -1933,7 +1933,7 @@ folder names while a path is typed, like `ls <prefix><Tab>` in bash.
   the box. A Tab pressed before the folder's names arrived is done when they arrive, if the
   text did not change.
 - **The list** (2.14): under the address bar, as wide as it, menu look, a folder icon and the
-  name in the mono font; at most `suggestion_rows` (8, `design/tokens.json`) lines, then it
+  name in the mono font; at most `suggestion_rows` (10, `design/tokens.json`) lines, then it
   scrolls. It opens by itself whenever the text changes and there are matches, and closes when
   there are none. Up and Down choose a line (Down opens a closed list) and put its folder in the
   box in place of the part being typed, no separator added, cursor at the end (changed by the

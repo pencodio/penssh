@@ -150,7 +150,7 @@ pub const PENSSH: Theme = Theme {
     queue_row_height: 30.0,
     menu_item_height: 30.0,
     cut_row_opacity: 0.5,
-    suggestion_rows: 8,
+    suggestion_rows: 10,
     pane_footer: 28.0,
     stroke_line: 1.0,
     stroke_control: 1.5,
