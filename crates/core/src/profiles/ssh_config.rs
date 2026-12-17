@@ -3,12 +3,14 @@
 //! Only what the host list, Import and the SFTP window need is read: the names on `Host` lines
 //! and, for each, the HostName, User, Port, every IdentityFile (in order), ProxyJump,
 //! ServerAliveInterval, ServerAliveCountMax and ConnectTimeout, with OpenSSH's rule that the
-//! first value found wins. `Include` is followed and `Match` blocks are skipped.
+//! first value found wins. `Include` is followed and `Match` blocks are skipped, except the
+//! Include of PenSSH's own generated config, whose hosts are the profiles again.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use super::store::modified_time;
+use crate::other_programs::generated_config::HEADER as GENERATED_CONFIG_HEADER;
 
 /// How deep `Include` may nest, as in OpenSSH.
 const MAX_INCLUDE_DEPTH: usize = 16;
@@ -203,6 +205,10 @@ impl Reader<'_> {
                 return;
             }
         };
+        // PenSSH's own generated config only repeats the profiles (docs/spec.md, Milestone 11).
+        if depth > 0 && text.starts_with(GENERATED_CONFIG_HEADER) {
+            return;
+        }
         for line in text.lines() {
             let Some((keyword, values)) = split_line(line) else {
                 continue;
@@ -545,6 +551,29 @@ mod tests {
             .set_modified(later)
             .unwrap();
         assert!(config.changed());
+    }
+
+    #[test]
+    fn penssh_own_generated_config_is_not_followed() {
+        // Its hosts are PenSSH's profiles again, with the public key files PenSSH wrote: an
+        // Import of one would give a profile whose key is a `.pub` file.
+        let folder = TempFolder::new("ssh-own-include");
+        std::fs::write(
+            folder.0.join("config"),
+            "Include generated\nHost bastion\n  IdentityFile ~/.ssh/ops_rsa\n",
+        )
+        .unwrap();
+        std::fs::write(
+            folder.0.join("generated"),
+            format!(
+                "{}\nHost web-01\n  IdentityFile \"~/AppData/Local/penssh/public/a.pub\"\n",
+                crate::other_programs::generated_config::HEADER
+            ),
+        )
+        .unwrap();
+        let config = SshConfig::load(&folder.0.join("config"), &folder.0, None);
+        let names: Vec<&str> = config.hosts.iter().map(|host| host.name.as_str()).collect();
+        assert_eq!(names, ["bastion"]);
     }
 
     #[test]

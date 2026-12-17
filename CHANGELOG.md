@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1 - unreleased
+
+- The ssh config list no longer shows PenSSH's own profiles again when `~/.ssh/config` includes
+  PenSSH's generated config, so Import no longer makes a copy whose key is a `.pub` file.
+
 ## 0.5.0 - 2026-12-17
 
 - Quitting PenSSH while SFTP windows are open now asks first: **Quit PenSSH?** lists the open
