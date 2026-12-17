@@ -48,6 +48,7 @@ mod main_window;
 mod opened_files;
 mod other_programs;
 mod permissions;
+mod profile_menu;
 mod quiet_listings;
 mod sftp_panes;
 mod sftp_viewport;

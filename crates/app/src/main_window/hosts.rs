@@ -1,5 +1,6 @@
 // Design screens: 1.1, 1.1b, 1.1c, 1.1d, 1.1e, 1.1f, 1.1g, 1.1h, 1.1i (Hosts page), 1.2, 1.2b, 1.2d,
-// 1.2e, 1.2f (profile dialog), 1.2c (Delete profile); the Terminal list looks like 2.6c.
+// 1.2e, 1.2f (profile dialog), 1.2c (Delete profile), 1.1j (profile row menu); the Terminal list
+// looks like 2.6c.
 
 //! The Hosts page of the main window: the profiles, the hosts of `~/.ssh/config`, the error
 //! banner, and the New / Edit / Delete profile dialogs. Saving, importing and starting terminals
@@ -31,6 +32,7 @@ mod host_card;
 mod host_columns;
 mod profile_actions;
 mod profile_dialog;
+mod row_menu;
 
 #[cfg(test)]
 use host_card::split_match;
@@ -38,6 +40,7 @@ use host_card::{card_height, config_row, matches_row, profile_row};
 pub(super) use host_columns::ColumnState;
 #[cfg(any(test, feature = "design-preview"))]
 pub(super) use host_columns::Handle;
+pub(super) use row_menu::ProfileMenu;
 
 /// What the save thread needs: a copy of the store and the fields to check.
 struct SaveWork {
@@ -107,6 +110,8 @@ enum RowAction {
     Edit(usize),
     Terminal(usize),
     Sftp(usize),
+    /// A right-click on a profile row, at this point.
+    Menu(usize, Pos2),
     Import(usize),
     /// The Open ~/.ssh/config button of the config card.
     OpenConfig,
@@ -305,23 +310,16 @@ impl MainWindow {
             .inner;
 
         match clicked {
-            Some((from_config, RowAction::Sftp(index))) => {
-                // A key profile without a key file cannot log in: Edit profile instead.
-                if !from_config && self.open_edit_without_key(index) {
-                    return None;
-                }
-                let target = if from_config {
-                    self.config
-                        .hosts
-                        .get(index)
-                        .map(|host| HostRef::ConfigHost(host.name.clone()))
-                } else {
-                    self.store
-                        .profiles()
-                        .get(index)
-                        .map(|profile| HostRef::Profile(profile.id.clone()))
-                };
-                return target.map(MainAction::OpenSftp);
+            Some((false, RowAction::Sftp(index))) => return self.profile_sftp(index),
+            Some((true, RowAction::Sftp(index))) => {
+                return self
+                    .config
+                    .hosts
+                    .get(index)
+                    .map(|host| MainAction::OpenSftp(HostRef::ConfigHost(host.name.clone())));
+            }
+            Some((false, RowAction::Menu(index, pos))) => {
+                self.open_profile_menu(ui.ctx().cumulative_frame_nr(), index, pos);
             }
             Some((false, RowAction::Select(index))) => {
                 self.selected = self

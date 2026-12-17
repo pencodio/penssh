@@ -621,7 +621,8 @@ function mainWindow(o) {
  * @param {string} banner - HTML of an error banner above the cards, or ''.
  * @param {object} columns - optional (host list column widths, screen 1.1i): nameWidth (default
  *   136), line (true draws the hover line of the Name handle in both head rows), tip (text of the
- *   tooltip of the cut address in the second profile row).
+ *   tooltip of the cut address in the second profile row), selected (index of the selected profile
+ *   row, default 0; screen 1.1j).
  * @returns {string} HTML of the page.
  */
 function hostsPage(search, banner, columns) {
@@ -643,7 +644,7 @@ function hostsPage(search, banner, columns) {
   // The hover line of a handle: 2 points wide, centred on the border (12 padding + the column + 5).
   var handleLine = columns.line ? '<i class="hline" style="left:' + (12 + nameWidth + 5 - 1) + 'px"></i>' : '';
   var cols = '<div class="hcols"' + gridStyle + '><span>Name</span><span>User and host</span><span>Login</span><span></span>' + handleLine + '</div>';
-  var profileRows = profiles.map(function (h, i) { return hostRow(h, false, (!search && i === 0) ? 'sel' : '', search, gridStyle); }).join('');
+  var profileRows = profiles.map(function (h, i) { return hostRow(h, false, (!search && i === (columns.selected || 0)) ? 'sel' : '', search, gridStyle); }).join('');
   var hostRows = hosts.map(function (h) { return hostRow(h, true, '', search, gridStyle); }).join('');
   var profileCard = '<div class="card"><div class="card-head">Profiles <span class="muted">· ' + profiles.length + (search ? ' of ' + PROFILES.length : '') + '</span></div>' + cols + profileRows + '</div>';
   var configCard = '<div class="card"><div class="card-head">From ~/.ssh/config <span class="muted">· ' + hosts.length + (search ? ' of ' + CONFIG_HOSTS.length : '') + ' · read only, Import makes a profile</span>' +
@@ -744,6 +745,28 @@ screens.push({
     search: '',
     columns: { nameWidth: 240, line: true, tip: 'deploy@staging.shop.example.com:2222' }
   })
+});
+
+// Owner decision 2026-12-17: right-click menu of a profile row. The config card's
+// rows have no menu. The pointer is on the second row, which the right-click selected.
+var profileRowMenu = menu([
+  ['Open terminal', '', '', 'terminal'],
+  ['Open SFTP', '', '', 'folder'],
+  'sep',
+  ['Edit…', '', '', ''],
+  ['Duplicate', '', '', 'copy'],
+  'sep',
+  ['Copy ssh command', '', '', ''],
+  ['Copy address', '', '', ''],
+  'sep',
+  ['Delete…', '', 'danger', 'trash']
+], 100, 218, 220);
+
+screens.push({
+  number: '1.1j', file: '1.1j-main-row-menu.html', title: 'Main window · Hosts, right-click on a profile', size: [900, 600],
+  description: 'Right-click on the profile row shop-staging, which the click selected. Open terminal and Open SFTP do what the row buttons do; Edit… opens Edit profile; Duplicate opens New profile filled with a copy (name "shop-staging copy"), nothing is saved until Save; Copy ssh command puts "ssh shop-staging" on the clipboard (the profile\'s Host name in PenSSH\'s generated ssh config; the line is off, with a tooltip, for a profile the config leaves out); Copy address puts the row\'s user@host[:port] text on the clipboard; Delete… asks first (screen 1.2c) and Cancel closes it. The hosts of ~/.ssh/config have no menu.',
+  css: MAIN_CSS + '\n' + COLUMNS_CSS,
+  body: mainWindow({ search: '', columns: { selected: 1 }, overlay: profileRowMenu })
 });
 
 var terminalErrorBanner = '<div class="banner note-err">' + icon('warn', 16, '#C2372B') +

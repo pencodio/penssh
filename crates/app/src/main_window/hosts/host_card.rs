@@ -281,6 +281,23 @@ impl MainWindow {
         if action.is_none() && response.clicked() && !card.from_config {
             action = Some(RowAction::Select(index));
         }
+        // A right-click anywhere on a profile row, its buttons included, opens its menu; a
+        // dialog or menu over the row takes the click first (the pointer is not over this layer).
+        if action.is_none() && !card.from_config && self.dialog.is_none() {
+            let click = ui.input(|input| {
+                input
+                    .pointer
+                    .button_clicked(egui::PointerButton::Secondary)
+                    .then(|| input.pointer.interact_pos())
+                    .flatten()
+            });
+            if let Some(pos) = click
+                && ui.clip_rect().contains(pos)
+                && ui.rect_contains_pointer(line)
+            {
+                action = Some(RowAction::Menu(index, pos));
+            }
+        }
         action
     }
 }

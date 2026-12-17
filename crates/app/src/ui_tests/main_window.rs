@@ -116,8 +116,8 @@ fn every_design_screen_draws() {
 #[test]
 fn every_main_screen_draws() {
     for screen in [
-        "1.1", "1.1b", "1.1c", "1.1d", "1.1e", "1.1f", "1.1g", "1.1h", "1.2", "1.2b", "1.2c",
-        "1.2d", "1.2e", "1.2f", "1.4", "1.4b", "1.5", "1.5b", "1.6", "1.6b", "1.7", "1.7b",
+        "1.1", "1.1b", "1.1c", "1.1d", "1.1e", "1.1f", "1.1g", "1.1h", "1.1j", "1.2", "1.2b",
+        "1.2c", "1.2d", "1.2e", "1.2f", "1.4", "1.4b", "1.5", "1.5b", "1.6", "1.6b", "1.7", "1.7b",
     ] {
         let mut harness = main_window();
         assert!(harness.state_mut().show_screen(screen), "screen {screen}");

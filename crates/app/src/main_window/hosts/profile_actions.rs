@@ -5,7 +5,7 @@
 //! starting a terminal or an SFTP window for one.
 
 use super::{
-    AgentCommand, Banner, HostRef, Login, MainDialog, MainWindow, Path, Plan, Profile,
+    AgentCommand, Banner, HostRef, Login, MainAction, MainDialog, MainWindow, Path, Plan, Profile,
     ProfileDialog, ProfileFields, SaveAnswer, SaveWork, Source, TerminalCommand, TerminalOutcome,
     TerminalRequest, egui, plan, profiles, secrets, terminal,
 };
@@ -350,6 +350,21 @@ impl MainWindow {
             self.profile.errors.key_file = Some(profiles::NO_KEY_FILE.to_owned());
         }
         no_key
+    }
+
+    /// Asks the app for an SFTP window for a profile. A key profile without a key file cannot
+    /// log in: Edit profile opens instead.
+    ///
+    /// @param index the profile's place in the list.
+    /// @return the SFTP window to open, or None.
+    pub(in super::super) fn profile_sftp(&mut self, index: usize) -> Option<MainAction> {
+        if self.open_edit_without_key(index) {
+            return None;
+        }
+        self.store
+            .profiles()
+            .get(index)
+            .map(|profile| MainAction::OpenSftp(HostRef::Profile(profile.id.clone())))
     }
 
     /// Starts `ssh` for a profile in the default terminal of Settings.

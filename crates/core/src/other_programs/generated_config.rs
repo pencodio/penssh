@@ -105,6 +105,41 @@ fn profile_is_safe(entry: &ConfigProfile) -> bool {
         && identity_ok
 }
 
+/// Why `config_alias` has no alias for a key profile that has no key file yet.
+pub const NOT_IN_CONFIG_NO_KEY: &str = "Not in PenSSH's ssh config: this profile has no key yet.";
+
+/// Why `config_alias` has no alias for a profile with values ssh would not read safely.
+pub const NOT_IN_CONFIG_UNSAFE: &str = "Not in PenSSH's ssh config: its host, user, ProxyJump or key file has characters ssh does not accept.";
+
+/// The Host name the generated config gives a profile, for `ssh <alias>`. Follows the rules of
+/// `config_text`: a key profile without a key file and a profile with unsafe values get no Host
+/// block.
+///
+/// @param profiles the profiles in `profiles.toml` order.
+/// @param id the profile's id.
+/// @return the alias, or the text that tells why the profile is not in the config.
+pub fn config_alias(profiles: &[Profile], id: &str) -> Result<String, &'static str> {
+    let (place, profile) = profiles
+        .iter()
+        .enumerate()
+        .find(|(_, profile)| profile.id == id)
+        .ok_or(NOT_IN_CONFIG_UNSAFE)?;
+    if profile.login == Login::Key && profile.key_file.trim().is_empty() {
+        return Err(NOT_IN_CONFIG_NO_KEY);
+    }
+    let entry = ConfigProfile {
+        profile: profile.clone(),
+        identity_file: None,
+    };
+    if !profile_is_safe(&entry) {
+        return Err(NOT_IN_CONFIG_UNSAFE);
+    }
+    alias::aliases(profiles)
+        .into_iter()
+        .nth(place)
+        .ok_or(NOT_IN_CONFIG_UNSAFE)
+}
+
 /// Builds the whole file.
 ///
 /// @param profiles the profiles in `profiles.toml` order, with their identity files.

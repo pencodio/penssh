@@ -1,8 +1,9 @@
 //! Unit tests of this module.
 
 use super::{
-    ConfigProfile, ConfigSettings, ConfigTarget, ConfigWriter, HEADER, config_text,
-    identity_file_for, quoted_path, write_if_changed,
+    ConfigProfile, ConfigSettings, ConfigTarget, ConfigWriter, HEADER, NOT_IN_CONFIG_NO_KEY,
+    NOT_IN_CONFIG_UNSAFE, config_alias, config_text, identity_file_for, quoted_path,
+    write_if_changed,
 };
 use crate::profiles::{Login, Profile};
 use std::path::{Path, PathBuf};
@@ -426,4 +427,33 @@ fn the_writer_thread_writes_each_change_and_reports_a_failure_once() {
     writer.write(Vec::new());
     wait_handled(&writer, 2);
     assert_eq!(writer.take_new_error(), None);
+}
+
+#[test]
+fn config_alias_is_the_host_name_of_the_block_and_tells_why_one_is_missing() {
+    let mut web = profile("Web 01", "web.example.com", Login::Password);
+    web.id = "web".to_owned();
+    let mut same = profile("web-01", "other.example.com", Login::Password);
+    same.id = "same".to_owned();
+    let mut no_key = profile("db", "db.example.com", Login::Key);
+    no_key.id = "db".to_owned();
+    let mut unsafe_host = profile("odd", "bad host", Login::Password);
+    unsafe_host.id = "odd".to_owned();
+    let profiles = vec![web, same, no_key, unsafe_host];
+    assert_eq!(config_alias(&profiles, "web"), Ok("web-01".to_owned()));
+    // The clash counts in file order, as in the Host blocks.
+    assert_eq!(config_alias(&profiles, "same"), Ok("web-01-2".to_owned()));
+    assert_eq!(config_alias(&profiles, "db"), Err(NOT_IN_CONFIG_NO_KEY));
+    assert_eq!(config_alias(&profiles, "odd"), Err(NOT_IN_CONFIG_UNSAFE));
+    assert_eq!(config_alias(&profiles, "gone"), Err(NOT_IN_CONFIG_UNSAFE));
+    // The text of the file really has the blocks the aliases name.
+    let entries: Vec<ConfigProfile> = profiles
+        .iter()
+        .map(|profile| ConfigProfile {
+            profile: profile.clone(),
+            identity_file: None,
+        })
+        .collect();
+    let text = config_text(&entries, &settings(None));
+    assert!(text.contains("Host web-01\n") && text.contains("Host web-01-2\n"));
 }

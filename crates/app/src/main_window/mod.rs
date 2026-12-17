@@ -87,6 +87,8 @@ enum OpenList {
     LockAfter,
     /// The default terminal list of the Settings dialog.
     SettingsTerminal,
+    /// The right-click menu of a profile row (screen 1.1j); `profile_menu` says what it does.
+    ProfileRow,
 }
 
 /// The File menu lines, in order.
@@ -165,6 +167,9 @@ pub struct ProfileDialog {
     pub save_error: Option<String>,
     /// The profile's password is saved in Credential Manager (screen 1.2d).
     pub password_saved: bool,
+    /// Delete… of a row's menu opened the Delete profile confirmation without Edit profile
+    /// under it: Cancel closes the dialog.
+    pub delete_only: bool,
 }
 
 /// Everything the main window shows.
@@ -211,6 +216,8 @@ pub struct MainWindow {
     ssh: SshSetup,
     /// The open list or menu, and where.
     menu: Option<(OpenList, Menu)>,
+    /// The profile and the lines of the open profile row menu (`OpenList::ProfileRow`).
+    profile_menu: Option<hosts::ProfileMenu>,
     /// Put the keyboard in the search box next frame.
     pub focus_search: bool,
     /// The dialog's first field gets the keyboard when the dialog opens.
@@ -391,6 +398,7 @@ impl MainWindow {
             password_check: None,
             ssh: SshSetup::new(ssh_tools),
             menu: None,
+            profile_menu: None,
             focus_search: false,
             focus_dialog: false,
             busy_windows: Vec::new(),

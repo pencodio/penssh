@@ -342,7 +342,12 @@ impl MainWindow {
             self.delete_profile();
             self.dialog = None;
         } else if cancelled || escape {
-            self.dialog = Some(MainDialog::Profile);
+            // Delete… of a row's menu has no Edit profile to go back to.
+            self.dialog = if self.profile.delete_only {
+                None
+            } else {
+                Some(MainDialog::Profile)
+            };
         }
     }
 }

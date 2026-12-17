@@ -1,4 +1,4 @@
-// Design screens: 1.1, 1.1b, 1.1c, 1.1d, 1.1e, 1.1f, 1.1g, 1.1h, 1.1i, 1.2, 1.2b, 1.2c, 1.4, 1.4b, 1.5, 1.5b,
+// Design screens: 1.1, 1.1b, 1.1c, 1.1d, 1.1e, 1.1f, 1.1g, 1.1h, 1.1i, 1.1j, 1.2, 1.2b, 1.2c, 1.4, 1.4b, 1.5, 1.5b,
 // 1.6, 1.6b, 1.7, 1.7b (every screen of the main window that `show_screen` can draw).
 
 //! The design-preview and test side of the main window: `show_screen` and the accessors the
@@ -128,6 +128,8 @@ impl MainWindow {
         match screen {
             "1.1" => {}
             "1.1b" => "st".clone_into(&mut self.search),
+            // Right-click on the second profile row.
+            "1.1j" => self.open_profile_menu(0, 1, eframe::egui::Pos2::new(100.0, 218.0)),
             "1.1h" => self.unfinished.show_hosts(fixtures::left_over_hosts()),
             "1.1i" => {
                 // The Name border dragged to 240, its line drawn, the cut address of the second

@@ -119,6 +119,20 @@ impl ProfileFields {
         }
     }
 
+    /// The fields of a copy of a profile, for the New profile dialog: the same values with a
+    /// name that is free ("web-01 copy", then "web-01 copy (2)"). Secrets are not part of the
+    /// fields: a saved password stays with the original.
+    ///
+    /// @param profile the profile to copy.
+    /// @param others the existing profiles, for the free name.
+    /// @return the fields.
+    pub fn duplicate_of(profile: &Profile, others: &[Profile]) -> ProfileFields {
+        ProfileFields {
+            name: unique_name(&format!("{} copy", profile.name), others),
+            ..ProfileFields::from_profile(profile)
+        }
+    }
+
     /// The fields of a new profile: port 22, login with a key.
     ///
     /// @return the fields.
@@ -389,6 +403,23 @@ mod tests {
             proxy_jump: String::new(),
             remote_folder: String::new(),
         }]
+    }
+
+    #[test]
+    fn a_copy_has_the_same_values_and_a_free_name() {
+        let mut others = existing();
+        let original = others[0].clone();
+        let copy = ProfileFields::duplicate_of(&original, &others);
+        assert_eq!(copy.name, "web-01 copy");
+        assert_eq!(copy.host, original.host);
+        assert_eq!(copy.user, original.user);
+        assert_eq!(copy.port, "22");
+        let mut taken = original.clone();
+        taken.id = "b".to_owned();
+        taken.name = "Web-01 Copy".to_owned();
+        others.push(taken);
+        let second = ProfileFields::duplicate_of(&original, &others);
+        assert_eq!(second.name, "web-01 copy (2)");
     }
 
     fn fields() -> ProfileFields {

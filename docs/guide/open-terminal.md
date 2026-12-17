@@ -96,3 +96,14 @@ These limits come from how the shell on the server reads the folder name.
   your login folder.
 - A server that only allows SFTP (`internal-sftp`, or a chroot) closes the terminal with its own
   message. A path inside a chroot may not exist for the shell.
+
+## The Hosts page
+
+**Terminal** on a profile row of the Hosts page starts the same terminal as the buttons above, in
+your login folder. Right-click a profile row (the buttons too) to select it and open a menu:
+**Open terminal** and **Open SFTP** do what the row's buttons do, **Edit…** opens Edit profile,
+**Duplicate** opens New profile filled with a copy (nothing is saved until you click Save),
+**Copy ssh command** puts `ssh <name>` on the clipboard (the name PenSSH's ssh config gives the
+profile; the line is off for a key profile without a key file), **Copy address** puts
+`user@host` (`user@host:port` when the port is not 22) on the clipboard, and **Delete…** asks
+first. The hosts from `~/.ssh/config` have no menu.

@@ -5777,3 +5777,58 @@ what is left after `ssh` exits differs).
 
 1. Code (penssh-coder, Sonnet): core, app, fixtures, previews and tests above. About 30-40 min.
 2. Docs (main): README and `docs/guide/` lines that name the profile's terminal; CHANGELOG.
+
+## Right-click menu of a profile row (owner, 2026-12-17)
+
+Screen 1.1j. Right-click anywhere on a row of the Profiles card of the Hosts page, its buttons
+included, selects the row and opens a menu at the pointer (the SFTP panes' menu look, 220 wide).
+The rows of the "From ~/.ssh/config" card get no menu (owner decision). A right-click while
+a dialog is open does nothing; a right-click on another row while the menu is open moves it.
+
+### Lines
+
+In this order, with a separator after each group:
+
+1. **Open terminal**: as the row's Terminal button (`profile_terminal`; a key profile without a
+   key file opens Edit profile instead).
+2. **Open SFTP**: as the row's SFTP button (`profile_sftp`, shared with the button; the same
+   key-less rule). Since 0.5.1 a double-click on a row opens nothing, so this is the second way in.
+3. **Edit…**: as the row's Edit button.
+4. **Duplicate**: opens the New profile dialog (not Edit profile: nothing exists yet) filled with
+   a copy of the profile: every field the same, the name `<name> copy`, or `<name> copy (2)`,
+   `(3)` when taken (`ProfileFields::duplicate_of`, which uses `profiles::unique_name`). Nothing
+   is saved until Save, so Cancel leaves no copy. A saved password or key passphrase is not
+   copied (secrets stay with the original); the key file path is.
+5. **Copy ssh command**: puts `ssh <alias>` on the clipboard, where the alias is the Host name
+   of the profile's block in the generated ssh config (M11, "Host names"), from
+   `other_programs::generated_config::config_alias`. The generated config is always written
+   (there is no switch), so the line is on unless the profile has no block: a key profile without
+   a key file and a profile whose host, user, ProxyJump or key file ssh would not read safely.
+   Then the line is shown off with the tooltip from `config_alias`'s error text ("Not in
+   PenSSH's ssh config: ..."). It copies nothing when a click arrives for such a profile.
+6. **Copy address**: puts the row's address text on the clipboard: `user@host`, `host` without a
+   user, with `:port` only when the port is not 22 (`Profile::address`, the text of the row).
+7. **Delete…**, after a separator, red with the trash icon: opens the Delete profile
+   confirmation of screen 1.2c (Cancel is the default). Without Edit profile under it, Cancel
+   (and Escape) closes the dialog (`ProfileDialog::delete_only`); Delete removes the profile as
+   it does from Edit profile.
+
+Icons: terminal, folder, copy (Duplicate), trash. Edit…, Copy ssh command and Copy address have no
+icon.
+
+### Core API for the UI
+
+- `generated_config::config_alias(profiles, id) -> Result<String, &'static str>`: the alias, or the
+  tooltip text (`NOT_IN_CONFIG_NO_KEY`, `NOT_IN_CONFIG_UNSAFE`) when the config has no block for
+  the profile.
+- `ProfileFields::duplicate_of(profile, others) -> ProfileFields`.
+
+### Tests
+
+- Core: `config_alias` for the examples of "Host names" (clash suffix) and the two reasons;
+  `duplicate_of` with a taken name.
+- UI (`ui_tests/profile_menu.rs`): the right-click opens the lines in order and selects the row;
+  a right-click on a button opens it too; the config card has none; each line does its thing
+  (terminal request, SFTP action, Edit profile, New profile with the copy and nothing saved, the
+  two clipboard texts, Delete… asks and Cancel closes it, Delete removes); Copy ssh command is
+  off for a profile without a key.

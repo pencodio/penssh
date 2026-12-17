@@ -182,6 +182,7 @@ impl MainWindow {
             MenuOutcome::Open => None,
             MenuOutcome::Closed => {
                 self.menu = None;
+                self.profile_menu = None;
                 None
             }
             MenuOutcome::Chosen(index) => {
@@ -198,6 +199,7 @@ impl MainWindow {
                         }
                     }
                     OpenList::Help => self.open_dialog(MainDialog::About),
+                    OpenList::ProfileRow => return self.run_profile_menu(ctx, index),
                     OpenList::File => match index {
                         file_menu::NEW_PROFILE => self.open_new_profile(),
                         file_menu::OPEN_SSH_CONFIG => self.open_ssh_config(),
