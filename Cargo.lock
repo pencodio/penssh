@@ -2817,7 +2817,7 @@ dependencies = [
 
 [[package]]
 name = "penssh"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "eframe",
  "egui_extras",
@@ -2830,7 +2830,7 @@ dependencies = [
 
 [[package]]
 name = "penssh-cli"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "penssh-core",
  "serde",
@@ -2843,7 +2843,7 @@ dependencies = [
 
 [[package]]
 name = "penssh-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "flate2",
  "russh",

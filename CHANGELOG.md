@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.1 - unreleased
+## 0.5.1 - 2026-12-17
 
 - The ssh config list no longer shows PenSSH's own profiles again when `~/.ssh/config` includes
   PenSSH's generated config, so Import no longer makes a copy whose key is a `.pub` file.
@@ -8,6 +8,8 @@
 - Right-click on a profile row of the Hosts page opens a menu: Open terminal, Open SFTP, Edit…,
   Duplicate, Move up, Move down (they reorder the profiles), Copy ssh command, Copy address and
   Delete….
+- The Edit profile button of a profile row shows a gear, and the button next to the search box
+  reads **Settings**.
 
 ## 0.5.0 - 2026-12-17
 
