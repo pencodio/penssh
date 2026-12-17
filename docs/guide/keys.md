@@ -94,7 +94,7 @@ Passwords of profiles with **Login with Password** are saved the same way, under
 
 An unlocked key lives in the memory of PenSSH. It is not saved on disk.
 
-Click the gear button next to the search box (or choose **File** > **Settings…**) to open the
+Click **Settings** next to the search box (or choose **File** > **Settings…**) to open the
 **Settings** dialog.
 
 ![The Settings dialog](images/keys-1.7.png)

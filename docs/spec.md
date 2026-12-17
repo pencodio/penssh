@@ -2140,8 +2140,11 @@ These change earlier milestones:
 
 - No sidebar: the menu bar, then the Hosts page at the full width of the window, then the
   status bar. Everything else on the Hosts page stays as M4 and later milestones say.
-- **Toolbar**: New profile on the left; the search box and then a 32 × 32 gear button (tooltip
-  "Settings") on the right. The gear opens the Settings dialog (1.7).
+- **Toolbar**: New profile on the left; the search box and then a "Settings" button with the
+  gear icon on the right (owner, 2026-12-17: the text sets it apart from the small gear of each
+  profile row; it was a 32 × 32 icon button). It opens the Settings dialog (1.7).
+- **Profile row gear** (owner, 2026-12-17): the Edit profile button of a profile row shows a
+  small gear (14) in place of the three dots.
 - **File menu**: New profile, Open SSH config…, Settings…, a separator, Quit (today New
   profile, separator, Quit, `mod.rs:643`-`:647`). The View menu goes (it only switched pages,
   `mod.rs:648`-`:661`); the menu bar is File and Help.

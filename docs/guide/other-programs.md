@@ -18,7 +18,7 @@ Git Bash and MSYS2 run an `ssh` of their own. It cannot talk to PenSSH's agent. 
 
 ## Set it up in Settings
 
-Click the gear button next to the search box, or choose **File** > **Settings…**. The section **Other programs** has two rows.
+Click **Settings** next to the search box, or choose **File** > **Settings…**. The section **Other programs** has two rows.
 
 ![The Settings dialog with the section Other programs](images/keys-1.7.png)
 

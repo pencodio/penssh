@@ -43,7 +43,7 @@ var ICONS = {
   settings: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
   lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   unlock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/>',
-  more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+  gear: '<path d="M9.9 5.1L10.4 2.1H13.6L14.1 5.1L15.4 5.6L17.9 3.9L20.1 6.1L18.4 8.6L18.9 9.9L21.9 10.4V13.6L18.9 14.1L18.4 15.4L20.1 17.9L17.9 20.1L15.4 18.4L14.1 18.9L13.6 21.9H10.4L9.9 18.9L8.6 18.4L6.1 20.1L3.9 17.9L5.6 15.4L5.1 14.1L2.1 13.6V10.4L5.1 9.9L5.6 8.6L3.9 6.1L6.1 3.9L8.6 5.6Z"/><circle cx="12" cy="12" r="3"/>',
   import: '<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>',
   warn: '<path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17h.01"/>',
   shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>',
@@ -577,7 +577,7 @@ function hostRow(h, fromConfig, cls, highlight, gridStyle) {
   }
   var extra = fromConfig
     ? '<span class="btn btn-t">' + icon('import', 12) + 'Import</span>'
-    : '<span class="btn btn-t btn-i" style="width:24px" aria-label="More">' + icon('more', 14) + '</span>';
+    : '<span class="btn btn-t btn-i" style="width:24px" aria-label="Edit profile">' + icon('gear', 14) + '</span>';
   return '<div class="hrow' + (cls ? ' ' + cls : '') + '"' + gridStyle + '><span class="hname"><span class="ic">' + icon('server') + '</span>' + name + '</span>' +
     '<span class="addr">' + address + '</span><span><span class="chip ' + h[3][0] + '">' + h[3][1] + '</span></span>' +
     '<span class="acts"><span class="btn btn-t">' + icon('terminal', 12) + 'Terminal</span><span class="btn btn-t">SFTP</span>' + extra + '</span></div>';
@@ -631,7 +631,7 @@ function hostsPage(search, banner, columns) {
     ? '<span class="input focus" style="width:240px;height:32px">' + icon('search', 14, '#6B6B66') + '<span>' + search + '</span><span style="width:1px;height:16px;background:#2B2B28;margin-left:-5px"></span><span style="flex:1"></span>' + icon('x', 14, '#6B6B66') + '</span>'
     : '<span class="input" style="width:240px;height:32px">' + icon('search', 14, '#6B6B66') + '<span class="ph">Search hosts</span><span style="flex:1"></span><span class="small ph">Ctrl+F</span></span>';
   var toolbar = '<div class="toolbar"><span class="btn btn-p">' + icon('plus') + 'New profile</span>' +
-    '<span style="flex:1"></span>' + searchBox + '<span class="btn btn-i" style="width:32px" aria-label="Settings" title="Settings">' + icon('settings', 16) + '</span></div>';
+    '<span style="flex:1"></span>' + searchBox + '<span class="btn">' + icon('gear', 16) + 'Settings</span></div>';
 
   var profiles = PROFILES;
   var hosts = CONFIG_HOSTS;
@@ -1061,7 +1061,7 @@ screens.push({
 
 screens.push({
   number: '1.7', file: '1.7-settings.html', title: 'Settings', size: [900, 600],
-  description: 'Settings dialog, opened by the gear button next to the search box or File > Settings…: the lock time of unlocked keys and the default terminal (milestone 10), and Other programs, not set up yet (milestone 11).',
+  description: 'Settings dialog, opened by the Settings button next to the search box or File > Settings…: the lock time of unlocked keys and the default terminal (milestone 10), and Other programs, not set up yet (milestone 11).',
   css: MAIN_CSS,
   body: mainWindow({
     search: '',

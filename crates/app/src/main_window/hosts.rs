@@ -162,12 +162,8 @@ impl MainWindow {
                     .show(ui)
                     .clicked();
                 ui.with_layout(pen::row_from_right(), |ui| {
-                    // The gear is the rightmost control; the search box sits left of it.
-                    let gear = Button::new("").icon(Icon::Settings).show(ui);
-                    gear.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::Role::Button, true, "Settings")
-                    });
-                    open_settings = gear.on_hover_text("Settings").clicked();
+                    // Settings is the rightmost control; the search box sits left of it.
+                    open_settings = Button::new("Settings").icon(Icon::Gear).show(ui).clicked();
                     self.search_box(ui);
                 });
             },

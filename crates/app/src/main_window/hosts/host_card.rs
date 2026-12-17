@@ -327,7 +327,7 @@ fn row_buttons(ui: &mut Ui, card: &CardLook, area: Rect, index: usize) -> Option
                     action = Some(RowAction::Import(index));
                 }
             } else if Button::new("")
-                .icon(Icon::More)
+                .icon(Icon::Gear)
                 .icon_size(14.0)
                 .size(ButtonSize::Tiny)
                 .show(ui)

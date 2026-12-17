@@ -612,10 +612,10 @@ fn the_main_window_has_no_sidebar_and_only_the_file_and_help_menus() {
     assert!(new_profile.min.x < 30.0, "{new_profile:?}");
     let last_button = harness.get_all_by_label("Import").last().unwrap().rect();
     assert!(last_button.max.x > 860.0, "{last_button:?}");
-    // The gear is the rightmost toolbar control.
-    let gear = harness.get_by_label("Settings").rect();
-    assert!((gear.width() - 32.0).abs() < 0.5, "{gear:?}");
-    assert!(gear.min.x > 840.0, "{gear:?}");
+    // Settings (gear and text) is the rightmost toolbar control.
+    let settings = harness.get_by_label("Settings").rect();
+    assert!(settings.width() > 60.0, "{settings:?}");
+    assert!(settings.max.x > 870.0, "{settings:?}");
     harness.get_by_label("File").click();
     harness.run_steps(STEPS);
     // "New profile" is both the toolbar button and a line of the menu.
