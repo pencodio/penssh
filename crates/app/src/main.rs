@@ -49,6 +49,10 @@ fn main() -> eframe::Result {
     {
         return Ok(());
     }
+    // Only one PenSSH runs: started again, it brings the running one to the front and ends.
+    if !start_minimized && front_running_penssh() {
+        return Ok(());
+    }
     // Before the window exists, so it opens where it was left, without a jump.
     let layout = window_layout::LayoutStart::read();
     let mut viewport = window_layout::placed_builder(
@@ -81,6 +85,30 @@ fn main() -> eframe::Result {
             app.minimize_at_start = start_minimized;
             Ok(Box::new(app))
         }),
+    )
+}
+
+/// Asks a PenSSH that already has the control pipe to bring its main window to the front.
+///
+/// @return true when it did, so this process has nothing left to do; false when no PenSSH
+///   runs, or the pipe's owner did not answer `opened` (an older PenSSH, another program).
+fn front_running_penssh() -> bool {
+    use penssh_core::other_programs::control::{
+        ANSWER_TIME, ControlAnswer, ControlRequest, ask_blocking,
+    };
+    let pipe = penssh_core::pipe_names::control_pipe();
+    let Ok(ControlAnswer::Pong(pong)) = ask_blocking(&pipe, &ControlRequest::Ping, ANSWER_TIME)
+    else {
+        return false;
+    };
+    // SAFETY: a plain call with a number. This process was started by the user, so Windows
+    // lets it pass the foreground on; a refusal only means the taskbar button flashes.
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pong.pid);
+    }
+    matches!(
+        ask_blocking(&pipe, &ControlRequest::Open, ANSWER_TIME),
+        Ok(ControlAnswer::Opened)
     )
 }
 

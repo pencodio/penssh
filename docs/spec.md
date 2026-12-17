@@ -2695,7 +2695,11 @@ or whose length is over 64 KiB, is closed without an answer; JSON that cannot be
   so tests use fakes. `running::ensure_running` starts and waits for PenSSH (exit 3) under the
   per-user start mutex (`pipe_names::start_mutex`, `Local\penssh-start-<user>`), so parallel
   commands start one PenSSH; a `--minimized` PenSSH ends at once when the control pipe is
-  taken (`control::pipe_taken`). `penssh open` needs the answer `opened`;
+  taken (`control::pipe_taken`). Only one PenSSH runs: a PenSSH started without
+  `--minimized` while another has the control pipe asks it `ping`, calls
+  `AllowSetForegroundWindow` with its `pid`, asks `open` and ends when the answer is `opened`
+  (`front_running_penssh` in `crates/app/src/main.rs`); without that answer (no PenSSH, an
+  older one, another program on the name) it starts as before. `penssh open` needs the answer `opened`;
   `ssh_args::parse` splits and checks the caller's words, `ssh_args::build` puts PenSSH's
   options first (step 3 adds `KnownHostsCommand` there) and a `--` before the remote command,
   because ssh also reads options after the destination. `profiles::store::read_profiles`
