@@ -1,4 +1,4 @@
-// Design screens: 2.2, 2.2b, 2.10, 1.5 (the file-exists, changed-on-server, close and quit dialogs).
+// Design screens: 2.2, 2.2b, 2.10, 1.5, 1.5b (the file-exists, changed-on-server, close and quit dialogs).
 
 //! UI tests of the file-exists dialog, the changed-on-the-server dialog and the close and quit
 //! dialogs.
@@ -497,6 +497,40 @@ fn the_main_window_shows_the_quit_dialog_and_closes_it() {
     harness.get_by_label("Quit").click();
     harness.run_steps(STEPS);
     assert_eq!(harness.state().dialog, None);
+}
+
+#[test]
+fn the_open_windows_quit_dialog_makes_cancel_the_default_and_quit_quits() {
+    let titles = || vec!["web-01".to_owned(), "storage".to_owned()];
+    let mut harness = main_run();
+    harness.state_mut().window.ask_quit_open(titles());
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().window.dialog, Some(MainDialog::QuitOpen));
+    harness.key_press(Key::Enter);
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().window.dialog, None);
+    assert_eq!(harness.state().action, None);
+
+    harness.state_mut().window.ask_quit_open(titles());
+    harness.run_steps(STEPS);
+    harness.key_press(Key::Escape);
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().window.dialog, None);
+    assert_eq!(harness.state().action, None);
+
+    harness.state_mut().window.ask_quit_open(titles());
+    harness.run_steps(STEPS);
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().window.dialog, None);
+    assert_eq!(harness.state().action, None);
+
+    harness.state_mut().window.ask_quit_open(titles());
+    harness.run_steps(STEPS);
+    harness.get_by_label("Quit").click();
+    harness.run_steps(STEPS);
+    assert_eq!(harness.state().window.dialog, None);
+    assert_eq!(harness.state().action, Some(MainAction::QuitNow));
 }
 
 #[test]

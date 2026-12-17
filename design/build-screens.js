@@ -1109,7 +1109,24 @@ screens.push({
 });
 
 screens.push({
-  number: '2.1', file: '2.1-sftp.html', title: 'SFTP', size: [1100, 640],
+  number: '1.5b', file: '1.5b-quit-open.html', title: 'Quit with SFTP windows open', size: [900, 600],
+  description: 'Asked when PenSSH quits (File > Quit or closing the main window) while SFTP windows are open but none has work left (with work left, 1.5 asks instead). Terminals are not counted: PenSSH does not track them, and they keep running after it quits. Cancel is the default.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    search: '',
+    overlay: dialog({
+      title: 'Quit PenSSH?', icon: icon('warn', 20, '#C2372B'), iconBg: '#FBEAE7', width: 440,
+      body:
+        '<div>These SFTP windows are open:</div>' +
+        '<div class="code" style="display:flex;flex-direction:column;gap:2px">web-01<br>storage</div>' +
+        '<div class="hint">Quitting closes them.</div>',
+      foot: '<span class="btn btn-dp">Quit</span><span style="flex:1"></span><span class="btn btn-p">Cancel</span>'
+    })
+  })
+});
+
+screens.push({
+  number: '2.1',file: '2.1-sftp.html', title: 'SFTP', size: [1100, 640],
   description: 'SFTP window, connected, three local files selected, empty queue. The connection status sits in the status bar at the bottom (no toolbar since 2026-12-14), and each pane has an Open terminal here button after Refresh.',
   css: SFTP_CSS, body: sftpWindow({ status: 'connected', bottom: 'empty' })
 });

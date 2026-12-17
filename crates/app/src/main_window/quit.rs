@@ -1,8 +1,9 @@
-// Design screens: 1.5 (quit with work left).
+// Design screens: 1.5 (quit with work left), 1.5b (quit with SFTP windows open).
 
-//! The dialog shown when PenSSH quits while SFTP windows still have transfers or files open for
-//! editing. It is a drawing function over plain values: the SFTP windows' names and counts go in,
-//! the user's answer comes out.
+//! The dialogs shown when PenSSH quits while SFTP windows are open: 1.5 when they still have
+//! transfers or files open for editing, 1.5b when they have nothing left to do. They are drawing
+//! functions over plain values: the SFTP windows' names and counts go in, the user's answer comes
+//! out.
 
 use eframe::egui::{self, Key};
 
@@ -52,6 +53,54 @@ pub fn quit_busy_dialog(
     id: egui::Id,
     windows: &[BusyWindow],
 ) -> Option<QuitAnswer> {
+    let lines: Vec<String> = windows.iter().filter_map(busy_line).collect();
+    let hint = quit_hint(windows);
+    quit_dialog(
+        ctx,
+        id,
+        "Work in these SFTP windows has not finished:",
+        &lines,
+        hint.as_deref(),
+    )
+}
+
+/// Draws the "Quit PenSSH?" dialog for SFTP windows that are open with nothing left to do
+/// (screen 1.5b). Cancel is the default: Enter and Escape give it.
+///
+/// @param ctx the egui context.
+/// @param id the dialog id.
+/// @param titles the open SFTP windows' titles, one line each.
+/// @return the answer once the user gives one, or None while the dialog stays open.
+pub fn quit_open_dialog(
+    ctx: &egui::Context,
+    id: egui::Id,
+    titles: &[String],
+) -> Option<QuitAnswer> {
+    quit_dialog(
+        ctx,
+        id,
+        "These SFTP windows are open:",
+        titles,
+        Some("Quitting closes them."),
+    )
+}
+
+/// Draws a "Quit PenSSH?" dialog: an intro, the windows' lines, an optional hint, Quit and
+/// Cancel.
+///
+/// @param ctx the egui context.
+/// @param id the dialog id.
+/// @param intro the sentence above the lines.
+/// @param lines one line per window.
+/// @param hint the small text under the lines, if any.
+/// @return the answer once the user gives one, or None while the dialog stays open.
+fn quit_dialog(
+    ctx: &egui::Context,
+    id: egui::Id,
+    intro: &str,
+    lines: &[String],
+    hint: Option<&str>,
+) -> Option<QuitAnswer> {
     let theme = theme();
     let mut answer = None;
     let head = Head {
@@ -59,22 +108,15 @@ pub fn quit_busy_dialog(
         title: "Quit PenSSH?",
         subtitle: &[],
     };
-    let lines: Vec<String> = windows.iter().filter_map(busy_line).collect();
-    let hint = quit_hint(windows);
     let escape = dialog::show(
         ctx,
         id,
         440.0,
         &head,
         |ui| {
-            pen::wrapped(
-                ui,
-                "Work in these SFTP windows has not finished:",
-                theme.body(13.0),
-                theme.ink,
-            );
+            pen::wrapped(ui, intro, theme.body(13.0), theme.ink);
             pen::code_box(ui, &lines.join("\n"));
-            if let Some(text) = &hint {
+            if let Some(text) = hint {
                 pen::wrapped(ui, text, theme.body(12.0), theme.muted);
             }
         },

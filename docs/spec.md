@@ -773,7 +773,15 @@ Both approved by the owner on 2026-12-09.
   for editing" (a part with 0 left out, singular for 1), the hint "Quitting stops them.
   Unfinished files are removed; finished files stay." and the buttons "Quit" (danger) and
   "Cancel" (the default, Escape).
-- Without such work, windows close at once as in milestone 6.
+- Without such work, an SFTP window closes at once as in milestone 6; quitting asks 1.5b while
+  SFTP windows are open.
+- **Quit with SFTP windows open (1.5b)** (owner, 2026-12-17): File > Quit or closing the main
+  window while SFTP windows are open and none has work left asks "Quit PenSSH?" with the intro
+  "These SFTP windows are open:", one window title per line, the hint "Quitting closes them."
+  and the buttons "Quit" (danger) and "Cancel" (the default, Enter and Escape). With work left
+  in any window, 1.5 asks instead. With no SFTP window open, PenSSH quits at once. Terminals are
+  not counted: PenSSH does not track them (Windows Terminal hands each tab to its own process),
+  and they keep running after PenSSH quits.
 
 ### Secrets
 

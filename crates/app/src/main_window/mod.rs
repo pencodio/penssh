@@ -70,6 +70,8 @@ pub enum MainDialog {
     About,
     /// Quit with work left in SFTP windows (screen 1.5).
     QuitBusy,
+    /// Quit with SFTP windows open that have nothing left to do (screen 1.5b).
+    QuitOpen,
     /// Lock time and default terminal (screen 1.7).
     Settings,
     /// The Program access log (screen 1.9).
@@ -215,6 +217,8 @@ pub struct MainWindow {
     focus_dialog: bool,
     /// The SFTP windows with work left that the Quit dialog lists.
     busy_windows: Vec<BusyWindow>,
+    /// The titles of the open SFTP windows that the 1.5b Quit dialog lists.
+    open_windows: Vec<String>,
     /// Watches the profile store and `~/.ssh/config` on a core thread; watches nothing for the
     /// fixtures.
     file_watcher: FileWatcher,
@@ -390,6 +394,7 @@ impl MainWindow {
             focus_search: false,
             focus_dialog: false,
             busy_windows: Vec::new(),
+            open_windows: Vec::new(),
             file_watcher: FileWatcher::none(),
             launched: Vec::new(),
             about: about::AboutLinks::new(record_links),
@@ -422,6 +427,14 @@ impl MainWindow {
     pub fn ask_quit(&mut self, windows: Vec<BusyWindow>) {
         self.busy_windows = windows;
         self.open_dialog(MainDialog::QuitBusy);
+    }
+
+    /// Opens the "Quit PenSSH?" dialog for SFTP windows with nothing left to do (screen 1.5b).
+    ///
+    /// @param titles the open SFTP windows' titles, one line each.
+    pub fn ask_quit_open(&mut self, titles: Vec<String>) {
+        self.open_windows = titles;
+        self.open_dialog(MainDialog::QuitOpen);
     }
 
     /// Draws the window and handles its input.
@@ -507,9 +520,15 @@ impl MainWindow {
                 Some(MainDialog::About) => self.about_dialog(ui.ctx()),
                 Some(MainDialog::Settings) => self.settings_dialog(ui.ctx()),
                 Some(MainDialog::ProgramAccess) => self.program_access_dialog(ui.ctx()),
-                Some(MainDialog::QuitBusy) => {
-                    let id = pen::id("quit-busy-dialog");
-                    match quit::quit_busy_dialog(ui.ctx(), id, &self.busy_windows) {
+                Some(dialog @ (MainDialog::QuitBusy | MainDialog::QuitOpen)) => {
+                    let answer = if dialog == MainDialog::QuitBusy {
+                        let id = pen::id("quit-busy-dialog");
+                        quit::quit_busy_dialog(ui.ctx(), id, &self.busy_windows)
+                    } else {
+                        let id = pen::id("quit-open-dialog");
+                        quit::quit_open_dialog(ui.ctx(), id, &self.open_windows)
+                    };
+                    match answer {
                         Some(QuitAnswer::Quit) => {
                             self.dialog = None;
                             action = Some(MainAction::QuitNow);

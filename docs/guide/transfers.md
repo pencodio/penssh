@@ -348,7 +348,9 @@ open for editing". The dialog says "Quitting pauses transfers, which can be resu
 **Quit** pauses them in the same way. Compress and extract jobs cannot be paused: when a window
 has some, the line adds them ("web-01: 3 transfers, 2 archive jobs, 1 file open for editing") and
 the dialog adds "Compress, extract, copy, move and delete jobs stop." **Cancel** keeps PenSSH running. Without such
-work, windows and PenSSH close at once.
+work, a window closes at once. Quitting while SFTP windows are still open asks "Quit PenSSH?" too:
+it lists the open windows and says "Quitting closes them." With no SFTP window open, PenSSH
+quits at once. Terminals do not count: they keep running after PenSSH quits.
 
 See also [Permissions and owners on the server](permissions.md) and
 [Last folders and bookmarks](places.md).

@@ -332,15 +332,40 @@ impl PensshApp {
             .collect()
     }
 
-    /// Quits, or asks first when SFTP windows still have work (screen 1.5).
+    /// The titles of the open SFTP windows, for the 1.5b Quit dialog.
+    ///
+    /// @return one title per open window.
+    fn open_window_titles(&self) -> Vec<String> {
+        self.sftp_windows
+            .iter()
+            .filter_map(|open| open.with_window(|window| window.title()))
+            .collect()
+    }
+
+    /// Asks before quitting when SFTP windows are open: 1.5 when any has work left, else 1.5b.
+    ///
+    /// @param ctx the egui context of the main window.
+    /// @return true when a dialog opened; false when no SFTP window is open, so PenSSH may quit.
+    fn ask_before_quitting(&mut self, ctx: &egui::Context) -> bool {
+        let busy = self.busy_windows(ctx.input(|input| input.time));
+        if !busy.is_empty() {
+            self.main.ask_quit(busy);
+            return true;
+        }
+        let titles = self.open_window_titles();
+        if titles.is_empty() {
+            return false;
+        }
+        self.main.ask_quit_open(titles);
+        true
+    }
+
+    /// Quits, or asks first when SFTP windows are open (screens 1.5 and 1.5b).
     ///
     /// @param ctx the egui context of the main window.
     fn quit(&mut self, ctx: &egui::Context) {
-        let busy = self.busy_windows(ctx.input(|input| input.time));
-        if busy.is_empty() {
+        if !self.ask_before_quitting(ctx) {
             self.quit_now(ctx);
-        } else {
-            self.main.ask_quit(busy);
         }
     }
 
@@ -469,15 +494,13 @@ impl eframe::App for PensshApp {
         let now = Instant::now();
         self.track_main_window(&ctx, now);
         self.follow_sftp_events();
-        // Closing the main window with SFTP work left asks first, like File > Quit.
+        // Closing the main window with SFTP windows open asks first, like File > Quit.
         if ctx.input(|input| input.viewport().close_requested()) {
-            let busy = self.busy_windows(ctx.input(|input| input.time));
-            if self.quit_confirmed || busy.is_empty() {
+            if self.quit_confirmed || !self.ask_before_quitting(&ctx) {
                 // The close goes through: this is the last frame.
                 self.store_layouts_on_close();
             } else {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.main.ask_quit(busy);
             }
         }
         self.show_layout_errors();
@@ -505,6 +528,7 @@ impl eframe::App for PensshApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::main_window::MainDialog;
     use penssh_core::window_layout::WindowLayout;
 
     #[test]
@@ -656,6 +680,52 @@ mod tests {
             app.busy_windows(0.0).is_empty(),
             "nothing is left to ask about"
         );
+    }
+
+    /// Runs one frame in which the user chooses File > Quit.
+    ///
+    /// @param app the app.
+    /// @return the viewport commands the frame sent to the main window.
+    fn quit_frame(app: &mut PensshApp) -> Vec<egui::ViewportCommand> {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_pass(egui::RawInput::default(), |ctx| app.quit(ctx));
+        output.textures_delta.clear();
+        output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|viewport| viewport.commands.clone())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn quitting_without_sftp_windows_closes_at_once() {
+        let mut app = PensshApp::with_fixtures();
+        let commands = quit_frame(&mut app);
+        assert!(commands.contains(&egui::ViewportCommand::Close));
+        assert_eq!(app.main.dialog, None);
+        assert!(app.quit_confirmed);
+    }
+
+    #[test]
+    fn quitting_with_an_sftp_window_open_asks_first() {
+        let id = egui::ViewportId::from_hash_of("sftp-open");
+        let mut app = app_with_windows(&[id]);
+        let commands = quit_frame(&mut app);
+        assert!(!commands.contains(&egui::ViewportCommand::Close));
+        assert_eq!(app.main.dialog, Some(MainDialog::QuitOpen));
+        assert!(!app.quit_confirmed);
+        assert_eq!(app.open_window_titles(), vec!["web-01".to_owned()]);
+
+        // With work left, the 1.5 dialog asks instead.
+        let mut app = app_with_windows(&[id]);
+        for open in &app.sftp_windows {
+            open.with_window(|window| {
+                window.change_core_snapshot(|snapshot| snapshot.busy.running = 1);
+            });
+        }
+        let commands = quit_frame(&mut app);
+        assert!(!commands.contains(&egui::ViewportCommand::Close));
+        assert_eq!(app.main.dialog, Some(MainDialog::QuitBusy));
     }
 
     /// Runs one frame of the start and front logic.

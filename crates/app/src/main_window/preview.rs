@@ -1,4 +1,4 @@
-// Design screens: 1.1, 1.1b, 1.1c, 1.1d, 1.1e, 1.1f, 1.1g, 1.1h, 1.1i, 1.2, 1.2b, 1.2c, 1.4, 1.4b, 1.5,
+// Design screens: 1.1, 1.1b, 1.1c, 1.1d, 1.1e, 1.1f, 1.1g, 1.1h, 1.1i, 1.2, 1.2b, 1.2c, 1.4, 1.4b, 1.5, 1.5b,
 // 1.6, 1.6b, 1.7, 1.7b (every screen of the main window that `show_screen` can draw).
 
 //! The design-preview and test side of the main window: `show_screen` and the accessors the
@@ -252,6 +252,7 @@ impl MainWindow {
                     },
                 ]);
             }
+            "1.5b" => self.ask_quit_open(vec!["web-01".to_owned(), "storage".to_owned()]),
             other => return self.show_access_screen(other),
         }
         true

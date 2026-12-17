@@ -578,6 +578,13 @@ impl SftpWindow {
         self.close_confirmed || !self.snapshot.busy.any()
     }
 
+    /// The window's title (the profile or host name), for the Quit dialog (screen 1.5b).
+    ///
+    /// @return the title: "web-01".
+    pub fn title(&self) -> String {
+        self.snapshot.title.clone()
+    }
+
     /// What this window still has to do, for the Quit dialog (screen 1.5).
     ///
     /// @return the title and counts, or None when nothing is left.
