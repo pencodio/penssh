@@ -4,6 +4,7 @@
 
 - The ssh config list no longer shows PenSSH's own profiles again when `~/.ssh/config` includes
   PenSSH's generated config, so Import no longer makes a copy whose key is a `.pub` file.
+- A double-click on a host row no longer opens SFTP; use the row's buttons.
 
 ## 0.5.0 - 2026-12-17
 

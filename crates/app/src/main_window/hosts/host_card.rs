@@ -278,12 +278,8 @@ impl MainWindow {
             Pos2::new(card.rect.right() - 12.0, line.bottom()),
         );
         let mut action = row_buttons(ui, card, actions, index);
-        if action.is_none() {
-            if response.double_clicked() {
-                action = Some(RowAction::Sftp(index));
-            } else if response.clicked() && !card.from_config {
-                action = Some(RowAction::Select(index));
-            }
+        if action.is_none() && response.clicked() && !card.from_config {
+            action = Some(RowAction::Select(index));
         }
         action
     }

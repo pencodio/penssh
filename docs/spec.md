@@ -1216,6 +1216,8 @@ rest. The Profiles card and the "From ~/.ssh/config" card both use it.
 - **One set of widths for both cards**: dragging a handle in either card moves the same border
   in the other card in the same frame, so their columns always line up.
 - **Double-click on a handle does nothing** (owner, 2026-12-16): no fit to the content.
+- **Double-click on a host row does nothing** (owner, 2026-12-17): it no longer opens SFTP; a
+  click selects a profile row as before, and the row buttons open SFTP or a terminal.
 - **Saved in `windows.toml`** (`%LOCALAPPDATA%\penssh\windows.toml`, see "Window positions"),
   not `settings.toml`: the widths are layout of this PC like the window positions, and that file
   already has a reader that ignores unknown tables, an atomic writer off the UI thread and the
