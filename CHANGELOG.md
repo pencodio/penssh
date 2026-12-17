@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.2 - 2026-12-17
+
+- Only one PenSSH runs at a time: starting it again brings the running PenSSH's main window to
+  the front instead of opening a second copy.
+
 ## 0.5.1 - 2026-12-17
 
 - The ssh config list no longer shows PenSSH's own profiles again when `~/.ssh/config` includes
