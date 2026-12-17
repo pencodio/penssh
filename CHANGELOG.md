@@ -6,7 +6,8 @@
   PenSSH's generated config, so Import no longer makes a copy whose key is a `.pub` file.
 - A double-click on a host row no longer opens SFTP; use the row's buttons.
 - Right-click on a profile row of the Hosts page opens a menu: Open terminal, Open SFTP, Edit…,
-  Duplicate, Copy ssh command, Copy address and Delete….
+  Duplicate, Move up, Move down (they reorder the profiles), Copy ssh command, Copy address and
+  Delete….
 
 ## 0.5.0 - 2026-12-17
 

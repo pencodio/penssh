@@ -439,7 +439,11 @@ fn config_alias_is_the_host_name_of_the_block_and_tells_why_one_is_missing() {
     no_key.id = "db".to_owned();
     let mut unsafe_host = profile("odd", "bad host", Login::Password);
     unsafe_host.id = "odd".to_owned();
-    let profiles = vec![web, same, no_key, unsafe_host];
+    let mut bad_key = profile("quoted", "quoted.example.com", Login::Key);
+    bad_key.id = "quoted".to_owned();
+    bad_key.key_file = "~/.ssh/a\"b".to_owned();
+    let profiles = vec![web, same, no_key, unsafe_host, bad_key];
+    assert_eq!(config_alias(&profiles, "quoted"), Err(NOT_IN_CONFIG_UNSAFE));
     assert_eq!(config_alias(&profiles, "web"), Ok("web-01".to_owned()));
     // The clash counts in file order, as in the Host blocks.
     assert_eq!(config_alias(&profiles, "same"), Ok("web-01-2".to_owned()));

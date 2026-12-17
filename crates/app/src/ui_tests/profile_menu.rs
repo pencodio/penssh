@@ -18,11 +18,13 @@ const WEB_02_ROW: Pos2 = Pos2::new(100.0, 329.0);
 const CONFIG_ROW: Pos2 = Pos2::new(100.0, 440.0);
 
 /// Every line of the menu, in order.
-const LINES: [&str; 7] = [
+const LINES: [&str; 9] = [
     "Open terminal",
     "Open SFTP",
     "Edit…",
     "Duplicate",
+    "Move up",
+    "Move down",
     "Copy ssh command",
     "Copy address",
     "Delete…",
@@ -159,6 +161,9 @@ fn duplicate_opens_new_profile_filled_with_a_copy_and_saves_nothing() {
     assert_eq!(fields.host, "staging.shop.example.com");
     assert_eq!(fields.port, "2222");
     assert_eq!(fields.user, "deploy");
+    assert_eq!(fields.key_file, state.store.profiles()[1].key_file);
+    assert!(!fields.key_file.is_empty());
+    assert!(!state.profile.password_saved);
     assert_eq!(state.store.profiles().len(), count);
 }
 
@@ -238,4 +243,82 @@ fn delete_removes_the_profile_after_the_confirmation() {
     assert_eq!(names.len(), count - 1);
     assert!(!names.contains(&"shop-staging".to_owned()), "{names:?}");
     assert_eq!(harness.state().dialog, None);
+}
+
+/// The profile names in saved order.
+fn names(harness: &Harness<'_, MainWindow>) -> Vec<String> {
+    harness
+        .state()
+        .store
+        .profiles()
+        .iter()
+        .map(|profile| profile.name.clone())
+        .collect()
+}
+
+#[test]
+fn move_up_and_down_reorder_the_rows_and_keep_the_selection() {
+    let mut harness = main_window();
+    harness.run_steps(STEPS);
+    let second = harness.state().store.profiles()[1].id.clone();
+    click_at(&mut harness, SECOND_ROW, PointerButton::Secondary);
+    harness.get_by_label("Move up").click();
+    harness.run_steps(STEPS);
+    assert_eq!(names(&harness)[..2], ["shop-staging", "web-01"]);
+    assert_eq!(harness.state().selected.as_ref(), Some(&second));
+    // The row is now first, so Move up is off and Move down moves it back.
+    click_at(
+        &mut harness,
+        Pos2::new(100.0, SECOND_ROW.y - 37.0),
+        PointerButton::Secondary,
+    );
+    assert!(
+        harness
+            .get_by_label("Move up")
+            .accesskit_node()
+            .is_disabled()
+    );
+    harness.get_by_label("Move down").click();
+    harness.run_steps(STEPS);
+    assert_eq!(names(&harness)[..2], ["web-01", "shop-staging"]);
+    assert_eq!(harness.state().selected.as_ref(), Some(&second));
+}
+
+#[test]
+fn move_down_is_off_on_the_last_profile() {
+    let mut harness = main_window();
+    harness.run_steps(STEPS);
+    click_at(&mut harness, WEB_02_ROW, PointerButton::Secondary);
+    assert!(
+        harness
+            .get_by_label("Move down")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        !harness
+            .get_by_label("Move up")
+            .accesskit_node()
+            .is_disabled()
+    );
+}
+
+#[test]
+fn both_move_lines_are_off_while_the_search_has_text() {
+    let mut harness = main_window();
+    harness.state_mut().search = "s".to_owned();
+    harness.run_steps(STEPS);
+    // shop-staging is the first match.
+    click_at(
+        &mut harness,
+        Pos2::new(100.0, 181.0),
+        PointerButton::Secondary,
+    );
+    for label in ["Move up", "Move down"] {
+        assert!(harness.get_by_label(label).accesskit_node().is_disabled());
+    }
+    let before = names(&harness);
+    harness.get_by_label("Move down").click();
+    harness.run_steps(STEPS);
+    assert_eq!(names(&harness), before);
 }

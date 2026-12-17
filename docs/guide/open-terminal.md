@@ -103,6 +103,8 @@ These limits come from how the shell on the server reads the folder name.
 your login folder. Right-click a profile row (the buttons too) to select it and open a menu:
 **Open terminal** and **Open SFTP** do what the row's buttons do, **Edit…** opens Edit profile,
 **Duplicate** opens New profile filled with a copy (nothing is saved until you click Save),
+**Move up** and **Move down** move the profile one place in the list and save the new order at
+once (off at the ends of the list, and while the search box has text),
 **Copy ssh command** puts `ssh <name>` on the clipboard (the name PenSSH's ssh config gives the
 profile; the line is off for a key profile without a key file), **Copy address** puts
 `user@host` (`user@host:port` when the port is not 22) on the clipboard, and **Delete…** asks

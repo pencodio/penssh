@@ -308,6 +308,49 @@ fn a_broken_file_is_not_migrated() {
     assert!(!backup_path(&files.profiles).exists());
 }
 
+/// The ids of the store's profiles in order.
+fn ids(store: &ProfileStore) -> Vec<&str> {
+    store
+        .profiles()
+        .iter()
+        .map(|profile| profile.id.as_str())
+        .collect()
+}
+
+#[test]
+fn moving_a_profile_changes_the_saved_order_and_stops_at_the_ends() {
+    let folder = TempFolder::new("move");
+    let path = folder.0.join("profiles.toml");
+    let mut store = ProfileStore::open(path.clone(), KeySources::default());
+    for (id, name) in [("a", "web-01"), ("b", "web-02"), ("c", "web-03")] {
+        store.save_profile(profile(id, name)).unwrap();
+    }
+    assert_eq!(store.move_profile("b", -1), Ok(true));
+    assert_eq!(ids(&store), ["b", "a", "c"]);
+    assert_eq!(store.move_profile("b", -1), Ok(false));
+    assert_eq!(store.move_profile("c", 1), Ok(false));
+    assert_eq!(store.move_profile("gone", 1), Ok(false));
+    assert_eq!(store.move_profile("a", 1), Ok(true));
+    assert_eq!(ids(&store), ["b", "c", "a"]);
+    // The file has the new order.
+    let again = ProfileStore::open(path, KeySources::default());
+    assert_eq!(ids(&again), ["b", "c", "a"]);
+}
+
+#[test]
+fn a_failed_move_leaves_the_order_as_it_was() {
+    let folder = TempFolder::new("move-fail");
+    let path = folder.0.join("profiles.toml");
+    let mut store = ProfileStore::open(path.clone(), KeySources::default());
+    store.save_profile(profile("a", "web-01")).unwrap();
+    store.save_profile(profile("b", "web-02")).unwrap();
+    // A folder where the file goes makes the write fail.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(store.move_profile("b", -1).is_err());
+    assert_eq!(ids(&store), ["a", "b"]);
+}
+
 #[test]
 fn a_failed_backup_keeps_the_file_as_it_was() {
     let files = MigrationFiles::new("migrate-no-backup", "", "", &["id_rsa"]);

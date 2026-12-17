@@ -127,9 +127,12 @@ pub fn config_alias(profiles: &[Profile], id: &str) -> Result<String, &'static s
     if profile.login == Login::Key && profile.key_file.trim().is_empty() {
         return Err(NOT_IN_CONFIG_NO_KEY);
     }
+    // The key file stands for the identity file, which is the key's public file or the key file
+    // itself: either way a quote or control character in the key file path is left out.
     let entry = ConfigProfile {
         profile: profile.clone(),
-        identity_file: None,
+        identity_file: (profile.login == Login::Key)
+            .then(|| PathBuf::from(profile.key_file.trim())),
     };
     if !profile_is_safe(&entry) {
         return Err(NOT_IN_CONFIG_UNSAFE);

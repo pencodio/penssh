@@ -756,6 +756,9 @@ var profileRowMenu = menu([
   ['Edit…', '', '', ''],
   ['Duplicate', '', '', 'copy'],
   'sep',
+  ['Move up', '', '', ''],
+  ['Move down', '', '', ''],
+  'sep',
   ['Copy ssh command', '', '', ''],
   ['Copy address', '', '', ''],
   'sep',
@@ -764,7 +767,7 @@ var profileRowMenu = menu([
 
 screens.push({
   number: '1.1j', file: '1.1j-main-row-menu.html', title: 'Main window · Hosts, right-click on a profile', size: [900, 600],
-  description: 'Right-click on the profile row shop-staging, which the click selected. Open terminal and Open SFTP do what the row buttons do; Edit… opens Edit profile; Duplicate opens New profile filled with a copy (name "shop-staging copy"), nothing is saved until Save; Copy ssh command puts "ssh shop-staging" on the clipboard (the profile\'s Host name in PenSSH\'s generated ssh config; the line is off, with a tooltip, for a profile the config leaves out); Copy address puts the row\'s user@host[:port] text on the clipboard; Delete… asks first (screen 1.2c) and Cancel closes it. The hosts of ~/.ssh/config have no menu.',
+  description: 'Right-click on the profile row shop-staging, which the click selected. Open terminal and Open SFTP do what the row buttons do; Edit… opens Edit profile; Duplicate opens New profile filled with a copy (name "shop-staging copy"), nothing is saved until Save; Move up and Move down move the profile one place in the saved order and save at once (Move up is off on the first profile, Move down on the last, both while the search has text, with the tooltip "Clear the search to move profiles: it shows only some of them."; the row stays selected); Copy ssh command puts "ssh shop-staging" on the clipboard (the profile\'s Host name in PenSSH\'s generated ssh config; the line is off, with a tooltip, for a profile the config leaves out); Copy address puts the row\'s user@host[:port] text on the clipboard; Delete… asks first (screen 1.2c) and Cancel closes it. The hosts of ~/.ssh/config have no menu.',
   css: MAIN_CSS + '\n' + COLUMNS_CSS,
   body: mainWindow({ search: '', columns: { selected: 1 }, overlay: profileRowMenu })
 });

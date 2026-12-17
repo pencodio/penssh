@@ -5790,7 +5790,7 @@ a dialog is open does nothing; a right-click on another row while the menu is op
 
 ### Lines
 
-In this order, with a separator after each group:
+In this order, with a separator after each group (Open, Edit and Duplicate, Move, Copy, Delete):
 
 1. **Open terminal**: as the row's Terminal button (`profile_terminal`; a key profile without a
    key file opens Edit profile instead).
@@ -5802,16 +5802,27 @@ In this order, with a separator after each group:
    `(3)` when taken (`ProfileFields::duplicate_of`, which uses `profiles::unique_name`). Nothing
    is saved until Save, so Cancel leaves no copy. A saved password or key passphrase is not
    copied (secrets stay with the original); the key file path is.
-5. **Copy ssh command**: puts `ssh <alias>` on the clipboard, where the alias is the Host name
+5. **Move up** / **Move down**, their own group after Duplicate (owner, 2026-12-17, instead of drag
+   and drop): move the profile one place in the saved order of `profiles.toml`, which is the order
+   the Profiles card shows, and save at once (`ProfileStore::move_profile(id, offset)`, the
+   store's atomic write; a failed write leaves the order as it was and shows the banner "The
+   profile was not moved."). The moved row stays selected. Move up is off on the first profile,
+   Move down on the last. While the host search has text both are off, with the tooltip "Clear the
+   search to move profiles: it shows only some of them.", because the list shown is filtered.
+   The generated ssh config is written again by the usual change check (aliases of equal names
+   follow file order). No icons.
+6. **Copy ssh command**: puts `ssh <alias>` on the clipboard, where the alias is the Host name
    of the profile's block in the generated ssh config (M11, "Host names"), from
    `other_programs::generated_config::config_alias`. The generated config is always written
    (there is no switch), so the line is on unless the profile has no block: a key profile without
-   a key file and a profile whose host, user, ProxyJump or key file ssh would not read safely.
+   a key file and a profile whose host, user, ProxyJump or key file ssh would not read safely
+   (the same check `config_text` makes, the key file path with a quote or control character
+   included).
    Then the line is shown off with the tooltip from `config_alias`'s error text ("Not in
    PenSSH's ssh config: ..."). It copies nothing when a click arrives for such a profile.
-6. **Copy address**: puts the row's address text on the clipboard: `user@host`, `host` without a
+7. **Copy address**: puts the row's address text on the clipboard: `user@host`, `host` without a
    user, with `:port` only when the port is not 22 (`Profile::address`, the text of the row).
-7. **Delete…**, after a separator, red with the trash icon: opens the Delete profile
+8. **Delete…**, after a separator, red with the trash icon: opens the Delete profile
    confirmation of screen 1.2c (Cancel is the default). Without Edit profile under it, Cancel
    (and Escape) closes the dialog (`ProfileDialog::delete_only`); Delete removes the profile as
    it does from Edit profile.
@@ -5825,10 +5836,13 @@ icon.
   tooltip text (`NOT_IN_CONFIG_NO_KEY`, `NOT_IN_CONFIG_UNSAFE`) when the config has no block for
   the profile.
 - `ProfileFields::duplicate_of(profile, others) -> ProfileFields`.
+- `ProfileStore::move_profile(id, offset: isize) -> Result<bool, StoreError>`: Ok(true) when the
+  order changed and was saved, Ok(false) at an end or for an unknown id.
 
 ### Tests
 
-- Core: `config_alias` for the examples of "Host names" (clash suffix) and the two reasons;
+- Core: `move_profile` (up, down, at the ends, unknown id, saved order read back, failed write
+  keeps the order); `config_alias` for the examples of "Host names" (clash suffix) and the two reasons;
   `duplicate_of` with a taken name.
 - UI (`ui_tests/profile_menu.rs`): the right-click opens the lines in order and selects the row;
   a right-click on a button opens it too; the config card has none; each line does its thing

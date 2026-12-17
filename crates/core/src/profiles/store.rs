@@ -385,6 +385,29 @@ impl ProfileStore {
         self.write(profiles)
     }
 
+    /// Moves a profile some places up (negative) or down (positive) in the saved order and saves
+    /// the file. The move stops at the first and the last place.
+    ///
+    /// @param id the profile id.
+    /// @param offset places to move: -1 one up, 1 one down.
+    /// @return Ok(true) when the order changed, Ok(false) when nothing moved (unknown id, or
+    ///   already at the end); an error when the file could not be written, the order is then
+    ///   unchanged.
+    pub fn move_profile(&mut self, id: &str, offset: isize) -> Result<bool, StoreError> {
+        let Some(from) = self.profiles.iter().position(|profile| profile.id == id) else {
+            return Ok(false);
+        };
+        let last = self.profiles.len() - 1;
+        let to = from.saturating_add_signed(offset).min(last);
+        if to == from {
+            return Ok(false);
+        }
+        let mut profiles = self.profiles.clone();
+        let moved = profiles.remove(from);
+        profiles.insert(to, moved);
+        self.write(profiles).map(|()| true)
+    }
+
     /// Reads the file again when its modified time changed since the last read or write.
     ///
     /// @return true when the file was read again.
