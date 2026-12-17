@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0 - 2026-12-17
+
+- Quitting PenSSH while SFTP windows are open now asks first: **Quit PenSSH?** lists the open
+  windows. Terminals are not counted; they keep running after PenSSH quits.
+- The path suggestions under the address bar show up to 10 lines before they scroll (was 8).
+
 ## 0.4.0 - 2026-12-16
 
 - A profile no longer has its own terminal. Every terminal PenSSH opens uses **Default
