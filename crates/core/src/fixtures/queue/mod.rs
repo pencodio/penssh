@@ -400,46 +400,44 @@ pub fn queue_2_1g() -> (Vec<QueueRow>, QueueSummary) {
 }
 
 /// The Queue tab of screen 2.1h: three rows taken back from an earlier run, all paused. Their
-/// notes start with "interrupted", which the fixture window's Discard looks for.
+/// notes start with "interrupted", which the fixture window's Discard looks for. Like the rows
+/// core restores, they are not counted until resumed: no size, no file count, an empty bar.
 ///
 /// @return the rows and the summary as the mockup shows them.
 pub fn queue_2_1h() -> (Vec<QueueRow>, QueueSummary) {
-    let mut video = queue_row(
+    let video = restored_row(
         1,
         RowIcon::Upload,
         "VID_20261124_183001.mp4",
-        RowState::Paused,
-        (66_815_262, 222_717_542),
-        0,
-        "Paused",
+        "interrupted, 64.0 MB on the server",
     );
-    "interrupted, 64.0 MB on the server".clone_into(&mut video.note);
-    let mut folder = queue_row(
-        2,
-        RowIcon::Upload,
-        "Holiday/ (37 of 128 files)",
-        RowState::Paused,
-        (198_935_839, 641_728_512),
-        0,
-        "Paused",
-    );
-    "interrupted".clone_into(&mut folder.note);
-    set_files(&mut folder, 37, 128);
-    let mut backup = queue_row(
+    let folder = restored_row(2, RowIcon::Upload, "Holiday/", "interrupted");
+    let backup = restored_row(
         3,
         RowIcon::Download,
         "backup-2026-12-08.sql.gz",
-        RowState::Paused,
-        (283_467_841, 1_288_490_189),
-        0,
-        "Paused",
+        "interrupted, 264 MB on this PC",
     );
-    "interrupted, 264 MB on this PC".clone_into(&mut backup.note);
     let rows = vec![video, folder, backup];
     let summary = summary_of(&rows, false);
     (rows, summary)
 }
 
+/// Builds a row taken back from an earlier run and not resumed yet (screen 2.1h).
+///
+/// @param id the row id.
+/// @param icon upload or download.
+/// @param name the name.
+/// @param note the "interrupted" note.
+/// @return the row.
+fn restored_row(id: u64, icon: RowIcon, name: &str, note: &str) -> QueueRow {
+    let mut row = queue_row(id, icon, name, RowState::Paused, (0, 0), 0, "Paused");
+    note.clone_into(&mut row.note);
+    row.size.clear();
+    row.files_total = 0;
+    row.files_known = false;
+    row
+}
 /// The Queue tab of screen 2.1i: a done row of an earlier batch, then a new batch of four
 /// folders being counted: one counted and waiting, one that could not be read, one counting
 /// and one waiting for its turn.
@@ -528,7 +526,7 @@ mod tests {
         );
         assert_eq!(
             texts(queue_2_1h().1),
-            text("37 of 130 files · 3 paused", "28 %", false)
+            text("0 of 0 files · 3 paused", "0 %", false)
         );
         assert_eq!(
             texts(queue_2_1i().1),

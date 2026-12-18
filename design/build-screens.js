@@ -1763,11 +1763,11 @@ screens.push({
 
 var restoredQueue = {
   jobs: [
-    ['wait', 'VID_20261124_183001.mp4', 0.30, '212.4 MB', '', 'Paused', pauseCancel(true), 'interrupted, 64.0 MB on the server'],
-    ['wait', 'Holiday/ (37 of 128 files)', 0.31, '612 MB', '', 'Paused', pauseCancel(true), 'interrupted'],
-    ['wait', 'backup-2026-12-08.sql.gz', 0.22, '1.2 GB', '', 'Paused', pauseCancel(true), 'interrupted, 264 MB on this PC', 'download']
+    ['wait', 'VID_20261124_183001.mp4', 0, '', '', 'Paused', pauseCancel(true), 'interrupted, 64.0 MB on the server'],
+    ['wait', 'Holiday/', 0, '', '', 'Paused', pauseCancel(true), 'interrupted'],
+    ['wait', 'backup-2026-12-08.sql.gz', 0, '', '', 'Paused', pauseCancel(true), 'interrupted, 264 MB on this PC', 'download']
   ],
-  summary: '37 of 130 files · 3 paused · <span style="display:inline-block;width:90px" class="bar"><i style="width:28%"></i></span> 28 %',
+  summary: '0 of 0 files · 3 paused · <span style="display:inline-block;width:90px" class="bar"><i style="width:0%"></i></span> 0 %',
   buttons: '<span class="btn btn-s">' + icon('play', 14) + 'Resume all</span><span class="btn btn-s btn-off">Clear finished</span>'
 };
 

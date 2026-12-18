@@ -1813,8 +1813,9 @@ again from byte 0. Closing the window stops every job and removes the local part
   hosts end the sentence with "and <n> more") and an x that hides it until the next start.
 - **When the host's SFTP window opens** (from the banner or as usual) it takes every left-over
   journal of its host key: the rows come back **Paused** with the note "interrupted", plus
-  ", <size> on the server" or ", <size> on this PC" when a part file was recorded (2.1h), and
-  the info banner "<n> transfers to <title> did not finish last time. They go on from where
+  ", <size> on the server" or ", <size> on this PC" when a part file was recorded (2.1h). They
+  are not counted until resumed: no size, no file count and an empty bar, and the summary
+  counts no files for them ("0 of 0 files · 3 paused", "0 %"). The window shows the info banner "<n> transfers to <title> did not finish last time. They go on from where
   they stopped." with **Discard** and **Resume all** (primary). Nothing starts by itself.
   Resume all (also in the Queue header) resumes them once connected. The banner closes on
   either button or when no restored row is left.
