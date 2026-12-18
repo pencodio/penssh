@@ -41,6 +41,7 @@ use penssh_core::transfer::queue::{self, QueueRow, QueueSummary};
 
 use crate::main_window::quit::BusyWindow;
 use crate::sftp::archive_dialogs::ArchiveDialog;
+use crate::sftp::bottom_resize::{self, BottomHeight};
 use crate::sftp::clipboard::{Clipboard, ClipboardLink, CutSeen};
 use crate::sftp::explorer_drag::{DragOutcome, Shell};
 use crate::sftp::explorer_drop;
@@ -49,6 +50,7 @@ use crate::sftp::pane::{KeyOutcome, Opened, Pane, group_thousands};
 use crate::sftp::pane_view::{self, PaneEvent, PaneLook, PaneView};
 use crate::sftp::paste_dialog::{self, PasteClash};
 use crate::sftp::permissions_dialog::{self, PermissionsDialog};
+use crate::sftp::queue_follow::QueueFollow;
 use crate::sftp::queue_view;
 use crate::sftp::restored::{self, BannerButton, DiscardAnswer};
 use crate::sftp::transfer_dialogs::{
@@ -79,9 +81,6 @@ mod preview;
 
 pub(crate) use connect_dialogs::{host_key_changed_body, host_key_new_body};
 use describe::{describe, describe_paths};
-
-/// The height of the bottom panel with its border (`.bottom`).
-const BOTTOM_HEIGHT: f32 = 172.0;
 
 /// The height of the status bar at the bottom of the window (`.statusbar`).
 const STATUS_BAR_HEIGHT: f32 = 28.0;
@@ -262,6 +261,10 @@ pub struct SftpWindow {
     cut_seen: [CutSeen; 2],
     /// The tab shown in the bottom panel.
     pub bottom_tab: BottomTab,
+    /// The height of the bottom panel, as the user set it.
+    bottom_height: BottomHeight,
+    /// Whether the Queue tab's list follows the work.
+    queue_follow: QueueFollow,
     drag: Option<Drag>,
     /// Files from Explorer hovering the window, looked at once when they come in.
     explorer: Option<ExplorerHover>,
@@ -364,6 +367,8 @@ impl SftpWindow {
             clip: ClipboardLink::join(Clipboard::new(), None),
             cut_seen: [CutSeen::default(), CutSeen::default()],
             bottom_tab: BottomTab::Queue,
+            bottom_height: BottomHeight::default(),
+            queue_follow: QueueFollow::default(),
             drag: None,
             explorer: None,
             #[cfg(test)]
@@ -641,8 +646,10 @@ impl SftpWindow {
             self.restored_banner(ui, banner);
             top = banner.bottom();
         }
+        let room = status_bar.top() - 12.0 - (top + 12.0);
+        let bottom_height = bottom_resize::shown_height(self.bottom_height.saved(), room);
         let bottom = Rect::from_min_max(
-            Pos2::new(whole.left() + 12.0, status_bar.top() - 12.0 - BOTTOM_HEIGHT),
+            Pos2::new(whole.left() + 12.0, status_bar.top() - 12.0 - bottom_height),
             Pos2::new(whole.right() - 12.0, status_bar.top() - 12.0),
         );
         let panes = Rect::from_min_max(
@@ -685,6 +692,9 @@ impl SftpWindow {
         self.handle_pane_events(ui.ctx(), Side::Remote, events);
 
         self.bottom_panel(ui, bottom);
+        if self.bottom_height.handle(ui, bottom, room) {
+            ui.ctx().request_repaint();
+        }
         // A dialog that opens now (a file-exists question) ends a drag before it can drop.
         self.follow_file_exists();
         self.drag_and_drop(ui);

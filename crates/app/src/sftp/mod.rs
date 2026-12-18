@@ -2,6 +2,7 @@
 //! tabs, and its dialogs.
 
 pub mod archive_dialogs;
+pub mod bottom_resize;
 pub mod clipboard;
 pub mod explorer_drag;
 pub mod explorer_drop;
@@ -11,6 +12,7 @@ pub mod pane_view;
 pub mod paste_dialog;
 pub mod path_suggest;
 pub mod permissions_dialog;
+pub mod queue_follow;
 pub mod queue_view;
 pub mod restored;
 pub mod transfer_dialogs;

@@ -200,6 +200,10 @@ var SFTP_CSS = [
   ".bottom{height:170px;flex:none;margin:12px;background:#FFFFFF;border:1px solid #E7E6E0;border-radius:10px;display:flex;flex-direction:column;overflow:hidden}",
   ".tabs{display:flex;align-items:center;gap:10px;padding:8px 10px;border-bottom:1px solid #EFEEE8}",
   ".bottom .empty{flex:1;margin:10px}",
+  ".vgrip{height:0;flex:none;position:relative}",
+  ".vgrip i{position:absolute;left:50%;top:4px;width:40px;height:4px;margin-left:-20px;border-radius:2px;background:#C9C8C1}",
+  ".qlist{flex:1;min-height:0;overflow:hidden;position:relative}",
+  ".qlist .follow{position:absolute;right:148px;bottom:6px}",
   ".job{display:grid;grid-template-columns:18px minmax(0,1fr) 150px 64px 74px 60px 64px;gap:10px;align-items:center;height:30px;padding:0 12px;font-size:13px;border-top:1px solid #EFEEE8}",
   ".job:first-child{border-top:0}",
   ".job .nm2{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
@@ -417,8 +421,10 @@ function sftpWindow(o) {
       '<div class="empty hatch"><span>No transfers. Drag files between the panes, or use Upload and Download.</span></div></div>';
   }
 
+  // A grip in the 12-point gap above the bottom panel: drag it to resize the panel, double-click
+  // for the default height (172 points).
   return '<div class="window">' + (o.banner || '') + '<div class="panes">' + localPane + remotePane + '</div>' +
-    bottom + statusBar + (o.overlay || '') + '</div>';
+    '<div class="vgrip" title="Drag to resize the panel, double-click to reset"><i></i></div>' + bottom + statusBar + (o.overlay || '') + '</div>';
 }
 
 /**
@@ -426,6 +432,7 @@ function sftpWindow(o) {
  * @param {object} q - optional: jobs (each [state, name, progress, size, speed, status, action,
  *   note, icon]; state 'ok', 'run', 'err', 'wait' or 'edit'; an action that starts with '<' is
  *   drawn as given), summary (HTML after the tabs), buttons (HTML of the header buttons).
+ *   follow (true draws the Follow button of a list that does not follow the work).
  *   Without it the panel of screen 2.1b is drawn.
  * @returns {string} HTML of the panel.
  */
@@ -465,7 +472,9 @@ function queuePanel(q) {
     '<div class="seg" role="tablist" aria-label="Bottom panel"><span class="on" role="tab" aria-selected="true">Queue <span class="count" style="color:#E8EEFB">' + jobs.length + '</span></span><span role="tab" aria-selected="false">Log</span></div>' +
     '<span class="small muted" style="display:flex;align-items:center;gap:8px">' + summary + '</span>' +
     '<span style="flex:1"></span>' + (o.buttons || '<span class="btn btn-s">Retry failed</span><span class="btn btn-s">Clear finished</span>') + '</div>' +
-    '<div style="flex:1;min-height:0;overflow:hidden">' + rows + '</div></div>';
+    '<div class="qlist">' + rows +
+    // Shown only while the list does not follow the work (the user scrolled by hand).
+    (o.follow ? '<span class="btn btn-t follow" title="Scroll to the work in progress">Follow</span>' : '') + '</div></div>';
 }
 
 /**
@@ -1159,8 +1168,8 @@ screens.push({
 
 screens.push({
   number: '2.1b', file: '2.1b-sftp-queue.html', title: 'SFTP · Queue', size: [1100, 640],
-  description: 'SFTP window, Queue tab with transfers running, one done, one failed, one waiting.',
-  css: SFTP_CSS, body: sftpWindow({ status: 'connected', bottom: 'queue' })
+  description: 'SFTP window, Queue tab with transfers running, one done, one failed, one waiting. The list is scrolled by hand, so it does not follow the work and shows a Follow button at its bottom right corner. A grip in the gap above the bottom panel resizes the panel (drag; double-click resets it to 172 points).',
+  css: SFTP_CSS, body: sftpWindow({ status: 'connected', bottom: 'queue', queue: { follow: true } })
 });
 
 screens.push({
@@ -1192,7 +1201,7 @@ screens.push({
 });
 
 var editQueue = {
-  jobs: [
+  follow: true,  jobs: [
     ['edit', 'config.php', 1.0, '3.4 KB', '', 'Saved 12:47', 'Stop', 'open for editing, saves are uploaded', 'eye'],
     ['ok', 'invoice-2026-11.pdf', 1.0, '182 KB', '', 'Done', '', '', 'download'],
     ['run', '412 files (226 of 412, tar stream)', 0.55, '96.3 MB', '8.2 MB/s', '5 s', 'Cancel'],

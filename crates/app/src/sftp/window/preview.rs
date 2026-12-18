@@ -141,6 +141,7 @@ impl SftpWindow {
             "2.1b" => {
                 let (rows, summary) = fixtures::queue_2_1b(false);
                 self.show_fixture_queue(rows, summary);
+                self.queue_follow.stop();
             }
             "2.1c" => {
                 let (rows, summary) = fixtures::queue_2_1b(false);
@@ -150,6 +151,7 @@ impl SftpWindow {
             "2.1f" => {
                 let (rows, summary) = fixtures::queue_2_1f();
                 self.show_fixture_queue(rows, summary);
+                self.queue_follow.stop();
             }
             "2.1g" => {
                 let (rows, summary) = fixtures::queue_2_1g();
@@ -171,6 +173,7 @@ impl SftpWindow {
             "2.2b" => {
                 let (rows, summary) = fixtures::queue_2_1f();
                 self.show_fixture_queue(rows, summary);
+                self.queue_follow.stop();
                 self.edit_snapshot(|snapshot| {
                     snapshot.edit_changed = Some(fixtures::edit_changed_question());
                 });
@@ -198,6 +201,7 @@ impl SftpWindow {
             "2.10" => {
                 let (rows, summary) = fixtures::queue_2_1f();
                 self.show_fixture_queue(rows, summary);
+                self.queue_follow.stop();
                 // The mockup adds two running compress or extract jobs to the close warning.
                 self.edit_snapshot(|snapshot| snapshot.busy.archives = 2);
                 self.allow_close(ctx);

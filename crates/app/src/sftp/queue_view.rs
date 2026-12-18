@@ -1,4 +1,4 @@
-// Design screens: 2.1b, 2.1f, 2.1g, 2.1h, 2.5, 2.5b, 2.19, 2.21, 2.22 (the delete rows, the Queue tab, its summary line, the
+// Design screens: 2.1b (also the Follow button), 2.1f, 2.1g, 2.1h, 2.5, 2.5b, 2.19, 2.21, 2.22 (the delete rows, the Queue tab, its summary line, the
 // Pause and Resume buttons of the rows and the Pause all / Resume all button of the header).
 
 //! The Queue tab of the SFTP window: the summary next to the tabs, the Pause all / Resume all,
@@ -14,6 +14,7 @@ use penssh_core::transfer::queue::{
     AllButton, QueueRow, QueueSummary, RowButton, RowIcon, RowId, RowState, all_button,
 };
 
+use crate::sftp::queue_follow::{QueueFollow, follow_target, offset_of};
 use crate::ui::icons::Icon;
 use crate::ui::pen::{self, Button, ButtonSize};
 use crate::ui::theme::theme;
@@ -21,6 +22,13 @@ use crate::ui::theme::theme;
 /// The tooltip of a Resume button that cannot be used yet: the row stopped because the
 /// connection was lost, and it goes on by itself once the connection is back.
 pub const WAITING_FOR_CONNECTION: &str = "Waiting for the connection";
+
+/// The width of the Follow button, in points.
+const FOLLOW_WIDTH: f32 = 60.0;
+
+/// How far the Follow button is from the right edge of the list: over the speed column, so the
+/// status and the buttons of the last row stay visible.
+const FOLLOW_RIGHT: f32 = 148.0;
 
 /// A button of the Queue tab's header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,16 +219,26 @@ pub fn header_buttons(ui: &mut Ui, rows: &[QueueRow]) -> Option<QueueTool> {
     tool
 }
 
-/// Draws the transfers of the Queue tab (`.job`); only the rows in view are laid out.
+/// Draws the transfers of the Queue tab (`.job`); only the rows in view are laid out. While
+/// `follow` follows, the list scrolls so the first row with work left is at the top; the
+/// user's own scrolling stops that and shows the Follow button.
 ///
 /// @param ui the window.
 /// @param rect the tab body.
 /// @param rows the transfers.
+/// @param follow whether the list follows the work; updated from this frame's scrolling.
 /// @return the row button that was clicked, if any.
-pub fn tab(ui: &mut Ui, rect: Rect, rows: &[QueueRow]) -> Option<RowAction> {
+pub fn tab(
+    ui: &mut Ui,
+    rect: Rect,
+    rows: &[QueueRow],
+    follow: &mut QueueFollow,
+) -> Option<RowAction> {
     let theme = theme();
     // Each row has a 1-point line on top of its 30 points (`.job` border-top).
     let height = theme.queue_row_height + 1.0;
+    let target =
+        follow_target(rows).map(|index| offset_of(index, height, rows.len(), rect.height()));
     let mut action = None;
     pen::place(
         ui,
@@ -228,26 +246,49 @@ pub fn tab(ui: &mut Ui, rect: Rect, rows: &[QueueRow]) -> Option<RowAction> {
         egui::Layout::top_down(egui::Align::Min),
         "queue",
         |ui| {
-            ScrollArea::vertical()
+            let mut area = ScrollArea::vertical()
                 .id_salt("queue-rows")
-                .auto_shrink(false)
-                .show_rows(ui, height, rows.len(), |ui, range| {
-                    ui.spacing_mut().item_spacing = Vec2::ZERO;
-                    for index in range {
-                        let Some(row) = rows.get(index) else {
-                            continue;
-                        };
-                        let (line, _) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), height),
-                            Sense::hover(),
-                        );
-                        if let Some(clicked) = queue_row(ui, line, row, index) {
-                            action = Some(clicked);
-                        }
+                .auto_shrink(false);
+            if let (true, Some(target)) = (follow.following(), target) {
+                area = area.vertical_scroll_offset(target);
+            }
+            let output = area.show_rows(ui, height, rows.len(), |ui, range| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                for index in range {
+                    let Some(row) = rows.get(index) else {
+                        continue;
+                    };
+                    let (line, _) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), height),
+                        Sense::hover(),
+                    );
+                    if let Some(clicked) = queue_row(ui, line, row, index) {
+                        action = Some(clicked);
                     }
-                });
+                }
+            });
+            follow.after_frame(target, output.state.clamped_offset().y);
         },
     );
+    if !follow.following() {
+        let button = Rect::from_min_size(
+            Pos2::new(
+                rect.right() - FOLLOW_RIGHT - FOLLOW_WIDTH,
+                rect.bottom() - 30.0,
+            ),
+            Vec2::new(FOLLOW_WIDTH, theme.tiny_button_height),
+        );
+        let clicked = pen::place(ui, button, pen::row(), "queue-follow", |ui| {
+            Button::new("Follow")
+                .size(ButtonSize::Tiny)
+                .show(ui)
+                .on_hover_text("Scroll to the work in progress")
+                .clicked()
+        });
+        if clicked {
+            follow.resume();
+        }
+    }
     action
 }
 

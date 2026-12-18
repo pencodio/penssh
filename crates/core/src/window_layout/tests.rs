@@ -108,12 +108,16 @@ fn the_file_is_written_and_read_back() {
             name_width: 210.5,
             login_width: 96.0,
         },
+        sftp_panel: SftpPanel {
+            bottom_height: 233.5,
+        },
     };
     let text = layout.to_toml();
     assert!(text.starts_with(
         "# Window positions of PenSSH. Written by PenSSH; delete the file to reset them.\n"
     ));
     assert!(text.contains("[main]") && text.contains("[sftp]") && text.contains("[hosts]"));
+    assert!(text.contains("[sftp_panel]"));
     assert_eq!(WindowLayout::from_toml(&text, &MINIMUMS), Ok(layout));
 }
 
@@ -153,6 +157,7 @@ fn a_wrong_value_in_sftp_keeps_main() {
         main: Some(good),
         sftp: Some(good),
         hosts: HostColumns::default(),
+        sftp_panel: SftpPanel::default(),
     }
     .to_toml();
     text = text.replace("[sftp]\nx = 1", "[sftp]\nx = \"left\"");
@@ -178,6 +183,7 @@ fn bad_numbers_and_missing_keys_drop_only_that_entry() {
             main: Some(saved_at(0, 0)),
             sftp: None,
             hosts: HostColumns::default(),
+            sftp_panel: SftpPanel::default(),
         }
         .to_toml();
         for line in good.lines() {
@@ -206,6 +212,7 @@ fn sizes_below_the_minimum_are_raised() {
         main: Some(small),
         sftp: Some(small),
         hosts: HostColumns::default(),
+        sftp_panel: SftpPanel::default(),
     };
     let read = WindowLayout::from_toml(&layout.to_toml(), &MINIMUMS).unwrap();
     let main = read.main.unwrap();
@@ -221,6 +228,7 @@ fn unknown_tables_and_keys_are_ignored() {
         main: Some(saved_at(3, 4)),
         sftp: None,
         hosts: HostColumns::default(),
+        sftp_panel: SftpPanel::default(),
     }
     .to_toml();
     text.push_str("future = true\n[terminal]\nx = 1\n");
@@ -282,6 +290,7 @@ fn a_broken_hosts_table_keeps_main_and_sftp() {
         main: Some(good),
         sftp: Some(roomy(7, 8)),
         hosts: HostColumns::default(),
+        sftp_panel: SftpPanel::default(),
     }
     .to_toml();
     let start = text.find("\n[hosts]").unwrap();
@@ -651,6 +660,7 @@ fn the_saver_writes_the_newest_layout() {
             main: Some(saved_at(step, 0)),
             sftp: None,
             hosts: HostColumns::default(),
+            sftp_panel: SftpPanel::default(),
         });
     }
     drop(saver);
@@ -668,6 +678,7 @@ fn dropping_the_saver_writes_what_is_pending() {
         main: None,
         sftp: Some(roomy(7, 8)),
         hosts: HostColumns::default(),
+        sftp_panel: SftpPanel::default(),
     });
     drop(saver);
     let read = read_layout(Some(&path), &MINIMUMS);
@@ -687,6 +698,7 @@ fn a_failed_write_is_reported_once() {
         main: Some(saved_at(1, 1)),
         sftp: None,
         hosts: HostColumns::default(),
+        sftp_panel: SftpPanel::default(),
     };
     saver.save(layout);
     let first = wait_for_error(&saver).unwrap();
@@ -708,4 +720,34 @@ fn wait_for_error(saver: &LayoutSaver) -> Option<String> {
         std::thread::sleep(Duration::from_millis(10));
     }
     None
+}
+
+/// Reads a file that holds only the given `[sftp_panel]` lines.
+fn panel_from(lines: &str) -> SftpPanel {
+    let text = format!("[sftp_panel]\n{lines}\n");
+    WindowLayout::from_toml(&text, &MINIMUMS)
+        .unwrap()
+        .sftp_panel
+}
+
+#[test]
+fn an_old_file_without_the_sftp_panel_table_gets_the_default_height() {
+    let layout = WindowLayout::from_toml("[hosts]\nname_width = 150\n", &MINIMUMS).unwrap();
+    assert_eq!(layout.sftp_panel.bottom_height, 172.0);
+}
+
+#[test]
+fn a_wrong_bottom_height_is_the_default() {
+    for line in [
+        "",
+        "bottom_height = \"tall\"",
+        "bottom_height = nan",
+        "bottom_height = inf",
+        "bottom_height = 59",
+        "bottom_height = 4001",
+        "bottom_height = -5",
+    ] {
+        assert_eq!(panel_from(line).bottom_height, 172.0, "{line}");
+    }
+    assert_eq!(panel_from("bottom_height = 240").bottom_height, 240.0);
 }

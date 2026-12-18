@@ -28,6 +28,8 @@ pub enum SftpEvent {
     Action(SftpAction),
     /// The window's layout is due to be saved.
     Layout(SavedWindow),
+    /// The user set the bottom panel's height: the app saves it for all SFTP windows.
+    BottomHeight(f32),
     /// The window closed: the app stops showing it.
     Closed,
 }
@@ -268,6 +270,9 @@ fn draw_window(
         }
         if let Some(action) = window.show(ui) {
             handed_back.push(SftpEvent::Action(action));
+        }
+        if let Some(height) = window.take_bottom_height_to_save() {
+            handed_back.push(SftpEvent::BottomHeight(height));
         }
         // With work left, the close request is cancelled and the window asks first (screen
         // 2.10). The app drops a closed window, which ends the connection.

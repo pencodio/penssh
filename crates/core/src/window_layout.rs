@@ -180,6 +180,30 @@ impl Default for HostColumns {
     }
 }
 
+/// The default height of the bottom panel (Queue and Log) of an SFTP window, in points.
+pub const SFTP_BOTTOM_DEFAULT_HEIGHT: f32 = 172.0;
+
+/// The lowest height of the bottom panel read from the file, in points.
+pub const SFTP_BOTTOM_MIN_HEIGHT: f32 = 60.0;
+
+/// The highest height of the bottom panel read from the file, in points.
+pub const SFTP_BOTTOM_MAX_HEIGHT: f32 = 4000.0;
+
+/// What the user set in the SFTP windows (the `[sftp_panel]` table). All windows share it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SftpPanel {
+    /// The height of the bottom panel with its border, in points.
+    pub bottom_height: f32,
+}
+
+impl Default for SftpPanel {
+    fn default() -> SftpPanel {
+        SftpPanel {
+            bottom_height: SFTP_BOTTOM_DEFAULT_HEIGHT,
+        }
+    }
+}
+
 /// What the file holds.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct WindowLayout {
@@ -189,6 +213,8 @@ pub struct WindowLayout {
     pub sftp: Option<SavedWindow>,
     /// The `[hosts]` table: the column widths of the host lists.
     pub hosts: HostColumns,
+    /// The `[sftp_panel]` table: the height of the SFTP windows' bottom panel.
+    pub sftp_panel: SftpPanel,
 }
 
 impl WindowLayout {
@@ -216,7 +242,7 @@ impl WindowLayout {
 
     /// The text of the file.
     ///
-    /// @return the header line, one table per entry and the `[hosts]` table.
+    /// @return the header line, one table per entry, the `[hosts]` and the `[sftp_panel]` table.
     pub fn to_toml(&self) -> String {
         let mut text = String::from(HEADER);
         for (name, entry) in [("main", self.main), ("sftp", self.sftp)] {
@@ -238,6 +264,10 @@ impl WindowLayout {
         text.push_str(&format!(
             "\n[hosts]\nname_width = {:?}\nlogin_width = {:?}\n",
             self.hosts.name_width, self.hosts.login_width,
+        ));
+        text.push_str(&format!(
+            "\n[sftp_panel]\nbottom_height = {:?}\n",
+            self.sftp_panel.bottom_height,
         ));
         text
     }
@@ -261,6 +291,7 @@ impl WindowLayout {
                 .get("sftp")
                 .and_then(|table| read_entry(table, minimums.sftp)),
             hosts: read_host_columns(root.get("hosts")),
+            sftp_panel: read_sftp_panel(root.get("sftp_panel")),
         })
     }
 }
@@ -394,6 +425,22 @@ fn read_host_columns(value: Option<&toml::Value>) -> HostColumns {
         name_width: width("name_width", defaults.name_width),
         login_width: width("login_width", defaults.login_width),
     }
+}
+
+/// Reads the `[sftp_panel]` table.
+///
+/// @param value the table's value, or None when the file has no such table.
+/// @return the panel; a height that is missing, not a number, not finite or outside
+///   [`SFTP_BOTTOM_MIN_HEIGHT`] to [`SFTP_BOTTOM_MAX_HEIGHT`] is the default.
+fn read_sftp_panel(value: Option<&toml::Value>) -> SftpPanel {
+    let bottom_height = value
+        .and_then(toml::Value::as_table)
+        .and_then(|table| number(table, "bottom_height"))
+        .filter(|height| {
+            (f64::from(SFTP_BOTTOM_MIN_HEIGHT)..=f64::from(SFTP_BOTTOM_MAX_HEIGHT)).contains(height)
+        })
+        .map_or(SFTP_BOTTOM_DEFAULT_HEIGHT, to_points);
+    SftpPanel { bottom_height }
 }
 
 /// The result of reading the file.

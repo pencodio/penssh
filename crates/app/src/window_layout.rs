@@ -434,6 +434,21 @@ impl WindowPlaces {
         self.save();
     }
 
+    /// The height of the SFTP windows' bottom panel now.
+    ///
+    /// @return the height in points.
+    pub fn sftp_bottom_height(&self) -> f32 {
+        self.layout.sftp_panel.bottom_height
+    }
+
+    /// Records the SFTP windows' bottom panel height and hands the whole file to the writer.
+    ///
+    /// @param height the height in points.
+    pub fn store_sftp_bottom_height(&mut self, height: f32) {
+        self.layout.sftp_panel.bottom_height = height;
+        self.save();
+    }
+
     /// Records the host list column widths and hands the whole file to the writer.
     ///
     /// @param hosts the widths.

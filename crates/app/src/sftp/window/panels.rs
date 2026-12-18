@@ -53,6 +53,28 @@ enum LogTool {
 }
 
 impl SftpWindow {
+    /// Sets the bottom panel's height read from the layout file when the window opens.
+    ///
+    /// @param height the saved height in points.
+    pub fn set_bottom_height(&mut self, height: f32) {
+        self.bottom_height.set(height);
+    }
+
+    /// Takes the bottom panel's height after the user dragged its handle or reset it.
+    ///
+    /// @return the height to save, or None when nothing changed.
+    pub fn take_bottom_height_to_save(&mut self) -> Option<f32> {
+        self.bottom_height.take_to_save()
+    }
+
+    /// Whether the Queue tab's list follows the work (tests).
+    ///
+    /// @return true while it follows.
+    #[cfg(test)]
+    pub fn queue_following(&self) -> bool {
+        self.queue_follow.following()
+    }
+
     // ------------------------------------------------------------------ status bar and banners
 
     /// Draws the status bar at the bottom of the window: what waits on the clipboard at the
@@ -520,7 +542,7 @@ impl SftpWindow {
                 body.shrink(10.0),
                 "No transfers. Drag files between the panes, or use Upload and Download.",
             );
-        } else if let Some(action) = queue_view::tab(ui, body, &queue) {
+        } else if let Some(action) = queue_view::tab(ui, body, &queue, &mut self.queue_follow) {
             self.handle.send(action.command());
         }
     }

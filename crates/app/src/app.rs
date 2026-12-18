@@ -215,6 +215,7 @@ impl PensshApp {
             ),
         };
         window.share_clipboard(self.clipboard.clone(), notify);
+        window.set_bottom_height(self.places.sftp_bottom_height());
         let newest_open = self
             .sftp_windows
             .iter()
@@ -409,6 +410,7 @@ impl PensshApp {
                     };
                     self.main.local_terminal(origin);
                 }
+                SftpEvent::BottomHeight(height) => self.places.store_sftp_bottom_height(height),
                 SftpEvent::Layout(saved) => self.store_layout(WindowKind::Sftp, Some(saved)),
                 SftpEvent::Closed => self.sftp_windows.retain(|open| open.id() != id),
             }

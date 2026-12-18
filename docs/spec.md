@@ -546,6 +546,26 @@ page and one connection shared by windows of the same host stay for later (brief
   the total speed and the time left ("about 3 min left", "12 s left"). While disconnected the
   speed and time are replaced by "paused" (screens 2.5, 2.5b). Editing rows are not transfers.
   The Queue tab's count is the number of rows.
+- **The list follows the work** (screen 2.1b): the Queue tab's list scrolls so the first row
+  with work left (not Done, Failed, Cancelled or Editing) is at the top, so finished rows do not
+  push the running ones out of view; a row that is Asking (a file-exists question waits) is
+  followed instead, it needs the user. The order of the rows does not change and finished rows
+  are not hidden. Scrolling by hand (wheel or scrollbar) stops the following so the view does not
+  jump, and a small `Follow` button shows at the bottom right of the list (over the speed column); clicking it, or
+  scrolling back until the followed row is at the top, follows again. It is per SFTP window, in
+  memory only, starts on, and applies to the Queue tab only. UI: `sftp/queue_follow.rs`
+  (`follow_target(&[QueueRow]) -> Option<usize>`, `QueueFollow`).
+- **The bottom panel is resizable** (screen 2.1b): dragging the 12-point gap between the panes
+  and the bottom panel (Queue and Log) changes the panel's height, with a vertical-resize cursor;
+  a double-click on the gap resets it to 172. The panel keeps at least the tab bar and about three
+  queue rows (140 points) and leaves the panes about 200 points; a window too small for the saved
+  height shows a smaller panel and keeps the saved value. One height is saved for all SFTP
+  windows, in the `[sftp_panel]` table of `windows.toml` (`bottom_height = 172.0`, points),
+  written when the drag ends. A missing table, or a value that is missing, not a number, not
+  finite or outside 60 to 4000, is 172, so older files still load. Core:
+  `window_layout::SftpPanel { bottom_height }` (`Default` 172) in `WindowLayout.sftp_panel`;
+  the app sends the new value with `WindowPlaces::store_sftp_bottom_height` and reads it with
+  `sftp_bottom_height` when a window opens. UI: `sftp/bottom_resize.rs`.
 - **Parallel limit**: at most `parallel` files or tar streams run at once in a window, taken in
   row order; one row may use all slots (a folder sends several of its files at once). Checking
   runs for one row at a time, ahead of the slots. Opening a remote file starts at once, outside
