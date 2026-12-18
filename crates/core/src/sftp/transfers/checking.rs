@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 
 use super::Checked;
 use crate::entry::{Entry, EntryKind};
@@ -19,10 +20,12 @@ use crate::transfer::walk::{self, WalkEntry, WalkKind, Walked};
 ///
 /// @param sftp the window's first session.
 /// @param request the row.
+/// @param found counts the files found while the sources are walked.
 /// @return the planned files and folders, or why the destination could not be listed.
 pub(super) async fn check<S: RemoteFs + Send + 'static>(
     sftp: &Arc<S>,
     request: RowRequest,
+    found: Arc<AtomicUsize>,
 ) -> Result<Checked, String> {
     let direction = request.direction;
     let walked = match direction {
@@ -31,7 +34,7 @@ pub(super) async fn check<S: RemoteFs + Send + 'static>(
             tokio::task::spawn_blocking(move || {
                 let mut all = Walked::default();
                 for source in sources {
-                    let one = walk::walk_local(std::path::Path::new(&source));
+                    let one = walk::walk_local_counted(std::path::Path::new(&source), &found);
                     all.entries.extend(one.entries);
                     all.skipped.extend(one.skipped);
                 }
@@ -43,7 +46,7 @@ pub(super) async fn check<S: RemoteFs + Send + 'static>(
         Direction::Download => {
             let mut all = Walked::default();
             for source in &request.sources {
-                let one = walk::walk_remote(sftp, source).await;
+                let one = walk::walk_remote_counted(sftp, source, &found).await;
                 all.entries.extend(one.entries);
                 all.skipped.extend(one.skipped);
             }

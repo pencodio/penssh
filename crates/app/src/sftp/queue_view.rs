@@ -1,4 +1,4 @@
-// Design screens: 2.1b (also the Follow button), 2.1f, 2.1g, 2.1h, 2.5, 2.5b, 2.19, 2.21, 2.22 (the delete rows, the Queue tab, its summary line, the
+// Design screens: 2.1b (also the Follow button), 2.1f, 2.1g, 2.1h, 2.1i, 2.5, 2.5b, 2.19, 2.21, 2.22 (the delete rows, the Queue tab, its summary line, the
 // Pause and Resume buttons of the rows and the Pause all / Resume all button of the header).
 
 //! The Queue tab of the SFTP window: the summary next to the tabs, the Pause all / Resume all,
@@ -153,8 +153,14 @@ pub fn summary(ui: &mut Ui, summary: &QueueSummary, rows: &[QueueRow]) {
         }
         pen::text(ui, &text, theme.body(12.0), theme.muted);
         let (bar, _) = ui.allocate_exact_size(Vec2::new(90.0, 6.0), Sense::hover());
-        progress_bar(ui, bar, summary.progress, theme.primary);
-        pen::text(ui, &summary.rate, theme.body(12.0), theme.muted);
+        if summary.counting {
+            pen::busy_bar(ui, bar, theme.divider, theme.primary);
+        } else {
+            progress_bar(ui, bar, summary.progress, theme.primary);
+        }
+        if !summary.rate.is_empty() {
+            pen::text(ui, &summary.rate, theme.body(12.0), theme.muted);
+        }
     });
 }
 
@@ -492,6 +498,8 @@ fn queue_row(ui: &mut Ui, line: Rect, row: &QueueRow, index: usize) -> Option<Ro
     let bar = Rect::from_min_size(Pos2::new(bar_x, y - 3.0), Vec2::new(150.0, 6.0));
     if row.hatched {
         hatched_bar(ui, bar);
+    } else if row.state == RowState::Checking && !row.icon.is_job() {
+        pen::busy_bar(ui, bar, theme.divider, theme.primary);
     } else {
         progress_bar(ui, bar, row.progress, bar_color);
     }

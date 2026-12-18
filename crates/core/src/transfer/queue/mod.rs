@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use super::Direction;
@@ -78,6 +78,8 @@ struct RunningBatch {
     job: JobId,
     /// The item indexes of its files, in the job's order.
     items: Vec<usize>,
+    /// The sizes of its files.
+    bytes: u64,
     /// The file bytes uploaded so far.
     progress: Arc<AtomicU64>,
     /// tar unpacks it now.
@@ -167,6 +169,16 @@ struct Row {
     folders_failed: usize,
     /// What became of the sources of a pasted cut.
     removal: Removal,
+    /// The batch it belongs to (docs/spec.md, "Batches and the summary").
+    batch: u64,
+    /// Its files may start: its whole batch was counted and the tar choice made (it stays so
+    /// while later work added to the batch is counted).
+    released: bool,
+    /// Why its counting failed as a whole (the picked folder or the destination could not be
+    /// read): the note "can't read folder: <reason>", and its files leave the batch total.
+    count_failed: Option<String>,
+    /// The files its running Checking found so far.
+    found: Arc<AtomicUsize>,
 }
 
 /// The transfer queue of one window.
@@ -206,6 +218,8 @@ pub struct Queue {
     /// Rows that ended or were cancelled after they started sending, for the window to list
     /// their destination pane again (Milestone 15).
     ended_rows: Vec<EndedRow>,
+    /// The last batch number given out.
+    batch: u64,
 }
 
 impl Queue {
@@ -233,6 +247,7 @@ impl Queue {
             journal_base: 0,
             removals: Vec::new(),
             ended_rows: Vec::new(),
+            batch: 0,
         }
     }
 
@@ -332,6 +347,7 @@ impl Queue {
     /// @return the row's id.
     pub fn add(&mut self, request: RowRequest) -> RowId {
         let id = self.new_id();
+        let batch = self.batch_for_new_work();
         let file_count = match request.label {
             RowLabel::Files(count) => Some(count),
             RowLabel::One { .. } => None,
@@ -370,9 +386,23 @@ impl Queue {
             links_skipped: false,
             folders_failed: 0,
             removal: Removal::NotAsked,
+            batch,
+            released: false,
+            count_failed: None,
+            found: Arc::new(AtomicUsize::new(0)),
         });
         self.journal_base += 1;
         id
+    }
+
+    /// The batch new work joins: the running one, or a new one when every row is finished.
+    ///
+    /// @return the batch number.
+    fn batch_for_new_work(&mut self) -> u64 {
+        if !self.active() {
+            self.batch += 1;
+        }
+        self.batch
     }
 
     /// The connection came up or went down. Going down pauses Checking and Running rows and
@@ -603,6 +633,13 @@ impl Queue {
         if !row.finished() || failure_note(row).is_none() {
             return;
         }
+        let batch = self.batch_for_new_work();
+        let Some(row) = self.rows.get_mut(index) else {
+            return;
+        };
+        row.batch = batch;
+        row.released = false;
+        row.count_failed = None;
         row.phase = Phase::NeedsCheck;
         row.ended = false;
         row.removal = Removal::NotAsked;
@@ -678,14 +715,18 @@ impl Queue {
     /// @param now the time.
     /// @return the rows in order.
     pub fn rows(&self, now: Instant) -> Vec<QueueRow> {
+        // The newest batch with a row left: Clear finished may have removed a later one.
+        let current = self.rows.iter().map(|row| row.batch).max();
         self.rows
             .iter()
             .map(|row| {
-                if row.ended {
+                let mut view = if row.ended {
                     row.kept_view.get_or_init(|| self.view(row, now)).clone()
                 } else {
                     self.view(row, now)
-                }
+                };
+                view.in_batch = Some(row.batch) == current;
+                view
             })
             .collect()
     }
@@ -739,6 +780,8 @@ fn folder_order(items: &[Item]) -> Vec<usize> {
     order
 }
 
+#[cfg(test)]
+mod batch_tests;
 #[cfg(test)]
 mod ended_tests;
 #[cfg(test)]

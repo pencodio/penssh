@@ -1,5 +1,6 @@
 //! The methods of a queue row: its label, counts, speed and the files it still has to send.
 
+use super::tally::thousandths;
 use super::{
     Cleanup, Direction, Duration, Folder, HashSet, Instant, Item, ItemState, JobId, Ordering,
     Phase, Route, Row, RowLabel, RunningBatch, SentFile, SharedReport, Step, StreamFolder, TarStep,
@@ -147,6 +148,33 @@ impl Row {
         let total = u64::try_from(self.tally.total_bytes).unwrap_or(u64::MAX);
         let done = u64::try_from(done).unwrap_or(u64::MAX);
         (done.min(total), total)
+    }
+
+    /// Thousandths of the row's files that are finished (done, skipped or failed), plus the
+    /// parts of running files, of files that wait with a part file, and of running tar batches
+    /// (their uploaded share of their files).
+    ///
+    /// @return the thousandths.
+    pub(super) fn files_progress(&self) -> u64 {
+        let finished = self.tally.done.saturating_add(self.tally.failed.len());
+        let mut progress = u64::try_from(finished)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(1000)
+            .saturating_add(self.tally.parked_thousandths);
+        let batch_jobs: HashSet<JobId> = self.batches.iter().map(|batch| batch.job).collect();
+        for item in self.running_items() {
+            if matches!(item.state, ItemState::Running(job) if batch_jobs.contains(&job)) {
+                continue;
+            }
+            let bytes = item.resumed_at().saturating_add(item.running_bytes());
+            progress = progress.saturating_add(thousandths(bytes, item.size));
+        }
+        for batch in &self.batches {
+            let share = thousandths(batch.progress.load(Ordering::Relaxed), batch.bytes);
+            let files = u64::try_from(batch.items.len()).unwrap_or(u64::MAX);
+            progress = progress.saturating_add(share.saturating_mul(files));
+        }
+        progress
     }
 
     /// The bytes the running files of the row found already there when they went on.

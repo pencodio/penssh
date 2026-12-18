@@ -8,13 +8,14 @@
 //! never copies a whole drive.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::errors;
 
 mod remote;
 
-pub use remote::walk_remote;
+pub use remote::{walk_remote, walk_remote_counted};
 
 /// One file or folder of a walked tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,6 +104,17 @@ fn local_name(path: &Path) -> String {
 /// @param path the picked path.
 /// @return the tree.
 pub fn walk_local(path: &Path) -> Walked {
+    walk_local_counted(path, &AtomicUsize::new(0))
+}
+
+/// Walks a picked local file, folder or link like [`walk_local`], and adds each file it finds
+/// to a counter while it walks (the queue's "Counting… 1 240"). Blocks: run it in
+/// `spawn_blocking`.
+///
+/// @param path the picked path.
+/// @param found the counter.
+/// @return the tree.
+pub fn walk_local_counted(path: &Path, found: &AtomicUsize) -> Walked {
     let mut walked = Walked::default();
     let top = vec![local_name(path)];
     let metadata = match std::fs::metadata(path) {
@@ -119,6 +131,7 @@ pub fn walk_local(path: &Path) -> Walked {
         }
     };
     if !metadata.is_dir() {
+        found.fetch_add(1, Ordering::Relaxed);
         walked.entries.push(WalkEntry {
             relative: top,
             kind: WalkKind::File {
@@ -194,6 +207,7 @@ pub fn walk_local(path: &Path) -> Walked {
                 });
                 folders.push((child_path, child_relative));
             } else {
+                found.fetch_add(1, Ordering::Relaxed);
                 walked.entries.push(WalkEntry {
                     relative: child_relative,
                     kind: WalkKind::File {
@@ -305,7 +319,13 @@ mod tests {
         std::os::windows::fs::symlink_file(elsewhere.join("big.bin"), root.join("link.bin"))
             .unwrap();
 
-        let walked = walk_local(&root);
+        let found = std::sync::atomic::AtomicUsize::new(0);
+        let walked = super::walk_local_counted(&root, &found);
+        assert_eq!(
+            found.load(std::sync::atomic::Ordering::Relaxed),
+            3,
+            "the live count of the queue row counts the files the walk keeps"
+        );
         assert_eq!(
             names(&walked),
             vec![

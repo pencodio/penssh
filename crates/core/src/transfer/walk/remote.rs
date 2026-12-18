@@ -7,6 +7,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use russh_sftp::protocol::FileAttributes;
 
@@ -89,6 +90,21 @@ async fn ask<S: RemoteFs + Send + 'static>(sftp: &Arc<S>, request: Request) -> A
 /// @param path the picked path.
 /// @return the tree.
 pub async fn walk_remote<S: RemoteFs + Send + 'static>(sftp: &Arc<S>, path: &str) -> Walked {
+    walk_remote_counted(sftp, path, &AtomicUsize::new(0)).await
+}
+
+/// Walks a picked remote file, folder or link like [`walk_remote`], and adds each file it
+/// finds to a counter while it walks (the queue's "Counting… 1 240").
+///
+/// @param sftp the session.
+/// @param path the picked path.
+/// @param found the counter.
+/// @return the tree.
+pub async fn walk_remote_counted<S: RemoteFs + Send + 'static>(
+    sftp: &Arc<S>,
+    path: &str,
+    found: &AtomicUsize,
+) -> Walked {
     let mut walked = Walked::default();
     let top = vec![remote_name(path)];
     let metadata = match sftp.stat(path).await {
@@ -105,6 +121,7 @@ pub async fn walk_remote<S: RemoteFs + Send + 'static>(sftp: &Arc<S>, path: &str
         }
     };
     if !metadata.is_dir() {
+        found.fetch_add(1, Ordering::Relaxed);
         walked.entries.push(WalkEntry {
             relative: top,
             kind: WalkKind::File {
@@ -121,7 +138,7 @@ pub async fn walk_remote<S: RemoteFs + Send + 'static>(sftp: &Arc<S>, path: &str
             modified: metadata.mtime.map(i64::from),
         },
     });
-    let folders = read_tree(sftp, path, top).await;
+    let folders = read_tree(sftp, path, top, found).await;
     put_in_order(&mut walked, folders);
     walked
 }
@@ -131,11 +148,13 @@ pub async fn walk_remote<S: RemoteFs + Send + 'static>(sftp: &Arc<S>, path: &str
 /// @param sftp the session.
 /// @param path the top folder.
 /// @param top its path parts.
+/// @param found counts the files found (a link once its target is known to be no folder).
 /// @return the folders, the top one first.
 async fn read_tree<S: RemoteFs + Send + 'static>(
     sftp: &Arc<S>,
     path: &str,
     top: Vec<String>,
+    found: &AtomicUsize,
 ) -> Vec<FolderNode> {
     let mut folders = vec![FolderNode {
         path: path.to_owned(),
@@ -174,6 +193,8 @@ async fn read_tree<S: RemoteFs + Send + 'static>(
                                 folder: place,
                                 path: child.path.clone(),
                             });
+                        } else {
+                            found.fetch_add(1, Ordering::Relaxed);
                         }
                     }
                 }
@@ -186,13 +207,16 @@ async fn read_tree<S: RemoteFs + Send + 'static>(
                 child,
                 target,
             } => {
-                let found = folders
+                let link = folders
                     .get_mut(folder)
                     .and_then(|node| node.read.as_mut())
                     .and_then(|read| read.as_mut().ok())
                     .and_then(|children| children.get_mut(child));
-                if let Some(found) = found {
-                    found.target = Some(target);
+                if let Some(link) = link {
+                    if target.as_ref().is_ok_and(|target| !target.is_dir()) {
+                        found.fetch_add(1, Ordering::Relaxed);
+                    }
+                    link.target = Some(target);
                 }
             }
         }

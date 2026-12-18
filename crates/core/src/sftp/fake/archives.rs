@@ -411,6 +411,11 @@ fn fake_delete_row(id: RowId, job: &FakeJob, state: RowState) -> QueueRow {
         files_done: 0,
         files_total: 0,
         files_known: false,
+        files_skipped: 0,
+        files_failed: 0,
+        files_progress: 0,
+        files_found: 0,
+        in_batch: false,
         waiting_for_connection: false,
         hatched: state == RowState::Running,
     }
@@ -465,6 +470,11 @@ fn fake_row(id: RowId, job: &FakeJob, state: RowState) -> QueueRow {
         files_done: if done { job.files } else { 0 },
         files_total: job.files,
         files_known: !extract,
+        files_skipped: 0,
+        files_failed: 0,
+        files_progress: 0,
+        files_found: 0,
+        in_batch: false,
         waiting_for_connection: false,
         hatched,
     }

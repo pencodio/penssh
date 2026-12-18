@@ -97,6 +97,12 @@ impl Queue {
         if let (Some(is_folder), RowLabel::One { folder, .. }) = (folder, &mut row.request.label) {
             *folder = is_folder;
         }
+        let unreadable_top = match (&row.request.label, planned.files.as_slice()) {
+            (RowLabel::One { folder: true, .. }, [only]) if only.relative.len() == 1 => {
+                only.failed.clone()
+            }
+            _ => None,
+        };
         let again = !row.items.is_empty() || row.restored;
         let mut before = std::mem::take(&mut row.carried);
         before.extend(
@@ -215,6 +221,28 @@ impl Queue {
         for line in failures {
             self.logs.push((LogLevel::Error, line));
         }
+        match unreadable_top {
+            Some(reason) => self.fail_counting(index, reason, now),
+            None => self.end_row(index, now),
+        }
+    }
+
+    /// Ends a row whose counting failed as a whole (the picked folder or the destination could
+    /// not be read): it fails at once with "can't read folder: <reason>", and its files leave
+    /// the batch total (docs/spec.md, "Batches and the summary").
+    ///
+    /// @param index the row's index.
+    /// @param reason why.
+    /// @param now the time.
+    fn fail_counting(&mut self, index: usize, reason: String, now: Instant) {
+        let Some(row) = self.rows.get_mut(index) else {
+            return;
+        };
+        row.count_failed = Some(reason);
+        row.file_count = None;
+        row.folders_step = Step::Done;
+        row.times_step = Step::Done;
+        row.tar_step = TarStep::Off;
         self.end_row(index, now);
     }
 
@@ -227,6 +255,7 @@ impl Queue {
         let Some(found) = self.rows.iter().find(|candidate| candidate.id == row) else {
             return;
         };
+        let checking = found.phase == Phase::Checking;
         let planned = Planned {
             files: vec![conflict::PlannedFile {
                 relative: vec![found.short_label()],
@@ -239,6 +268,9 @@ impl Queue {
             ..Planned::default()
         };
         self.checked(row, planned, Vec::new(), None, now);
+        if checking && let Some(index) = self.index_of(row) {
+            self.fail_counting(index, reason.to_owned(), now);
+        }
     }
 
     /// A file job ended.

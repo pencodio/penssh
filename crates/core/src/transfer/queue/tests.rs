@@ -8,8 +8,8 @@ use crate::transfer::tar_stream::{StreamEnd, StreamFile, TarReport};
 
 use super::{
     AllButton, FileJob, FileOutcome, Queue, QueueRow, RowButton, RowLabel, RowRequest, RowState,
-    TarJob, TarOutcome, Work, all_button, busy_counts, buttons_for, format_duration,
-    format_queue_time_left, format_size, format_speed, format_time_left, fraction, summarize,
+    TarJob, TarOutcome, Work, all_button, busy_counts, buttons_for, format_duration, format_size,
+    format_speed, format_time_left, fraction, summarize,
 };
 use crate::sftp::Folder;
 use crate::ssh::LogLevel;
@@ -133,15 +133,13 @@ fn sizes_speeds_and_times_are_written_out() {
     assert_eq!(format_time_left(120), "2 min");
     assert_eq!(format_time_left(3_900), "1 h 5 min");
     assert_eq!(format_time_left(3_600), "1 h");
-    assert_eq!(format_queue_time_left(12), "12 s left");
-    assert_eq!(format_queue_time_left(170), "about 3 min left");
     assert_eq!(format_duration(Duration::from_millis(300)), "1 s");
     assert_eq!(format_duration(Duration::from_secs(54)), "54 s");
     assert_eq!(format_duration(Duration::from_secs(125)), "2 min 5 s");
 }
 
 #[test]
-fn the_parallel_limit_holds_with_rows_in_order() {
+fn rows_are_counted_one_at_a_time_before_any_file_and_then_go_in_row_order() {
     let now = Instant::now();
     let mut queue = Queue::new(2);
     queue.set_online(true);
@@ -155,7 +153,7 @@ fn the_parallel_limit_holds_with_rows_in_order() {
         .count();
     assert_eq!(checks, 1);
     assert_eq!(row_of(&queue, now, 0).state, RowState::Checking);
-    assert_eq!(row_of(&queue, now, 0).status, "Checking…");
+    assert_eq!(row_of(&queue, now, 0).status, "Counting…");
     assert_eq!(row_of(&queue, now, 1).state, RowState::Waiting);
     let Work::Check { row: holiday, .. } = first[0].clone() else {
         panic!("a check");
@@ -168,12 +166,10 @@ fn the_parallel_limit_holds_with_rows_in_order() {
         now,
     );
     assert_eq!(row_of(&queue, now, 0).name, "Holiday/ (5 files)");
-    // One row may use every slot; its folder job runs first.
-    let mut running = start(&mut queue, now);
-    assert_eq!(running.len(), 2);
-    assert_eq!(queue.running_jobs(), 2);
-    assert_eq!(row_of(&queue, now, 0).state, RowState::Running);
-    // The second row is checked ahead of the slots but waits for a free one.
+    // The counted row waits until the other one is counted too.
+    let work = queue.next_work(now);
+    assert!(matches!(work.as_slice(), [Work::Check { .. }]), "{work:?}");
+    assert_eq!(row_of(&queue, now, 0).state, RowState::Waiting);
     assert_eq!(row_of(&queue, now, 1).state, RowState::Checking);
     let other = row_of(&queue, now, 1).id;
     queue.checked(
@@ -183,7 +179,12 @@ fn the_parallel_limit_holds_with_rows_in_order() {
         Some(true),
         now,
     );
-    assert!(queue.next_work(now).is_empty());
+    // One row may use every slot; its folder job runs first.
+    let mut running = start(&mut queue, now);
+    assert_eq!(running.len(), 2);
+    assert!(running.iter().all(|job| job.row == holiday));
+    assert_eq!(queue.running_jobs(), 2);
+    assert_eq!(row_of(&queue, now, 0).state, RowState::Running);
     assert_eq!(row_of(&queue, now, 1).state, RowState::Waiting);
     // Finishing one file starts the next file of the first row, not the second row.
     let done = running.remove(0);
@@ -221,8 +222,8 @@ fn row_state_speed_and_summary_follow_the_files() {
     assert_eq!(row.status, "5 s");
     assert_eq!(row.buttons, vec![RowButton::Pause, RowButton::Cancel]);
     let summary = summarize(&queue.rows(now), false).expect("a summary");
-    assert_eq!(summary.counts, "0 of 1 done · 0 of 2 files");
-    assert_eq!(summary.rate, "37 % · 244.1 KB/s · 5 s left");
+    assert_eq!(summary.counts, "0 of 2 files");
+    assert_eq!(summary.rate, "37 % · 244.1 KB/s");
     assert_eq!(
         summarize(&queue.rows(now), true).expect("a summary").rate,
         "37 % · paused"
@@ -252,7 +253,7 @@ fn row_state_speed_and_summary_follow_the_files() {
     let summary = summarize(&queue.rows(now), false).expect("a summary");
     assert_eq!(
         (summary.counts.as_str(), summary.rate.as_str()),
-        ("1 of 1 done · 2 of 2 files", "100 %")
+        ("2 files uploaded", "100 %")
     );
     queue.clear_finished();
     assert!(queue.is_empty());
@@ -313,7 +314,6 @@ fn a_disconnect_pauses_and_the_reconnect_goes_on_from_the_part_files() {
     let mut queue = Queue::new(2);
     queue.set_online(true);
     queue.add(request("Holiday", true));
-    queue.add(request("Later", true));
     check_row(&mut queue, folder_plan("Holiday", 3, 100), now);
     let jobs = start(&mut queue, now);
     assert_eq!(jobs.len(), 2);
@@ -324,7 +324,12 @@ fn a_disconnect_pauses_and_the_reconnect_goes_on_from_the_part_files() {
         modified: Some(500),
     };
     jobs[0].track.set_part(part.clone());
-    // The second row's check started with the files.
+    // A row added while the first one runs is checked next to its files.
+    queue.add(request("Later", true));
+    assert!(matches!(
+        queue.next_work(now).as_slice(),
+        [Work::Check { .. }]
+    ));
     assert_eq!(queue.rows(now)[1].state, RowState::Checking);
     let (stopped, stop_check) = queue.set_online(false);
     assert_eq!(stopped.len(), 2);
@@ -564,7 +569,8 @@ fn row_texts_group_thousands_and_a_retry_hides_the_old_count() {
     assert!(!rechecking.files_known);
     assert_eq!((rechecking.files_done, rechecking.files_total), (0, 0));
     let summary = summarize(&queue.rows(now), false).expect("a summary");
-    assert_eq!(summary.counts, "0 of 1 done · 0 of 0+ files");
+    assert_eq!(summary.counts, "Counting files…");
+    assert!(summary.counting);
 }
 
 #[test]
@@ -609,7 +615,6 @@ fn cancel_removes_the_row_and_stops_its_work() {
     let mut queue = Queue::new(4);
     queue.set_online(true);
     queue.add(request("IMG_1.jpg", false));
-    queue.add(request("Holiday", true));
     let first = queue.next_work(now);
     let Some(Work::Check { row, .. }) = first.first().cloned() else {
         panic!("a check");
@@ -622,6 +627,11 @@ fn cancel_removes_the_row_and_stops_its_work() {
     let jobs = files(&work);
     assert_eq!(jobs.len(), 1);
     assert_eq!(row_of(&queue, now, 0).name, "IMG_1.jpg");
+    queue.add(request("Holiday", true));
+    assert!(matches!(
+        queue.next_work(now).as_slice(),
+        [Work::Check { .. }]
+    ));
     let (stopped, stop_check) = queue.cancel(row).expect("the row");
     assert_eq!(stopped, vec![jobs[0].job]);
     assert!(!stop_check);
@@ -643,17 +653,25 @@ fn a_single_failed_file_shows_its_reason() {
     let mut queue = Queue::new(4);
     queue.set_online(true);
     queue.add(request("IMG_1.jpg", false));
+    let mut plan = Planned::default();
+    plan.taken.insert(Vec::new(), HashSet::new());
+    let mut file = planned_file(&["IMG_1.jpg"], 10, None);
+    file.failed = Some("Permission denied.".to_owned());
+    plan.files = vec![file];
     let work = queue.next_work(now);
     let Some(Work::Check { row, .. }) = work.first().cloned() else {
         panic!("a check");
     };
-    queue.check_failed(row, "Permission denied.", now);
+    queue.checked(row, plan, Vec::new(), Some(false), now);
     let _ = start(&mut queue, now);
     let failed = row_of(&queue, now, 0);
     assert_eq!(failed.state, RowState::Failed);
     assert_eq!(failed.note, "Permission denied");
     let summary = summarize(&queue.rows(now), false).expect("a summary");
-    assert_eq!(summary.counts, "0 of 1 done · 0 of 1 file · 1 failed");
+    assert_eq!(
+        (summary.counts.as_str(), summary.rate.as_str()),
+        ("0 files uploaded · 1 failed", "100 %")
+    );
 }
 
 #[test]
@@ -691,6 +709,9 @@ fn the_summary_of_huge_rows_does_not_overflow() {
         row.bytes_total = u64::MAX;
         row.bytes_done = u64::MAX / 2;
         row.speed_bytes = u64::MAX;
+        row.files_total = usize::MAX;
+        row.files_done = usize::MAX;
+        row.files_progress = u64::MAX;
     }
     let summary = summarize(&rows, false).expect("a summary");
     assert!(summary.rate.starts_with("100 % · "), "{}", summary.rate);
@@ -1138,7 +1159,7 @@ fn a_paused_row_keeps_its_count_and_a_done_row_shows_the_plain_name() {
 }
 
 #[test]
-fn the_summary_counts_files_with_a_plus_while_a_row_is_not_counted() {
+fn work_added_to_a_running_batch_is_counted_while_the_started_rows_go_on() {
     let (mut queue, now) = tar_queue(2100, 1_000);
     let jobs = tar_jobs(&queue.next_work(now));
     queue.tar_finished(
@@ -1147,18 +1168,41 @@ fn the_summary_counts_files_with_a_plus_while_a_row_is_not_counted() {
         now,
     );
     let summary = summarize(&queue.rows(now), false).expect("a summary");
-    assert_eq!(summary.counts, "0 of 1 done · 1 000 of 2 100 files");
+    assert_eq!(
+        (summary.counts.as_str(), summary.rate.as_str()),
+        ("1 000 of 2 100 files", "47 %")
+    );
+    let running = queue.running_jobs();
 
-    // A second row is not checked yet: its files are not in the total.
+    // A row added while the batch runs joins it: the summary counts files again.
     queue.add(request("Other", true));
+    let work = queue.next_work(now);
+    assert!(matches!(work.as_slice(), [Work::Check { .. }]), "{work:?}");
     let rows = queue.rows(now);
-    assert!(!rows[1].files_known);
+    assert!(rows.iter().all(|row| row.in_batch));
     let summary = summarize(&rows, false).expect("a summary");
-    assert_eq!(summary.counts, "0 of 2 done · 1 000 of 2 100+ files");
+    assert!(summary.counting);
+    assert_eq!(summary.counts, "Counting files… · 2 100 files found");
+    assert_eq!(queue.running_jobs(), running, "the started batches go on");
 
-    check_row(&mut queue, folder_plan("Other", 2, 10), now);
+    // Counted, the percent is taken on the new total and the new row's files start.
+    let other = rows[1].id;
+    queue.checked(
+        other,
+        folder_plan("Other", 2, 10),
+        Vec::new(),
+        Some(true),
+        now,
+    );
     let summary = summarize(&queue.rows(now), false).expect("a summary");
-    assert_eq!(summary.counts, "0 of 2 done · 1 000 of 2 102 files");
+    assert!(!summary.counting);
+    assert_eq!(
+        (summary.counts.as_str(), summary.rate.as_str()),
+        ("1 000 of 2 102 files", "47 %")
+    );
+    let started = start(&mut queue, now);
+    assert!(started.iter().all(|job| job.row == other));
+    assert_eq!(started.len(), 2);
 }
 
 #[test]
@@ -1492,10 +1536,14 @@ fn rows_get_pause_resume_and_cancel_buttons_and_the_header_follows() {
     let mut queue = Queue::new(1);
     queue.set_online(true);
     let first = queue.add(request("Holiday", true));
-    let second = queue.add(request("Later", true));
     check_row(&mut queue, folder_plan("Holiday", 2, 100), now);
     let jobs = start(&mut queue, now);
     assert_eq!(jobs.len(), 1);
+    let second = queue.add(request("Later", true));
+    assert!(matches!(
+        queue.next_work(now).as_slice(),
+        [Work::Check { .. }]
+    ));
     assert_eq!(all_button(&queue.rows(now)), Some(AllButton::PauseAll));
 
     // Pause on the running row: its file stops and the slot goes to the next row.
@@ -1560,15 +1608,12 @@ fn a_user_pause_survives_a_reconnect_and_a_lost_connection_pause_does_not() {
     let mut queue = Queue::new(4);
     queue.set_online(true);
     let paused = queue.add(request("Holiday", true));
-    let later_row = queue.add(request("Later", true));
     check_row(&mut queue, folder_plan("Holiday", 1, 100), now);
     let first = start(&mut queue, now);
-    queue.checked(
-        later_row,
-        folder_plan("Later", 1, 100),
-        Vec::new(),
-        Some(true),
-        now,
+    let later_row = queue.add(request("Later", true));
+    assert_eq!(
+        check_row(&mut queue, folder_plan("Later", 1, 100), now),
+        later_row
     );
     let second = start(&mut queue, now);
     assert_eq!((first.len(), second.len()), (1, 1));
@@ -1917,7 +1962,7 @@ fn a_part_that_did_not_match_is_logged_once() {
 }
 
 #[test]
-fn the_summary_counts_paused_rows_and_leaves_out_the_time() {
+fn the_summary_counts_paused_rows_and_keeps_what_their_part_files_hold() {
     let now = Instant::now();
     let mut queue = Queue::new(4);
     queue.set_online(true);
@@ -1933,18 +1978,23 @@ fn the_summary_counts_paused_rows_and_leaves_out_the_time() {
         now,
     );
     let running = start(&mut queue, now);
+    let later_job = running
+        .iter()
+        .find(|job| job.row == later_row)
+        .expect("the second row's file");
     queue.pause(paused);
     queue.sample(now);
-    running[0].progress.store(50, Ordering::Relaxed);
+    later_job.progress.store(50, Ordering::Relaxed);
     let later = now + Duration::from_secs(1);
     queue.sample(later);
     let summary = summarize(&queue.rows(later), false).expect("a summary");
-    assert_eq!(summary.counts, "0 of 2 done · 0 of 2 files · 1 paused");
+    assert_eq!(summary.counts, "0 of 2 files · 1 paused");
     assert_eq!(summary.rate, "25 % · 50 B/s");
+    // The stopped file keeps its 50 bytes in its part file: the percent does not drop.
     queue.pause_all();
     let summary = summarize(&queue.rows(later), false).expect("a summary");
-    assert_eq!(summary.counts, "0 of 2 done · 0 of 2 files · 2 paused");
-    assert_eq!(summary.rate, "0 %");
+    assert_eq!(summary.counts, "0 of 2 files · 2 paused");
+    assert_eq!(summary.rate, "25 %");
 }
 
 #[test]

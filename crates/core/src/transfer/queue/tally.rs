@@ -12,6 +12,8 @@ use super::{Item, ItemState, Route, Row};
 pub(super) struct Tally {
     /// Done or skipped.
     pub(super) done: usize,
+    /// Skipped (also in `done`).
+    pub(super) skipped: usize,
     /// The item indexes of the failed files, in row order.
     pub(super) failed: BTreeSet<usize>,
     /// The item indexes of the running files (one by one or in a tar batch).
@@ -25,6 +27,9 @@ pub(super) struct Tally {
     pub(super) done_bytes: u128,
     /// The sizes of all files.
     pub(super) total_bytes: u128,
+    /// Thousandths of files waiting with a part file from a try that stopped (Pause, a lost
+    /// connection): what they already hold, so the summary's percent does not drop.
+    pub(super) parked_thousandths: u64,
 }
 
 impl Tally {
@@ -46,10 +51,16 @@ impl Tally {
     /// @param index its item index.
     pub(super) fn enter(&mut self, item: &Item, index: usize) {
         self.total_bytes += u128::from(item.size);
+        self.parked_thousandths = self
+            .parked_thousandths
+            .saturating_add(parked_thousandths(item));
         match &item.state {
             ItemState::Done | ItemState::Skipped => {
                 self.done += 1;
                 self.done_bytes += u128::from(item.size);
+                if item.state == ItemState::Skipped {
+                    self.skipped += 1;
+                }
             }
             ItemState::Failed(_) => {
                 self.failed.insert(index);
@@ -71,10 +82,16 @@ impl Tally {
     /// @param index its item index.
     pub(super) fn leave(&mut self, item: &Item, index: usize) {
         self.total_bytes = self.total_bytes.saturating_sub(u128::from(item.size));
+        self.parked_thousandths = self
+            .parked_thousandths
+            .saturating_sub(parked_thousandths(item));
         match &item.state {
             ItemState::Done | ItemState::Skipped => {
                 self.done = self.done.saturating_sub(1);
                 self.done_bytes = self.done_bytes.saturating_sub(u128::from(item.size));
+                if item.state == ItemState::Skipped {
+                    self.skipped = self.skipped.saturating_sub(1);
+                }
             }
             ItemState::Failed(_) => {
                 self.failed.remove(&index);
@@ -89,6 +106,28 @@ impl Tally {
             self.unanswered = self.unanswered.saturating_sub(1);
         }
     }
+}
+
+/// What a waiting file's part file already holds, in thousandths of the file.
+///
+/// @param item the file.
+/// @return the thousandths; 0 unless it waits with bytes written by a try that stopped.
+fn parked_thousandths(item: &Item) -> u64 {
+    if item.state == ItemState::Pending {
+        thousandths(item.written, item.size)
+    } else {
+        0
+    }
+}
+
+/// A part of a whole in thousandths.
+///
+/// @param part the part (more than the whole counts as the whole).
+/// @param whole the whole.
+/// @return from 0 to 1000; 0 for an empty whole.
+pub(super) fn thousandths(part: u64, whole: u64) -> u64 {
+    let scaled = (u128::from(part.min(whole)) * 1000).checked_div(u128::from(whole));
+    scaled.map_or(0, |value| u64::try_from(value).unwrap_or(1000))
 }
 
 /// Tells whether a file is a clash without an answer that waits or is about to ask.

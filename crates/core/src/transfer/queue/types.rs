@@ -2,8 +2,8 @@
 //! rows and summary, and the jobs and outcomes exchanged with the transfer tasks.
 
 use super::{
-    Arc, AtomicBool, AtomicU64, DestEntry, Direction, FileTrack, Folder, HashSet, PartFile,
-    SentFile, SharedReport, StreamEnd, StreamFile, StreamFolder,
+    Arc, AtomicBool, AtomicU64, AtomicUsize, DestEntry, Direction, FileTrack, Folder, HashSet,
+    PartFile, SentFile, SharedReport, StreamEnd, StreamFile, StreamFolder,
 };
 
 /// A queue row's id, unique in its window.
@@ -16,7 +16,8 @@ pub type JobId = u64;
 pub enum RowState {
     /// The source is walked and the destination listed.
     Checking,
-    /// Waiting for a free slot (or for its turn to be checked).
+    /// Waiting for a free slot, for its turn to be checked, or for the rest of its batch to be
+    /// counted.
     Waiting,
     /// Files are sent.
     Running,
@@ -96,7 +97,8 @@ pub struct QueueRow {
     /// After the name: the failure reason (red) or "open for editing, saves are uploaded".
     pub note: String,
     pub state: RowState,
-    /// "Checking…", "Waiting", "37 s", "Asking…", "Paused", "Done", "Failed", "Saved 12:47".
+    /// "Counting… 1 240", "Waiting", "37 s", "Asking…", "Paused", "Done", "Failed",
+    /// "Saved 12:47".
     pub status: String,
     /// The bar, from 0 to 1.
     pub progress: f32,
@@ -112,12 +114,25 @@ pub struct QueueRow {
     pub bytes_total: u64,
     /// Bytes per second over the last 3 s while Running, else 0.
     pub speed_bytes: u64,
-    /// The files of the row that are done (tar batch files count when their batch unpacks).
+    /// The files of the row that are done or skipped (tar batch files count when their batch
+    /// unpacks).
     pub files_done: usize,
-    /// The files of the row in all; 0 while they are not known.
+    /// The files of the row in all; 0 while they are not known, and for a row whose counting
+    /// failed.
     pub files_total: usize,
     /// The number of files is known (Checking has ended, or the row is one file).
     pub files_known: bool,
+    /// The skipped files (also in `files_done`).
+    pub files_skipped: usize,
+    /// The failed files.
+    pub files_failed: usize,
+    /// Thousandths of files finished (done, skipped or failed), with the parts of running files
+    /// and of files stopped with a part file: the summary's percent by file count.
+    pub files_progress: u64,
+    /// The files the running Checking found so far; 0 otherwise.
+    pub files_found: usize,
+    /// A transfer of the queue's current batch: only those count in the summary.
+    pub in_batch: bool,
     /// Paused because the connection is lost, not by the user: Resume is off ("Waiting for the
     /// connection") until it comes back.
     pub waiting_for_connection: bool,
@@ -125,16 +140,20 @@ pub struct QueueRow {
     pub hatched: bool,
 }
 
-/// The summary next to the Queue tab: "1 of 5 done · 1 failed", a bar, "38 % · 14.6 MB/s · about
-/// 1 min left".
+/// The summary next to the Queue tab (docs/spec.md, "Batches and the summary"): "340 of 2 100
+/// files · 1 failed", a bar, "38 % · 14.6 MB/s".
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueueSummary {
-    /// "1 of 5 done · 340 of 2 100 files · 1 failed · 2 paused · 1 open for editing" (zero
-    /// parts left out); the file total has a "+" while a row's files are not counted yet.
+    /// "340 of 2 100 files · 1 failed · 2 paused · 1 open for editing" (zero parts left out),
+    /// "Counting files… · 1 240 files found", "12 400 files uploaded · 100 skipped"; a queue
+    /// without transfers: "1 of 6 done · 1 failed".
     pub counts: String,
-    /// The bar, from 0 to 1, over the bytes of all transfers.
+    /// The bar, from 0 to 1, by the files of the current batch.
     pub progress: f32,
-    /// "38 % · 14.6 MB/s · about 1 min left", "38 % · paused", or "38 %" before any speed.
+    /// The files are being counted: the bar slides and there is no percent.
+    pub counting: bool,
+    /// "38 % · 14.6 MB/s", "38 % · paused", "38 %" while nothing moves; while counting only the
+    /// speed, "paused" or nothing.
     pub rate: String,
 }
 
@@ -246,7 +265,12 @@ pub struct FileJob {
 #[derive(Debug, Clone)]
 pub enum Work {
     /// Walk the row's sources and list the destination folders (one row at a time).
-    Check { row: RowId, request: RowRequest },
+    Check {
+        row: RowId,
+        request: RowRequest,
+        /// The check adds each file it finds ("Counting… 1 240").
+        found: Arc<AtomicUsize>,
+    },
     /// Create the row's new folders, parents first.
     Folders {
         job: JobId,

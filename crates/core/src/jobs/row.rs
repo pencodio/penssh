@@ -335,6 +335,11 @@ impl JobRow {
             files_done: usize::try_from(counts.files_done).unwrap_or(usize::MAX),
             files_total: files_total.map_or(0, |total| usize::try_from(total).unwrap_or(0)),
             files_known: files_total.is_some(),
+            files_skipped: 0,
+            files_failed: 0,
+            files_progress: 0,
+            files_found: 0,
+            in_batch: false,
             waiting_for_connection: false,
             hatched,
         }

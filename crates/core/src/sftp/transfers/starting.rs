@@ -1,6 +1,9 @@
 //! How the transfers start work: pumping the queue and starting a tar batch, a file check, a file,
 //! the folders and the times.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+
 use super::{
     Direction, FileJob, Instant, JobId, RowId, RowRequest, SentFile, Stop, TarJob, TransferDone,
     Transfers, Work, checking, delete_half_copies, lock, pipelined, run_batch, run_file, watch,
@@ -18,7 +21,11 @@ impl Transfers {
         }
         for work in self.queue.next_work(Instant::now()) {
             match work {
-                Work::Check { row, request } => self.start_check(row, request),
+                Work::Check {
+                    row,
+                    request,
+                    found,
+                } => self.start_check(row, request, found),
                 Work::File(job) => self.start_file(job),
                 Work::Folders {
                     job,
@@ -83,14 +90,15 @@ impl Transfers {
     ///
     /// @param row the row.
     /// @param request what to check.
-    pub(super) fn start_check(&mut self, row: RowId, request: RowRequest) {
+    /// @param found counts the files the check finds, for the Queue tab.
+    pub(super) fn start_check(&mut self, row: RowId, request: RowRequest, found: Arc<AtomicUsize>) {
         let main = lock(&self.pool).main.clone();
         let done = self.done.clone();
         self.check_serial += 1;
         let serial = self.check_serial;
         let task = tokio::spawn(async move {
             let result = match main {
-                Some(sftp) => checking::check(&sftp, request).await,
+                Some(sftp) => checking::check(&sftp, request, found).await,
                 None => Err(crate::errors::RESET.to_owned()),
             };
             let _ = done.send(TransferDone::Checked {

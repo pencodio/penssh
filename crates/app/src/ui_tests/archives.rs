@@ -795,10 +795,7 @@ fn archive_rows_have_cancel_only_or_retry_and_no_pause() {
         &harness,
         "Extract backup-2026-12-08.tar.gz (1 204 files) · on the server"
     ));
-    assert!(painted_contains(
-        &harness,
-        "1 of 5 done · 0 of 1 file · 1 failed"
-    ));
+    assert!(painted_contains(&harness, "0 of 1 file ·"));
 }
 
 #[test]

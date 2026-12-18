@@ -1,8 +1,8 @@
 //! What the queue shows: the row buttons, the summary line and the size, speed and time texts.
 
 use super::{
-    AllButton, BusyCounts, Direction, Duration, Instant, ItemState, Phase, Queue, QueueRow,
-    QueueSummary, Row, RowButton, RowIcon, RowLabel, RowState, removal,
+    AllButton, BusyCounts, Direction, Duration, Instant, ItemState, Ordering, Phase, Queue,
+    QueueRow, QueueSummary, Row, RowButton, RowIcon, RowLabel, RowState, removal,
 };
 
 impl Queue {
@@ -67,8 +67,15 @@ impl Queue {
         } else {
             0
         };
+        let found = if state == RowState::Checking {
+            row.found.load(Ordering::Relaxed)
+        } else {
+            0
+        };
+        let single = matches!(row.request.label, RowLabel::One { folder: false, .. });
         let status = match state {
-            RowState::Checking => "Checking…".to_owned(),
+            RowState::Checking if found == 0 || single => "Counting…".to_owned(),
+            RowState::Checking => format!("Counting… {}", group_thousands(found)),
             RowState::Waiting => "Waiting".to_owned(),
             RowState::Asking => "Asking…".to_owned(),
             RowState::Paused => "Paused".to_owned(),
@@ -83,8 +90,9 @@ impl Queue {
                 }
             }
         };
-        let known = row.phase == Phase::Ready;
+        let known = row.phase == Phase::Ready && row.count_failed.is_none();
         let (files_total, files_known) = row.files_total();
+        let counted = files_known && row.count_failed.is_none();
         let counting = files_known
             && matches!(
                 state,
@@ -115,9 +123,15 @@ impl Queue {
             bytes_done,
             bytes_total,
             speed_bytes,
-            files_done: if files_known { row.files_done() } else { 0 },
-            files_total: if files_known { files_total } else { 0 },
+            files_done: if counted { row.files_done() } else { 0 },
+            files_total: if counted { files_total } else { 0 },
             files_known,
+            files_skipped: if counted { row.tally.skipped } else { 0 },
+            files_failed: if counted { row.tally.failed.len() } else { 0 },
+            files_progress: if counted { row.files_progress() } else { 0 },
+            files_found: found,
+            // Set by `Queue::rows`, which knows the current batch.
+            in_batch: false,
             waiting_for_connection: state == RowState::Paused && !row.user_paused,
             hatched: false,
         }
@@ -160,11 +174,15 @@ pub fn all_button(rows: &[QueueRow]) -> Option<AllButton> {
 }
 
 /// The red note of a finished row with failed files: the reason for a single file, "2 of 128
-/// files failed: <first reason>" for more.
+/// files failed: <first reason>" for more, "can't read folder: <reason>" when its counting
+/// failed.
 ///
 /// @param row the row.
 /// @return the note, or None when nothing failed.
 pub(super) fn failure_note(row: &Row) -> Option<String> {
+    if let Some(reason) = &row.count_failed {
+        return Some(format!("can't read folder: {}", without_full_stop(reason)));
+    }
     let first_index = row.tally.failed.first()?;
     let first = match row.items.get(*first_index).map(|item| &item.state) {
         Some(ItemState::Failed(reason)) => without_full_stop(reason),
@@ -327,18 +345,6 @@ pub fn format_time_left(seconds: u64) -> String {
     }
 }
 
-/// The time left of the whole queue: "12 s left", "about 3 min left".
-///
-/// @param seconds the seconds left.
-/// @return the text.
-pub fn format_queue_time_left(seconds: u64) -> String {
-    if seconds < 60 {
-        format!("{} left", format_time_left(seconds))
-    } else {
-        format!("about {} left", format_time_left(seconds))
-    }
-}
-
 /// How long a finished row took: "54 s", "2 min 5 s", "1 h 3 min".
 ///
 /// @param elapsed the time.
@@ -359,56 +365,134 @@ pub fn format_duration(elapsed: Duration) -> String {
     }
 }
 
-/// The summary next to the Queue tab.
+/// The summary next to the Queue tab (docs/spec.md, "Batches and the summary"): the files of the
+/// current batch and the percent by file count; a queue without transfers keeps its row count.
 ///
 /// @param rows the rows.
-/// @param paused the window is disconnected: "paused" replaces the speed and time.
+/// @param paused the window is disconnected: "paused" replaces the speed.
 /// @return the summary, or None for an empty queue.
 pub fn summarize(rows: &[QueueRow], paused: bool) -> Option<QueueSummary> {
     if rows.is_empty() {
         return None;
     }
-    // A cancelled delete counts as a row, neither done nor failed (screen 2.22).
-    let transfers: Vec<&QueueRow> = rows
+    let batch: Vec<&QueueRow> = rows.iter().filter(|row| row.in_batch).collect();
+    let mut summary = if batch.is_empty() {
+        summarize_jobs(rows, paused)
+    } else if batch.iter().any(|row| counting(row)) {
+        summarize_counting(&batch, paused)
+    } else {
+        summarize_batch(&batch, paused)
+    };
+    let editing = rows
         .iter()
-        .filter(|row| row.state != RowState::Editing)
-        .collect();
-    let done = transfers
-        .iter()
-        .filter(|row| row.state == RowState::Done)
+        .filter(|row| row.state == RowState::Editing)
         .count();
-    let failed = transfers
+    if editing > 0 {
+        summary
+            .counts
+            .push_str(&format!(" · {editing} open for editing"));
+    }
+    Some(summary)
+}
+
+/// Tells whether a row of the batch is still to be counted: it waits for or is in its
+/// Checking and is not paused by the user (a lost connection counts it again later).
+///
+/// @param row the row.
+/// @return true while its files are not known.
+fn counting(row: &QueueRow) -> bool {
+    !row.files_known && !(row.state == RowState::Paused && !row.waiting_for_connection)
+}
+
+/// The summary while the batch is counted: "Counting files… · 1 240 files found", a sliding
+/// bar, and the speed of the rows that already run.
+///
+/// @param batch the rows of the current batch.
+/// @param paused the window is disconnected.
+/// @return the summary.
+fn summarize_counting(batch: &[&QueueRow], paused: bool) -> QueueSummary {
+    let found = count_sum(batch.iter().map(|row| {
+        if row.files_known {
+            row.files_total
+        } else {
+            row.files_found
+        }
+    }));
+    let counts = if found == 0 {
+        "Counting files…".to_owned()
+    } else {
+        format!("Counting files… · {} found", files_text_grouped(found))
+    };
+    let speed = saturating_sum(batch.iter().map(|row| row.speed_bytes));
+    let rate = if paused {
+        "paused".to_owned()
+    } else if speed > 0 {
+        format_speed(speed)
+    } else {
+        String::new()
+    };
+    QueueSummary {
+        counts,
+        progress: 0.0,
+        counting: true,
+        rate,
+    }
+}
+
+/// The summary of a counted batch: "2 480 of 12 400 files · 20 failed · 2 paused" and "20 % ·
+/// 12 MB/s" while it runs, "12 400 files uploaded · 100 skipped" and "100 %" once every row
+/// finished. Skipped and failed files count as done; a row whose counting failed counts as
+/// failed and adds no files.
+///
+/// @param batch the rows of the current batch.
+/// @param paused the window is disconnected.
+/// @return the summary.
+fn summarize_batch(batch: &[&QueueRow], paused: bool) -> QueueSummary {
+    let total = count_sum(batch.iter().map(|row| row.files_total));
+    let finished = count_sum(
+        batch
+            .iter()
+            .map(|row| row.files_done.saturating_add(row.files_failed)),
+    );
+    let skipped = count_sum(batch.iter().map(|row| row.files_skipped));
+    let unread = batch
         .iter()
-        .filter(|row| row.state == RowState::Failed)
+        .filter(|row| row.state == RowState::Failed && row.files_total == 0)
         .count();
-    let editing = rows.len() - transfers.len();
-    let mut counts = format!("{done} of {} done", transfers.len());
-    // Archive rows count as done or failed; their files, bytes and speed stay out.
-    let moving: Vec<&QueueRow> = transfers
+    let failed = count_sum(batch.iter().map(|row| row.files_failed)).saturating_add(unread);
+    let ended = batch
         .iter()
-        .copied()
-        .filter(|row| !row.icon.is_job())
-        .collect();
-    let files_done: usize = moving.iter().map(|row| row.files_done).sum();
-    let files_total: usize = moving.iter().map(|row| row.files_total).sum();
-    let uncounted = moving.iter().any(|row| !row.files_known);
-    if files_total > 0 || uncounted {
-        counts.push_str(&format!(
-            " · {} of {}{} {}",
-            group_thousands(files_done),
-            group_thousands(files_total),
-            if uncounted { "+" } else { "" },
-            if files_total == 1 && !uncounted {
-                "file"
-            } else {
-                "files"
-            }
-        ));
+        .all(|row| matches!(row.state, RowState::Done | RowState::Failed));
+    let whole = u64::try_from(total)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(1000);
+    let progress = saturating_sum(batch.iter().map(|row| row.files_progress)).min(whole);
+    let percent = match (u128::from(progress) * 100).checked_div(u128::from(whole)) {
+        Some(percent) => percent,
+        None if ended => 100,
+        None => 0,
+    };
+    let mut counts = if ended {
+        let sent = count_sum(
+            batch
+                .iter()
+                .map(|row| row.files_done.saturating_sub(row.files_skipped)),
+        );
+        format!("{} {}", files_text_grouped(sent), batch_verb(batch))
+    } else {
+        format!(
+            "{} of {}",
+            group_thousands(finished),
+            files_text_grouped(total)
+        )
+    };
+    if ended && skipped > 0 {
+        counts.push_str(&format!(" · {} skipped", group_thousands(skipped)));
     }
     if failed > 0 {
-        counts.push_str(&format!(" · {failed} failed"));
+        counts.push_str(&format!(" · {} failed", group_thousands(failed)));
     }
-    let paused_rows = moving
+    let paused_rows = batch
         .iter()
         .filter(|row| row.state == RowState::Paused)
         .count();
@@ -416,50 +500,84 @@ pub fn summarize(rows: &[QueueRow], paused: bool) -> Option<QueueSummary> {
     if paused_rows > 0 && !paused {
         counts.push_str(&format!(" · {paused_rows} paused"));
     }
-    if editing > 0 {
-        counts.push_str(&format!(" · {editing} open for editing"));
+    if batch.iter().any(|row| row.state == RowState::Asking) {
+        counts.push_str(" · waiting for your answer");
     }
-    let bytes_done = saturating_sum(moving.iter().map(|row| row.bytes_done));
-    let bytes_total = saturating_sum(moving.iter().map(|row| row.bytes_total));
-    let all_done = !transfers.is_empty() && done == transfers.len();
-    let percent = match (u128::from(bytes_done.min(bytes_total)) * 100)
-        .checked_div(u128::from(bytes_total))
-    {
-        Some(percent) => percent,
-        None if all_done => 100,
-        None => 0,
-    };
-    let speed = saturating_sum(moving.iter().map(|row| row.speed_bytes));
-    let remaining = saturating_sum(
-        moving
-            .iter()
-            .filter(|row| !matches!(row.state, RowState::Done | RowState::Failed))
-            .map(|row| row.bytes_total.saturating_sub(row.bytes_done)),
-    );
+    let speed = saturating_sum(batch.iter().map(|row| row.speed_bytes));
     let rate = if paused {
         format!("{percent} % · paused")
-    } else if paused_rows > 0 {
-        // Paused rows do not move: no time left, only the speed while something runs.
-        if speed > 0 {
-            format!("{percent} % · {}", format_speed(speed))
-        } else {
-            format!("{percent} %")
-        }
+    } else if speed > 0 {
+        format!("{percent} % · {}", format_speed(speed))
     } else {
-        match seconds_left(remaining, speed) {
-            Some(seconds) => format!(
-                "{percent} % · {} · {}",
-                format_speed(speed),
-                format_queue_time_left(seconds)
-            ),
-            None => format!("{percent} %"),
-        }
+        format!("{percent} %")
     };
-    Some(QueueSummary {
+    QueueSummary {
         counts,
-        progress: fraction(bytes_done, bytes_total, all_done),
+        progress: fraction(progress, whole, ended),
+        counting: false,
         rate,
-    })
+    }
+}
+
+/// The verb of a finished batch: "uploaded", "downloaded", or "transferred" for both.
+///
+/// @param batch the rows of the batch.
+/// @return the verb.
+fn batch_verb(batch: &[&QueueRow]) -> &'static str {
+    let uploads = batch.iter().any(|row| row.icon == RowIcon::Upload);
+    let downloads = batch.iter().any(|row| row.icon == RowIcon::Download);
+    match (uploads, downloads) {
+        (true, true) => "transferred",
+        (false, true) => "downloaded",
+        _ => "uploaded",
+    }
+}
+
+/// The summary of a queue without transfers (archive, paste and delete jobs, opened files):
+/// "1 of 6 done · 1 failed" and the percent of finished rows (screen 2.22).
+///
+/// @param rows the rows.
+/// @param paused the window is disconnected.
+/// @return the summary.
+fn summarize_jobs(rows: &[QueueRow], paused: bool) -> QueueSummary {
+    // A cancelled delete counts as a row, neither done nor failed (screen 2.22).
+    let jobs: Vec<&QueueRow> = rows
+        .iter()
+        .filter(|row| row.state != RowState::Editing)
+        .collect();
+    let done = jobs
+        .iter()
+        .filter(|row| row.state == RowState::Done)
+        .count();
+    let failed = jobs
+        .iter()
+        .filter(|row| row.state == RowState::Failed)
+        .count();
+    let mut counts = format!("{done} of {} done", jobs.len());
+    if failed > 0 {
+        counts.push_str(&format!(" · {failed} failed"));
+    }
+    let all_done = !jobs.is_empty() && done == jobs.len();
+    let percent = if all_done { 100 } else { 0 };
+    let rate = if paused {
+        format!("{percent} % · paused")
+    } else {
+        format!("{percent} %")
+    };
+    QueueSummary {
+        counts,
+        progress: fraction(0, 0, all_done),
+        counting: false,
+        rate,
+    }
+}
+
+/// Adds file counts without overflowing: the sum stops at `usize::MAX`.
+///
+/// @param values the counts.
+/// @return the sum.
+fn count_sum(values: impl Iterator<Item = usize>) -> usize {
+    values.fold(0, usize::saturating_add)
 }
 
 /// Adds numbers from a server without overflowing: the sum stops at `u64::MAX`.

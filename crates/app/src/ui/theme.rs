@@ -89,6 +89,10 @@ pub struct Theme {
     pub hatch_spacing: f32,
     /// Width of the stripes on the bar of a job whose end is not known (`bar_hatching.width`).
     pub bar_hatch_width: f32,
+    /// The part of a counting bar the sliding segment covers (`busy_bar.segment`).
+    pub busy_bar_segment: f32,
+    /// Seconds the segment takes to cross the bar (`busy_bar.period_s`).
+    pub busy_bar_period: f64,
 }
 
 /// The PenSSH look.
@@ -156,6 +160,8 @@ pub const PENSSH: Theme = Theme {
     stroke_control: 1.5,
     hatch_spacing: 7.0,
     bar_hatch_width: 2.0,
+    busy_bar_segment: 0.3,
+    busy_bar_period: 1.6,
 };
 
 /// Returns the look in use.

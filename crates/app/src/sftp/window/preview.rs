@@ -157,6 +157,10 @@ impl SftpWindow {
                 let (rows, summary) = fixtures::queue_2_1g();
                 self.show_fixture_queue(rows, summary);
             }
+            "2.1i" => {
+                let (rows, summary) = fixtures::queue_2_1i();
+                self.show_fixture_queue(rows, summary);
+            }
             "2.1h" => {
                 let (rows, summary) = fixtures::queue_2_1h();
                 let restored = rows.len();

@@ -520,7 +520,7 @@ fn archive_rows_have_cancel_or_retry_and_never_pause() {
 }
 
 #[test]
-fn the_summary_counts_archive_rows_but_not_their_files_bytes_or_speed() {
+fn the_summary_leaves_archive_rows_out_and_counts_the_files_of_the_transfers() {
     let start = Instant::now();
     let mut jobs = JobList::new();
     jobs.add(1, Side::Local, compress("Holiday.zip"));
@@ -549,10 +549,13 @@ fn the_summary_counts_archive_rows_but_not_their_files_bytes_or_speed() {
     upload.files_done = 0;
     upload.files_total = 1;
     upload.files_known = true;
+    upload.files_progress = 640;
+    upload.in_batch = true;
     rows.push(upload);
     let summary = queue::summarize(&rows, false).expect("a summary");
-    assert_eq!(summary.counts, "0 of 3 done · 0 of 1 file · 1 failed");
-    assert_eq!(summary.rate, "64 % · 3.2 MB/s · 1 s left");
+    // The failed archive row is not a failed file of the batch.
+    assert_eq!(summary.counts, "0 of 1 file");
+    assert_eq!(summary.rate, "64 % · 3.2 MB/s");
     assert!((summary.progress - 0.64).abs() < 0.001);
 
     let busy = queue::busy_counts(&rows);

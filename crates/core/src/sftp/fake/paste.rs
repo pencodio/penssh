@@ -156,6 +156,11 @@ fn copy_row(id: u64, what: &str, to: &Folder, entries: &[PasteEntry], bytes: u64
         files_done: files,
         files_total: files,
         files_known: true,
+        files_skipped: 0,
+        files_failed: 0,
+        files_progress: 0,
+        files_found: 0,
+        in_batch: false,
         waiting_for_connection: false,
         hatched: false,
     }

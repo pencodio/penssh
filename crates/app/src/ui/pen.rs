@@ -1,4 +1,4 @@
-// Every screen: buttons, chips, inputs, checkboxes, segmented controls, hatching and spinners.
+// Every screen: buttons, chips, inputs, checkboxes, segmented controls, hatching, spinners and busy bars.
 
 //! Small widgets drawn the way the mockups draw them (`design/build-screens.js`, `BASE_CSS`).
 //! Every colour comes from [`theme()`].
@@ -248,6 +248,45 @@ pub fn spinner(ui: &Ui, center: Pos2, ring: Color32, head: Color32) {
 )]
 fn angle_of_time(time: f64) -> f32 {
     ((time * 5.0) % std::f64::consts::TAU) as f32
+}
+
+/// Draws the bar of something whose end is not known yet, such as files being counted: a
+/// segment slides from left to right over the track (`.bar.busy`, `busy_bar` in the tokens).
+///
+/// @param ui where to draw; asks for the next frame.
+/// @param rect the bar.
+/// @param track the colour of the track.
+/// @param color the colour of the segment.
+pub fn busy_bar(ui: &Ui, rect: Rect, track: Color32, color: Color32) {
+    let theme = theme();
+    let radius = rect.height() / 2.0;
+    ui.painter().rect_filled(rect, radius, track);
+    let left = busy_segment_left(ui.input(|input| input.time));
+    let segment = Rect::from_min_size(
+        Pos2::new(rect.left() + rect.width() * left, rect.top()),
+        Vec2::new(rect.width() * theme.busy_bar_segment, rect.height()),
+    );
+    ui.painter()
+        .with_clip_rect(rect.intersect(ui.clip_rect()))
+        .rect_filled(segment, radius, color);
+    ui.ctx().request_repaint_after(SPINNER_FRAME);
+}
+
+/// Where the busy bar's segment starts at a time, as a part of the bar's width: from just left
+/// of the bar to its right end once a period. At time 0 it is in the middle, as the mockups
+/// draw it.
+///
+/// @param time seconds since the app started.
+/// @return the left end, from minus the segment to 1.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a part of a bar between -1 and 1 fits f32 with room to spare"
+)]
+fn busy_segment_left(time: f64) -> f32 {
+    let theme = theme();
+    let segment = f64::from(theme.busy_bar_segment);
+    let phase = (time / theme.busy_bar_period + 0.5).rem_euclid(1.0);
+    (phase * (1.0 + segment) - segment) as f32
 }
 
 /// Converts a count for drawing and layout.

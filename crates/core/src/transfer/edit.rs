@@ -303,6 +303,11 @@ impl EditRow {
             files_done: 0,
             files_total: 0,
             files_known: true,
+            files_skipped: 0,
+            files_failed: 0,
+            files_progress: 0,
+            files_found: 0,
+            in_batch: false,
             waiting_for_connection: false,
             hatched: false,
         }

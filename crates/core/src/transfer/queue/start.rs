@@ -3,15 +3,16 @@
 
 use super::tally::waits_one_by_one;
 use super::{
-    Arc, AtomicBool, AtomicU64, Cleanup, Direction, FileJob, FileTrack, HashSet, Instant, Item,
-    ItemState, LogLevel, Phase, Queue, Route, RowId, RowLabel, RunningBatch, SharedReport, Step,
-    StreamFile, TarJob, TarStep, Work, batches_text, files_text, format_size, saturating_sum,
-    tar_stream,
+    Arc, AtomicBool, AtomicU64, AtomicUsize, Cleanup, Direction, FileJob, FileTrack, HashSet,
+    Instant, Item, ItemState, LogLevel, Phase, Queue, Route, RowId, RowLabel, RunningBatch,
+    SharedReport, Step, StreamFile, TarJob, TarStep, Work, batches_text, files_text, format_size,
+    saturating_sum, tar_stream,
 };
 
 impl Queue {
-    /// Says what to start now: the next check (one row at a time, ahead of the slots), and
-    /// files in row order while slots are free. Also opens the next file-exists question.
+    /// Says what to start now: the next check (one row at a time, outside the slots), and
+    /// files in row order while slots are free, once their batch is counted. Also opens the
+    /// next file-exists question.
     ///
     /// @param now the time.
     /// @return the work to start.
@@ -27,12 +28,15 @@ impl Queue {
                 .find(|row| row.phase == Phase::NeedsCheck && !row.user_paused)
         {
             row.phase = Phase::Checking;
+            row.found = Arc::new(AtomicUsize::new(0));
             self.checking = Some(row.id);
             work.push(Work::Check {
                 row: row.id,
                 request: row.request.clone(),
+                found: row.found.clone(),
             });
         }
+        self.release_counted();
         let mut free = if self.ready {
             self.parallel.saturating_sub(self.jobs.len())
         } else {
@@ -45,6 +49,39 @@ impl Queue {
         }
         self.open_question();
         work
+    }
+
+    /// Lets the counted rows start once no row waits for its count (docs/spec.md, "Batches and
+    /// the summary"): every row that is not paused by the user has been checked. The tar choice
+    /// is made for each of them first, and none starts while a choice waits for the tar probe.
+    /// Rows that started before stay started.
+    fn release_counted(&mut self) {
+        let counting = self
+            .rows
+            .iter()
+            .any(|row| row.phase != Phase::Ready && !row.user_paused);
+        if counting {
+            return;
+        }
+        let counted: Vec<usize> = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.phase == Phase::Ready && !row.released)
+            .map(|(index, _)| index)
+            .collect();
+        let mut decided = true;
+        for index in &counted {
+            decided &= self.decide_tar(*index);
+        }
+        if !decided {
+            return;
+        }
+        for index in counted {
+            if let Some(row) = self.rows.get_mut(index) {
+                row.released = true;
+            }
+        }
     }
 
     /// Starts the work of one row while slots are free.
@@ -64,7 +101,7 @@ impl Queue {
         let Some(row) = self.rows.get(index) else {
             return free;
         };
-        if row.phase != Phase::Ready || row.ended || row.user_paused {
+        if row.phase != Phase::Ready || !row.released || row.ended || row.user_paused {
             return free;
         }
         let row_id = row.id;
@@ -499,9 +536,11 @@ impl Queue {
                 });
             }
             row.tar = true;
+            let bytes = saturating_sum(tar_job.files.iter().map(|file| file.size));
             row.batches.push(RunningBatch {
                 job,
                 items: items.to_vec(),
+                bytes,
                 progress,
                 unpacking,
                 report,

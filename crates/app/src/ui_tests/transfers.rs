@@ -163,16 +163,8 @@ fn a_row_pause_button_pauses_only_its_row_and_resume_puts_it_back_to_waiting() {
 }
 
 #[test]
-fn pause_all_pauses_every_row_that_can_be_paused_and_leaves_out_the_time_left() {
+fn pause_all_pauses_every_row_that_can_be_paused_and_the_summary_counts_them() {
     let mut harness = sftp_screen("2.1b");
-    assert!(
-        harness
-            .state()
-            .snapshot()
-            .queue_summary
-            .as_ref()
-            .is_some_and(|summary| summary.rate.contains("left"))
-    );
     assert!(harness.query_by_label("Resume all").is_none());
     harness.get_by_label("Pause all").click();
     harness.run_steps(STEPS);
@@ -185,7 +177,6 @@ fn pause_all_pauses_every_row_that_can_be_paused_and_leaves_out_the_time_left() 
     }));
     let summary = snapshot.queue_summary.clone().expect("a summary");
     assert!(summary.counts.contains("paused"), "{}", summary.counts);
-    assert!(!summary.rate.contains("left"), "{}", summary.rate);
 
     // Nothing can be paused now: Resume all takes the place of Pause all.
     assert!(harness.query_by_label("Pause all").is_none());

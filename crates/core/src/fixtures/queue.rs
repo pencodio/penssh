@@ -1,4 +1,4 @@
-//! The fixture rows of the Queue tab (screens 2.1b, 2.1f, 2.1g, 2.1h, 2.19, 2.21, 2.22).
+//! The fixture rows of the Queue tab (screens 2.1b, 2.1f, 2.1g, 2.1h, 2.1i, 2.19, 2.21, 2.22).
 
 use crate::jobs::{ON_THE_SERVER, job_buttons_for};
 use crate::transfer::queue::{self, QueueRow, QueueSummary, RowIcon, RowState};
@@ -134,9 +134,55 @@ fn queue_row(
         files_done: usize::from(matches!(state, RowState::Done | RowState::Editing)),
         files_total: 1,
         files_known: true,
+        files_skipped: 0,
+        files_failed: usize::from(state == RowState::Failed),
+        files_progress: match state {
+            RowState::Done | RowState::Failed => 1000,
+            RowState::Running | RowState::Paused => thousandths(done, total),
+            _ => 0,
+        },
+        files_found: 0,
+        in_batch: !icon.is_job() && icon != RowIcon::Edit,
         waiting_for_connection: false,
         hatched: false,
     }
+}
+
+/// A part of a whole in thousandths, as core counts a running file.
+///
+/// @param part the part.
+/// @param whole the whole.
+/// @return from 0 to 1000.
+fn thousandths(part: u64, whole: u64) -> u64 {
+    (u128::from(part.min(whole)) * 1000)
+        .checked_div(u128::from(whole))
+        .map_or(0, |value| u64::try_from(value).unwrap_or(1000))
+}
+
+/// Puts a folder's file counts on a fixture row: files done of all, nothing running.
+///
+/// @param row the row.
+/// @param done the files done.
+/// @param total the files in all.
+fn set_files(row: &mut QueueRow, done: usize, total: usize) {
+    row.files_done = done;
+    row.files_total = total;
+    row.files_known = true;
+    row.files_progress = u64::try_from(done).unwrap_or(0) * 1000;
+}
+
+/// The summary core makes of fixture rows.
+///
+/// @param rows the rows.
+/// @param paused the window is disconnected.
+/// @return the summary.
+fn summary_of(rows: &[QueueRow], paused: bool) -> QueueSummary {
+    queue::summarize(rows, paused).unwrap_or(QueueSummary {
+        counts: String::new(),
+        progress: 0.0,
+        counting: false,
+        rate: String::new(),
+    })
 }
 
 /// The Queue tab of screen 2.1b (and, paused, of 2.5 and 2.5b): one done, two running, one
@@ -182,26 +228,16 @@ pub fn queue_2_1b(paused: bool) -> (Vec<QueueRow>, QueueSummary) {
         transfer.note.clone_into(&mut row.note);
         row.waiting_for_connection = paused && state == RowState::Paused;
         if transfer.name.starts_with("Holiday/") {
-            row.files_done = 37;
-            row.files_total = 128;
+            set_files(&mut row, 37, 128);
         }
         rows.push(row);
     }
-    let rate = if paused {
-        "38 % · paused"
-    } else {
-        "38 % · 14.6 MB/s · about 1 min left"
-    };
-    let summary = QueueSummary {
-        counts: "1 of 5 done · 38 of 132 files · 1 failed".to_owned(),
-        progress: 0.38,
-        rate: rate.to_owned(),
-    };
+    let summary = summary_of(&rows, paused);
     (rows, summary)
 }
 
 /// The Queue tab of screen 2.1f: a file open for editing, a download, selected files sent as
-/// one tar stream, a folder being checked and a running download.
+/// one tar stream, a folder added to the running batch being counted and a running download.
 ///
 /// @return the rows and the summary as the mockup shows them.
 pub fn queue_2_1f() -> (Vec<QueueRow>, QueueSummary) {
@@ -215,19 +251,7 @@ pub fn queue_2_1f() -> (Vec<QueueRow>, QueueSummary) {
         "Saved 12:47",
     );
     crate::transfer::edit::NOTE.clone_into(&mut edited.note);
-    let mut checking = queue_row(
-        4,
-        RowIcon::Upload,
-        "Holiday/ (128 files)",
-        RowState::Checking,
-        (0, 641_728_512),
-        0,
-        "Checking…",
-    );
-    checking.progress = 0.0;
-    checking.files_done = 0;
-    checking.files_total = 0;
-    checking.files_known = false;
+    let checking = counting_row(4, "Holiday/", 64);
     let mut tar_row = queue_row(
         3,
         RowIcon::Upload,
@@ -237,8 +261,7 @@ pub fn queue_2_1f() -> (Vec<QueueRow>, QueueSummary) {
         8_598_323,
         "5 s",
     );
-    tar_row.files_done = 226;
-    tar_row.files_total = 412;
+    set_files(&mut tar_row, 226, 412);
     let rows = vec![
         edited,
         queue_row(
@@ -262,12 +285,53 @@ pub fn queue_2_1f() -> (Vec<QueueRow>, QueueSummary) {
             "2 min",
         ),
     ];
-    let summary = QueueSummary {
-        counts: "1 of 4 done · 227 of 414+ files · 1 open for editing".to_owned(),
-        progress: 0.21,
-        rate: "21 % · 14.3 MB/s · about 3 min left".to_owned(),
-    };
+    let summary = summary_of(&rows, false);
     (rows, summary)
+}
+
+/// A folder row that is being counted: no size yet, a sliding bar, the files found so far.
+///
+/// @param id the row id.
+/// @param name the name.
+/// @param found the files found so far.
+/// @return the row.
+fn counting_row(id: u64, name: &str, found: usize) -> QueueRow {
+    let status = format!("Counting… {}", queue::group_thousands(found));
+    let mut row = queue_row(
+        id,
+        RowIcon::Upload,
+        name,
+        RowState::Checking,
+        (0, 0),
+        0,
+        &status,
+    );
+    row.size.clear();
+    row.files_total = 0;
+    row.files_known = false;
+    row.files_found = found;
+    row
+}
+
+/// A folder row of a batch that is not counted yet: it waits for its turn.
+///
+/// @param id the row id.
+/// @param name the name.
+/// @return the row.
+fn uncounted_row(id: u64, name: &str) -> QueueRow {
+    let mut row = queue_row(
+        id,
+        RowIcon::Upload,
+        name,
+        RowState::Waiting,
+        (0, 0),
+        0,
+        "Waiting",
+    );
+    row.size.clear();
+    row.files_total = 0;
+    row.files_known = false;
+    row
 }
 
 /// The Queue tab of screen 2.1g: a file that went on from where it stopped, two rows the user
@@ -294,8 +358,7 @@ pub fn queue_2_1g() -> (Vec<QueueRow>, QueueSummary) {
         0,
         "Paused",
     );
-    tar_row.files_done = 37;
-    tar_row.files_total = 128;
+    set_files(&mut tar_row, 37, 128);
     let mut screenshots = queue_row(
         5,
         RowIcon::Upload,
@@ -305,7 +368,7 @@ pub fn queue_2_1g() -> (Vec<QueueRow>, QueueSummary) {
         0,
         "Waiting",
     );
-    screenshots.files_total = 42;
+    set_files(&mut screenshots, 0, 42);
     let rows = vec![
         queue_row(
             1,
@@ -329,11 +392,7 @@ pub fn queue_2_1g() -> (Vec<QueueRow>, QueueSummary) {
         ),
         screenshots,
     ];
-    let summary = QueueSummary {
-        counts: "1 of 5 done · 38 of 172 files · 2 paused".to_owned(),
-        progress: 0.27,
-        rate: "27 % · 9.8 MB/s".to_owned(),
-    };
+    let summary = summary_of(&rows, false);
     (rows, summary)
 }
 
@@ -362,8 +421,7 @@ pub fn queue_2_1h() -> (Vec<QueueRow>, QueueSummary) {
         "Paused",
     );
     "interrupted".clone_into(&mut folder.note);
-    folder.files_done = 37;
-    folder.files_total = 128;
+    set_files(&mut folder, 37, 128);
     let mut backup = queue_row(
         3,
         RowIcon::Download,
@@ -374,12 +432,60 @@ pub fn queue_2_1h() -> (Vec<QueueRow>, QueueSummary) {
         "Paused",
     );
     "interrupted, 264 MB on this PC".clone_into(&mut backup.note);
-    let summary = QueueSummary {
-        counts: "0 of 3 done · 37 of 130 files · 3 paused".to_owned(),
-        progress: 0.24,
-        rate: "24 %".to_owned(),
-    };
-    (vec![video, folder, backup], summary)
+    let rows = vec![video, folder, backup];
+    let summary = summary_of(&rows, false);
+    (rows, summary)
+}
+
+/// The Queue tab of screen 2.1i: a done row of an earlier batch, then a new batch of four
+/// folders being counted: one counted and waiting, one that could not be read, one counting
+/// and one waiting for its turn.
+///
+/// @return the rows and the summary as the mockup shows them.
+pub fn queue_2_1i() -> (Vec<QueueRow>, QueueSummary) {
+    let mut earlier = queue_row(
+        1,
+        RowIcon::Upload,
+        "IMG_20261124_181530.jpg",
+        RowState::Done,
+        (5_347_738, 5_347_738),
+        0,
+        "Done",
+    );
+    earlier.in_batch = false;
+    let mut photos = queue_row(
+        2,
+        RowIcon::Upload,
+        "Photos 2025/ (8 112 files)",
+        RowState::Waiting,
+        (0, 15_247_133_491),
+        0,
+        "Waiting",
+    );
+    set_files(&mut photos, 0, 8_112);
+    let mut private = queue_row(
+        3,
+        RowIcon::Upload,
+        "Private/",
+        RowState::Failed,
+        (0, 0),
+        0,
+        "Failed",
+    );
+    "can't read folder: Permission denied".clone_into(&mut private.note);
+    private.size.clear();
+    private.files_total = 0;
+    private.files_failed = 0;
+    private.files_progress = 0;
+    let rows = vec![
+        earlier,
+        photos,
+        private,
+        counting_row(4, "Holiday/", 1_240),
+        uncounted_row(5, "Screenshots/"),
+    ];
+    let summary = summary_of(&rows, false);
+    (rows, summary)
 }
 
 /// Builds one fixture archive row (screen 2.19): a queue row with the archive icon and the
@@ -415,9 +521,7 @@ pub fn queue_2_19() -> (Vec<QueueRow>, QueueSummary) {
     );
     compress.speed_bytes = 44_040_192;
     compress.speed = queue::format_speed(compress.speed_bytes);
-    compress.files_done = 37;
-    compress.files_total = 128;
-    compress.files_known = true;
+    set_files(&mut compress, 37, 128);
     let mut extracting = archive_row(
         2,
         "Extract backup-2026-12-08.tar.gz (1 204 files)",
@@ -436,9 +540,7 @@ pub fn queue_2_19() -> (Vec<QueueRow>, QueueSummary) {
         "Done",
     );
     "kept 3 files that already existed".clone_into(&mut extracted.note);
-    extracted.files_done = 86;
-    extracted.files_total = 86;
-    extracted.files_known = true;
+    set_files(&mut extracted, 86, 86);
     let mut failed = archive_row(
         4,
         "Compress to logs.tar.gz",
@@ -457,11 +559,7 @@ pub fn queue_2_19() -> (Vec<QueueRow>, QueueSummary) {
         "1 s",
     );
     let rows = vec![compress, extracting, extracted, failed, upload];
-    let summary = queue::summarize(&rows, false).unwrap_or(QueueSummary {
-        counts: String::new(),
-        progress: 0.0,
-        rate: String::new(),
-    });
+    let summary = summary_of(&rows, false);
     (rows, summary)
 }
 
@@ -518,9 +616,7 @@ pub fn queue_2_21() -> (Vec<QueueRow>, QueueSummary) {
         92_274_688,
         "5 s",
     );
-    moving.files_done = 37;
-    moving.files_total = 128;
-    moving.files_known = true;
+    set_files(&mut moving, 37, 128);
     let mut copied = paste_row(
         3,
         RowIcon::Copy,
@@ -553,11 +649,7 @@ pub fn queue_2_21() -> (Vec<QueueRow>, QueueSummary) {
     );
     "moved: removed from this PC when done".clone_into(&mut upload.note);
     let rows = vec![copy, moving, copied, failed, upload];
-    let summary = queue::summarize(&rows, false).unwrap_or(QueueSummary {
-        counts: String::new(),
-        progress: 0.0,
-        rate: String::new(),
-    });
+    let summary = summary_of(&rows, false);
     (rows, summary)
 }
 
@@ -605,6 +697,11 @@ fn delete_row(
         files_done: done,
         files_total: total,
         files_known: total > 0,
+        files_skipped: 0,
+        files_failed: 0,
+        files_progress: 0,
+        files_found: 0,
+        in_batch: false,
         waiting_for_connection: false,
         hatched: state == RowState::Running && total == 0,
     }
@@ -665,18 +762,57 @@ pub fn queue_2_22() -> (Vec<QueueRow>, QueueSummary) {
             "",
         ),
     ];
-    let summary = queue::summarize(&rows, false).unwrap_or(QueueSummary {
-        counts: String::new(),
-        progress: 0.0,
-        rate: String::new(),
-    });
+    let summary = summary_of(&rows, false);
     (rows, summary)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{queue_2_19, queue_2_21, queue_2_22};
+    use super::{
+        queue_2_1b, queue_2_1f, queue_2_1g, queue_2_1h, queue_2_1i, queue_2_19, queue_2_21,
+        queue_2_22,
+    };
     use crate::transfer::queue::{RowButton, RowIcon, RowState};
+
+    /// The summary texts as the mockups show them (design/build-screens.js).
+    #[test]
+    fn the_fixture_summaries_match_the_mockups() {
+        let texts = |summary: super::QueueSummary| (summary.counts, summary.rate, summary.counting);
+        let text = |counts: &str, rate: &str, counting: bool| {
+            (counts.to_owned(), rate.to_owned(), counting)
+        };
+        assert_eq!(
+            texts(queue_2_1b(false).1),
+            text("39 of 132 files · 1 failed", "30 % · 14.6 MB/s", false)
+        );
+        assert_eq!(
+            texts(queue_2_1b(true).1),
+            text("39 of 132 files · 1 failed", "30 % · paused", false)
+        );
+        assert_eq!(
+            texts(queue_2_1f().1),
+            text(
+                "Counting files… · 478 files found · 1 open for editing",
+                "14.3 MB/s",
+                true
+            )
+        );
+        assert_eq!(
+            texts(queue_2_1g().1),
+            text("38 of 173 files · 2 paused", "22 % · 9.8 MB/s", false)
+        );
+        assert_eq!(
+            texts(queue_2_1h().1),
+            text("37 of 130 files · 3 paused", "28 %", false)
+        );
+        assert_eq!(
+            texts(queue_2_1i().1),
+            text("Counting files… · 9 352 files found", "", true)
+        );
+        let (rows, _) = queue_2_1i();
+        assert_eq!(rows[3].status, "Counting… 1 240");
+        assert!(!rows[0].in_batch, "the done row of the earlier batch");
+    }
 
     #[test]
     fn the_rows_of_screen_2_22_are_delete_rows_with_cancel_only() {
@@ -702,8 +838,8 @@ mod tests {
     #[test]
     fn the_rows_of_screen_2_21_have_the_copy_and_move_kinds() {
         let (rows, summary) = queue_2_21();
-        assert_eq!(summary.counts, "1 of 5 done · 0 of 1 file · 1 failed");
-        assert_eq!(summary.rate, "64 % · 3.2 MB/s · 1 s left");
+        assert_eq!(summary.counts, "0 of 1 file");
+        assert_eq!(summary.rate, "64 % · 3.2 MB/s");
         assert_eq!(rows[2].size, "5.1 MB");
         // Only the upload counts as a running transfer when the window is closed.
         assert_eq!(crate::transfer::queue::busy_counts(&rows).running, 1);
@@ -751,8 +887,8 @@ mod tests {
         assert_eq!(rows[1].size, "48.2 MB");
         assert_eq!(rows[3].size, "1.1 GB");
         assert_eq!(rows[1].speed, "");
-        assert_eq!(summary.counts, "1 of 5 done · 0 of 1 file · 1 failed");
+        assert_eq!(summary.counts, "0 of 1 file");
         assert_eq!(rows[0].speed, "42 MB/s");
-        assert_eq!(summary.rate, "64 % · 3.2 MB/s · 1 s left");
+        assert_eq!(summary.rate, "64 % · 3.2 MB/s");
     }
 }

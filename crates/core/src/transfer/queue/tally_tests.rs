@@ -302,7 +302,7 @@ fn run_sequence(seed: u64) {
             0..=3 => {
                 for work in queue.next_work(now) {
                     match work {
-                        Work::Check { row, request } => {
+                        Work::Check { row, request, .. } => {
                             let name = match &request.label {
                                 RowLabel::One { name, .. } => name.clone(),
                                 RowLabel::Files(_) => String::new(),

@@ -328,6 +328,11 @@ impl JobRow {
             files_done: as_usize(count.unwrap_or(0)),
             files_total: as_usize(total.unwrap_or(0)),
             files_known: total.is_some(),
+            files_skipped: 0,
+            files_failed: 0,
+            files_progress: 0,
+            files_found: 0,
+            in_batch: false,
             waiting_for_connection: false,
             hatched: state == RowState::Running && !measured,
         }
