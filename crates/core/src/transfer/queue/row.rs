@@ -58,14 +58,15 @@ impl Row {
         self.tally.done
     }
 
-    /// The number of files of the row and whether it is known: a folder or a group of files
-    /// is known after Checking, a single file always.
+    /// The number of files of the row and whether it is known: after Checking, also for a
+    /// single file, so that the batch counts again while it is checked (a Retry).
     ///
     /// @return (files, known).
     pub(super) fn files_total(&self) -> (usize, bool) {
+        let known = self.phase == Phase::Ready;
         match &self.request.label {
-            RowLabel::One { folder: false, .. } => (1, true),
-            _ => (self.items.len(), self.phase == Phase::Ready),
+            RowLabel::One { folder: false, .. } => (1, known),
+            _ => (self.items.len(), known),
         }
     }
 
@@ -166,7 +167,12 @@ impl Row {
             if matches!(item.state, ItemState::Running(job) if batch_jobs.contains(&job)) {
                 continue;
             }
-            let bytes = item.resumed_at().saturating_add(item.running_bytes());
+            // Until the job has looked at its part file, `resumed_at` is 0: the bytes written by
+            // the try that stopped hold the percent up meanwhile.
+            let bytes = item
+                .resumed_at()
+                .saturating_add(item.running_bytes())
+                .max(item.written);
             progress = progress.saturating_add(thousandths(bytes, item.size));
         }
         for batch in &self.batches {

@@ -97,7 +97,7 @@ pub struct QueueRow {
     /// After the name: the failure reason (red) or "open for editing, saves are uploaded".
     pub note: String,
     pub state: RowState,
-    /// "Counting… 1 240", "Waiting", "37 s", "Asking…", "Paused", "Done", "Failed",
+    /// "Counting…", "1 240 found", "Waiting", "37 s", "Asking…", "Paused", "Done", "Failed",
     /// "Saved 12:47".
     pub status: String,
     /// The bar, from 0 to 1.
@@ -268,7 +268,7 @@ pub enum Work {
     Check {
         row: RowId,
         request: RowRequest,
-        /// The check adds each file it finds ("Counting… 1 240").
+        /// The check adds each file it finds ("1 240 found").
         found: Arc<AtomicUsize>,
     },
     /// Create the row's new folders, parents first.

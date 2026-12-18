@@ -1207,7 +1207,7 @@ var editQueue = {
     ['edit', 'config.php', 1.0, '3.4 KB', '', 'Saved 12:47', 'Stop', 'open for editing, saves are uploaded', 'eye'],
     ['ok', 'invoice-2026-11.pdf', 1.0, '182 KB', '', 'Done', '', '', 'download'],
     ['run', '412 files (226 of 412, tar stream)', 0.55, '96.3 MB', '8.2 MB/s', '5 s', 'Cancel'],
-    ['wait', 'Holiday/', 'busy', '', '', 'Counting… 64', 'Cancel'],
+    ['wait', 'Holiday/', 'busy', '', '', '64 found', 'Cancel'],
     ['run', 'backup-2026-12-08.sql.gz', 0.22, '1.2 GB', '6.1 MB/s', '2 min', 'Cancel', '', 'download']
   ],
   summary: 'Counting files… · 478 files found · 1 open for editing · <span style="display:inline-block;width:90px" class="bar busy"><i></i></span> 14.3 MB/s'
@@ -1787,7 +1787,7 @@ var countingQueue = {
     ['ok', 'IMG_20261124_181530.jpg', 1.0, '5.1 MB', '', 'Done', ''],
     ['wait', 'Photos 2025/ (8 112 files)', 0, '14.2 GB', '', 'Waiting', pauseCancel(false)],
     ['err', 'Private/', 0, '', '', 'Failed', 'Retry', 'can\'t read folder: Permission denied'],
-    ['wait', 'Holiday/', 'busy', '', '', 'Counting… 1 240', pauseCancel(false)],
+    ['wait', 'Holiday/', 'busy', '', '', '1 240 found', pauseCancel(false)],
     ['wait', 'Screenshots/', 0, '', '', 'Waiting', pauseCancel(false)]
   ],
   summary: 'Counting files… · 9 352 files found · <span style="display:inline-block;width:90px" class="bar busy"><i></i></span>',

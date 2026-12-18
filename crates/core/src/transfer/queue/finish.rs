@@ -76,6 +76,26 @@ impl Queue {
         folder: Option<bool>,
         now: Instant,
     ) {
+        self.check_ended(row, planned, skipped, folder, None, now);
+    }
+
+    /// The Checking of a row ended, with its files or with the reason its counting failed.
+    ///
+    /// @param row the row.
+    /// @param planned its files and folders.
+    /// @param skipped Log lines for skipped links.
+    /// @param folder whether the picked entry turned out to be a folder (None: unknown).
+    /// @param count_failure why the destination could not be read, if it could not.
+    /// @param now the time.
+    fn check_ended(
+        &mut self,
+        row: RowId,
+        planned: Planned,
+        skipped: Vec<String>,
+        folder: Option<bool>,
+        count_failure: Option<String>,
+        now: Instant,
+    ) {
         if self.checking == Some(row) {
             self.checking = None;
         }
@@ -97,12 +117,13 @@ impl Queue {
         if let (Some(is_folder), RowLabel::One { folder, .. }) = (folder, &mut row.request.label) {
             *folder = is_folder;
         }
-        let unreadable_top = match (&row.request.label, planned.files.as_slice()) {
-            (RowLabel::One { folder: true, .. }, [only]) if only.relative.len() == 1 => {
-                only.failed.clone()
-            }
-            _ => None,
-        };
+        let unreadable_top =
+            count_failure.or_else(|| match (&row.request.label, planned.files.as_slice()) {
+                (RowLabel::One { folder: true, .. }, [only]) if only.relative.len() == 1 => {
+                    only.failed.clone()
+                }
+                _ => None,
+            });
         let again = !row.items.is_empty() || row.restored;
         let mut before = std::mem::take(&mut row.carried);
         before.extend(
@@ -255,7 +276,6 @@ impl Queue {
         let Some(found) = self.rows.iter().find(|candidate| candidate.id == row) else {
             return;
         };
-        let checking = found.phase == Phase::Checking;
         let planned = Planned {
             files: vec![conflict::PlannedFile {
                 relative: vec![found.short_label()],
@@ -267,10 +287,7 @@ impl Queue {
             }],
             ..Planned::default()
         };
-        self.checked(row, planned, Vec::new(), None, now);
-        if checking && let Some(index) = self.index_of(row) {
-            self.fail_counting(index, reason.to_owned(), now);
-        }
+        self.check_ended(row, planned, Vec::new(), None, Some(reason.to_owned()), now);
     }
 
     /// A file job ended.

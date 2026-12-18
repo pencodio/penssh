@@ -108,7 +108,7 @@ pub fn walk_local(path: &Path) -> Walked {
 }
 
 /// Walks a picked local file, folder or link like [`walk_local`], and adds each file it finds
-/// to a counter while it walks (the queue's "Counting… 1 240"). Blocks: run it in
+/// to a counter while it walks (the queue's "1 240 found"). Blocks: run it in
 /// `spawn_blocking`.
 ///
 /// @param path the picked path.

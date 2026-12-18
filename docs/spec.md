@@ -530,9 +530,9 @@ page and one connection shared by windows of the same host stay for later (brief
   selected plain files from one folder, one row for all of them ("412 files"). A row sent as a
   tar stream adds it to the brackets: "Holiday/ (128 files, tar stream)", "412 files (tar
   stream)". Uploads show the upload icon, downloads the download icon, opened files the eye.
-- **States and the status column**: Checking ("Counting… 1 240": the source is walked, with the
+- **States and the status column**: Checking ("1 240 found": the source is walked, with the
   files found so far, and the destination listed; "Counting…" before the first file and for a
-  single file; the bar slides, see "Batches and the summary"), Waiting ("Waiting"), Running (time left: "37 s", "2 min", "1 h 5 min"),
+  single file; the sliding bar says that the row is being counted, see "Batches and the summary"), Waiting ("Waiting"), Running (time left: "37 s", "2 min", "1 h 5 min"),
   Asking ("Asking…": a file of the row waits for the file-exists dialog), Paused ("Paused"),
   Done ("Done", green), Failed ("Failed", red, with the reason after the name: "· Permission
   denied (uploads/ is read-only)"; for a folder "· 2 of 128 files failed: <first reason>"), and

@@ -296,7 +296,7 @@ pub fn queue_2_1f() -> (Vec<QueueRow>, QueueSummary) {
 /// @param found the files found so far.
 /// @return the row.
 fn counting_row(id: u64, name: &str, found: usize) -> QueueRow {
-    let status = format!("Counting… {}", queue::group_thousands(found));
+    let status = format!("{} found", queue::group_thousands(found));
     let mut row = queue_row(
         id,
         RowIcon::Upload,
@@ -810,7 +810,7 @@ mod tests {
             text("Counting files… · 9 352 files found", "", true)
         );
         let (rows, _) = queue_2_1i();
-        assert_eq!(rows[3].status, "Counting… 1 240");
+        assert_eq!(rows[3].status, "1 240 found");
         assert!(!rows[0].in_batch, "the done row of the earlier batch");
     }
 

@@ -75,7 +75,7 @@ impl Queue {
         let single = matches!(row.request.label, RowLabel::One { folder: false, .. });
         let status = match state {
             RowState::Checking if found == 0 || single => "Counting…".to_owned(),
-            RowState::Checking => format!("Counting… {}", group_thousands(found)),
+            RowState::Checking => format!("{} found", group_thousands(found)),
             RowState::Waiting => "Waiting".to_owned(),
             RowState::Asking => "Asking…".to_owned(),
             RowState::Paused => "Paused".to_owned(),

@@ -94,7 +94,7 @@ pub async fn walk_remote<S: RemoteFs + Send + 'static>(sftp: &Arc<S>, path: &str
 }
 
 /// Walks a picked remote file, folder or link like [`walk_remote`], and adds each file it
-/// finds to a counter while it walks (the queue's "Counting… 1 240").
+/// finds to a counter while it walks (the queue's "1 240 found").
 ///
 /// @param sftp the session.
 /// @param path the picked path.

@@ -345,10 +345,139 @@ fn a_counting_row_shows_the_files_found_so_far() {
     let row = queue.rows(now)[0].clone();
     assert_eq!(
         (row.status.as_str(), row.files_found),
-        ("Counting… 1 240", 1_240)
+        ("1 240 found", 1_240)
     );
     assert_eq!(
         summary(&queue, now).counts,
         "Counting files… · 1 240 files found"
     );
+}
+
+#[test]
+fn the_percent_does_not_drop_while_a_stopped_file_looks_at_its_part_file_again() {
+    let now = Instant::now();
+    let mut queue = Queue::new(4);
+    queue.set_online(true);
+    queue.add(request("A", true));
+    let mut files = Vec::new();
+    let plans = [("A", 2)];
+    pump_a_few_times(&mut queue, now, &plans, &mut files);
+    assert_eq!(files.len(), 2);
+    for job in &files {
+        job.progress.store(90, Ordering::Relaxed);
+    }
+    assert_eq!(percent(&summary(&queue, now)), Some(90));
+    let _ = queue.set_online(false);
+    assert_eq!(percent(&summary(&queue, now)), Some(90));
+    queue.set_online(true);
+    let mut again = Vec::new();
+    pump_a_few_times(&mut queue, now, &plans, &mut again);
+    assert_eq!(again.len(), 2, "both files start again");
+    // The new tries have not read their part files yet: nothing moved, nothing resumed.
+    assert_eq!(percent(&summary(&queue, now)), Some(90));
+}
+
+#[test]
+fn a_retried_single_file_is_counted_again_before_the_summary_shows_a_percent() {
+    let now = Instant::now();
+    let mut queue = Queue::new(4);
+    queue.set_online(true);
+    let row = queue.add(request("IMG_1.jpg", false));
+    let mut files = Vec::new();
+    pump_one_file(&mut queue, now, &mut files);
+    let job = files.remove(0);
+    queue.file_finished(
+        job.job,
+        FileOutcome::Failed("Permission denied.".to_owned()),
+        now,
+    );
+    let _ = queue.next_work(now);
+    assert_eq!(summary(&queue, now).counts, "0 files uploaded · 1 failed");
+    queue.retry(row);
+    let waiting = summary(&queue, now);
+    assert!(waiting.counting, "{}", waiting.counts);
+    assert_eq!(waiting.counts, "Counting files…");
+    let _ = queue.next_work(now);
+    assert!(
+        summary(&queue, now).counting,
+        "still counted while it is checked"
+    );
+}
+
+#[test]
+fn the_log_and_the_row_give_the_same_reason_when_the_destination_cannot_be_read() {
+    let now = Instant::now();
+    let mut queue = Queue::new(4);
+    queue.set_online(true);
+    let row = queue.add(request("IMG_1.jpg", false));
+    let _ = queue.next_work(now);
+    let _ = queue.take_logs();
+    queue.check_failed(row, "No such folder.", now);
+    let note = queue.rows(now)[0].note.clone();
+    assert_eq!(note, "can't read folder: No such folder");
+    let logs = queue.take_logs();
+    assert!(
+        logs.iter()
+            .any(|(_, line)| line == &format!("Failed IMG_1.jpg: {note}")),
+        "{logs:?}"
+    );
+    assert!(
+        !logs
+            .iter()
+            .any(|(_, line)| line.starts_with("Failed IMG_1.jpg: No such")),
+        "{logs:?}"
+    );
+}
+
+/// Checks a single-file row and starts its file.
+fn pump_one_file(queue: &mut Queue, now: Instant, files: &mut Vec<FileJob>) {
+    let work = queue.next_work(now);
+    let Some(Work::Check { row, request, .. }) = work.first().cloned() else {
+        panic!("a check");
+    };
+    let RowLabel::One { name, .. } = &request.label else {
+        panic!("one file");
+    };
+    let mut planned = Planned {
+        files: vec![PlannedFile {
+            relative: vec![name.clone()],
+            source: format!("D:\\Photos\\{name}"),
+            size: 100,
+            modified: Some(1_000),
+            existing: None,
+            failed: None,
+        }],
+        ..Planned::default()
+    };
+    planned.taken.insert(Vec::new(), HashSet::new());
+    queue.checked(row, planned, Vec::new(), Some(false), now);
+    for work in queue.next_work(now) {
+        if let Work::File(job) = work {
+            files.push(job);
+        }
+    }
+}
+
+#[test]
+fn restored_rows_are_not_counted_until_they_are_resumed() {
+    let now = Instant::now();
+    let mut queue = Queue::new(4);
+    queue.set_online(true);
+    queue.add(request("A", true));
+    let mut files = Vec::new();
+    pump_a_few_times(&mut queue, now, &[("A", 2)], &mut files);
+    for job in &files {
+        job.progress.store(50, Ordering::Relaxed);
+    }
+    let _ = queue.set_online(false);
+    let mut restarted = Queue::new(4);
+    restarted.set_online(true);
+    assert_eq!(restarted.restore(queue.journal_rows()), 1);
+    let rows = restarted.rows(now);
+    assert_eq!((rows[0].files_known, rows[0].files_total), (false, 0));
+    // Paused by the user until Resume: the summary does not wait for its count.
+    assert!(!summary(&restarted, now).counting);
+    let row = rows[0].id;
+    assert!(restarted.resume(row));
+    assert!(summary(&restarted, now).counting);
 }
