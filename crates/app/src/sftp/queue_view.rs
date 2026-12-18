@@ -246,6 +246,9 @@ pub fn tab(
         egui::Layout::top_down(egui::Align::Min),
         "queue",
         |ui| {
+            // show_rows counts the item spacing of this ui into every row, so it must be zero
+            // here too; otherwise a row steps more than `height` and the target is not drawn.
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
             let mut area = ScrollArea::vertical()
                 .id_salt("queue-rows")
                 .auto_shrink(false);

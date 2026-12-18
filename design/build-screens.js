@@ -421,8 +421,6 @@ function sftpWindow(o) {
       '<div class="empty hatch"><span>No transfers. Drag files between the panes, or use Upload and Download.</span></div></div>';
   }
 
-  // A grip in the 12-point gap above the bottom panel: drag it to resize the panel, double-click
-  // for the default height (172 points).
   return '<div class="window">' + (o.banner || '') + '<div class="panes">' + localPane + remotePane + '</div>' +
     '<div class="vgrip" title="Drag to resize the panel, double-click to reset"><i></i></div>' + bottom + statusBar + (o.overlay || '') + '</div>';
 }
@@ -473,7 +471,6 @@ function queuePanel(q) {
     '<span class="small muted" style="display:flex;align-items:center;gap:8px">' + summary + '</span>' +
     '<span style="flex:1"></span>' + (o.buttons || '<span class="btn btn-s">Retry failed</span><span class="btn btn-s">Clear finished</span>') + '</div>' +
     '<div class="qlist">' + rows +
-    // Shown only while the list does not follow the work (the user scrolled by hand).
     (o.follow ? '<span class="btn btn-t follow" title="Scroll to the work in progress">Follow</span>' : '') + '</div></div>';
 }
 
@@ -1201,7 +1198,8 @@ screens.push({
 });
 
 var editQueue = {
-  follow: true,  jobs: [
+  follow: true,
+  jobs: [
     ['edit', 'config.php', 1.0, '3.4 KB', '', 'Saved 12:47', 'Stop', 'open for editing, saves are uploaded', 'eye'],
     ['ok', 'invoice-2026-11.pdf', 1.0, '182 KB', '', 'Done', '', '', 'download'],
     ['run', '412 files (226 of 412, tar stream)', 0.55, '96.3 MB', '8.2 MB/s', '5 s', 'Cancel'],

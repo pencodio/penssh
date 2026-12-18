@@ -12,7 +12,7 @@ use crate::ui::theme::theme;
 pub const GAP: f32 = 12.0;
 
 /// The height of the tab bar of the bottom panel with its line.
-const TAB_BAR: f32 = 45.0;
+pub const TAB_BAR: f32 = 45.0;
 
 /// How many queue rows the smallest panel still shows.
 const MIN_ROWS: f32 = 3.0;
@@ -145,7 +145,7 @@ mod tests {
     #[test]
     fn the_panel_keeps_the_tab_bar_and_three_rows_at_least() {
         let (lowest, _) = limits(700.0);
-        assert_eq!(lowest, 45.0 + 3.0 * 31.0 + 2.0);
+        assert_eq!(lowest, TAB_BAR + 3.0 * 31.0 + 2.0);
         assert_eq!(shown_height(20.0, 700.0), lowest);
     }
 

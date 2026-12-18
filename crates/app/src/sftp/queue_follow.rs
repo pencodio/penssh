@@ -39,14 +39,19 @@ pub fn offset_of(index: usize, row_height: f32, rows: usize, viewport: f32) -> f
 }
 
 /// Whether the Queue tab of one SFTP window follows the work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct QueueFollow {
     following: bool,
+    /// The list's offset in the last frame, to tell the user's scroll from a target that moved.
+    last_offset: f32,
 }
 
 impl Default for QueueFollow {
     fn default() -> QueueFollow {
-        QueueFollow { following: true }
+        QueueFollow {
+            following: true,
+            last_offset: 0.0,
+        }
     }
 }
 
@@ -70,14 +75,23 @@ impl QueueFollow {
     }
 
     /// Updates the state after the list was drawn: a list that is not at the followed row
-    /// stops following (the user scrolled), one that is back at it follows again.
+    /// stops following (the user scrolled). One that is back at it follows again only when
+    /// the list itself moved this frame (the user scrolled onto the target), so a target that
+    /// moves onto the user's offset does not resume following by itself.
     ///
     /// @param target the offset of the followed row, or None when no row is followed.
     /// @param offset the offset the list has now.
     pub fn after_frame(&mut self, target: Option<f32>, offset: f32) {
         if let Some(target) = target {
-            self.following = (offset - target).abs() <= FOLLOW_TOLERANCE;
+            let at_target = (offset - target).abs() <= FOLLOW_TOLERANCE;
+            let list_moved = (offset - self.last_offset).abs() > FOLLOW_TOLERANCE;
+            if self.following {
+                self.following = at_target;
+            } else if at_target && list_moved {
+                self.following = true;
+            }
         }
+        self.last_offset = offset;
     }
 }
 
@@ -146,6 +160,24 @@ mod tests {
         assert!(!follow.following());
         follow.after_frame(Some(62.0), 62.5);
         assert!(follow.following());
+    }
+
+    #[test]
+    fn a_target_that_moves_onto_the_users_offset_does_not_resume_following() {
+        let mut follow = QueueFollow::default();
+        follow.after_frame(Some(62.0), 62.0);
+        follow.after_frame(Some(62.0), 155.0);
+        assert!(!follow.following());
+        follow.after_frame(Some(93.0), 155.0);
+        follow.after_frame(Some(155.0), 155.0);
+        follow.after_frame(Some(155.0), 155.0);
+        assert!(!follow.following());
+        follow.after_frame(Some(155.0), 100.0);
+        follow.after_frame(Some(155.0), 155.0);
+        assert!(
+            follow.following(),
+            "the user's own scroll onto the target resumes"
+        );
     }
 
     #[test]

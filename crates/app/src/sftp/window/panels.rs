@@ -7,7 +7,7 @@
 use super::{
     Arc, BannerButton, Button, ButtonSize, Color32, ConnectionState, DiscardAnswer, FontId, Icon,
     Instant, LogLevel, Pos2, Rect, ScrollArea, Segment, Sense, SftpCommand, SftpDialog, SftpWindow,
-    Ui, Vec2, egui, pen, queue_view, restored, theme,
+    Ui, Vec2, bottom_resize, egui, pen, queue_view, restored, theme,
 };
 
 /// The tabs of the bottom panel, in their order.
@@ -444,7 +444,7 @@ impl SftpWindow {
     pub(super) fn bottom_panel(&mut self, ui: &mut Ui, rect: Rect) {
         let theme = theme();
         pen::paint_card(ui, rect);
-        let tabs = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 45.0));
+        let tabs = Rect::from_min_size(rect.min, Vec2::new(rect.width(), bottom_resize::TAB_BAR));
         pen::hline(
             ui,
             rect.left() + 1.0,
