@@ -213,6 +213,8 @@ var SFTP_CSS = [
   ".bar.ok i{background:#267A4A}",
   ".bar.err i{background:#C2372B}",
   ".bar.stop i{background:#B5B5AF}",
+  // While files are counted a segment slides along the bar (tokens busy_bar); drawn at mid-way.
+  ".bar.busy i{width:30%;margin-left:35%}",
   ".job.failed{background:#FDF7F6}",
   ".log{flex:1;min-height:0;margin:8px;border-radius:7px;background:#2B2B28;color:#E7E6E0;font:12px/20px 'Noto Sans Mono',monospace;padding:6px 10px;overflow:hidden;white-space:nowrap}",
   ".log .t{color:#A3A39D}",
@@ -408,7 +410,7 @@ function sftpWindow(o) {
   if (o.bottom === 'queue') {
     bottom = queuePanel(o.queue);
     if (o.status === 'disconnected' || o.status === 'reconnecting') {
-      bottom = bottom.split(' · 14.6 MB/s · about 1 min left').join(' · paused')
+      bottom = bottom.split('% · 14.6 MB/s').join('% · paused')
         .split('<span class="mu">3.2 MB/s</span><span class="mu" style="color:#6B6B66">1 s</span>').join('<span class="mu"></span><span class="mu" style="color:#7A5200">Paused</span>')
         .split('<span class="mu">11.4 MB/s</span><span class="mu" style="color:#6B6B66">37 s</span>').join('<span class="mu"></span><span class="mu" style="color:#7A5200">Paused</span>');
     }
@@ -428,7 +430,8 @@ function sftpWindow(o) {
 /**
  * Builds the bottom panel with the Queue tab full of transfers.
  * @param {object} q - optional: jobs (each [state, name, progress, size, speed, status, action,
- *   note, icon]; state 'ok', 'run', 'err', 'wait' or 'edit'; an action that starts with '<' is
+ *   note, icon]; state 'ok', 'run', 'err', 'wait' or 'edit'; progress null (hatched) or 'busy'
+ *   (counting); an action that starts with '<' is
  *   drawn as given), summary (HTML after the tabs), buttons (HTML of the header buttons).
  *   follow (true draws the Follow button of a list that does not follow the work).
  *   Without it the panel of screen 2.1b is drawn.
@@ -443,7 +446,7 @@ function queuePanel(q) {
     ['err', 'IMG_20261124_181744.jpg', 0.12, '5.3 MB', '', 'Failed', 'Retry', 'Permission denied (uploads/ is read-only)'],
     ['wait', 'VID_20261124_183001.mp4', 0, '212.4 MB', '', 'Waiting', 'Cancel']
   ];
-  var summary = o.summary || '1 of 5 done · 38 of 132 files · 1 failed · <span style="display:inline-block;width:90px" class="bar"><i style="width:38%"></i></span> 38 % · 14.6 MB/s · about 1 min left';
+  var summary = o.summary || '39 of 132 files · 1 failed · <span style="display:inline-block;width:90px" class="bar"><i style="width:30%"></i></span> 30 % · 14.6 MB/s';
   var rows = '';
   for (var i = 0; i < jobs.length; i++) {
     var j = jobs[i];
@@ -461,7 +464,8 @@ function queuePanel(q) {
     rows += '<div class="job' + (j[0] === 'err' ? ' failed' : '') + '"><span style="display:flex;color:#6B6B66">' + icon(j[8] || 'upload') + '</span>' +
       '<span class="nm2">' + j[1] + note + '</span>' +
       // A progress of null is a hatched bar: the end is not known (milestone 12, remote extract).
-      (j[2] === null ? '<span class="bar hatch"></span>' :
+      // 'busy' is the sliding bar of a row whose files are being counted.
+      (j[2] === null ? '<span class="bar hatch"></span>' : j[2] === 'busy' ? '<span class="bar busy"><i></i></span>' :
         '<span class="' + barClass + '"><i style="width:' + Math.round(j[2] * 100) + '%"></i></span>') +
       '<span class="mu">' + j[3] + '</span><span class="mu">' + j[4] + '</span>' +
       '<span class="mu" style="color:' + stateColour + '">' + j[5] + '</span><span style="display:flex;justify-content:flex-end">' + action + '</span></div>';
@@ -1203,15 +1207,15 @@ var editQueue = {
     ['edit', 'config.php', 1.0, '3.4 KB', '', 'Saved 12:47', 'Stop', 'open for editing, saves are uploaded', 'eye'],
     ['ok', 'invoice-2026-11.pdf', 1.0, '182 KB', '', 'Done', '', '', 'download'],
     ['run', '412 files (226 of 412, tar stream)', 0.55, '96.3 MB', '8.2 MB/s', '5 s', 'Cancel'],
-    ['wait', 'Holiday/ (128 files)', 0, '612 MB', '', 'Checking…', 'Cancel'],
+    ['wait', 'Holiday/', 'busy', '', '', 'Counting… 64', 'Cancel'],
     ['run', 'backup-2026-12-08.sql.gz', 0.22, '1.2 GB', '6.1 MB/s', '2 min', 'Cancel', '', 'download']
   ],
-  summary: '1 of 4 done · 227 of 414+ files · 1 open for editing · <span style="display:inline-block;width:90px" class="bar"><i style="width:21%"></i></span> 21 % · 14.3 MB/s · about 3 min left'
+  summary: 'Counting files… · 478 files found · 1 open for editing · <span style="display:inline-block;width:90px" class="bar busy"><i></i></span> 14.3 MB/s'
 };
 
 screens.push({
   number: '2.1f', file: '2.1f-sftp-queue-edit.html', title: 'SFTP · Queue with an edited file', size: [1100, 640],
-  description: 'Queue tab with a remote file open for editing (its saves are uploaded; Stop ends the watch), a download, selected files sent as one tar stream, and a folder being checked before it starts.',
+  description: 'Queue tab with a remote file open for editing (its saves are uploaded; Stop ends the watch), a download, selected files sent as one tar stream, and a folder added while they run: it is counted before its files go, so the summary counts files again (no percent, a sliding bar) while the rows already running go on.',
   css: SFTP_CSS, body: sftpWindow({ status: 'connected', bottom: 'queue', queue: editQueue })
 });
 
@@ -1746,7 +1750,7 @@ var pausedQueue = {
     ['wait', 'backup-2026-12-08.sql.gz', 0.22, '1.2 GB', '', 'Paused', pauseCancel(true), '', 'download'],
     ['wait', 'Screenshots/ (42 files)', 0, '18.4 MB', '', 'Waiting', pauseCancel(false)]
   ],
-  summary: '1 of 5 done · 38 of 172 files · 2 paused · <span style="display:inline-block;width:90px" class="bar"><i style="width:27%"></i></span> 27 % · 9.8 MB/s',
+  summary: '38 of 173 files · 2 paused · <span style="display:inline-block;width:90px" class="bar"><i style="width:22%"></i></span> 22 % · 9.8 MB/s',
   buttons: '<span class="btn btn-s">' + icon('pause', 14) + 'Pause all</span><span class="btn btn-s">Clear finished</span>'
 };
 
@@ -1763,7 +1767,7 @@ var restoredQueue = {
     ['wait', 'Holiday/ (37 of 128 files)', 0.31, '612 MB', '', 'Paused', pauseCancel(true), 'interrupted'],
     ['wait', 'backup-2026-12-08.sql.gz', 0.22, '1.2 GB', '', 'Paused', pauseCancel(true), 'interrupted, 264 MB on this PC', 'download']
   ],
-  summary: '0 of 3 done · 37 of 130 files · 3 paused · <span style="display:inline-block;width:90px" class="bar"><i style="width:24%"></i></span> 24 %',
+  summary: '37 of 130 files · 3 paused · <span style="display:inline-block;width:90px" class="bar"><i style="width:28%"></i></span> 28 %',
   buttons: '<span class="btn btn-s">' + icon('play', 14) + 'Resume all</span><span class="btn btn-s btn-off">Clear finished</span>'
 };
 
@@ -1776,6 +1780,25 @@ screens.push({
   description: 'An SFTP window opened after PenSSH was closed or crashed with transfers left: the rows come back paused, and the banner offers Resume all or Discard (Discard asks first and removes the half-sent parts).',
   css: SFTP_CSS,
   body: sftpWindow({ status: 'connected', bottom: 'queue', queue: restoredQueue, banner: restoredBanner })
+});
+
+var countingQueue = {
+  jobs: [
+    ['ok', 'IMG_20261124_181530.jpg', 1.0, '5.1 MB', '', 'Done', ''],
+    ['wait', 'Photos 2025/ (8 112 files)', 0, '14.2 GB', '', 'Waiting', pauseCancel(false)],
+    ['err', 'Private/', 0, '', '', 'Failed', 'Retry', 'can\'t read folder: Permission denied'],
+    ['wait', 'Holiday/', 'busy', '', '', 'Counting… 1 240', pauseCancel(false)],
+    ['wait', 'Screenshots/', 0, '', '', 'Waiting', pauseCancel(false)]
+  ],
+  summary: 'Counting files… · 9 352 files found · <span style="display:inline-block;width:90px" class="bar busy"><i></i></span>',
+  buttons: '<span class="btn btn-s">' + icon('pause', 14) + 'Pause all</span><span class="btn btn-s">Retry failed</span><span class="btn btn-s">Clear finished</span>'
+};
+
+screens.push({
+  number: '2.1i', file: '2.1i-sftp-queue-counting.html', title: 'SFTP · Queue counting files', size: [1100, 640],
+  description: 'Four folders were uploaded after an earlier upload had finished: a new batch. Every row of the batch is counted (and its tar choice made) before any of its files go. Photos 2025/ is counted and waits for the rest; Private/ could not be read and failed on its own; Holiday/ is being counted (sliding bar, files found so far); Screenshots/ waits for its turn. The summary has no percent yet: it says how many files were found, with a sliding bar. The done row of the earlier batch stays in the list but not in the summary.',
+  css: SFTP_CSS,
+  body: sftpWindow({ status: 'connected', bottom: 'queue', queue: countingQueue })
 });
 
 screens.push({
@@ -2263,13 +2286,13 @@ var archiveQueue = {
     ['err', 'Compress to logs.tar.gz', 0.4, '1.1 GB', '', 'Failed', 'Retry', 'on the server · No space left on device', 'archive'],
     ['run', 'IMG_20261124_181611.jpg', 0.64, '4.9 MB', '3.2 MB/s', '1 s', pauseCancel(false)]
   ],
-  summary: '1 of 5 done · 0 of 1 file · 1 failed · <span style="display:inline-block;width:90px" class="bar"><i style="width:64%"></i></span> 64 % · 3.2 MB/s · 1 s left',
+  summary: '0 of 1 file · <span style="display:inline-block;width:90px" class="bar"><i style="width:64%"></i></span> 64 % · 3.2 MB/s',
   buttons: '<span class="btn btn-s">' + icon('pause', 14) + 'Pause all</span><span class="btn btn-s">Retry failed</span><span class="btn btn-s">Clear finished</span>'
 };
 
 screens.push({
   number: '2.19', file: '2.19-sftp-queue-archives.html', title: 'SFTP · Queue with compress and extract rows', size: [1100, 640],
-  description: 'Compress and extract jobs are Queue rows with the archive icon (milestone 12): a local compress with its time left, an extract on the server whose end is not known (hatched bar, file count only), a done extract that kept existing files, a failed compress with Retry, next to an upload. Archive rows have Cancel only (no Pause); their bytes and speed stay out of the summary.',
+  description: 'Compress and extract jobs are Queue rows with the archive icon (milestone 12): a local compress with its time left, an extract on the server whose end is not known (hatched bar, file count only), a done extract that kept existing files, a failed compress with Retry, next to an upload. Archive rows have Cancel only (no Pause); they stay out of the summary, which counts the files of the transfers.',
   css: SFTP_CSS + "\n" + ARCHIVE_CSS,
   body: sftpWindow({ status: 'connected', bottom: 'queue', queue: archiveQueue })
 });
@@ -2317,7 +2340,7 @@ var pasteQueue = {
     ['err', 'Move logs/ to /srv/archive', 0.0, '', '', 'Failed', 'Retry', 'on the server · Permission denied · logs/ was not removed', 'arrowRight'],
     ['run', 'IMG_20261124_181744.jpg', 0.64, '5.3 MB', '3.2 MB/s', '1 s', pauseCancel(false), 'moved: removed from this PC when done']
   ],
-  summary: '1 of 5 done · 0 of 1 file · 1 failed · <span style="display:inline-block;width:90px" class="bar"><i style="width:64%"></i></span> 64 % · 3.2 MB/s · 1 s left',
+  summary: '0 of 1 file · <span style="display:inline-block;width:90px" class="bar"><i style="width:64%"></i></span> 64 % · 3.2 MB/s',
   buttons: '<span class="btn btn-s">' + icon('pause', 14) + 'Pause all</span><span class="btn btn-s">Retry failed</span><span class="btn btn-s">Clear finished</span>'
 };
 

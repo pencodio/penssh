@@ -530,8 +530,9 @@ page and one connection shared by windows of the same host stay for later (brief
   selected plain files from one folder, one row for all of them ("412 files"). A row sent as a
   tar stream adds it to the brackets: "Holiday/ (128 files, tar stream)", "412 files (tar
   stream)". Uploads show the upload icon, downloads the download icon, opened files the eye.
-- **States and the status column**: Checking ("Checking…": the source is walked and the
-  destination listed), Waiting ("Waiting"), Running (time left: "37 s", "2 min", "1 h 5 min"),
+- **States and the status column**: Checking ("Counting… 1 240": the source is walked, with the
+  files found so far, and the destination listed; "Counting…" before the first file and for a
+  single file; the bar slides, see "Batches and the summary"), Waiting ("Waiting"), Running (time left: "37 s", "2 min", "1 h 5 min"),
   Asking ("Asking…": a file of the row waits for the file-exists dialog), Paused ("Paused"),
   Done ("Done", green), Failed ("Failed", red, with the reason after the name: "· Permission
   denied (uploads/ is read-only)"; for a folder "· 2 of 128 files failed: <first reason>"), and
@@ -541,11 +542,10 @@ page and one connection shared by windows of the same host stay for later (brief
   Editing, red when Failed), size, speed (average of the last 3 s, only while Running), status,
   action: Cancel (Checking, Waiting, Asking, Running, Paused), Retry (Failed), Stop (Editing),
   none for Done. Only the visible rows are drawn (`show_rows`).
-- **Summary** next to the tabs: "<done> of <transfers> done", then " · <n> failed" and " · <n>
-  open for editing" when not zero, then a bar and the percent over the bytes of all transfers,
-  the total speed and the time left ("about 3 min left", "12 s left"). While disconnected the
-  speed and time are replaced by "paused" (screens 2.5, 2.5b). Editing rows are not transfers.
-  The Queue tab's count is the number of rows.
+- **Summary** next to the tabs: the files of the current batch, a bar and the percent by file
+  count, and the speed (see "Batches and the summary" below; changed 2026-12-18, it was a row
+  count and a percent over bytes with the time left). The Queue tab's count is the number of
+  rows.
 - **The list follows the work** (screen 2.1b): the Queue tab's list scrolls so the first row
   with work left (not Done, Failed, Cancelled or Editing) is at the top, so finished rows do not
   push the running ones out of view; a row that is Asking (a file-exists question waits) is
@@ -568,8 +568,9 @@ page and one connection shared by windows of the same host stay for later (brief
   `sftp_bottom_height` when a window opens. UI: `sftp/bottom_resize.rs`.
 - **Parallel limit**: at most `parallel` files or tar streams run at once in a window, taken in
   row order; one row may use all slots (a folder sends several of its files at once). Checking
-  runs for one row at a time, ahead of the slots. Opening a remote file starts at once, outside
-  the limit.
+  runs for one row at a time, outside the slots, and a row's files start only once its batch is
+  counted (see "Batches and the summary"). Opening a remote file starts at once, outside the
+  limit.
 - **Cancel** stops the row's transfers, deletes their part files, removes the row and logs
   "Cancelled <name>". Files of the row that were finished stay.
 - **Retry** (row) and **Retry failed** (header) put failed rows back to Waiting; only the row's
@@ -582,6 +583,69 @@ page and one connection shared by windows of the same host stay for later (brief
   them). After reconnecting, slot sessions open again and paused rows go on; a file that was
   running starts again from its beginning (resume comes later). Stop on 2.5b leaves them paused.
 - The queue belongs to its window and is gone when the window closes.
+
+### Batches and the summary (screens 2.1b, 2.1f, 2.1i; approved by the owner on 2026-12-18)
+
+The summary used to count bytes over all rows, and a row's bytes were known only when its
+Checking ended while earlier rows already sent: the percent reached 100, dropped when the next
+row was counted, and finished rows of earlier uploads stayed in it.
+
+- **Batch**: everything added (uploads, downloads, Retry) since the queue was last idle (every
+  row finished: Done or Failed). Work added while some row is not finished, a row the user
+  paused included, joins the running batch. Rows of earlier batches stay in the list but not in
+  the summary. The current batch is the newest one that still has a row in the queue (Clear
+  finished can remove all of a batch). Rows restored from a journal form one batch.
+- **Count first, then transfer**: Checking still runs one row at a time, in row order. No file
+  of a row starts until no row of the queue that is not finished and not paused by the user is
+  waiting for or in its Checking; then the tar choice (`decide_tar`, unchanged: per row, small
+  files are never pooled across rows) is made for every counted row, and only then do they start
+  (a row that waits for the tar probe holds the start). Rows that started before stay started:
+  work added to a running batch is counted while the started rows go on; only the new rows wait
+  for their count. A counted row that waits for the rest shows "Waiting". Pause during Checking
+  stops it (as before); a row paused by the user while not counted does not hold the others.
+  A lost connection stops a Checking row, which is counted again after the reconnect.
+- **Counting error**: when the picked folder itself cannot be read, or the destination cannot be
+  listed, only that row fails, with the note "can't read folder: <reason>" (no full stop) and
+  "Retry"; its files are not in the batch total, and it counts as one in the summary's "failed".
+  A folder further down that cannot be read fails its files as before.
+- **Percent by file count**: (files finished + parts of running files) / files of the batch.
+  Finished files are done, skipped (a file-exists Skip, or not newer) and failed ones, so the
+  percent reaches 100. A running file counts the fraction of its bytes (from the part file it
+  went on from too); a file stopped by Pause or a lost connection keeps the fraction its part
+  file holds. A running tar batch counts its uploaded fraction times its file count. The speed
+  stays in bytes per second (all rows of the batch). There is no time left in the summary; rows
+  keep theirs.
+- **Summary texts** (numbers of 1 000 and more with a space as the thousands separator):
+  - Counting (a row of the batch that is not paused by the user waits for or is in its
+    Checking): "Counting files… · 9 352 files found" (counted rows' files plus the files the
+    running Checking found so far; "Counting files…" alone while it is 0), a sliding bar (no
+    percent), then the speed when something runs ("14.3 MB/s"), or "paused" while disconnected.
+  - Running: "2 480 of 12 400 files" (finished files) and "20 % · 12 MB/s" ("20 %" while
+    nothing moves). Then, when not zero: " · 20 failed" (failed files and rows that failed
+    counting), " · 2 paused" (rows paused by the user; left out while disconnected), " ·
+    waiting for your answer" (a row is Asking).
+  - Disconnected: "20 % · paused".
+  - Done (every row of the batch finished): "12 400 files uploaded" ("downloaded"; "transferred"
+    for a batch with both; "1 file uploaded"), then " · 100 skipped" and " · 20 failed" when
+    not zero, and "100 %".
+  - " · 1 open for editing" ends every text when files are open for editing.
+  - Archive, paste and delete job rows stay out of the summary. A queue with no transfer rows
+    keeps the row count of before: "1 of 6 done · 1 failed" (screen 2.22).
+- **Bars**: while counting, the summary bar and the bar of a counting row slide (a segment of
+  30 % of the bar, one pass every 1.6 s, `busy_bar` in `tokens.json`; the mockups draw it at
+  mid-way). Rows keep their bars over bytes.
+- Core API (`crates/core/src/transfer/queue/`):
+  - `QueueRow` gains `in_batch: bool` (a transfer row of the current batch: the summary counts
+    only those), `files_skipped`, `files_failed` (`files_done` stays done plus skipped),
+    `files_progress: u64` (thousandths of files finished, with the parts of running and stopped
+    files) and `files_found: usize` (files the running Checking found so far). A row that
+    failed counting has `files_total` 0 and state Failed.
+  - `QueueSummary` gains `counting: bool` (draw the sliding bar, no percent); `rate` may be
+    empty.
+  - `Work::Check` gains `found: Arc<AtomicUsize>`, which the window's Checking adds each file it
+    finds to (`walk::walk_local_counted`, `walk::walk_remote_counted`).
+  - The app draws the sliding bar with `pen::busy_bar` for `QueueSummary.counting` and for
+    transfer rows that are Checking.
 
 ### Checking, clashes and the file-exists dialog (screen 2.2)
 
@@ -680,7 +744,8 @@ Both approved by the owner on 2026-12-09.
   taken again from the files that are done. Done rows keep "(128 files)".
 - **Summary**: after the row count add the file count over all rows, "340 of 2 100 files", with
   "+" after the total ("2 100+ files") while any row is still Checking. Numbers of 1 000 and
-  more use a space as the thousands separator, as in the mockups.
+  more use a space as the thousands separator, as in the mockups. (Replaced on 2026-12-18 by
+  "Batches and the summary": no row count, no "+"; "Counting files…" while a row is counted.)
 - Mockups 2.1b and 2.1f show the new row and summary texts.
 - Tests: the order cases above (digits, leading zeros, case, folders first), the 10 000-entry
   timing, the row count text in each state, tar batch counting, and the summary with "+".
@@ -1686,7 +1751,7 @@ again from byte 0. Closing the window stops every job and removes the local part
   again on Resume. An Asking row's question closes and comes back on Resume.
 - Resume puts the row back to Waiting at its place in the queue.
 - Status "Paused"; the summary adds " · <n> paused" after the failed count; while nothing runs
-  the speed and time left are left out (2.1g).
+  the speed is left out (2.1g; the summary has no time left since 2026-12-18).
 - A row the user paused stays paused after a reconnect; rows paused by a lost connection go on
   by themselves as in M7. The Log says "Paused <name>" and "Resumed <name>".
 
