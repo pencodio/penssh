@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.0 - 2026-12-18
+
+- Uploads and downloads count every file first ("Counting files…" with a sliding bar and the
+  number found), then start. The Queue summary shows files done of all files and a percent by
+  file count that only goes up; the time left is gone from the summary. Work added while the
+  queue runs joins the running batch; work added to an idle queue starts again from 0 %.
+- The Queue tab follows the work: it keeps the first unfinished row (or a row asking a
+  question) at the top. Scrolling by hand stops that; **Follow** brings it back.
+- Drag the edge above the Queue and Log panel to make it taller or shorter; double-click resets
+  it. The height is kept for every SFTP window.
+
 ## 0.5.2 - 2026-12-17
 
 - Only one PenSSH runs at a time: starting it again brings the running PenSSH's main window to
