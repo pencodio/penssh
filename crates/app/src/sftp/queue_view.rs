@@ -141,13 +141,15 @@ pub fn paused_count(rows: &[QueueRow]) -> usize {
 /// @param ui the tab row.
 /// @param summary the texts and the bar from core.
 /// @param rows the transfers; with only delete rows there are no bytes, so the bar and the
-///   speed stay out (screen 2.22).
+///   speed stay out (screen 2.22), as they do when core gives no rate outside counting.
 pub fn summary(ui: &mut Ui, summary: &QueueSummary, rows: &[QueueRow]) {
     let theme = theme();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let text = format!("{} ·", summary.counts);
-        if only_deletes(rows) {
+        // Rows paused before their count have no percent: "3 paused" alone (screen 2.1h).
+        let no_bar = !summary.counting && summary.rate.is_empty();
+        if only_deletes(rows) || no_bar {
             pen::text(ui, &summary.counts, theme.body(12.0), theme.muted);
             return;
         }

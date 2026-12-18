@@ -265,7 +265,6 @@ impl Fake {
         for (next, name) in (first..).zip(names) {
             let entry = entries.iter().find(|entry| entry.name == *name);
             let folder = entry.is_some_and(Entry::opens_as_folder);
-            let size = entry.map_or(0, |entry| entry.size);
             rows.push(QueueRow {
                 id: next,
                 icon: if upload {
@@ -286,19 +285,16 @@ impl Fake {
                 state: RowState::Waiting,
                 status: "Waiting".to_owned(),
                 progress: 0.0,
-                size: if folder {
-                    String::new()
-                } else {
-                    queue::format_size(size)
-                },
+                // Like core, nothing is known of a row until its Checking ends.
+                size: String::new(),
                 speed: String::new(),
                 buttons: queue::buttons_for(RowState::Waiting),
                 bytes_done: 0,
-                bytes_total: size,
+                bytes_total: 0,
                 speed_bytes: 0,
                 files_done: 0,
-                files_total: if folder { 0 } else { 1 },
-                files_known: !folder,
+                files_total: 0,
+                files_known: false,
                 files_skipped: 0,
                 files_failed: 0,
                 files_progress: 0,

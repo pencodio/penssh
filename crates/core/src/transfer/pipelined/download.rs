@@ -83,6 +83,7 @@ pub async fn download(sftp: &SftpSession, job: &FileJob, protect: &Protect) -> F
         },
         None => 0,
     };
+    job.track.note_started();
     if let Err(reason) = receive(sftp, job, &part, protect, start).await {
         return FileOutcome::Failed(reason);
     }

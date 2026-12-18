@@ -375,6 +375,11 @@ fn the_percent_does_not_drop_while_a_stopped_file_looks_at_its_part_file_again()
     assert_eq!(again.len(), 2, "both files start again");
     // The new tries have not read their part files yet: nothing moved, nothing resumed.
     assert_eq!(percent(&summary(&queue, now)), Some(90));
+    // One goes on from its part file, the other's did not match: it starts from 0 again.
+    again[0].track.set_resumed_at(90);
+    again[0].track.note_started();
+    again[1].track.note_started();
+    assert_eq!(percent(&summary(&queue, now)), Some(45));
 }
 
 #[test]
@@ -475,6 +480,12 @@ fn restored_rows_are_not_counted_until_they_are_resumed() {
     assert_eq!(restarted.restore(queue.journal_rows()), 1);
     let rows = restarted.rows(now);
     assert_eq!((rows[0].files_known, rows[0].files_total), (false, 0));
+    // Nothing of the batch is counted: the summary says only how many rows wait for Resume.
+    let paused = summary(&restarted, now);
+    assert_eq!(
+        (paused.counts.as_str(), paused.rate.as_str()),
+        ("1 paused", "")
+    );
     // Paused by the user until Resume: the summary does not wait for its count.
     assert!(!summary(&restarted, now).counting);
     let row = rows[0].id;

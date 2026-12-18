@@ -438,6 +438,7 @@ fn restored_row(id: u64, icon: RowIcon, name: &str, note: &str) -> QueueRow {
     row.files_known = false;
     row
 }
+
 /// The Queue tab of screen 2.1i: a done row of an earlier batch, then a new batch of four
 /// folders being counted: one counted and waiting, one that could not be read, one counting
 /// and one waiting for its turn.
@@ -524,10 +525,7 @@ mod tests {
             texts(queue_2_1g().1),
             text("38 of 173 files · 2 paused", "22 % · 9.8 MB/s", false)
         );
-        assert_eq!(
-            texts(queue_2_1h().1),
-            text("0 of 0 files · 3 paused", "0 %", false)
-        );
+        assert_eq!(texts(queue_2_1h().1), text("3 paused", "", false));
         assert_eq!(
             texts(queue_2_1i().1),
             text("Counting files… · 9 352 files found", "", true)

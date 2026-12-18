@@ -380,6 +380,8 @@ pub fn summarize(rows: &[QueueRow], paused: bool) -> Option<QueueSummary> {
         summarize_jobs(rows, paused)
     } else if batch.iter().any(|row| counting(row)) {
         summarize_counting(&batch, paused)
+    } else if batch.iter().all(|row| paused_uncounted(row)) {
+        summarize_paused(&batch)
     } else {
         summarize_batch(&batch, paused)
     };
@@ -402,6 +404,29 @@ pub fn summarize(rows: &[QueueRow], paused: bool) -> Option<QueueSummary> {
 /// @return true while its files are not known.
 fn counting(row: &QueueRow) -> bool {
     !row.files_known && !(row.state == RowState::Paused && !row.waiting_for_connection)
+}
+
+/// Tells whether a row was paused by the user before its files were counted (a row taken back
+/// from an earlier run, until Resume).
+///
+/// @param row the row.
+/// @return true for a paused row without a count.
+fn paused_uncounted(row: &QueueRow) -> bool {
+    !row.files_known && row.state == RowState::Paused && !row.waiting_for_connection
+}
+
+/// The summary of a batch whose rows were all paused before they were counted: only "3
+/// paused", without a bar or a percent (an empty rate, screen 2.1h).
+///
+/// @param batch the rows of the current batch.
+/// @return the summary.
+fn summarize_paused(batch: &[&QueueRow]) -> QueueSummary {
+    QueueSummary {
+        counts: format!("{} paused", batch.len()),
+        progress: 0.0,
+        counting: false,
+        rate: String::new(),
+    }
 }
 
 /// The summary while the batch is counted: "Counting files… · 1 240 files found", a sliding

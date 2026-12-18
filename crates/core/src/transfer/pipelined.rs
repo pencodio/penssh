@@ -299,6 +299,7 @@ pub async fn upload(
         },
         None => 0,
     };
+    job.track.note_started();
     let result = send(sftp, job, part, permissions, protect, start).await;
     let result = match result {
         Ok(()) => {

@@ -199,7 +199,7 @@ fn the_fixture_window_answers_the_queue_commands_in_memory() {
     );
     assert_eq!(
         snapshot.queue_summary.map(|summary| summary.counts),
-        Some("Counting files… · 1 file found".to_owned())
+        Some("Counting files…".to_owned())
     );
     assert_eq!(snapshot.busy.waiting, 2);
     assert_eq!(

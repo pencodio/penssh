@@ -1767,7 +1767,7 @@ var restoredQueue = {
     ['wait', 'Holiday/', 0, '', '', 'Paused', pauseCancel(true), 'interrupted'],
     ['wait', 'backup-2026-12-08.sql.gz', 0, '', '', 'Paused', pauseCancel(true), 'interrupted, 264 MB on this PC', 'download']
   ],
-  summary: '0 of 0 files · 3 paused · <span style="display:inline-block;width:90px" class="bar"><i style="width:0%"></i></span> 0 %',
+  summary: '3 paused',
   buttons: '<span class="btn btn-s">' + icon('play', 14) + 'Resume all</span><span class="btn btn-s btn-off">Clear finished</span>'
 };
 

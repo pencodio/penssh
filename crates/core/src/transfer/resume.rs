@@ -39,6 +39,7 @@ pub struct FileTrack {
     part: Mutex<Option<PartFile>>,
     resumed_at: AtomicU64,
     mismatch: AtomicBool,
+    started: AtomicBool,
 }
 
 impl FileTrack {
@@ -79,6 +80,19 @@ impl FileTrack {
     /// @return the offset.
     pub fn resumed_at(&self) -> u64 {
         self.resumed_at.load(Ordering::Relaxed)
+    }
+
+    /// Notes that this try knows where it starts: it looked at the part file of before, or
+    /// had none.
+    pub fn note_started(&self) {
+        self.started.store(true, Ordering::Relaxed);
+    }
+
+    /// Tells whether this try knows where it starts ([`FileTrack::note_started`]).
+    ///
+    /// @return true once it looked at the part file of before.
+    pub fn started(&self) -> bool {
+        self.started.load(Ordering::Relaxed)
     }
 
     /// Notes that the part file of before did not match and was deleted.

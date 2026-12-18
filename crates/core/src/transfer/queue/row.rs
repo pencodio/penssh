@@ -167,12 +167,10 @@ impl Row {
             if matches!(item.state, ItemState::Running(job) if batch_jobs.contains(&job)) {
                 continue;
             }
-            // Until the job has looked at its part file, `resumed_at` is 0: the bytes written by
-            // the try that stopped hold the percent up meanwhile.
             let bytes = item
                 .resumed_at()
                 .saturating_add(item.running_bytes())
-                .max(item.written);
+                .max(item.written_until_started());
             progress = progress.saturating_add(thousandths(bytes, item.size));
         }
         for batch in &self.batches {

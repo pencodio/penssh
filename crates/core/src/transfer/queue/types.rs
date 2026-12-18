@@ -153,7 +153,8 @@ pub struct QueueSummary {
     /// The files are being counted: the bar slides and there is no percent.
     pub counting: bool,
     /// "38 % · 14.6 MB/s", "38 % · paused", "38 %" while nothing moves; while counting only the
-    /// speed, "paused" or nothing.
+    /// speed, "paused" or nothing. Empty when not counting (every row of the batch was paused
+    /// before its count, screen 2.1h): then the window draws no bar either.
     pub rate: String,
 }
 

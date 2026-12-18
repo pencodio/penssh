@@ -91,6 +91,17 @@ impl Item {
         }
     }
 
+    /// The bytes the try that stopped had written, held while the running job has not looked
+    /// at its part file yet (0 once it has: it went on from `resumed_at`, or from 0).
+    ///
+    /// @return the bytes to hold the percent at.
+    pub(super) fn written_until_started(&self) -> u64 {
+        match (&self.state, &self.track) {
+            (ItemState::Running(_), Some(track)) if track.started() => 0,
+            _ => self.written,
+        }
+    }
+
     /// The part file the next try goes on from: the one the last try wrote, or the one
     /// recorded before it.
     ///

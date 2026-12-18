@@ -641,7 +641,7 @@ row was counted, and finished rows of earlier uploads stayed in it.
     files) and `files_found: usize` (files the running Checking found so far). A row that
     failed counting has `files_total` 0 and state Failed.
   - `QueueSummary` gains `counting: bool` (draw the sliding bar, no percent); `rate` may be
-    empty.
+    empty. An empty `rate` outside counting means "3 paused" alone: the window draws no bar.
   - `Work::Check` gains `found: Arc<AtomicUsize>`, which the window's Checking adds each file it
     finds to (`walk::walk_local_counted`, `walk::walk_remote_counted`).
   - The app draws the sliding bar with `pen::busy_bar` for `QueueSummary.counting` and for
@@ -1814,9 +1814,10 @@ again from byte 0. Closing the window stops every job and removes the local part
 - **When the host's SFTP window opens** (from the banner or as usual) it takes every left-over
   journal of its host key: the rows come back **Paused** with the note "interrupted", plus
   ", <size> on the server" or ", <size> on this PC" when a part file was recorded (2.1h). They
-  are not counted until resumed: no size, no file count and an empty bar, and the summary
-  counts no files for them ("0 of 0 files · 3 paused", "0 %"). The window shows the info banner "<n> transfers to <title> did not finish last time. They go on from where
-  they stopped." with **Discard** and **Resume all** (primary). Nothing starts by itself.
+  are not counted until resumed: no size, no file count and an empty bar. While every row of
+  the batch is paused like this, the summary is only "3 paused", with no bar and no percent
+  (approved by the owner on 2026-12-18). The window shows the info banner "<n> transfers to
+  <title> did not finish last time. They go on from where they stopped." with **Discard** and **Resume all** (primary). Nothing starts by itself.
   Resume all (also in the Queue header) resumes them once connected. The banner closes on
   either button or when no restored row is left.
 - **Discard** asks first in the shape of 2.7: "Discard <n> unfinished transfers?", "Their
