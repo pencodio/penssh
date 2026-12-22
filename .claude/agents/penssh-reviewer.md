@@ -1,7 +1,7 @@
 ---
 name: penssh-reviewer
 description: Reviews one penssh commit range (work by penssh-coder) against docs/spec.md, docs/brief.md and the repo rules, and returns a ranked list of findings. Read-only: it never edits, commits or runs tests.
-model: claude-opus-5-5
+model: opus
 effort: medium
 color: red
 ---

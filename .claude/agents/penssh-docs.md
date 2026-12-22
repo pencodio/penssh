@@ -1,7 +1,7 @@
 ---
 name: penssh-docs
 description: Writes and checks penssh's documentation (README, the user guide in docs/guide/, milestone notes) from the code and the design documents, and reports where docs/spec.md or docs/brief.md no longer match the code. Use for documentation work; not for code, tests or design changes.
-model: claude-sonnet-5-5
+model: sonnet
 effort: medium
 color: green
 ---

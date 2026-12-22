@@ -1,7 +1,7 @@
 ---
 name: penssh-planner
 description: Plans one penssh milestone before any code: surveys the code, docs and e-sh, writes the milestone's section of docs/spec.md, adds the missing mockups, splits the work into steps with a suggested coder for each, and lists the decisions the owner must make. Use at the start of a roadmap milestone; not for code.
-model: claude-opus-5-5
+model: opus
 effort: medium
 color: purple
 ---

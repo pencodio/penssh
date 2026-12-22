@@ -1,7 +1,7 @@
 ---
 name: penssh-coder
 description: Implements one planned penssh step (Rust core, egui UI, fixtures, design screens and previews, tests), checks it and commits it; also fixes findings from penssh-reviewer. The caller picks the model per step - Opus for SSH, auth, host keys, the agent, secrets, transfer engines, Win32/OLE, background threads, shared state or file writes, and where the spec leaves judgement; Sonnet for UI drawn from mockups, dialogs, menus, keys, fixtures, tests from the spec, refactors and small fixes.
-model: claude-sonnet-5-5
+model: sonnet
 effort: medium
 color: blue
 ---
