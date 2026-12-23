@@ -179,31 +179,7 @@ impl MainWindow {
             Pos2::new(rect.left() + 12.0, toolbar.bottom() + 12.0),
             Pos2::new(rect.right() - 12.0, rect.bottom() - 12.0),
         );
-        if let Some(banner) = self.banner.clone() {
-            let events = self.banner(ui, content, &banner, None, "banner");
-            if events.closed {
-                self.banner = None;
-            }
-            content.min.y += events.height + 12.0;
-        }
-        if let Some((banner, button)) = self.ssh.banner() {
-            let events = self.banner(ui, content, &banner, Some(button), "ssh-banner");
-            if events.closed {
-                self.ssh.dismiss();
-            }
-            if events.button_clicked {
-                self.ssh.start_install(crate::win::active_window());
-            }
-            content.min.y += events.height + 12.0;
-        } else if let Some(text) = self.ssh.installed_note() {
-            let height = self.installed_note(ui, content, text);
-            content.min.y += height + 12.0;
-        }
-
-        let (height, open_unfinished) = self.unfinished_note(ui, content);
-        if height > 0.0 {
-            content.min.y += height + 12.0;
-        }
+        let open_unfinished = self.page_banners(ui, &mut content);
 
         let search = self.search.trim().to_owned();
         let profile_rows: Vec<HostRow> = self

@@ -3,11 +3,45 @@
 //! The top of the Hosts page: the error banner, the note after an install and the search box.
 
 use super::{
-    Banner, BannerButton, BannerEvents, Button, ButtonSize, INSTALLED_NOTE_HEIGHT, Icon, LayoutJob,
-    MainWindow, Pos2, Rect, Sense, Ui, Vec2, egui, pen, theme,
+    Banner, BannerButton, BannerEvents, Button, ButtonSize, HostRef, INSTALLED_NOTE_HEIGHT, Icon,
+    LayoutJob, MainWindow, Pos2, Rect, Sense, Ui, Vec2, egui, pen, theme,
 };
 
 impl MainWindow {
+    /// Draws the banners and notes above the host cards, each below the one before.
+    ///
+    /// @param ui the window.
+    /// @param content the page content; what a banner takes is cut off its top.
+    /// @return the host whose Open was pressed in the unfinished-transfers note.
+    pub(super) fn page_banners(&mut self, ui: &mut Ui, content: &mut Rect) -> Option<HostRef> {
+        if let Some(banner) = self.banner.clone() {
+            let events = self.banner(ui, *content, &banner, None, "banner");
+            if events.closed {
+                self.banner = None;
+            }
+            content.min.y += events.height + 12.0;
+        }
+        if let Some((banner, button)) = self.ssh.banner() {
+            let events = self.banner(ui, *content, &banner, Some(button), "ssh-banner");
+            if events.closed {
+                self.ssh.dismiss();
+            }
+            if events.button_clicked {
+                self.ssh.start_install(crate::win::active_window());
+            }
+            content.min.y += events.height + 12.0;
+        } else if let Some(text) = self.ssh.installed_note() {
+            let height = self.installed_note(ui, *content, text);
+            content.min.y += height + 12.0;
+        }
+
+        let (height, open_unfinished) = self.unfinished_note(ui, *content);
+        if height > 0.0 {
+            content.min.y += height + 12.0;
+        }
+        open_unfinished
+    }
+
     /// Draws an error banner (screens 1.1c to 1.1f): the warning icon (a spinner while an install
     /// runs), the text, an optional button and the x.
     ///
