@@ -87,7 +87,7 @@ pub fn format_size(bytes: u64) -> String {
     format!("{}.{} {}", tenths / 10, tenths % 10, UNITS[unit])
 }
 
-/// Writes a count with a space between thousands: 10512 → "10 512".
+/// Writes a count with a comma between thousands: 10512 → "10,512".
 ///
 /// @param value the count.
 /// @return the formatted count.

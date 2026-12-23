@@ -490,7 +490,8 @@ impl FileExistsQuestion {
             0 => None,
             1 => Some("Do the same for the other file that already exists".to_owned()),
             many => Some(format!(
-                "Do the same for the other {many} files that already exist"
+                "Do the same for the other {} that already exist",
+                crate::transfer::queue::files_text(many)
             )),
         }
     }

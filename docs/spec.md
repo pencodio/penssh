@@ -530,7 +530,7 @@ page and one connection shared by windows of the same host stay for later (brief
   selected plain files from one folder, one row for all of them ("412 files"). A row sent as a
   tar stream adds it to the brackets: "Holiday/ (128 files, tar stream)", "412 files (tar
   stream)". Uploads show the upload icon, downloads the download icon, opened files the eye.
-- **States and the status column**: Checking ("1 240 found": the source is walked, with the
+- **States and the status column**: Checking ("1,240 found": the source is walked, with the
   files found so far, and the destination listed; "Counting…" before the first file and for a
   single file; the sliding bar says that the row is being counted, see "Batches and the summary"), Waiting ("Waiting"), Running (time left: "37 s", "2 min", "1 h 5 min"),
   Asking ("Asking…": a file of the row waits for the file-exists dialog), Paused ("Paused"),
@@ -615,17 +615,17 @@ row was counted, and finished rows of earlier uploads stayed in it.
   file holds. A running tar batch counts its uploaded fraction times its file count. The speed
   stays in bytes per second (all rows of the batch). There is no time left in the summary; rows
   keep theirs.
-- **Summary texts** (numbers of 1 000 and more with a space as the thousands separator):
+- **Summary texts** (numbers of 1,000 and more with a comma as the thousands separator):
   - Counting (a row of the batch that is not paused by the user waits for or is in its
-    Checking): "Counting files… · 9 352 files found" (counted rows' files plus the files the
+    Checking): "Counting files… · 9,352 files found" (counted rows' files plus the files the
     running Checking found so far; "Counting files…" alone while it is 0), a sliding bar (no
     percent), then the speed when something runs ("14.3 MB/s"), or "paused" while disconnected.
-  - Running: "2 480 of 12 400 files" (finished files) and "20 % · 12 MB/s" ("20 %" while
+  - Running: "2,480 of 12,400 files" (finished files) and "20 % · 12 MB/s" ("20 %" while
     nothing moves). Then, when not zero: " · 20 failed" (failed files and rows that failed
     counting), " · 2 paused" (rows paused by the user; left out while disconnected), " ·
     waiting for your answer" (a row is Asking).
   - Disconnected: "20 % · paused".
-  - Done (every row of the batch finished): "12 400 files uploaded" ("downloaded"; "transferred"
+  - Done (every row of the batch finished): "12,400 files uploaded" ("downloaded"; "transferred"
     for a batch with both; "1 file uploaded"), then " · 100 skipped" and " · 20 failed" when
     not zero, and "100 %".
   - " · 1 open for editing" ends every text when files are open for editing.
@@ -742,9 +742,9 @@ Both approved by the owner on 2026-12-09.
   "412 files (37 of 412, tar stream)". A file counts when it is done; files of a tar batch count
   when their batch unpacks. After a stop (Failed, Paused, Cancel of other rows) the count is
   taken again from the files that are done. Done rows keep "(128 files)".
-- **Summary**: after the row count add the file count over all rows, "340 of 2 100 files", with
-  "+" after the total ("2 100+ files") while any row is still Checking. Numbers of 1 000 and
-  more use a space as the thousands separator, as in the mockups. (Replaced on 2026-12-18 by
+- **Summary**: after the row count add the file count over all rows, "340 of 2,100 files", with
+  "+" after the total ("2,100+ files") while any row is still Checking. Numbers of 1,000 and
+  more use a comma as the thousands separator, as in the mockups. (Replaced on 2026-12-18 by
   "Batches and the summary": no row count, no "+"; "Counting files…" while a row is counted.)
 - Mockups 2.1b and 2.1f show the new row and summary texts.
 - Tests: the order cases above (digits, leading zeros, case, folders first), the 10 000-entry
@@ -3811,7 +3811,7 @@ The owner agreed to these on 2026-12-13 (question 8); step 5 writes them into th
 
 - Icon archive (`RowIcon::Archive`; `RowIcon` is at `crates/core/src/transfer/queue/types.rs:35`).
   Names: "Compress to <archive> (37 of 128 files)", "(128 files)" when Done; "Extract
-  <archive> (37 of 128 files)" when the count is known (a local zip), "(1 204 files)" when it is
+  <archive> (37 of 128 files)" when the count is known (a local zip), "(1,204 files)" when it is
   not (a local tar and every remote extract). The note "on the server" marks remote rows; other
   note parts follow after " · ": "kept 3 files that already existed", "skipped 2 entries"
   (unsafe paths and links, see below), and for a Failed row the reason in red.
@@ -5233,16 +5233,16 @@ listing in core (`PaneSnapshot::listing`, `snapshot.rs:169`).
   `is_job` counts it, `:53`). Note "on the server", " · over SFTP" when SFTP deletes it.
 - Name "Delete <what> in <folder>" with:
   - Checking, Waiting: nothing more; status "Checking…" / "Waiting".
-  - Running with a total and a count: " (4 210 of 10 312 items)"; bar from the two.
-  - Running with a count and no total (SFTP, or no `find`): " (1 980 items deleted)"; hatched bar.
+  - Running with a total and a count: " (4,210 of 10,312 items)"; bar from the two.
+  - Running with a count and no total (SFTP, or no `find`): " (1,980 items deleted)"; hatched bar.
   - Running without a count (`rm` without `-v`): " (1 of 3 items)" for several top-level items,
     nothing for one; hatched bar. Status "Deleting…" in every Running case. No size, no speed.
-  - Done: " (10 312 items)" (the count; without one, the top-level items: " (3 items)").
+  - Done: " (10,312 items)" (the count; without one, the top-level items: " (3 items)").
 - Failed: status "Failed", bar keeps its fill in red, the note adds the reason: one item failed:
   "uploads/2026/a.jpg: Permission denied"; several: "2 of 3 items failed: <first reason>". The
   count stays in the name. No button.
 - Cancelled (new end, `RowState::Cancelled`): status "Cancelled" (muted), bar keeps its fill in
-  `control` grey, note "stopped after 3 870 items; what was deleted stays deleted" ("stopped;
+  `control` grey, note "stopped after 3,870 items; what was deleted stays deleted" ("stopped;
   what was deleted stays deleted" without a count). No button. Clear finished removes it like
   Done and Failed rows; it does not count as failed in the summary. Other job rows keep today's
   Cancel (the row goes, `JobList::cancel`, `jobs/mod.rs:510`).
@@ -5260,9 +5260,9 @@ listing in core (`PaneSnapshot::listing`, `snapshot.rs:169`).
 ### When a job ends
 
 - Log: at the start today's line "Delete: <paths>" (`operations.rs:63`); "Done deleting <what>
-  in <folder> in 12 s (10 312 items)"; "Failed Delete <what> in <folder>: <reason>" and one Error
+  in <folder> in 12 s (10,312 items)"; "Failed Delete <what> in <folder>: <reason>" and one Error
   line "<path>: <reason>" per failed item (at most 20, then "… and <n> more errors"); "Cancelled
-  Delete <what> in <folder> after 3 870 items. What was deleted stays deleted."
+  Delete <what> in <folder> after 3,870 items. What was deleted stays deleted."
 - After Done, Failed and Cancelled, the remote pane lists its folder again when it shows the
   job's folder (a `PaneRefresh`, not quiet, as other jobs: no cover, the selection kept by name).
   When the pane shows a folder inside a deleted item, it opens the job's folder instead
@@ -5276,8 +5276,8 @@ listing in core (`PaneSnapshot::listing`, `snapshot.rs:169`).
   off that can take until TCP gives up); without `-v` it writes nothing and may delete the whole
   item. The script itself stops at its next `echo` and starts no other item (it has no more
   input).
-- The row ends Failed: "Connection lost after 4 210 items. rm may still be running on the
-  server; delete again to finish." (with SFTP: "Connection lost after 4 210 items."; the
+- The row ends Failed: "Connection lost after 4,210 items. rm may still be running on the
+  server; delete again to finish." (with SFTP: "Connection lost after 4,210 items."; the
   requests in flight die with the session). After the reconnect the pane lists its folder as it
   does today, so the user sees what is left.
 - A delete started again while an old `rm` still runs may report a "No such file" or "not empty"
@@ -5308,7 +5308,7 @@ listing in core (`PaneSnapshot::listing`, `snapshot.rs:169`).
     -> Vec<(String, String)>` (async; each refused name with its sentence, empty when all may
     go; an item that is gone passes). `delete::not_a_name(name)`, `ROOT_FOLDER`,
     `NOT_CONNECTED`, `QUICK_LIMIT` (100), `connection_lost(deleted: Option<u64>, rm: bool)`
-    ("Connection lost after 4 210 items. rm may still be running on the server; delete again
+    ("Connection lost after 4,210 items. rm may still be running on the server; delete again
     to finish."; without a count "Connection lost." and the same second sentence; over SFTP
     only the first sentence).
   - `delete::remote::delete(server: &archive::remote::Server, paths: &[String], tools:

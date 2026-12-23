@@ -162,7 +162,7 @@ impl ExtractDone {
         let total = usize::try_from(self.files()).unwrap_or(usize::MAX);
         Some(format!(
             "{} of {} failed: {reason}",
-            self.failures.len(),
+            crate::transfer::queue::group_thousands(self.failures.len()),
             files_text(total)
         ))
     }

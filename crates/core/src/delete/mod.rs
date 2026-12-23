@@ -262,7 +262,7 @@ pub fn needs_job<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> bool {
 ///
 /// @param deleted the entries deleted so far, or None when they were not counted.
 /// @param rm true when the server's `rm` was deleting (it may still run).
-/// @return "Connection lost after 4 210 items. rm may still be running on the server; delete
+/// @return "Connection lost after 4,210 items. rm may still be running on the server; delete
 ///   again to finish." and the like.
 pub fn connection_lost(deleted: Option<u64>, rm: bool) -> String {
     let start = match deleted {

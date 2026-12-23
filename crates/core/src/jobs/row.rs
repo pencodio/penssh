@@ -11,7 +11,7 @@ use crate::archive::{JobProgress, ProgressCounts};
 use crate::paste::{PasteKind, items_text, not_removed_note, renamed_note};
 use crate::sftp::Side;
 use crate::transfer::queue::{
-    self, QueueRow, RowButton, RowIcon, RowId, RowState, files_text_grouped, group_thousands,
+    self, QueueRow, RowButton, RowIcon, RowId, RowState, files_text, group_thousands,
 };
 
 /// Where a row is.
@@ -129,7 +129,7 @@ impl JobRow {
         if self.counts_items() {
             items_text(count)
         } else {
-            files_text_grouped(count)
+            files_text(count)
         }
     }
 
@@ -141,7 +141,7 @@ impl JobRow {
     }
 
     /// The row's name: "Compress to Holiday.zip (37 of 128 files)", "Extract site.zip (86
-    /// files)", "Extract backup.tar.gz (1 204 files)" while the total is not known, "Copy
+    /// files)", "Extract backup.tar.gz (1,204 files)" while the total is not known, "Copy
     /// Holiday/ to E:\Backup (37 of 128 files)", "Move IMG_1.jpg to D:\Photos" (one file has no
     /// count).
     ///
@@ -169,7 +169,7 @@ impl JobRow {
                     group_thousands(files_done),
                     self.count_text(total)
                 ),
-                None if files_done > 0 => format!(" ({})", files_text_grouped(files_done)),
+                None if files_done > 0 => format!(" ({})", files_text(files_done)),
                 None => String::new(),
             },
             Phase::Done => format!(" ({})", self.count_text(self.done_files)),

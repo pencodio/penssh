@@ -220,7 +220,7 @@ impl PasteDone {
         }
         Some(format!(
             "{} of {} failed: {reason}",
-            self.failures.len(),
+            crate::transfer::queue::group_thousands(self.failures.len()),
             self.count_text(total)
         ))
     }
@@ -238,7 +238,7 @@ impl PasteDone {
     }
 }
 
-/// "1 item", "3 items", "1 204 items".
+/// "1 item", "3 items", "1,204 items".
 ///
 /// @param count the count.
 /// @return the text.
@@ -273,11 +273,17 @@ pub fn kept_reason(
     } else if folders_failed == 1 {
         Some("1 folder could not be made.".to_owned())
     } else if folders_failed > 1 {
-        Some(format!("{folders_failed} folders could not be made."))
+        Some(format!(
+            "{} folders could not be made.",
+            crate::transfer::queue::group_thousands(folders_failed)
+        ))
     } else if skipped == 1 {
         Some("1 file was skipped.".to_owned())
     } else if skipped > 1 {
-        Some(format!("{skipped} files were skipped."))
+        Some(format!(
+            "{} were skipped.",
+            crate::transfer::queue::files_text(skipped)
+        ))
     } else if links_skipped {
         Some(LINKS_SKIPPED.to_owned())
     } else {
@@ -303,7 +309,7 @@ pub fn not_removed_note(names: &[String]) -> Option<String> {
     match names {
         [] => None,
         [one] => Some(format!("{one} was not removed")),
-        many => Some(format!("{} items were not removed", many.len())),
+        many => Some(format!("{} were not removed", items_text(many.len()))),
     }
 }
 
@@ -524,7 +530,7 @@ pub fn what_text(entries: &[PasteEntry]) -> String {
         many if many.iter().all(|entry| !entry.folder) => {
             crate::transfer::queue::files_text(many.len())
         }
-        many => format!("{} items", many.len()),
+        many => items_text(many.len()),
     }
 }
 

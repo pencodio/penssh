@@ -331,7 +331,7 @@ fn a_folder_or_more_than_a_hundred_items_need_a_job() {
 fn texts_of_a_lost_connection_and_paths_under_the_item_folder() {
     assert_eq!(
         connection_lost(Some(4210), true),
-        "Connection lost after 4 210 items. rm may still be running on the server; delete \
+        "Connection lost after 4,210 items. rm may still be running on the server; delete \
          again to finish."
     );
     assert_eq!(
@@ -340,7 +340,7 @@ fn texts_of_a_lost_connection_and_paths_under_the_item_folder() {
     );
     assert_eq!(
         connection_lost(Some(4210), false),
-        "Connection lost after 4 210 items."
+        "Connection lost after 4,210 items."
     );
     assert_eq!(
         connection_lost(Some(1), false),

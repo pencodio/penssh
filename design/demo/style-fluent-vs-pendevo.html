@@ -335,7 +335,7 @@ function drawFluent(targetId) {
   document.getElementById(targetId).innerHTML = titleBar('fl')
     + '<div class="cmd">' + bar + '</div>'
     + '<div class="body" style="position:relative"><div class="panes">'
-    + pane('local', ['This PC', 'D:', 'Photos'], localRows, selectedLocal, '10 512 items · 3 selected (14.7 MB)')
+    + pane('local', ['This PC', 'D:', 'Photos'], localRows, selectedLocal, '10,512 items · 3 selected (14.7 MB)')
     + pane('remote', ['/', 'var', 'www', 'shop'], remoteRows, [], '12 items')
     + '</div><div class="bottom"><div class="tabs"><span class="tab on">Queue (4)</span><span class="tab">Log</span>'
     + '<span style="flex:1"></span><span class="cbtn" style="height:28px;font-size:13px">Clear finished</span></div>'
@@ -374,7 +374,7 @@ function drawPendevo() {
     + '<span class="sep"></span><span class="btn">' + icon('terminal', 'pd') + 'Open terminal</span>'
     + '<span style="flex:1"></span><span class="sub"><span class="dot" style="background:#267A4A"></span>Connected · <span class="mono">deploy@web-01.example.vn:22</span></span></header>'
     + '<div class="body"><div class="panes">'
-    + pane('local', ['', 'Photos'], localRows, selectedLocal, '10 512 items · 3 selected (14.7 MB)', true)
+    + pane('local', ['', 'Photos'], localRows, selectedLocal, '10,512 items · 3 selected (14.7 MB)', true)
     + pane('remote', ['', 'var', 'www', 'shop'], remoteRows, [], '12 items', false)
     + '</div><div class="bottom"><div class="tabs"><div class="seg"><span class="on">Queue <span style="font-size:11px;color:#E8EEFB">4</span></span><span>Log</span></div>'
     + '<span style="flex:1"></span><span class="btn btn-s">Clear finished</span></div><div>'

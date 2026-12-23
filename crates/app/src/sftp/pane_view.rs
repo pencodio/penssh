@@ -97,7 +97,7 @@ pub struct PaneLook {
     /// A small spinner in the footer while a delete or a permissions change runs.
     pub busy: bool,
     /// Replaces the footer text while a permissions change of several items runs (screen
-    /// 2.12c): "Changing permissions… 340 of 1 204+ items", with the spinner before it.
+    /// 2.12c): "Changing permissions… 340 of 1,204+ items", with the spinner before it.
     pub progress: Option<String>,
     /// Hidden files are listed (the eye button is on).
     pub show_hidden: bool,

@@ -45,7 +45,10 @@ pub fn banner_title(count: usize, title: &str) -> String {
     if count == 1 {
         format!("1 transfer to {title} did not finish last time.")
     } else {
-        format!("{count} transfers to {title} did not finish last time.")
+        format!(
+            "{} transfers to {title} did not finish last time.",
+            crate::sftp::pane::group_thousands(count)
+        )
     }
 }
 

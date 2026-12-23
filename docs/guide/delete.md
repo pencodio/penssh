@@ -25,12 +25,12 @@ no second question and you type no name.
 - **Big.** A selection that holds a folder, or more than 100 items, becomes a row in the
   **Queue** tab, and PenSSH shows that tab. The name reads "Delete logs/ in /var/www/shop". While
   it runs, the name adds a count:
-  - "(4 210 of 10 312 items)" with a bar, when the server could count the items first;
-  - "(1 980 items deleted)" with a striped bar, when it could not;
+  - "(4,210 of 10,312 items)" with a bar, when the server could count the items first;
+  - "(1,980 items deleted)" with a striped bar, when it could not;
   - "(1 of 3 items)" with a striped bar, when the server does not report the entries it deletes.
 
   The status of a running row is "Deleting…". A row has no size and no speed. When it ends, the
-  name says "(10 312 items)" and the pane lists its folder again. If the pane showed a folder
+  name says "(10,312 items)" and the pane lists its folder again. If the pane showed a folder
   inside what you deleted, it opens the folder you deleted from.
 
 A window runs one job on the server at a time, together with its compress, extract, copy and move
@@ -59,8 +59,8 @@ denied", PenSSH goes on with the others.
 
 **Cancel** on a delete row stops the delete at once. Rest the pointer on the button: "Stop
 deleting. What was already deleted stays deleted." The row stays in the Queue tab as
-**Cancelled**, with the note "stopped after 3 870 items; what was deleted stays deleted". The Log
-says "Cancelled Delete logs/ in /var/www/shop after 3 870 items. What was deleted stays deleted."
+**Cancelled**, with the note "stopped after 3,870 items; what was deleted stays deleted". The Log
+says "Cancelled Delete logs/ in /var/www/shop after 3,870 items. What was deleted stays deleted."
 PenSSH asks nothing before it stops.
 
 Closing the SFTP window stops a delete in the same way. The close dialog says "Closing stops 2
@@ -77,8 +77,8 @@ removes Done, Failed and Cancelled delete rows. **Retry failed** leaves them alo
 ### When the connection drops
 
 If the connection breaks while a delete runs, the row ends **Failed** with "Connection lost after
-4 210 items. rm may still be running on the server; delete again to finish." Over SFTP the row
-says only "Connection lost after 4 210 items." The server does not stop a command when the
+4,210 items. rm may still be running on the server; delete again to finish." Over SFTP the row
+says only "Connection lost after 4,210 items." The server does not stop a command when the
 connection goes, so `rm` may go on for a while. After the reconnect the pane lists its folder.
 Delete the items again to finish. While the old `rm` still runs, the new delete may report "No
 such file" or "not empty" for entries the old one removed at the same moment. Delete once more.

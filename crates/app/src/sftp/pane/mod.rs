@@ -626,7 +626,7 @@ impl Pane {
         }
     }
 
-    /// The pane footer: "10 512 items · 3 selected (15.3 MB)", or the notice. The text is made
+    /// The pane footer: "10,512 items · 3 selected (15.3 MB)", or the notice. The text is made
     /// once after the rows or the selection changed, not every frame.
     ///
     /// @return the footer text.

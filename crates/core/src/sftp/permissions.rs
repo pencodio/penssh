@@ -141,7 +141,7 @@ pub struct ChmodProgress {
 
 impl ChmodProgress {
     /// The remote pane's footer text while the change runs: "Changing permissions… 340 of
-    /// 1 204+ items".
+    /// 1,204+ items".
     ///
     /// @return the text, or None for a change of one item.
     pub fn footer_text(&self) -> Option<String> {
@@ -232,7 +232,7 @@ impl ChmodOutcome {
 }
 
 /// The error banner's title: "Could not change the permissions of index.php." or "Could not
-/// change the permissions of 3 of 1 204 items."
+/// change the permissions of 3 of 1,204 items."
 ///
 /// @param one_name the item's name when the change was of one item.
 /// @param failed how many items failed.

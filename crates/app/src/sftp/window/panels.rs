@@ -215,7 +215,10 @@ impl SftpWindow {
         let paused = match queue_view::paused_count(&self.snapshot.queue) {
             0 => String::new(),
             1 => " 1 transfer is paused".to_owned(),
-            count => format!(" {count} transfers are paused"),
+            count => format!(
+                " {} transfers are paused",
+                crate::sftp::pane::group_thousands(count)
+            ),
         };
         let (bold, rest) = match &state {
             ConnectionState::Failed { reason } => {
@@ -456,7 +459,7 @@ impl SftpWindow {
         let count = if queue.is_empty() {
             String::new()
         } else {
-            queue.len().to_string()
+            crate::sftp::pane::group_thousands(queue.len())
         };
         let mut tab_clicked = None;
         let mut tool = None;

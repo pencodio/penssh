@@ -715,7 +715,7 @@ pub(in crate::sftp) fn selection_text(entries: &[(String, bool)]) -> String {
         many if many.iter().all(|(_, folder)| !folder) => {
             crate::transfer::queue::files_text(many.len())
         }
-        many => format!("{} items", many.len()),
+        many => crate::paste::items_text(many.len()),
     }
 }
 

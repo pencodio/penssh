@@ -177,7 +177,7 @@ fn the_footer_counts_items_with_a_plus_while_folders_are_read() {
     };
     assert_eq!(
         running.footer_text().as_deref(),
-        Some("Changing permissions… 340 of 1 204+ items")
+        Some("Changing permissions… 340 of 1,204+ items")
     );
     let known = ChmodProgress {
         done: 2,
@@ -221,7 +221,7 @@ fn messages_name_one_item_or_count_many() {
     };
     assert_eq!(
         many.messages("/var/www/shop").info,
-        ["Changed the permissions of 1 204 items in /var/www/shop."]
+        ["Changed the permissions of 1,204 items in /var/www/shop."]
     );
 
     let failed = ChmodOutcome {

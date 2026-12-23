@@ -198,7 +198,7 @@ fn an_extract_without_a_known_count_names_the_files_so_far() {
         job.progress.add_file();
     }
     let row = view(&jobs, 1, now);
-    assert_eq!(row.name, "Extract backup.tar.gz (1 204 files)");
+    assert_eq!(row.name, "Extract backup.tar.gz (1,204 files)");
     assert!(!row.files_known);
 }
 
@@ -225,7 +225,7 @@ fn a_remote_extract_has_a_hatched_bar_and_no_speed() {
     assert_eq!(row.status, "Extracting…");
     assert_eq!(row.note, ON_THE_SERVER);
     assert_eq!(row.size, "48 MB");
-    assert_eq!(row.name, "Extract backup-2026-12-08.tar.gz (1 204 files)");
+    assert_eq!(row.name, "Extract backup-2026-12-08.tar.gz (1,204 files)");
     // A local extract of the same is not hatched.
     jobs.add(2, Side::Local, extract("backup.tar.gz", Some(MB)));
     jobs.start(later);

@@ -55,7 +55,7 @@ fn a_counted_delete_shows_its_count_against_the_total_and_ends_done() {
     assert_eq!(running.status, "Deleting…");
     assert_eq!(
         running.name,
-        "Delete logs/ in /var/www/shop (4 210 of 10 312 items)"
+        "Delete logs/ in /var/www/shop (4,210 of 10,312 items)"
     );
     assert!(!running.hatched);
     assert!((running.progress - 4_210.0 / 10_312.0).abs() < 1e-3);
@@ -67,7 +67,7 @@ fn a_counted_delete_shows_its_count_against_the_total_and_ends_done() {
     jobs.deleted(1, &done, start + Duration::from_secs(12));
     let ended = view(&jobs);
     assert_eq!(ended.state, RowState::Done);
-    assert_eq!(ended.name, "Delete logs/ in /var/www/shop (10 312 items)");
+    assert_eq!(ended.name, "Delete logs/ in /var/www/shop (10,312 items)");
     assert!(ended.buttons.is_empty());
     assert!(ended.size.is_empty());
     let lines = texts(&mut jobs);
@@ -78,7 +78,7 @@ fn a_counted_delete_shows_its_count_against_the_total_and_ends_done() {
             .starts_with("Done deleting logs/ in /var/www/shop in "),
         "{lines:?}"
     );
-    assert!(lines[0].1.ends_with(" (10 312 items)"), "{lines:?}");
+    assert!(lines[0].1.ends_with(" (10,312 items)"), "{lines:?}");
 }
 
 #[test]
@@ -91,7 +91,7 @@ fn over_sftp_the_bar_is_hatched_and_the_name_counts_what_is_gone() {
     let running = view(&jobs);
     assert_eq!(
         running.name,
-        "Delete cache/ in /var/www/shop (1 980 items deleted)"
+        "Delete cache/ in /var/www/shop (1,980 items deleted)"
     );
     assert!(running.hatched);
     assert_eq!(running.note, "on the server · over SFTP");
@@ -152,7 +152,7 @@ fn a_failed_item_fails_the_row_with_its_path_and_has_no_retry() {
     assert_eq!(failed.status, "Failed");
     assert_eq!(
         failed.name,
-        "Delete uploads/ in /var/www/shop (6 402 of 10 340 items)"
+        "Delete uploads/ in /var/www/shop (6,402 of 10,340 items)"
     );
     assert_eq!(
         failed.note,
@@ -238,11 +238,11 @@ fn cancel_keeps_a_running_delete_as_cancelled_with_its_count() {
     assert_eq!(cancelled.status, "Cancelled");
     assert_eq!(
         cancelled.name,
-        "Delete releases/ in /var/www/shop (3 870 of 10 455 items)"
+        "Delete releases/ in /var/www/shop (3,870 of 10,455 items)"
     );
     assert_eq!(
         cancelled.note,
-        "on the server · stopped after 3 870 items; what was deleted stays deleted"
+        "on the server · stopped after 3,870 items; what was deleted stays deleted"
     );
     assert!(cancelled.buttons.is_empty());
     assert!((cancelled.progress - 3_870.0 / 10_455.0).abs() < 1e-3);
@@ -250,7 +250,7 @@ fn cancel_keeps_a_running_delete_as_cancelled_with_its_count() {
         texts(&mut jobs),
         vec![(
             LogLevel::Info,
-            "Cancelled Delete releases/ in /var/www/shop after 3 870 items. What was deleted \
+            "Cancelled Delete releases/ in /var/www/shop after 3,870 items. What was deleted \
              stays deleted."
                 .to_owned()
         )]
@@ -307,7 +307,7 @@ fn a_lost_connection_fails_the_delete_with_what_rm_may_still_do() {
     assert_eq!(failed.state, RowState::Failed);
     assert_eq!(
         failed.note,
-        "on the server · Connection lost after 4 210 items. rm may still be running on the \
+        "on the server · Connection lost after 4,210 items. rm may still be running on the \
          server; delete again to finish"
     );
     assert!(failed.buttons.is_empty());

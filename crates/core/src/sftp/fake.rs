@@ -187,7 +187,10 @@ impl Fake {
             } => {
                 let title = match names.as_slice() {
                     [one] => format!("Could not delete {one}."),
-                    _ => format!("Could not delete {} items.", names.len()),
+                    _ => format!(
+                        "Could not delete {}.",
+                        crate::paste::items_text(names.len())
+                    ),
                 };
                 if self.start_delete(snapshot, side, &folder, &names) {
                     return;

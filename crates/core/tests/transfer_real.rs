@@ -1091,10 +1091,10 @@ fn a_nested_folder_of_2500_small_files_goes_in_parallel_batches() {
     assert!(most_at_once >= 2, "the batches run in parallel");
 
     let snapshot = window.handle.snapshot();
-    assert_eq!(snapshot.queue[0].name, "nest/ (2 500 files, tar stream)");
+    assert_eq!(snapshot.queue[0].name, "nest/ (2,500 files, tar stream)");
     let log: Vec<&str> = snapshot.log.iter().map(|line| line.text.as_str()).collect();
     assert!(
-        log.contains(&"Upload nest/ in 3 tar batches (2500 files, 24.4 MB)"),
+        log.contains(&"Upload nest/ in 3 tar batches (2,500 files, 24.4 MB)"),
         "{log:#?}"
     );
     assert!(

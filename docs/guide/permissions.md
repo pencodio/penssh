@@ -93,7 +93,7 @@ once in the banner, and the Log gives its reason, usually "Permission denied."
 ### While it runs
 
 The server pane footer shows a small spinner. For more than one item it also shows how far the
-change is, for example "Changing permissions… 340 of 1 204+ items". The "+" stays while folders
+change is, for example "Changing permissions… 340 of 1,204+ items". The "+" stays while folders
 are still being read. You can go on working, and transfers go on. When the change ends, PenSSH
 lists the folder again and keeps your selection.
 
@@ -103,7 +103,7 @@ count it.
 ### What the Log and the banner say
 
 - One item: "Changed the permissions of <name> to rw-r--r--."
-- Several: "Changed the permissions of 1 204 items in /var/www/shop."
+- Several: "Changed the permissions of 1,204 items in /var/www/shop."
 - Each item that failed has its own line: "<path>: <reason>". The change goes on with the other
   items.
 - At the end, if something failed, a red banner says "Could not change the permissions of

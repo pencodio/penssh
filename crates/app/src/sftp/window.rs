@@ -785,7 +785,7 @@ mod tests {
         assert!(look.busy, "the footer spinner runs");
         assert_eq!(
             look.progress.as_deref(),
-            Some("Changing permissions… 340 of 1 204+ items")
+            Some("Changing permissions… 340 of 1,204+ items")
         );
         // One item: no count, only the spinner after the normal footer.
         window.edit_snapshot(|snapshot| {

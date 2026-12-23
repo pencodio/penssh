@@ -40,7 +40,7 @@ pub fn queue_2_19() -> (Vec<QueueRow>, QueueSummary) {
     set_files(&mut compress, 37, 128);
     let mut extracting = archive_row(
         2,
-        "Extract backup-2026-12-08.tar.gz (1 204 files)",
+        "Extract backup-2026-12-08.tar.gz (1,204 files)",
         RowState::Running,
         (0, 50_541_363),
         "Extracting…",
@@ -231,7 +231,7 @@ pub fn queue_2_22() -> (Vec<QueueRow>, QueueSummary) {
     let rows = vec![
         delete_row(
             1,
-            "Delete logs/ in /var/www/shop (4 210 of 10 312 items)",
+            "Delete logs/ in /var/www/shop (4,210 of 10,312 items)",
             RowState::Running,
             (4_210, 10_312),
             "Deleting…",
@@ -239,7 +239,7 @@ pub fn queue_2_22() -> (Vec<QueueRow>, QueueSummary) {
         ),
         delete_row(
             2,
-            "Delete uploads/ in /var/www/shop (6 402 of 10 340 items)",
+            "Delete uploads/ in /var/www/shop (6,402 of 10,340 items)",
             RowState::Failed,
             (6_402, 10_340),
             "Failed",
@@ -247,15 +247,15 @@ pub fn queue_2_22() -> (Vec<QueueRow>, QueueSummary) {
         ),
         delete_row(
             3,
-            "Delete releases/ in /var/www/shop (3 870 of 10 455 items)",
+            "Delete releases/ in /var/www/shop (3,870 of 10,455 items)",
             RowState::Cancelled,
             (3_870, 10_455),
             "Cancelled",
-            "stopped after 3 870 items; what was deleted stays deleted",
+            "stopped after 3,870 items; what was deleted stays deleted",
         ),
         delete_row(
             4,
-            "Delete cache/ in /srv/app (1 980 items deleted)",
+            "Delete cache/ in /srv/app (1,980 items deleted)",
             RowState::Running,
             (1_980, 0),
             "Deleting…",
@@ -271,7 +271,7 @@ pub fn queue_2_22() -> (Vec<QueueRow>, QueueSummary) {
         ),
         delete_row(
             6,
-            "Delete old-backups/ in /var/www/shop (52 118 items)",
+            "Delete old-backups/ in /var/www/shop (52,118 items)",
             RowState::Done,
             (52_118, 52_118),
             "Done",

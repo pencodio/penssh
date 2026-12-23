@@ -537,7 +537,7 @@ impl Transfers {
             [(name, true)] => format!("{name}/"),
             [(name, false)] => name.clone(),
             many if many.iter().all(|(_, folder)| !folder) => queue::files_text(many.len()),
-            many => format!("{} items", many.len()),
+            many => crate::paste::items_text(many.len()),
         };
         log.add_log(LogLevel::Info, &format!("Download {what} to {}", to.text()));
         for (name, folder) in entries {
@@ -723,7 +723,7 @@ fn what_text(paths: &[PathBuf]) -> String {
             }
         }
         many if many.iter().all(|path| !path.is_dir()) => queue::files_text(many.len()),
-        many => format!("{} items", many.len()),
+        many => crate::paste::items_text(many.len()),
     }
 }
 

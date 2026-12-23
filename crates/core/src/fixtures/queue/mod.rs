@@ -458,7 +458,7 @@ pub fn queue_2_1i() -> (Vec<QueueRow>, QueueSummary) {
     let mut photos = queue_row(
         2,
         RowIcon::Upload,
-        "Photos 2025/ (8 112 files)",
+        "Photos 2025/ (8,112 files)",
         RowState::Waiting,
         (0, 15_247_133_491),
         0,
@@ -528,10 +528,10 @@ mod tests {
         assert_eq!(texts(queue_2_1h().1), text("3 paused", "", false));
         assert_eq!(
             texts(queue_2_1i().1),
-            text("Counting files… · 9 352 files found", "", true)
+            text("Counting files… · 9,352 files found", "", true)
         );
         let (rows, _) = queue_2_1i();
-        assert_eq!(rows[3].status, "1 240 found");
+        assert_eq!(rows[3].status, "1,240 found");
         assert!(!rows[0].in_batch, "the done row of the earlier batch");
     }
 

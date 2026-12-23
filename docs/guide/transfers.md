@@ -95,10 +95,11 @@ file.
 
 ![The Queue tab with running, finished and failed rows](images/sftp-2.1b.png)
 
-The summary next to the tabs reads like "1 of 5 done · 38 of 132 files · 1 failed", followed by a
-bar, the percent, the speed and the time left. While a folder is still being checked, the file
-total has a "+" after it ("2 100+ files"). Paused rows are counted after the failed ones ("· 2
-paused"). While the connection is down, the speed and time are replaced by "paused". Numbers of 1 000 and more use a space as the thousands separator.
+The summary next to the tabs reads like "39 of 132 files · 1 failed", followed by a bar, the
+percent of files done and the speed. While files are still being counted it says "Counting files… ·
+9,352 files found" and the bar slides. Paused rows are counted after the failed ones ("· 2 paused").
+While the connection is down, the speed is replaced by "paused". Numbers of 1,000 and more use a
+comma as the thousands separator.
 
 Buttons:
 

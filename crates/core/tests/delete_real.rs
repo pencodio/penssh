@@ -450,14 +450,14 @@ fn a_big_folder_goes_with_rm_and_over_sftp() {
     assert_eq!(row.files_total, usize::try_from(entries).unwrap());
     assert_eq!(
         row.name,
-        format!("Delete big/ in {} (10 101 items)", folder.text())
+        format!("Delete big/ in {} (10,101 items)", folder.text())
     );
     assert!(!exists(&window, "big"));
     assert!(
         log_of(&snapshot)
             .iter()
             .any(|line| line.starts_with("Done deleting big/ in ")
-                && line.ends_with("(10 101 items)")),
+                && line.ends_with("(10,101 items)")),
         "{:#?}",
         log_of(&snapshot)
     );

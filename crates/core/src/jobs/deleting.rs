@@ -206,9 +206,9 @@ impl JobRow {
         Some(connection_lost(self.delete_count(), rm))
     }
 
-    /// The delete row's name: "Delete logs/ in /var/www/shop (4 210 of 10 312 items)" with a
-    /// total and a count, "(1 980 items deleted)" with a count only, "(1 of 3 items)" without
-    /// a count for several items, "(10 312 items)" when Done; Failed and Cancelled rows keep
+    /// The delete row's name: "Delete logs/ in /var/www/shop (4,210 of 10,312 items)" with a
+    /// total and a count, "(1,980 items deleted)" with a count only, "(1 of 3 items)" without
+    /// a count for several items, "(10,312 items)" when Done; Failed and Cancelled rows keep
     /// the count they had.
     ///
     /// @return the name.
@@ -227,7 +227,7 @@ impl JobRow {
 
     /// The count part of a delete row's name while it runs (and after it failed or stopped).
     ///
-    /// @return " (4 210 of 10 312 items)" and the like, or empty.
+    /// @return " (4,210 of 10,312 items)" and the like, or empty.
     fn delete_progress_text(&self) -> String {
         if self.progress.delete_way().is_none() {
             return String::new();
@@ -251,7 +251,7 @@ impl JobRow {
     }
 
     /// The delete row's note: "on the server", " · over SFTP", the failure reason, or "stopped
-    /// after 3 870 items; what was deleted stays deleted".
+    /// after 3,870 items; what was deleted stays deleted".
     ///
     /// @return the note.
     pub(super) fn delete_note(&self) -> String {

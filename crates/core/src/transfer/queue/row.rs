@@ -4,7 +4,7 @@ use super::tally::thousandths;
 use super::{
     Cleanup, Direction, Duration, Folder, HashSet, Instant, Item, ItemState, JobId, Ordering,
     Phase, Route, Row, RowLabel, RunningBatch, SentFile, SharedReport, Step, StreamFolder, TarStep,
-    files_text, files_text_grouped, group_thousands, saturating_sum, tar_stream,
+    files_text, group_thousands, saturating_sum, tar_stream,
 };
 
 impl Row {
@@ -27,24 +27,24 @@ impl Row {
                     format!(
                         "{name}/ ({} of {}{tar})",
                         group_thousands(done),
-                        files_text_grouped(count)
+                        files_text(count)
                     )
                 }
-                Some(count) => format!("{name}/ ({}{tar})", files_text_grouped(count)),
+                Some(count) => format!("{name}/ ({}{tar})", files_text(count)),
                 None => format!("{name}/"),
             },
             RowLabel::Files(count) => {
                 if counting {
                     format!(
                         "{} ({} of {}{tar})",
-                        files_text_grouped(*count),
+                        files_text(*count),
                         group_thousands(done),
                         group_thousands(*count)
                     )
                 } else if self.tar {
-                    format!("{} (tar stream)", files_text_grouped(*count))
+                    format!("{} (tar stream)", files_text(*count))
                 } else {
-                    files_text_grouped(*count)
+                    files_text(*count)
                 }
             }
         }

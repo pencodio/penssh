@@ -361,7 +361,7 @@ function sftpWindow(o) {
     paneActions + localTerminal + '<span style="flex:1"></span>' + '<label class="filter">' + icon('search', 14) + 'Filter</label></div>' +
     '<div class="path"><a>D:</a><span class="slash">\\</span><a>Photos</a><span class="slash">\\</span><a>2026</a></div></div>' +
     '<div class="cols"><span class="sorted">Name ↑</span><span>Size</span><span>Modified</span></div>' +
-    '<div class="list">' + localRows + '</div><div class="foot">10 512 items · 3 selected (15.3 MB)</div></section>';
+    '<div class="list">' + localRows + '</div><div class="foot">10,512 items · 3 selected (15.3 MB)</div></section>';
 
   var remoteBody;
   var remoteFoot;
@@ -1662,7 +1662,7 @@ screens.push({
   css: SFTP_CSS + "\n" + RIGHTS_CSS,
   body: sftpWindow({
     status: 'connected', bottom: 'empty', rights: true, bookmarks: true,
-    remoteFoot: '<span class="spin" style="width:12px;height:12px"></span>Changing permissions… 340 of 1 204+ items'
+    remoteFoot: '<span class="spin" style="width:12px;height:12px"></span>Changing permissions… 340 of 1,204+ items'
   })
 });
 
@@ -1785,12 +1785,12 @@ screens.push({
 var countingQueue = {
   jobs: [
     ['ok', 'IMG_20261124_181530.jpg', 1.0, '5.1 MB', '', 'Done', ''],
-    ['wait', 'Photos 2025/ (8 112 files)', 0, '14.2 GB', '', 'Waiting', pauseCancel(false)],
+    ['wait', 'Photos 2025/ (8,112 files)', 0, '14.2 GB', '', 'Waiting', pauseCancel(false)],
     ['err', 'Private/', 0, '', '', 'Failed', 'Retry', 'can\'t read folder: Permission denied'],
-    ['wait', 'Holiday/', 'busy', '', '', '1 240 found', pauseCancel(false)],
+    ['wait', 'Holiday/', 'busy', '', '', '1,240 found', pauseCancel(false)],
     ['wait', 'Screenshots/', 0, '', '', 'Waiting', pauseCancel(false)]
   ],
-  summary: 'Counting files… · 9 352 files found · <span style="display:inline-block;width:90px" class="bar busy"><i></i></span>',
+  summary: 'Counting files… · 9,352 files found · <span style="display:inline-block;width:90px" class="bar busy"><i></i></span>',
   buttons: '<span class="btn btn-s">' + icon('pause', 14) + 'Pause all</span><span class="btn btn-s">Retry failed</span><span class="btn btn-s">Clear finished</span>'
 };
 
@@ -2281,7 +2281,7 @@ var cancelOnly = '<span class="btn btn-t btn-i" style="width:24px" aria-label="C
 var archiveQueue = {
   jobs: [
     ['run', 'Compress to Holiday.zip (37 of 128 files)', 0.31, '612 MB', '42 MB/s', '10 s', cancelOnly, '', 'archive'],
-    ['run', 'Extract backup-2026-12-08.tar.gz (1 204 files)', null, '48.2 MB', '', 'Extracting…', cancelOnly, 'on the server', 'archive'],
+    ['run', 'Extract backup-2026-12-08.tar.gz (1,204 files)', null, '48.2 MB', '', 'Extracting…', cancelOnly, 'on the server', 'archive'],
     ['ok', 'Extract site.zip (86 files)', 1.0, '3.4 MB', '', 'Done', '', 'kept 3 files that already existed', 'archive'],
     ['err', 'Compress to logs.tar.gz', 0.4, '1.1 GB', '', 'Failed', 'Retry', 'on the server · No space left on device', 'archive'],
     ['run', 'IMG_20261124_181611.jpg', 0.64, '4.9 MB', '3.2 MB/s', '1 s', pauseCancel(false)]
@@ -2389,12 +2389,12 @@ screens.push({
 
 var deleteQueue = {
   jobs: [
-    ['run', 'Delete logs/ in /var/www/shop (4 210 of 10 312 items)', 0.41, '', '', 'Deleting…', cancelOnly, 'on the server', 'trash'],
-    ['err', 'Delete uploads/ in /var/www/shop (6 402 of 10 340 items)', 0.62, '', '', 'Failed', '', 'on the server · uploads/2026/a.jpg: Permission denied', 'trash'],
-    ['stop', 'Delete releases/ in /var/www/shop (3 870 of 10 455 items)', 0.37, '', '', 'Cancelled', '', 'on the server · stopped after 3 870 items; what was deleted stays deleted', 'trash'],
-    ['run', 'Delete cache/ in /srv/app (1 980 items deleted)', null, '', '', 'Deleting…', cancelOnly, 'on the server · over SFTP', 'trash'],
+    ['run', 'Delete logs/ in /var/www/shop (4,210 of 10,312 items)', 0.41, '', '', 'Deleting…', cancelOnly, 'on the server', 'trash'],
+    ['err', 'Delete uploads/ in /var/www/shop (6,402 of 10,340 items)', 0.62, '', '', 'Failed', '', 'on the server · uploads/2026/a.jpg: Permission denied', 'trash'],
+    ['stop', 'Delete releases/ in /var/www/shop (3,870 of 10,455 items)', 0.37, '', '', 'Cancelled', '', 'on the server · stopped after 3,870 items; what was deleted stays deleted', 'trash'],
+    ['run', 'Delete cache/ in /srv/app (1,980 items deleted)', null, '', '', 'Deleting…', cancelOnly, 'on the server · over SFTP', 'trash'],
     ['wait', 'Delete 3 items in /var/www/shop', 0, '', '', 'Checking…', cancelOnly, 'on the server', 'trash'],
-    ['ok', 'Delete old-backups/ in /var/www/shop (52 118 items)', 1.0, '', '', 'Done', '', 'on the server', 'trash']
+    ['ok', 'Delete old-backups/ in /var/www/shop (52,118 items)', 1.0, '', '', 'Done', '', 'on the server', 'trash']
   ],
   summary: '1 of 6 done · 1 failed',
   buttons: '<span class="btn btn-s">Clear finished</span>'

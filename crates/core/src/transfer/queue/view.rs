@@ -196,7 +196,7 @@ pub(super) fn failure_note(row: &Row) -> Option<String> {
     } else {
         Some(format!(
             "{} of {} failed: {first}",
-            failed.len(),
+            group_thousands(failed.len()),
             files_text(row.items.len())
         ))
     }
@@ -210,7 +210,7 @@ pub fn without_full_stop(text: &str) -> String {
     text.strip_suffix('.').unwrap_or(text).to_owned()
 }
 
-/// Writes a count with a space between thousands: 2100 becomes "2 100".
+/// Writes a count with a comma between thousands: 2100 becomes "2,100".
 ///
 /// @param value the count.
 /// @return the text.
@@ -219,26 +219,14 @@ pub fn group_thousands(value: usize) -> String {
     let mut grouped = String::new();
     for (index, digit) in digits.chars().enumerate() {
         if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            grouped.push(' ');
+            grouped.push(',');
         }
         grouped.push(digit);
     }
     grouped
 }
 
-/// "1 file", "1 280 files": like `files_text` with a space between thousands, for row texts.
-///
-/// @param count the count.
-/// @return the text.
-pub fn files_text_grouped(count: usize) -> String {
-    if count == 1 {
-        "1 file".to_owned()
-    } else {
-        format!("{} files", group_thousands(count))
-    }
-}
-
-/// "1 file", "128 files".
+/// "1 file", "1,280 files".
 ///
 /// @param count the count.
 /// @return the text.
@@ -246,7 +234,7 @@ pub fn files_text(count: usize) -> String {
     if count == 1 {
         "1 file".to_owned()
     } else {
-        format!("{count} files")
+        format!("{} files", group_thousands(count))
     }
 }
 
@@ -258,7 +246,7 @@ pub(super) fn batches_text(count: usize) -> String {
     if count == 1 {
         "1 tar batch".to_owned()
     } else {
-        format!("{count} tar batches")
+        format!("{} tar batches", group_thousands(count))
     }
 }
 
@@ -422,14 +410,14 @@ fn paused_uncounted(row: &QueueRow) -> bool {
 /// @return the summary.
 fn summarize_paused(batch: &[&QueueRow]) -> QueueSummary {
     QueueSummary {
-        counts: format!("{} paused", batch.len()),
+        counts: format!("{} paused", group_thousands(batch.len())),
         progress: 0.0,
         counting: false,
         rate: String::new(),
     }
 }
 
-/// The summary while the batch is counted: "Counting files… · 1 240 files found", a sliding
+/// The summary while the batch is counted: "Counting files… · 1,240 files found", a sliding
 /// bar, and the speed of the rows that already run.
 ///
 /// @param batch the rows of the current batch.
@@ -446,7 +434,7 @@ fn summarize_counting(batch: &[&QueueRow], paused: bool) -> QueueSummary {
     let counts = if found == 0 {
         "Counting files…".to_owned()
     } else {
-        format!("Counting files… · {} found", files_text_grouped(found))
+        format!("Counting files… · {} found", files_text(found))
     };
     let speed = saturating_sum(batch.iter().map(|row| row.speed_bytes));
     let rate = if paused {
@@ -464,8 +452,8 @@ fn summarize_counting(batch: &[&QueueRow], paused: bool) -> QueueSummary {
     }
 }
 
-/// The summary of a counted batch: "2 480 of 12 400 files · 20 failed · 2 paused" and "20 % ·
-/// 12 MB/s" while it runs, "12 400 files uploaded · 100 skipped" and "100 %" once every row
+/// The summary of a counted batch: "2,480 of 12,400 files · 20 failed · 2 paused" and "20 % ·
+/// 12 MB/s" while it runs, "12,400 files uploaded · 100 skipped" and "100 %" once every row
 /// finished. Skipped and failed files count as done; a row whose counting failed counts as
 /// failed and adds no files.
 ///
@@ -503,13 +491,9 @@ fn summarize_batch(batch: &[&QueueRow], paused: bool) -> QueueSummary {
                 .iter()
                 .map(|row| row.files_done.saturating_sub(row.files_skipped)),
         );
-        format!("{} {}", files_text_grouped(sent), batch_verb(batch))
+        format!("{} {}", files_text(sent), batch_verb(batch))
     } else {
-        format!(
-            "{} of {}",
-            group_thousands(finished),
-            files_text_grouped(total)
-        )
+        format!("{} of {}", group_thousands(finished), files_text(total))
     };
     if ended && skipped > 0 {
         counts.push_str(&format!(" · {} skipped", group_thousands(skipped)));
@@ -523,7 +507,7 @@ fn summarize_batch(batch: &[&QueueRow], paused: bool) -> QueueSummary {
         .count();
     // While the connection is lost the rate says "paused" instead (screen 2.5).
     if paused_rows > 0 && !paused {
-        counts.push_str(&format!(" · {paused_rows} paused"));
+        counts.push_str(&format!(" · {} paused", group_thousands(paused_rows)));
     }
     if batch.iter().any(|row| row.state == RowState::Asking) {
         counts.push_str(" · waiting for your answer");
@@ -578,9 +562,13 @@ fn summarize_jobs(rows: &[QueueRow], paused: bool) -> QueueSummary {
         .iter()
         .filter(|row| row.state == RowState::Failed)
         .count();
-    let mut counts = format!("{done} of {} done", jobs.len());
+    let mut counts = format!(
+        "{} of {} done",
+        group_thousands(done),
+        group_thousands(jobs.len())
+    );
     if failed > 0 {
-        counts.push_str(&format!(" · {failed} failed"));
+        counts.push_str(&format!(" · {} failed", group_thousands(failed)));
     }
     let all_done = !jobs.is_empty() && done == jobs.len();
     let percent = if all_done { 100 } else { 0 };

@@ -345,11 +345,11 @@ fn a_counting_row_shows_the_files_found_so_far() {
     let row = queue.rows(now)[0].clone();
     assert_eq!(
         (row.status.as_str(), row.files_found),
-        ("1 240 found", 1_240)
+        ("1,240 found", 1_240)
     );
     assert_eq!(
         summary(&queue, now).counts,
-        "Counting files… · 1 240 files found"
+        "Counting files… · 1,240 files found"
     );
 }
 

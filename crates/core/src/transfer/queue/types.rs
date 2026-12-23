@@ -97,7 +97,7 @@ pub struct QueueRow {
     /// After the name: the failure reason (red) or "open for editing, saves are uploaded".
     pub note: String,
     pub state: RowState,
-    /// "Counting…", "1 240 found", "Waiting", "37 s", "Asking…", "Paused", "Done", "Failed",
+    /// "Counting…", "1,240 found", "Waiting", "37 s", "Asking…", "Paused", "Done", "Failed",
     /// "Saved 12:47".
     pub status: String,
     /// The bar, from 0 to 1.
@@ -140,12 +140,12 @@ pub struct QueueRow {
     pub hatched: bool,
 }
 
-/// The summary next to the Queue tab (docs/spec.md, "Batches and the summary"): "340 of 2 100
+/// The summary next to the Queue tab (docs/spec.md, "Batches and the summary"): "340 of 2,100
 /// files · 1 failed", a bar, "38 % · 14.6 MB/s".
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueueSummary {
-    /// "340 of 2 100 files · 1 failed · 2 paused · 1 open for editing" (zero parts left out),
-    /// "Counting files… · 1 240 files found", "12 400 files uploaded · 100 skipped"; a queue
+    /// "340 of 2,100 files · 1 failed · 2 paused · 1 open for editing" (zero parts left out),
+    /// "Counting files… · 1,240 files found", "12,400 files uploaded · 100 skipped"; a queue
     /// without transfers: "1 of 6 done · 1 failed".
     pub counts: String,
     /// The bar, from 0 to 1, by the files of the current batch.
@@ -269,7 +269,7 @@ pub enum Work {
     Check {
         row: RowId,
         request: RowRequest,
-        /// The check adds each file it finds ("1 240 found").
+        /// The check adds each file it finds ("1,240 found").
         found: Arc<AtomicUsize>,
     },
     /// Create the row's new folders, parents first.

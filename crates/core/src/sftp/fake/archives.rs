@@ -439,7 +439,7 @@ fn fake_row(id: RowId, job: &FakeJob, state: RowState) -> QueueRow {
         format!("Compress to {}", job.archive)
     };
     let name = if done && !extract {
-        format!("{base} ({})", queue::files_text_grouped(job.files))
+        format!("{base} ({})", queue::files_text(job.files))
     } else {
         base
     };

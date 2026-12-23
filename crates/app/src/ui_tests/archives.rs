@@ -793,7 +793,7 @@ fn archive_rows_have_cancel_only_or_retry_and_no_pause() {
     assert!(harness.query_by_label("Resume").is_none());
     assert!(painted_contains(
         &harness,
-        "Extract backup-2026-12-08.tar.gz (1 204 files) · on the server"
+        "Extract backup-2026-12-08.tar.gz (1,204 files) · on the server"
     ));
     assert!(painted_contains(&harness, "0 of 1 file ·"));
 }

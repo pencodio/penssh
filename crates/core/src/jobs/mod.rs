@@ -404,7 +404,10 @@ impl JobList {
             None => {
                 let files = files_text(usize::try_from(done.files()).unwrap_or(usize::MAX));
                 let kept = if done.kept > 0 {
-                    format!(", kept {}", done.kept)
+                    format!(
+                        ", kept {}",
+                        queue::group_thousands(usize::try_from(done.kept).unwrap_or(usize::MAX))
+                    )
                 } else {
                     String::new()
                 };

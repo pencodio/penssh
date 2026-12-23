@@ -131,9 +131,9 @@ fn sizes_and_counts() {
     assert_eq!(format_size(2_150), "2.1 KB");
     assert_eq!(format_size(5_347_738), "5.1 MB");
     assert_eq!(format_size(16_043_213), "15.3 MB");
-    assert_eq!(group_thousands(10_512), "10 512");
+    assert_eq!(group_thousands(10_512), "10,512");
     assert_eq!(group_thousands(12), "12");
-    assert_eq!(group_thousands(1_000_000), "1 000 000");
+    assert_eq!(group_thousands(1_000_000), "1,000,000");
 }
 
 #[test]
@@ -232,7 +232,7 @@ fn shift_arrows_extend_and_press_on_selection_waits_for_release() {
 fn filter_and_name_checks() {
     let mut pane = photos();
     pane.set_filter("holi");
-    assert_eq!(pane.footer(), "1 of 10 512 items");
+    assert_eq!(pane.footer(), "1 of 10,512 items");
     pane.set_filter("");
     assert!(pane.check_name("screenshots", None).is_err());
     assert!(pane.check_name("Holiday", Some("Holiday")).is_ok());
@@ -276,7 +276,7 @@ fn a_filter_keeps_the_selection_it_shows_and_clearing_it_brings_the_cursor_back(
     assert_eq!(selected_names(&pane), [second]);
     assert_eq!(pane.cursor, Some(5));
     let size = format_size(pane.entry_at_row(5).unwrap().size);
-    assert_eq!(pane.footer(), format!("10 512 items · 1 selected ({size})"));
+    assert_eq!(pane.footer(), format!("10,512 items · 1 selected ({size})"));
 }
 
 #[test]
@@ -331,7 +331,7 @@ fn a_refresh_under_a_filter_keeps_the_selection_and_cursor_by_name() {
     assert_eq!(selected_names(&pane), ["Holiday"]);
     assert_eq!(cursor_name(&pane), Some("Holiday".to_owned()));
     assert_eq!(pane.cursor, Some(1));
-    assert_eq!(pane.footer(), "2 of 10 513 items · 1 selected");
+    assert_eq!(pane.footer(), "2 of 10,513 items · 1 selected");
 }
 
 #[test]
@@ -354,16 +354,16 @@ fn the_pane_shares_the_listing_instead_of_copying_it() {
 #[test]
 fn the_footer_follows_selection_changes() {
     let mut pane = photos();
-    assert_eq!(pane.footer(), "10 512 items");
+    assert_eq!(pane.footer(), "10,512 items");
     pane.press(Some(0), false, false);
-    assert_eq!(pane.footer(), "10 512 items · 1 selected");
+    assert_eq!(pane.footer(), "10,512 items · 1 selected");
     pane.key(ListKey::SelectAll, false);
     assert!(
         pane.footer()
-            .starts_with("10 512 items · 10 512 selected (")
+            .starts_with("10,512 items · 10,512 selected (")
     );
     pane.press(None, false, false);
-    assert_eq!(pane.footer(), "10 512 items");
+    assert_eq!(pane.footer(), "10,512 items");
     pane.notice = Some("Copied.".to_owned());
     assert_eq!(pane.footer(), "Copied.");
 }

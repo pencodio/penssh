@@ -527,7 +527,7 @@ fn row_texts_group_thousands_and_a_retry_hides_the_old_count() {
     let jobs = tar_jobs(&queue.next_work(now));
     assert_eq!(
         row_of(&queue, now, 0).name,
-        "Holiday/ (0 of 2 100 files, tar stream)"
+        "Holiday/ (0 of 2,100 files, tar stream)"
     );
     queue.tar_finished(
         jobs[0].job,
@@ -536,7 +536,7 @@ fn row_texts_group_thousands_and_a_retry_hides_the_old_count() {
     );
     assert_eq!(
         row_of(&queue, now, 0).name,
-        "Holiday/ (1 000 of 2 100 files, tar stream)"
+        "Holiday/ (1,000 of 2,100 files, tar stream)"
     );
     queue.tar_finished(
         jobs[1].job,
@@ -916,7 +916,7 @@ fn batches_keep_the_files_of_a_folder_together_and_run_in_parallel() {
     assert_eq!(names(&jobs[2]), ["Holiday", "Holiday/c"]);
     assert!(queue.take_logs().contains(&(
         LogLevel::Info,
-        "Upload Holiday/ in 3 tar batches (2500 files, 2.4 MB)".to_owned()
+        "Upload Holiday/ in 3 tar batches (2,500 files, 2.4 MB)".to_owned()
     )));
     jobs[1].progress.store(30_000, Ordering::Relaxed);
     jobs[2].progress.store(20_000, Ordering::Relaxed);
@@ -1102,7 +1102,7 @@ fn tar_batch_files_count_when_their_batch_unpacks_and_a_stop_counts_again() {
     let jobs = tar_jobs(&queue.next_work(now));
     assert_eq!(jobs.len(), 2, "batches of 1000 and 200 files");
     let row = row_of(&queue, now, 0);
-    assert_eq!(row.name, "Holiday/ (0 of 1 200 files, tar stream)");
+    assert_eq!(row.name, "Holiday/ (0 of 1,200 files, tar stream)");
     assert_eq!((row.files_done, row.files_total), (0, 1200));
     // Uploaded bytes alone count no file.
     jobs[0].progress.store(500_000, Ordering::Relaxed);
@@ -1114,7 +1114,7 @@ fn tar_batch_files_count_when_their_batch_unpacks_and_a_stop_counts_again() {
         now,
     );
     let row = row_of(&queue, now, 0);
-    assert_eq!(row.name, "Holiday/ (1 000 of 1 200 files, tar stream)");
+    assert_eq!(row.name, "Holiday/ (1,000 of 1,200 files, tar stream)");
     assert_eq!(row.files_done, 1000);
 
     // The second batch fails after tar unpacked 150 of its files: the count is taken again
@@ -1132,7 +1132,7 @@ fn tar_batch_files_count_when_their_batch_unpacks_and_a_stop_counts_again() {
     let _ = start(&mut queue, now);
     let row = row_of(&queue, now, 0);
     assert_eq!(row.state, RowState::Failed);
-    assert_eq!(row.name, "Holiday/ (1 200 files, tar stream)");
+    assert_eq!(row.name, "Holiday/ (1,200 files, tar stream)");
     assert_eq!(row.files_done, 1150);
 }
 
@@ -1170,7 +1170,7 @@ fn work_added_to_a_running_batch_is_counted_while_the_started_rows_go_on() {
     let summary = summarize(&queue.rows(now), false).expect("a summary");
     assert_eq!(
         (summary.counts.as_str(), summary.rate.as_str()),
-        ("1 000 of 2 100 files", "47 %")
+        ("1,000 of 2,100 files", "47 %")
     );
     let running = queue.running_jobs();
 
@@ -1182,7 +1182,7 @@ fn work_added_to_a_running_batch_is_counted_while_the_started_rows_go_on() {
     assert!(rows.iter().all(|row| row.in_batch));
     let summary = summarize(&rows, false).expect("a summary");
     assert!(summary.counting);
-    assert_eq!(summary.counts, "Counting files… · 2 100 files found");
+    assert_eq!(summary.counts, "Counting files… · 2,100 files found");
     assert_eq!(queue.running_jobs(), running, "the started batches go on");
 
     // Counted, the percent is taken on the new total and the new row's files start.
@@ -1198,7 +1198,7 @@ fn work_added_to_a_running_batch_is_counted_while_the_started_rows_go_on() {
     assert!(!summary.counting);
     assert_eq!(
         (summary.counts.as_str(), summary.rate.as_str()),
-        ("1 000 of 2 102 files", "47 %")
+        ("1,000 of 2,102 files", "47 %")
     );
     let started = start(&mut queue, now);
     assert!(started.iter().all(|job| job.row == other));
