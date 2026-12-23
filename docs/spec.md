@@ -6123,6 +6123,11 @@ file that cannot be deleted is renamed to `<name>.bad`), starts `penssh.exe` aga
 Reasons: "PenSSH <to> ended with exit code <code>.", "PenSSH <to> did not finish starting in 120
 seconds.", "Windows could not start PenSSH <to>: <reason>."
 
+When the new `penssh.exe` cannot be moved away, the undo stops there and all seven files stay new:
+the two versions are never mixed. If that version starts later after all, it counts as updated.
+Replacing, undoing, repairing at a start and cleaning up hold one named mutex, because the old and
+the new PenSSH are two processes.
+
 The undo starts only after the process that was started has ended. When a file could not go back,
 the old process has no window left, so it shows the sentences in a Windows message box before it
 ends.
@@ -6136,10 +6141,6 @@ one, or when `app_dir` is another folder, nothing happens. Otherwise:
   `.new` and `.bad` files of the seven names, and last `pending.json`. A file still in use keeps
   `pending.json` for the next start, marked so that the banner does not show again. The `.old`
   files stay until the watch ended, because an undo needs them.
-- **own version is `to`, with `failed`**: the undo could not put `penssh.exe` back, so the new
-  version runs beside files of the old one. No "updated" banner: a banner like 1.1n says "The update
-  to PenSSH <to> is not complete: some files are still from PenSSH <from>. Unpack the release by
-  hand." with Release page (the check would find nothing newer). `penssh.exe.old` stays.
 - **own version is `from`, with `failed`**: undone. `.old` files that are still there go back.
   Banner 1.1n; `hidden` becomes `to`; the same clean-up.
 - **own version is `from`, without `failed`**: the PC went off during the replacement. The `.old`
