@@ -8,15 +8,14 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
 
 use thiserror::Error;
 
-use super::disk::{Disk, WindowsDisk, remove_patiently, rename_patiently};
-use super::pending::{Pending, finish};
+use super::disk::{Disk, Target, WindowsDisk, remove_patiently, rename_patiently};
+use super::pending::{Pending, finish, unfinished_elsewhere};
 use super::release::Version;
 use super::verify::VerifiedZip;
-use super::{FILES, UpdatePlaces};
+use super::{APP_EXE, FILES, UpdatePlaces};
 use crate::errors::io_reason;
 
 /// Why the files were not replaced. The text is the one of the Updates dialog (screen 1.12e).
@@ -33,11 +32,26 @@ pub enum SwapError {
          you can write to, or unpack the new version by hand."
     )]
     CannotWrite { folder: String, reason: String },
+    /// Holds the name of the `.old` or `.bad` file.
     #[error(
-        "{0}.old from an earlier update is still in use. Close the terminals that use penssh and \
+        "{0} from an earlier update is still in use. Close the terminals that use penssh and \
          try again."
     )]
-    OldInUse(&'static str),
+    OldInUse(String),
+    /// Another PenSSH held the files for too long.
+    #[error("Another PenSSH is still working on these files. Try again in a minute.")]
+    Busy,
+    /// This process has replaced the files before.
+    #[error("The files are already replaced. Quit PenSSH and start it again.")]
+    AlreadyReplaced,
+    /// Holds the folder of the other PenSSH.
+    #[error(
+        "The update of the PenSSH in {0} is not finished. Start that PenSSH once, then try again."
+    )]
+    UnfinishedElsewhere(String),
+    /// Old files of an earlier update still cannot go back.
+    #[error("An earlier update is not undone yet.{}", stuck_text(.0))]
+    NotUndone(Vec<StuckFile>),
     /// `pending.json` could not be written.
     #[error("{path} could not be saved: {reason}.")]
     CannotNote { path: String, reason: String },
@@ -61,17 +75,6 @@ pub struct StuckFile {
 /// The sentences about files that could not be put back, each after a space.
 fn stuck_text(stuck: &[StuckFile]) -> String {
     stuck.iter().map(|file| format!(" {file}")).collect()
-}
-
-/// One update, undo or clean-up at a time touches the files.
-static FILES_LOCK: Mutex<()> = Mutex::new(());
-
-/// Waits for the files.
-pub(super) fn lock_files() -> MutexGuard<'static, ()> {
-    match FILES_LOCK.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
 }
 
 /// Replaces the seven files while this PenSSH runs. When a step fails, the old files go back.
@@ -99,14 +102,18 @@ pub(super) fn replace_on(
     own: Version,
     own_pipe_answers: &dyn Fn() -> bool,
 ) -> Result<Pending, SwapError> {
-    let _guard = lock_files();
     if !places.runs_as_app() {
         return Err(SwapError::WrongName(places.exe_name()));
     }
     if !own_pipe_answers() {
         return Err(SwapError::PipeSilent);
     }
+    let _lock = places.lock_files().ok_or(SwapError::Busy)?;
+    if let Some(other) = unfinished_elsewhere(places) {
+        return Err(SwapError::UnfinishedElsewhere(other.display().to_string()));
+    }
     let folder = AppFolder::new(places.app_dir(), disk);
+    folder.finish_earlier_undo(places, own)?;
     folder.check_all_there()?;
     let pending = Pending {
         from: own,
@@ -132,7 +139,7 @@ pub(super) fn replace_on(
         return Err(error);
     }
     if let Err((name, error)) = folder.move_new_files_in() {
-        let stuck = folder.put_back(FILES.iter().rev().copied());
+        let stuck = folder.put_all_back();
         let keep: Vec<&str> = stuck.iter().map(|file| file.name).collect();
         finish(disk, &folder, &places.pending, &pending, &keep);
         return Err(SwapError::CannotReplace {
@@ -144,9 +151,10 @@ pub(super) fn replace_on(
     Ok(pending)
 }
 
-/// Puts the old files back after the new version did not start. An error does not stop it: the
-/// other files still go back, and the start of the old version tries the rest again. The process
-/// of the new version should have ended.
+/// Puts the old files back after the new version did not start. When the new `penssh.exe` cannot
+/// be moved away, it stops there and every file stays new. After an error with another file the
+/// rest still goes back, and the start of the old version tries again. The process of the new
+/// version should have ended.
 ///
 /// @param places the files of the update.
 /// @param pending the note that [`replace`] returned.
@@ -163,7 +171,19 @@ pub(super) fn undo_on(
     pending: &Pending,
     reason: &str,
 ) -> Vec<String> {
-    let _guard = lock_files();
+    let Some(_lock) = places.lock_files() else {
+        return vec![
+            "The old files were not put back: another PenSSH is still working on them.".to_owned(),
+        ];
+    };
+    let folder = AppFolder::new(places.app_dir(), disk);
+    let dealt_with = match Pending::read(&places.pending) {
+        Some(note) => !note.is_same_update(pending),
+        None => !folder.old_file(APP_EXE).is_file(),
+    };
+    if dealt_with {
+        return Vec::new();
+    }
     let failed = Pending {
         failed: Some(reason.to_owned()),
         ..pending.clone()
@@ -173,8 +193,7 @@ pub(super) fn undo_on(
         let path = places.pending.display();
         problems.push(format!("{path} could not be saved: {}.", io_reason(&error)));
     }
-    let folder = AppFolder::new(places.app_dir(), disk);
-    let stuck = folder.put_back(FILES.iter().rev().copied());
+    let stuck = folder.put_all_back();
     problems.extend(stuck.iter().map(StuckFile::to_string));
     problems
 }
@@ -206,6 +225,33 @@ impl<'a> AppFolder<'a> {
         self.path.join(format!("{name}.bad"))
     }
 
+    /// Puts the files back that an earlier update left behind when it could not be undone: their
+    /// `.old` files are the only old copies, and this update would delete them.
+    fn finish_earlier_undo(&self, places: &UpdatePlaces, own: Version) -> Result<(), SwapError> {
+        let Some(note) = Pending::read(&places.pending) else {
+            return Ok(());
+        };
+        if own != note.from || !note.is_for(places) {
+            return Ok(());
+        }
+        if note.watcher_pid == std::process::id() && !note.shown {
+            return Err(SwapError::AlreadyReplaced);
+        }
+        // A penssh.exe that is there is the old one: this version was started from it.
+        let app_is_there = self.current(APP_EXE).is_file();
+        let names = FILES
+            .iter()
+            .rev()
+            .copied()
+            .filter(|name| *name != APP_EXE || !app_is_there);
+        let stuck = self.put_back(names);
+        if stuck.is_empty() {
+            Ok(())
+        } else {
+            Err(SwapError::NotUndone(stuck))
+        }
+    }
+
     /// Refuses a folder where a file is missing: its `.old` file could be the only copy, and
     /// after an undo the folder must be as it was.
     fn check_all_there(&self) -> Result<(), SwapError> {
@@ -233,11 +279,13 @@ impl<'a> AppFolder<'a> {
         Ok(())
     }
 
-    /// Deletes the `.old` files of an earlier update.
+    /// Deletes the `.old` and `.bad` files of an earlier update, so that both names are free.
     fn remove_old_files(&self) -> Result<(), SwapError> {
         for name in FILES {
             remove_patiently(self.disk, &self.old_file(name))
-                .map_err(|_| SwapError::OldInUse(name))?;
+                .map_err(|_| SwapError::OldInUse(format!("{name}.old")))?;
+            remove_patiently(self.disk, &self.bad_file(name))
+                .map_err(|_| SwapError::OldInUse(format!("{name}.bad")))?;
         }
         Ok(())
     }
@@ -255,11 +303,29 @@ impl<'a> AppFolder<'a> {
     fn move_new_files_in(&self) -> Result<(), (&'static str, io::Error)> {
         for name in FILES {
             let current = self.current(name);
-            rename_patiently(self.disk, &current, &self.old_file(name))
-                .and_then(|()| rename_patiently(self.disk, &self.new_file(name), &current))
+            self.rename_to_free(&current, &self.old_file(name))
+                .and_then(|()| self.rename_to_free(&self.new_file(name), &current))
                 .map_err(|error| (name, error))?;
         }
         Ok(())
+    }
+
+    fn rename_to_free(&self, from: &Path, to: &Path) -> io::Result<()> {
+        rename_patiently(self.disk, from, to, Target::MustBeFree)
+    }
+
+    /// Puts all seven files back, `penssh.exe` first. When the new `penssh.exe` stays in place,
+    /// the others stay new too: the two versions are never mixed.
+    ///
+    /// @return the files that could not be put back.
+    fn put_all_back(&self) -> Vec<StuckFile> {
+        let mut stuck = self.put_back(std::iter::once(APP_EXE));
+        if !stuck.is_empty() && self.current(APP_EXE).is_file() {
+            return stuck;
+        }
+        let others = FILES.iter().rev().copied().filter(|name| *name != APP_EXE);
+        stuck.extend(self.put_back(others));
+        stuck
     }
 
     /// Puts the `.old` files that are there back, going on after an error.
@@ -286,21 +352,26 @@ impl<'a> AppFolder<'a> {
         if !old.is_file() {
             return Ok(());
         }
-        let Err(refused) = rename_patiently(self.disk, &old, &current) else {
+        let Err(refused) = rename_patiently(self.disk, &old, &current, Target::Replace) else {
             return Ok(());
         };
+        let is_back = || !old.is_file() && current.is_file();
+        if is_back() {
+            return Ok(());
+        }
         let replaces_a_file = current.is_file();
-        if replaces_a_file && rename_patiently(self.disk, &current, &bad).is_err() {
+        if replaces_a_file && self.rename_to_free(&current, &bad).is_err() {
             return Err(refused);
         }
-        let back =
-            rename_patiently(self.disk, &old, &current).or_else(|_| self.copy_old_file_in(name));
-        if back.is_ok() {
+        let back = self
+            .rename_to_free(&old, &current)
+            .or_else(|_| self.copy_old_file_in(name));
+        if back.is_ok() || is_back() {
             return Ok(());
         }
         if replaces_a_file {
             // The new file is better than none.
-            let _ = rename_patiently(self.disk, &bad, &current);
+            let _ = self.rename_to_free(&bad, &current);
         }
         Err(refused)
     }
@@ -312,7 +383,7 @@ impl<'a> AppFolder<'a> {
         self.disk.write(&copy, &mut |file| {
             io::copy(&mut std::fs::File::open(&old)?, file).map(|_| ())
         })?;
-        rename_patiently(self.disk, &copy, &self.current(name))
+        self.rename_to_free(&copy, &self.current(name))
     }
 
     /// Deletes the leftovers. A file that is missing keeps them: one of them is its last copy.

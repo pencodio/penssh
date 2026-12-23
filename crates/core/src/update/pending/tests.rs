@@ -313,3 +313,53 @@ fn the_note_is_read_as_this_version_writes_it() {
     assert_eq!(serde_json::to_string(&pending).unwrap(), text);
     assert_eq!(serde_json::from_str::<Pending>(&text).unwrap(), pending);
 }
+
+#[test]
+fn a_power_loss_after_any_operation_of_a_rollback_is_repaired() {
+    let app_is_busy = |operation: &Operation| operation.renames("penssh.exe.new", "penssh.exe");
+    let notices_are_busy = |operation: &Operation| {
+        operation.renames("THIRD-PARTY-NOTICES.html", "THIRD-PARTY-NOTICES.html.old")
+    };
+    // LICENSE goes back as a copy.
+    let old_license_is_locked = |operation: &Operation| {
+        operation.renames("penssh.exe", "penssh.exe.old")
+            || operation.renames("LICENSE.old", "LICENSE")
+    };
+    let refusals: [&dyn Fn(&Operation) -> bool; 3] =
+        [&app_is_busy, &notices_are_busy, &old_license_is_locked];
+    // Only the first one fails after the old penssh.exe has moved away. It is missing from then,
+    // through five attempts, to its way back.
+    for (refuse, expected_missing) in refusals.into_iter().zip([6, 0, 0]) {
+        let mut times_missing = 0;
+        let mut number = 0;
+        loop {
+            let installed = Installed::new();
+            let disk = Stoppable::goes_off_before(number).and_refusing(refuse);
+            let result = disk.run(|disk| {
+                replace_on(disk, &installed.places, &new_zip(), old_version(), &answers)
+            });
+            if let Some(result) = result {
+                assert!(result.is_err());
+                installed.assert_all("old", "rolled back");
+                assert_eq!(installed.leftovers(), Vec::<String>::new());
+                assert!(!installed.places.pending.exists());
+                break;
+            }
+            let recovery = recover(&installed, &format!("rollback, before operation {number}"));
+            assert_eq!(recovery.age, "old");
+            times_missing += u32::from(recovery.was_missing);
+            number += 1;
+        }
+        assert!(number > 7 + 2, "it went off during the rollback too");
+        assert_eq!(times_missing, expected_missing);
+    }
+}
+
+#[test]
+fn equal_paths_are_the_same_folder_even_when_windows_cannot_resolve_them() {
+    use super::is_same_folder;
+    use std::path::Path;
+    let unresolved = Path::new(r"Q:\no such drive\PenSSH");
+    assert!(is_same_folder(unresolved, unresolved));
+    assert!(!is_same_folder(unresolved, Path::new(r"Q:\another")));
+}

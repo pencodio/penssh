@@ -15,13 +15,22 @@ use crate::local::wide_path;
 /// Writes the content of a new file.
 pub(super) type Content<'a> = dyn FnMut(&mut dyn Write) -> io::Result<()> + 'a;
 
+/// What a rename does with a file that has the new name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Target {
+    /// The renamed file takes its place in one step.
+    Replace,
+    /// The rename fails, so no copy is ever lost by accident.
+    MustBeFree,
+}
+
 /// One attempt at each file operation.
 pub(super) trait Disk {
     /// Makes a file new, in place of one that is there, and flushes it to the disk.
     fn write(&self, path: &Path, content: &mut Content<'_>) -> io::Result<()>;
 
-    /// Renames a file, in place of one that is there, and waits until it is on the disk.
-    fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
+    /// Renames a file and waits until that is on the disk.
+    fn rename(&self, from: &Path, to: &Path, target: Target) -> io::Result<()>;
 
     /// Deletes a file.
     fn remove(&self, path: &Path) -> io::Result<()>;
@@ -45,17 +54,15 @@ impl Disk for WindowsDisk {
         file.sync_all()
     }
 
-    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+    fn rename(&self, from: &Path, to: &Path, target: Target) -> io::Result<()> {
         let from = wide_path(from);
         let to = wide_path(to);
-        // SAFETY: both strings end with a zero and live for the whole call.
-        let renamed = unsafe {
-            MoveFileExW(
-                from.as_ptr(),
-                to.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
+        let flags = match target {
+            Target::Replace => MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            Target::MustBeFree => MOVEFILE_WRITE_THROUGH,
         };
+        // SAFETY: both strings end with a zero and live for the whole call.
+        let renamed = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags) };
         if renamed == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -76,9 +83,15 @@ impl Disk for WindowsDisk {
 /// @param disk the disk.
 /// @param from the file.
 /// @param to its new path.
+/// @param target what to do with a file that has the new path.
 /// @return the last error.
-pub(super) fn rename_patiently(disk: &dyn Disk, from: &Path, to: &Path) -> io::Result<()> {
-    patiently(disk, &mut || disk.rename(from, to))
+pub(super) fn rename_patiently(
+    disk: &dyn Disk,
+    from: &Path,
+    to: &Path,
+    target: Target,
+) -> io::Result<()> {
+    patiently(disk, &mut || disk.rename(from, to, target))
 }
 
 /// Deletes a file when it is there, trying again while another program has it open.

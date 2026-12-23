@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
-use super::disk::{Content, Disk, WindowsDisk};
+use super::disk::{Content, Disk, Target, WindowsDisk};
 use super::release::{LatestRelease, Release, Version, judge};
 use super::verify::{VerifiedZip, verify};
 use super::{FILES, UpdatePlaces};
@@ -119,6 +119,7 @@ impl Installed {
                 exe: app.join("penssh.exe"),
                 pending: data.join("pending.json"),
                 check: data.join("check.json"),
+                lock: format!(r"Local\penssh-files-test-{}", crate::profiles::new_id(&[])),
             },
             root,
         }
@@ -251,9 +252,9 @@ impl Disk for Stoppable<'_> {
         WindowsDisk.write(path, content)
     }
 
-    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+    fn rename(&self, from: &Path, to: &Path, target: Target) -> io::Result<()> {
         self.before(Operation::Rename(from.to_path_buf(), to.to_path_buf()))?;
-        WindowsDisk.rename(from, to)
+        WindowsDisk.rename(from, to, target)
     }
 
     fn remove(&self, path: &Path) -> io::Result<()> {

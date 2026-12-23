@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::disk::{Disk, WindowsDisk, remove_patiently, rename_patiently};
+use super::disk::{Disk, Target, WindowsDisk, remove_patiently, rename_patiently};
 use super::release::Version;
 use super::state::CheckState;
-use super::swap::{AppFolder, StuckFile, lock_files};
+use super::swap::{AppFolder, StuckFile};
 use super::{APP_EXE, FILES, UpdatePlaces};
 
 /// What `pending.json` holds. Every later release must read it as written here.
@@ -42,14 +42,64 @@ impl Pending {
 
     /// Writes the note so that it is on the disk when this returns, whole or not at all.
     pub(super) fn write(&self, disk: &dyn Disk, path: &Path) -> io::Result<()> {
+        self.write_with_stuck(disk, path, &[])
+    }
+
+    /// Writes the note with the names of the files whose old version could not go back.
+    fn write_with_stuck(
+        &self,
+        disk: &dyn Disk,
+        path: &Path,
+        stuck: &[&'static str],
+    ) -> io::Result<()> {
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder)?;
         }
-        let text = serde_json::to_string_pretty(self)?;
+        let text = serde_json::to_string_pretty(&NoteWithStuck {
+            pending: self.clone(),
+            stuck: stuck.iter().map(|name| (*name).to_owned()).collect(),
+        })?;
         let temporary = path.with_extension("json.tmp");
         disk.write(&temporary, &mut |file| file.write_all(text.as_bytes()))?;
-        rename_patiently(disk, &temporary, path)
+        rename_patiently(disk, &temporary, path, Target::Replace)
     }
+
+    /// Whether the note is about the same replacement, whatever has become of it.
+    pub(super) fn is_same_update(&self, other: &Pending) -> bool {
+        self.from == other.from
+            && self.to == other.to
+            && self.app_dir == other.app_dir
+            && self.watcher_pid == other.watcher_pid
+    }
+
+    /// Whether the note is about the folder of the running `penssh.exe`.
+    pub(super) fn is_for(&self, places: &UpdatePlaces) -> bool {
+        is_same_folder(&self.app_dir, places.app_dir())
+    }
+}
+
+/// The whole file: the note, and which files still have to go back. Only a PenSSH in another
+/// folder needs the names, to see that the note must not be written over.
+#[derive(Serialize, Deserialize)]
+struct NoteWithStuck {
+    #[serde(flatten)]
+    pending: Pending,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    stuck: Vec<String>,
+}
+
+/// The folder of another PenSSH whose update still needs a start there: writing over its note
+/// would leave its files as they are.
+///
+/// @param places the files of the update.
+/// @return the folder; None when the note is for this folder, for one that is gone, or only
+///   waits for the clean-up.
+pub(super) fn unfinished_elsewhere(places: &UpdatePlaces) -> Option<PathBuf> {
+    let bytes = std::fs::read(&places.pending).ok()?;
+    let note: NoteWithStuck = serde_json::from_slice(&bytes).ok()?;
+    let unfinished = !note.pending.shown || !note.stuck.is_empty();
+    let elsewhere = !note.pending.is_for(places) && note.pending.app_dir.is_dir();
+    (unfinished && elsewhere).then_some(note.pending.app_dir)
 }
 
 /// The banner about the last update.
@@ -76,6 +126,9 @@ pub struct Start {
     pub stuck: Vec<StuckFile>,
     /// The leftovers to delete once the watcher has ended.
     pub clean_up: Option<CleanUp>,
+    /// Another PenSSH worked on the files for too long: nothing was read or changed, and the
+    /// next start looks again.
+    pub busy: bool,
 }
 
 /// Looks at the note of the last update and puts the old files back when it did not go through.
@@ -91,11 +144,19 @@ pub fn at_start(places: &UpdatePlaces, own: Version) -> Start {
 
 /// [`at_start`] on any disk.
 pub(super) fn at_start_on(disk: &dyn Disk, places: &UpdatePlaces, own: Version) -> Start {
-    let _guard = lock_files();
+    if !places.runs_as_app() || !places.pending.exists() {
+        return Start::default();
+    }
+    let Some(_lock) = places.lock_files() else {
+        return Start {
+            busy: true,
+            ..Start::default()
+        };
+    };
     let Some(pending) = Pending::read(&places.pending) else {
         return Start::default();
     };
-    if !places.runs_as_app() || !is_same_folder(&pending.app_dir, places.app_dir()) {
+    if !pending.is_for(places) {
         return Start::default();
     }
     let mut stuck = Vec::new();
@@ -129,6 +190,7 @@ pub(super) fn at_start_on(disk: &dyn Disk, places: &UpdatePlaces, own: Version) 
             pending,
         }),
         stuck,
+        busy: false,
     }
 }
 
@@ -147,7 +209,8 @@ impl CleanUp {
         self.pending.watcher_pid
     }
 
-    /// Deletes the leftovers. When one is still in use, the note stays for the next start.
+    /// Deletes the leftovers. When one is still in use, or another PenSSH works on the files for
+    /// too long, the note stays for the next start.
     ///
     /// @return true when nothing is left.
     pub fn run(self) -> bool {
@@ -156,7 +219,9 @@ impl CleanUp {
 
     /// [`CleanUp::run`] on any disk.
     pub(super) fn run_on(self, disk: &dyn Disk) -> bool {
-        let _guard = lock_files();
+        let Some(_lock) = self.places.lock_files() else {
+            return false;
+        };
         // Another note means that the watcher undid the update, or that a new one has begun.
         if Pending::read(&self.places.pending).as_ref() != Some(&self.pending) {
             return false;
@@ -196,12 +261,16 @@ pub(super) fn finish(
         ..pending.clone()
     };
     // When this fails the banner shows once more at the next start.
-    let _ = told.write(disk, path);
+    let _ = told.write_with_stuck(disk, path, keep);
     false
 }
 
-/// Whether two paths name the same folder, whatever their spelling.
+/// Whether two paths name the same folder, whatever their spelling. Some drives (RAM disks,
+/// mapped folders) cannot resolve a path, so equal paths count at once.
 fn is_same_folder(first: &Path, second: &Path) -> bool {
+    if first == second {
+        return true;
+    }
     match (first.canonicalize(), second.canonicalize()) {
         (Ok(first), Ok(second)) => first == second,
         _ => false,

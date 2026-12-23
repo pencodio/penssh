@@ -4,10 +4,11 @@
 //! `http.rs` holds every WinHTTP call, `release.rs` decides whether GitHub's answer may be used,
 //! `state.rs` keeps when PenSSH last asked. `verify.rs` checks the download, `swap.rs` replaces
 //! the files and puts them back, `pending.rs` holds the note about it and the work at each start,
-//! `disk.rs` the single file operations.
+//! `disk.rs` the single file operations, `lock.rs` the mutex between two PenSSH.
 
 mod disk;
 pub mod http;
+mod lock;
 pub mod pending;
 pub mod release;
 pub mod state;
@@ -18,6 +19,7 @@ pub mod verify;
 
 use std::path::{Path, PathBuf};
 
+use lock::{FilesLock, LOCK_WAIT};
 use release::{CheckError, LatestRelease, Version};
 
 /// The file name of the app.
@@ -44,6 +46,8 @@ pub struct UpdatePlaces {
     pub pending: PathBuf,
     /// `%LOCALAPPDATA%\penssh\update\check.json`.
     pub check: PathBuf,
+    /// The named mutex around the file work ([`crate::pipe_names::update_mutex`]).
+    pub lock: String,
 }
 
 impl UpdatePlaces {
@@ -55,12 +59,20 @@ impl UpdatePlaces {
             exe: std::env::current_exe().ok()?,
             pending: crate::paths::update_pending_file()?,
             check: crate::paths::update_check_file()?,
+            lock: crate::pipe_names::update_mutex(),
         })
     }
 
     /// The folder of the running exe.
     pub fn app_dir(&self) -> &Path {
         self.exe.parent().unwrap_or_else(|| Path::new(""))
+    }
+
+    /// Waits for the other PenSSH to finish its file work.
+    ///
+    /// @return the lock, or None when it takes too long.
+    fn lock_files(&self) -> Option<FilesLock> {
+        FilesLock::take(&self.lock, LOCK_WAIT)
     }
 
     /// The file name of the running exe.

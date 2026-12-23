@@ -6075,7 +6075,8 @@ Restart now does this on the update thread, while PenSSH still runs, so a failur
    (`ask_blocking`, `crates/core/src/other_programs/control.rs:612`) with its own process id, since
    without that the new version could not be watched; a probe file can be made in the folder.
 2. Each new file is written next to the old one as `<name>.new` and flushed to disk.
-3. An `<name>.old` left by an earlier update is deleted. If one is still in use, the update stops.
+3. An `<name>.old` or `<name>.bad` left by an earlier update is deleted. If one is still in use, the
+   update stops.
 4. `%LOCALAPPDATA%\penssh\update\pending.json` is written: `from`, `to`, `app_dir`, `watcher_pid`
    (this process) and `failed` (none yet).
 5. Per file, `<name>` is renamed to `<name>.old` and `<name>.new` to `<name>`. Windows allows this
@@ -6088,11 +6089,19 @@ When any step fails, the files already moved go back, the `.new` files and `pend
 deleted, and PenSSH runs on:
 - "PenSSH cannot write to its own folder, <folder>: <reason>. Move the folder to a place you can
   write to, or unpack the new version by hand." PenSSH never asks for administrator rights.
-- "<name>.old from an earlier update is still in use. Close the terminals that use penssh and try
-  again."
+- "<name>.old (or .bad) from an earlier update is still in use. Close the terminals that
+  use penssh and try again."
 - "PenSSH runs as <file name>, not as penssh.exe, so it cannot replace itself."
 - "PenSSH's control pipe does not answer. Quit PenSSH, start it again and try again."
 - "Could not replace <name>: <reason>."
+- "The update of the PenSSH in <folder> is not finished. Start that PenSSH once, then try again."
+  There is one `pending.json` for all folders: a note for another folder that still exists is not
+  written over, unless it only waits for the clean-up.
+- "An earlier update is not undone yet. Could not put <name> back: <reason>. Rename <name>.old to
+  <name> by hand." When `from` of the note is the running version, its files go back before the
+  `.old` files are deleted, and the update is refused when one cannot.
+- "Another PenSSH is still working on these files. Try again in a minute."
+- "The files are already replaced. Quit PenSSH and start it again."
 
 While the files are replaced (about a second) closing the main window is ignored.
 
@@ -6126,7 +6135,10 @@ seconds.", "Windows could not start PenSSH <to>: <reason>."
 When the new `penssh.exe` cannot be moved away, the undo stops there and all seven files stay new:
 the two versions are never mixed. If that version starts later after all, it counts as updated.
 Replacing, undoing, repairing at a start and cleaning up hold one named mutex, because the old and
-the new PenSSH are two processes.
+the new PenSSH are two processes: `Global\penssh-update-<user>`, with the test pipe suffix. Each
+waits at most 30 s. When the time is up nothing is touched and the note stays: the replacement and
+the undo say so, a start looks again the next time. A mutex left by a process that died is taken
+over, because the files and the note say what is left to do.
 
 The undo starts only after the process that was started has ended. When a file could not go back,
 the old process has no window left, so it shows the sentences in a Windows message box before it
@@ -6242,7 +6254,8 @@ go into `docs/release.md`; `scripts/check-package.ps1` already checks the zip's 
     `paths::update_check_file()`;
   - `settings::read_daily_check(path)` and `settings::save_daily_check(path, on)`.
 - From step 2, for the update thread and `main()`:
-  - `UpdatePlaces::from_environment()`: the running exe, `pending.json` and `check.json`;
+  - `UpdatePlaces::from_environment()`: the running exe, `pending.json`, `check.json` and the name
+    of the mutex;
   - `update::verify::verify(&release, bytes)` giving a `VerifiedZip`, which nothing else makes;
   - `update::swap::replace(&places, &zip, own, own_pipe_answers)` giving the `Pending` that was
     written, for the restart plan. `own_pipe_answers` asks the control pipe and is true when this
@@ -6255,7 +6268,9 @@ go into `docs/release.md`; `scripts/check-package.ps1` already checks the zip's 
     copy of the command is made. `clean_up.run()` waits for nothing: wait for
     `clean_up.watcher_pid()` first;
   - `VerifyError`, `SwapError` and `StuckFile` print the texts of 1.12e. `pending.json` also has
-    `shown`: the user has been told, only files are left to clean up.
+    `shown`: the user has been told, only files are left to clean up; and `stuck`, the names that
+    could not go back, only when there are some;
+  - `Start::busy`: another PenSSH worked on the files for more than 30 s and nothing was done.
 
 ### Secrets
 

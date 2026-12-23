@@ -121,6 +121,25 @@ pub fn start_mutex() -> String {
     start_mutex_for(&current_user(), test_pipe_suffix().as_deref())
 }
 
+/// The named mutex around the file work of an update: `Global\penssh-update-<user>[-<suffix>]`.
+/// Global, because the same user may run PenSSH in two Windows sessions.
+///
+/// @param user the Windows user name.
+/// @param suffix the test pipe suffix, if any.
+/// @return the mutex name.
+pub fn update_mutex_for(user: &str, suffix: Option<&str>) -> String {
+    let name = format!(r"Global\{}-update-{}", crate::APP_NAME, safe_user(user));
+    with_suffix(name, suffix)
+}
+
+/// The update mutex of this Windows user and process (with the test pipe suffix of a debug
+/// build).
+///
+/// @return the mutex name.
+pub fn update_mutex() -> String {
+    update_mutex_for(&current_user(), test_pipe_suffix().as_deref())
+}
+
 /// The agent pipe of PenSSH's own terminals: the pipe for other programs and 16 random hex
 /// digits, made new at each start of PenSSH and never written to a file.
 ///
@@ -134,7 +153,7 @@ pub fn terminal_pipe_for(programs_pipe: &str) -> String {
 mod tests {
     use super::{
         agent_pipe_for, control_pipe_for, start_mutex_for, terminal_pipe_for,
-        test_pipe_suffix_from, with_suffix,
+        test_pipe_suffix_from, update_mutex_for, with_suffix,
     };
 
     #[test]
@@ -182,6 +201,18 @@ mod tests {
             r"\\.\pipe\penssh-control-dev-t1"
         );
         assert_eq!(with_suffix("name".to_owned(), None), "name");
+    }
+
+    #[test]
+    fn a_test_never_shares_the_update_mutex_with_the_users_penssh() {
+        assert_eq!(
+            update_mutex_for("John Doe", None),
+            r"Global\penssh-update-John_Doe"
+        );
+        assert_eq!(
+            update_mutex_for("dev", Some("t1")),
+            r"Global\penssh-update-dev-t1"
+        );
     }
 
     #[test]
