@@ -18,7 +18,8 @@
 //! A missing file or key, or a value PenSSH does not know, means the default; a wrong `parallel`
 //! gives a warning for the window's Log. PenSSH writes the file when the Settings dialog, the
 //! Other programs rows or the Updates dialog save, and once at start to take `lock_after` over
-//! from the old `keys.toml`: the other values stay, comments do not. A file that cannot be read is never overwritten.
+//! from the old `keys.toml`: the other values stay, comments do not. A file that cannot be read is
+//! never overwritten.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -395,12 +396,15 @@ pub fn save_path_folders(path: &Path, folders: &[PathBuf]) -> Result<(), String>
 /// (docs/spec.md, Milestone 19).
 ///
 /// @param path the file: `%APPDATA%\penssh\settings.toml`.
-/// @return the switch; true when the file, the key or a usable value is missing.
+/// @return the switch; true when the file, the key or a usable value is missing, false when the
+///   file is there but cannot be read: the user may have switched the check off in it.
 pub fn read_daily_check(path: &Path) -> bool {
-    read_for_writing(path)
-        .ok()
-        .and_then(|table| value_in(&table, "updates", "daily_check")?.as_bool())
-        .unwrap_or(true)
+    match read_for_writing(path) {
+        Ok(table) => value_in(&table, "updates", "daily_check")
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(true),
+        Err(_) => false,
+    }
 }
 
 /// Writes `[updates] daily_check`, keeping the file's other values.

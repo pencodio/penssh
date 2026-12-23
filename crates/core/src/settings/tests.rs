@@ -351,3 +351,16 @@ fn the_daily_update_check_is_on_until_the_user_turns_it_off() {
     super::save_daily_check(&path, true).unwrap();
     assert!(super::read_daily_check(&path));
 }
+
+#[test]
+fn a_file_that_cannot_be_read_never_starts_the_daily_update_check() {
+    let folder = Folder::new();
+    let path = folder.0.join("settings.toml");
+    std::fs::write(&path, "[updates]\ndaily_check = false\n[keys").unwrap();
+    assert!(!super::read_daily_check(&path));
+    std::fs::write(&path, b"\xff\xfe").unwrap();
+    assert!(!super::read_daily_check(&path));
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(!super::read_daily_check(&path));
+}
