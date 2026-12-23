@@ -106,7 +106,7 @@ impl MainWindow {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     let version = format!(
                         "Version {} · MIT License · © 2026 trananhmanh89",
-                        env!("CARGO_PKG_VERSION")
+                        penssh_core::VERSION
                     );
                     pen::text(ui, &version, theme.body(13.0), theme.ink);
                     pen::text(

@@ -40,7 +40,7 @@ pub const COMMANDS: [&Command; 7] = [
 ];
 
 /// The version of this build: "0.2.0".
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const VERSION: &str = penssh_core::VERSION;
 
 /// `penssh --version`.
 pub const VERSION_COMMAND: Command = Command {

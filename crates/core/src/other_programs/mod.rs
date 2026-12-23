@@ -297,7 +297,7 @@ impl OtherPrograms {
             ssh_config: setup.config_file.clone(),
             known_hosts,
             home: setup.home.clone(),
-            version: env!("CARGO_PKG_VERSION").to_owned(),
+            version: crate::VERSION.to_owned(),
             pid: std::process::id(),
             front: front.clone(),
             gate: Some(gate.clone()),

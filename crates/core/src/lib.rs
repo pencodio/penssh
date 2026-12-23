@@ -37,3 +37,6 @@ pub const APP_NAME: &str = "penssh";
 
 /// The app's name as people see it, in window titles and dialogs.
 pub const DISPLAY_NAME: &str = "PenSSH";
+
+/// The version of this build, the same for the app, the command and the control pipe: "0.6.1".
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
