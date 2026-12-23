@@ -155,6 +155,37 @@ pub fn penssh_command_next_to(app_exe: &std::path::Path) -> Option<PathBuf> {
     command.is_file().then_some(command)
 }
 
+fn start_toasts(
+    icon: Option<&'static [u8]>,
+    gate_cell: &Arc<std::sync::OnceLock<Gate>>,
+) -> Arc<dyn toast::ToastSink> {
+    match icon {
+        Some(icon) => {
+            let click_cell = gate_cell.clone();
+            let problem_cell = gate_cell.clone();
+            let started = toast::WindowsToasts::start(
+                icon,
+                crate::paths::local_data_dir().map(|dir| dir.join("penssh-64.png")),
+                Arc::new(move || {
+                    if let Some(gate) = click_cell.get() {
+                        gate.command(AccessCommand::Show);
+                    }
+                }),
+                Arc::new(move |reason: String| {
+                    if let Some(gate) = problem_cell.get() {
+                        gate.toast_problem(&reason);
+                    }
+                }),
+            );
+            match started {
+                Some(sink) => Arc::new(sink),
+                None => Arc::new(toast::NoToasts),
+            }
+        }
+        None => Arc::new(toast::NoToasts),
+    }
+}
+
 /// Access control as the app sees it: the live gate, or a fixed view (fixtures, UI tests).
 enum AccessLink {
     Live(Gate),
@@ -206,31 +237,7 @@ impl OtherPrograms {
         let front = FrontRequests::new(notify.clone());
         // The toast's click and problems reach the gate made just after the toast thread.
         let gate_cell: Arc<std::sync::OnceLock<Gate>> = Arc::new(std::sync::OnceLock::new());
-        let toasts: Arc<dyn toast::ToastSink> = match setup.toast_icon {
-            Some(icon) => {
-                let click_cell = gate_cell.clone();
-                let problem_cell = gate_cell.clone();
-                let started = toast::WindowsToasts::start(
-                    icon,
-                    crate::paths::local_data_dir().map(|dir| dir.join("penssh-64.png")),
-                    Arc::new(move || {
-                        if let Some(gate) = click_cell.get() {
-                            gate.command(AccessCommand::Show);
-                        }
-                    }),
-                    Arc::new(move |reason: String| {
-                        if let Some(gate) = problem_cell.get() {
-                            gate.toast_problem(&reason);
-                        }
-                    }),
-                );
-                match started {
-                    Some(sink) => Arc::new(sink),
-                    None => Arc::new(toast::NoToasts),
-                }
-            }
-            None => Arc::new(toast::NoToasts),
-        };
+        let toasts = start_toasts(setup.toast_icon, &gate_cell);
         let gate = Gate::start(
             GateSetup {
                 profiles: profiles.clone(),
