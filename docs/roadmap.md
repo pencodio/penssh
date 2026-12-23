@@ -52,6 +52,6 @@ Milestones in order. Details for each are in `docs/brief.md`; the full behaviour
     `penssh.exe`, `penssh-cli.exe`, `penssh-askpass.exe` and the licence files, flat; Add to PATH
     copies the command to `%LOCALAPPDATA%\penssh\cli` (as `penssh.exe`) and puts that folder on
     the user PATH, as PenDevo does. Spec: docs/spec.md, Milestone 17.
-19. **PenSSH updates itself** (in progress): a daily check of the GitHub releases, a download checked
+19. **PenSSH updates itself** (done): a daily check of the GitHub releases, a download checked
     against the release metadata, replacing the files in place, a watched restart with undo.
     Spec: docs/spec.md, Milestone 19.

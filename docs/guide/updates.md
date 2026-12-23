@@ -20,6 +20,8 @@ When a newer version exists, the Hosts page shows "PenSSH 0.8.0 is available. Yo
 with **Update…**. The x hides the banner for that version. **Help** > **Check for updates…** still
 offers it.
 
+![The Hosts page with the banner of a newer version](images/updates-1.1k.png)
+
 ## What is sent to GitHub
 
 A check is a web request to `api.github.com` for the latest release of `pencodio/penssh`. A
@@ -46,6 +48,8 @@ protect you against someone who can publish or change releases of `pencodio/pens
 
 PenSSH never asks for administrator rights. Keep its folder in a place you can write to.
 
+![The Updates dialog with a downloaded version and Restart now](images/updates-1.12d.png)
+
 ## What a restart does
 
 If SFTP windows are open, **Restart PenSSH to update?** asks first. It lists the windows, with the
@@ -62,6 +66,8 @@ work that is not finished. **Restart** goes on. **Cancel** keeps the download.
   password from PenSSH fails; run it again.
 - **Other programs** must ask you again before they use a profile. Waiting requests are dropped.
 - **SFTP windows** close and are not opened again.
+
+![The question before a restart with unfinished work](images/updates-1.5c.png)
 
 ## When updates are not available
 
@@ -93,6 +99,8 @@ page**.
 
 If the PC goes off while the files are replaced, the next start puts the old files back and says
 "The update to PenSSH 0.8.0 was interrupted. PenSSH 0.7.0 is still installed."
+
+![The banner after a new version did not start](images/updates-1.1n.png)
 
 ## Repair by hand
 
