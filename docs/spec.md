@@ -6123,6 +6123,10 @@ file that cannot be deleted is renamed to `<name>.bad`), starts `penssh.exe` aga
 Reasons: "PenSSH <to> ended with exit code <code>.", "PenSSH <to> did not finish starting in 120
 seconds.", "Windows could not start PenSSH <to>: <reason>."
 
+The undo starts only after the process that was started has ended. When a file could not go back,
+the old process has no window left, so it shows the sentences in a Windows message box before it
+ends.
+
 ### At each start (power loss, clean-up)
 
 After the check for a running PenSSH and before the window, PenSSH reads `pending.json`. Without
@@ -6132,6 +6136,10 @@ one, or when `app_dir` is another folder, nothing happens. Otherwise:
   `.new` and `.bad` files of the seven names, and last `pending.json`. A file still in use keeps
   `pending.json` for the next start, marked so that the banner does not show again. The `.old`
   files stay until the watch ended, because an undo needs them.
+- **own version is `to`, with `failed`**: the undo could not put `penssh.exe` back, so the new
+  version runs beside files of the old one. No "updated" banner: a banner like 1.1n says "The update
+  to PenSSH <to> is not complete: some files are still from PenSSH <from>. Install it again from
+  Help > Check for updates, or unpack the release by hand." `penssh.exe.old` stays.
 - **own version is `from`, with `failed`**: undone. `.old` files that are still there go back.
   Banner 1.1n; `hidden` becomes `to`; the same clean-up.
 - **own version is `from`, without `failed`**: the PC went off during the replacement. The `.old`
@@ -6140,7 +6148,8 @@ one, or when `app_dir` is another folder, nothing happens. Otherwise:
 - **another version**: the user unpacked one by hand. Only the clean-up.
 
 Two rare cases need the user, and the guide says how to fix them. If the power fails in the moment
-between the two renames of `penssh.exe`, there is only `penssh.exe.old`: rename it back. If it
+between the two renames of `penssh.exe` (or of an undo while the new version still runs), there is
+only `penssh.exe.old`: rename it back. If it
 fails after the replacement and the new version also cannot start, no old process is left to undo
 it: unpack a release by hand.
 
