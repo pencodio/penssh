@@ -35,6 +35,6 @@ Rules that matter most:
   target\release 10 GB, target\dist 10 GB, target\tmp 5 GB; never the exes). `scripts/build.ps1` runs it after cargo, and a hook in
   `.claude/settings.json` runs it after every cargo build, test or run command. Any new script
   that runs cargo must call it at its end.
-- Git: local identity trananhmanh89 with the no-reply email
+- Git: the default identity from the global git config, "Mr. Meo" with the no-reply email
   `20571336+trananhmanh89@users.noreply.github.com`. Commit and push only when the user asks;
   one-line commit messages, no co-author or "generated with" lines.

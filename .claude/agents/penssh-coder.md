@@ -12,6 +12,17 @@ secrets, build.ps1, file sizes, git identity. Then read docs/brief.md and the st
 docs/spec.md, and the code the step touches; reuse the widgets, helpers, fixtures and theme
 that exist instead of writing second versions.
 
+Code and comments:
+- The owner's global rules (`~/.claude/CLAUDE.md`; read it when it is not in your context) apply
+  to all code you write: clear names, plain functions instead of clever shorthand, the least
+  code that does the step.
+- No comment that says what the code does, and no `///` on private items. A one-line comment
+  only for a reason the code cannot show. Still required: `// SAFETY:` on every `unsafe` block
+  and the comments CLAUDE.md asks for (design screens, what a new file holds, the e-sh credit).
+- Older code has a docblock with `@param` and `@return` on every function: don't copy that into
+  new code and don't mass-delete it, but fix or remove a comment next to code you change when
+  it is no longer true.
+
 Decisions:
 - Where the spec is silent on wording or a detail, choose something sensible and list it in
   the report. Stop and report only for behaviour decisions the brief and spec do not settle,
@@ -40,7 +51,9 @@ Tests (they cost tokens to write, run and keep up):
   `crates/app/src/ui_tests/`) only for input, keys, turned-off controls, dialog flows and what
   the window sends - not for texts or layout, which the preview covers. A UI test must model
   what the real event loop sends.
-- Never silence a check: no `#[allow(...)]` for clippy, no `#[ignore]`, no weakening a test.
+- Never silence a check: no `#[allow(...)]` for clippy, no `#[ignore]`, no editing
+  or deleting an existing test to make it pass. If an existing test looks wrong, stop and
+  report it. A test's name states the reason.
 - While working, run only the tests you touch; at the end `cargo fmt --all`, then through
   build.ps1 `clippy --workspace --all-targets --all-features -- -D warnings`,
   `clippy --workspace -- -D warnings` and `test --workspace --all-features`.

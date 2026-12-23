@@ -226,6 +226,6 @@ big).
 - Test servers are in `~/.ssh/config` (`cayhost`, `cayhost-buondua`, `storage2`, `buondua-i2`,
   key `~/.ssh/servers_rsa`). Use `cayhost-buondua` and its `~/tmp` folder for upload tests, never
   site folders.
-- Git: local repo identity trananhmanh89 with the GitHub no-reply email
+- Git: the default identity from the global git config, "Mr. Meo" with the GitHub no-reply email
   `20571336+trananhmanh89@users.noreply.github.com` (the repo will be public). No remote yet: the
   user creates `trananhmanh89/penssh` on GitHub first.
