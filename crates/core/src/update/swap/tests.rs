@@ -2,7 +2,7 @@
 //! together with the start that repairs it.
 
 use super::{FILES, StuckFile, SwapError, replace, replace_on, undo, undo_on};
-use crate::update::lock::NamedLock;
+use crate::named_lock::NamedLock;
 use crate::update::pending::{Pending, StartBanner, at_start};
 use crate::update::test_files::{
     Installed, Operation, Stoppable, new_version, new_zip, new_zip_with, old_version,

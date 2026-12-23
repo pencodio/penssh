@@ -4,14 +4,13 @@
 //! `http.rs` holds every WinHTTP call, `release.rs` decides whether GitHub's answer may be used,
 //! `state.rs` keeps when PenSSH last asked. `verify.rs` checks the download, `swap.rs` replaces
 //! the files and puts them back, `pending.rs` holds the note about it and the work at each start,
-//! `disk.rs` the single file operations, `lock.rs` the mutex between two PenSSH. `updater.rs` is
-//! what the app uses, `restart.rs` what the old PenSSH does after its window closed.
+//! `disk.rs` the single file operations. `updater.rs` is what the app uses, `restart.rs` what the
+//! old PenSSH does after its window closed.
 
 mod disk;
 pub mod http;
 #[cfg(feature = "update-test")]
 pub mod local_test;
-mod lock;
 pub mod pending;
 pub mod release;
 pub mod restart;
@@ -23,9 +22,14 @@ pub mod updater;
 pub mod verify;
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use lock::{LOCK_WAIT, NamedLock};
+use crate::named_lock::NamedLock;
 use release::{CheckError, LatestRelease, Version};
+
+/// How long to wait for the other process. Its work takes about a second, and some more when an
+/// antivirus has files open.
+pub(crate) const FILES_LOCK_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
 
 /// The file name of the app.
 const APP_EXE: &str = "penssh.exe";
@@ -81,7 +85,7 @@ impl UpdatePlaces {
     ///
     /// @return the lock, or None when it takes too long.
     fn lock_files(&self) -> Option<NamedLock> {
-        NamedLock::take(&self.lock, LOCK_WAIT)
+        NamedLock::take(&self.lock, FILES_LOCK_WAIT)
     }
 
     /// The file name of the running exe.

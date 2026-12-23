@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.1 - unreleased
+
+- Starting `penssh.exe` twice at almost the same moment no longer opens two windows.
+
 ## 0.7.0 - 2026-12-23
 
 - PenSSH updates itself. It asks GitHub once a day for a newer release and shows a banner;

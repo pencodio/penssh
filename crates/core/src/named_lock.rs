@@ -1,6 +1,5 @@
-//! The named mutexes of an update (docs/spec.md, Milestone 19, "Restart and watch"): one around all
-//! file work, because the old and the new PenSSH are two processes and both may put files back or
-//! clean up, and the one under which the `penssh` command starts PenSSH.
+//! A named mutex that only processes of the same Windows user share: around the file work of an
+//! update, around starting PenSSH, and around the start of PenSSH itself (`launch.rs`).
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::time::Duration;
@@ -11,12 +10,8 @@ use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForS
 use crate::agent::security::PipeSecurity;
 use crate::secrets::wide;
 
-/// How long to wait for the other process. Its work takes about a second, and some more when an
-/// antivirus has files open.
-pub(super) const LOCK_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
-
 /// The mutex, held by this thread until it is dropped.
-pub(super) struct NamedLock {
+pub(crate) struct NamedLock {
     mutex: OwnedHandle,
     /// Windows lets only the thread that took a mutex release it.
     _stays_on_its_thread: std::marker::PhantomData<*const ()>,
@@ -29,7 +24,7 @@ impl NamedLock {
     /// @param name the mutex name.
     /// @param wait how long to wait.
     /// @return the lock, or None when the time is up or Windows refuses the mutex.
-    pub(super) fn take(name: &str, wait: Duration) -> Option<NamedLock> {
+    pub(crate) fn take(name: &str, wait: Duration) -> Option<NamedLock> {
         let name = wide(name);
         // Without it, the mutex of an elevated PenSSH would refuse the same user's normal one.
         let security = PipeSecurity::current_user_only().ok()?;

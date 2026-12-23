@@ -241,7 +241,7 @@ impl Pc {
                 _ => panic!("unknown: {line}"),
             }
         }
-        assert_eq!((folders, names), (4, 4), "{text}");
+        assert_eq!((folders, names), (4, 5), "{text}");
     }
 
     fn start(&self) -> Child {

@@ -121,6 +121,19 @@ pub fn start_mutex() -> String {
     start_mutex_for(&current_user(), test_pipe_suffix().as_deref())
 }
 
+/// The named mutex a starting `penssh.exe` holds until its control pipe answers:
+/// `Local\penssh-launch-<user>[-<suffix>]`. It is not the start mutex, because whoever starts
+/// PenSSH holds that one while PenSSH starts.
+pub fn launch_mutex_for(user: &str, suffix: Option<&str>) -> String {
+    let name = format!(r"Local\{}-launch-{}", crate::APP_NAME, safe_user(user));
+    with_suffix(name, suffix)
+}
+
+/// The launch mutex of this Windows user and process.
+pub fn launch_mutex() -> String {
+    launch_mutex_for(&current_user(), test_pipe_suffix().as_deref())
+}
+
 /// The named mutex around the file work of an update: `Global\penssh-update-<user>[-<suffix>]`.
 /// Global, because the same user may run PenSSH in two Windows sessions.
 ///
@@ -152,7 +165,7 @@ pub fn terminal_pipe_for(programs_pipe: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        agent_pipe_for, control_pipe_for, start_mutex_for, terminal_pipe_for,
+        agent_pipe_for, control_pipe_for, launch_mutex_for, start_mutex_for, terminal_pipe_for,
         test_pipe_suffix_from, update_mutex_for, with_suffix,
     };
 
@@ -201,6 +214,15 @@ mod tests {
             r"\\.\pipe\penssh-control-dev-t1"
         );
         assert_eq!(with_suffix("name".to_owned(), None), "name");
+    }
+
+    #[test]
+    fn a_starting_penssh_does_not_wait_for_the_program_that_starts_it() {
+        assert_eq!(
+            launch_mutex_for("dev", Some("t1")),
+            r"Local\penssh-launch-dev-t1"
+        );
+        assert_ne!(launch_mutex_for("dev", None), start_mutex_for("dev", None));
     }
 
     #[test]

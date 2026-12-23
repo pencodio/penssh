@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 
 use super::UpdatePlaces;
 use super::disk::WindowsDisk;
-use super::lock::NamedLock;
 use super::pending::Pending;
 use super::release::Version;
 use super::swap::undo_files_on;
 use crate::errors::io_reason;
+use crate::named_lock::NamedLock;
 use crate::other_programs::control::{ControlAnswer, ControlRequest, ask_blocking, pipe_taken};
 use crate::other_programs::start_app::start_app;
 

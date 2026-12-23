@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use super::{Answering, RestartPlan, Started, System, run_on};
-use crate::update::lock::NamedLock;
+use crate::named_lock::NamedLock;
 use crate::update::pending::{StartBanner, at_start};
 use crate::update::swap::replace;
 use crate::update::test_files::{

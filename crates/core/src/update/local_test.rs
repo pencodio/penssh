@@ -42,6 +42,7 @@ pub fn isolation() -> Vec<String> {
         crate::pipe_names::control_pipe(),
         crate::agent::pipe::pipe_name(),
         crate::pipe_names::start_mutex(),
+        crate::pipe_names::launch_mutex(),
         crate::pipe_names::update_mutex(),
     ];
     let names = names.into_iter().map(|name| format!("name {name}"));

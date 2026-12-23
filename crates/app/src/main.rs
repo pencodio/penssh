@@ -47,6 +47,7 @@ fn main() -> eframe::Result {
     let start_minimized = std::env::args()
         .skip(1)
         .any(|argument| argument == penssh_core::other_programs::MINIMIZED_ARGUMENT);
+    let launch_turn = penssh_core::launch::LaunchTurn::wait();
     // A PenSSH started for `penssh ssh` never runs beside one that has the control pipe (or
     // beside another program that took its name): it would only show the "taken" banner.
     if start_minimized
@@ -96,6 +97,7 @@ fn main() -> eframe::Result {
                 app_restart_slot,
             );
             app.minimize_at_start = start_minimized;
+            launch_turn.end_when_pipe_answers();
             Ok(Box::new(app))
         }),
     );

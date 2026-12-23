@@ -2786,7 +2786,10 @@ or whose length is over 64 KiB, is closed without an answer; JSON that cannot be
   `--minimized` while another has the control pipe asks it `ping`, calls
   `AllowSetForegroundWindow` with its `pid`, asks `open` and ends when the answer is `opened`
   (`front_running_penssh` in `crates/app/src/main.rs`); without that answer (no PenSSH, an
-  older one, another program on the name) it starts as before. `penssh open` needs the answer `opened`;
+  older one, another program on the name) it starts as before. A starting `penssh.exe` holds the
+  launch mutex (`core::launch`, `Local\penssh-launch-<user>`) from before this check until its
+  control pipe answers, so two started at once make one window; it never takes the start mutex,
+  which the program that starts it holds. `penssh open` needs the answer `opened`;
   `ssh_args::parse` splits and checks the caller's words, `ssh_args::build` puts PenSSH's
   options first (step 3 adds `KnownHostsCommand` there) and a `--` before the remote command,
   because ssh also reads options after the destination. `profiles::store::read_profiles`
