@@ -194,6 +194,15 @@ pub struct Gate {
     inner: Arc<Inner>,
 }
 
+/// The gate for something that the gate itself holds.
+pub(super) struct WeakGate(Weak<Inner>);
+
+impl WeakGate {
+    pub(super) fn upgrade(&self) -> Option<Gate> {
+        self.0.upgrade().map(|inner| Gate { inner })
+    }
+}
+
 struct Inner {
     setup: GateSetup,
     state: Mutex<AccessState>,
@@ -249,6 +258,10 @@ impl Gate {
         let weak = Arc::downgrade(&gate.inner);
         runtime.spawn(tick_loop(weak, gate.inner.changes.clone()));
         gate
+    }
+
+    pub(super) fn downgrade(&self) -> WeakGate {
+        WeakGate(Arc::downgrade(&self.inner))
     }
 
     /// The state, locked. A use that can change it wakes the waiting requests and the timer.

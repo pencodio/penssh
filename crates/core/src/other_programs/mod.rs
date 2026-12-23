@@ -23,14 +23,14 @@ pub mod toast;
 pub mod user_path;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::agent::{AgentLink, Notify};
 use crate::engine::Engine;
 use crate::profiles::Profile;
 use access::{AccessCommand, AccessTimes, AccessView, LogLine};
 use control::{ControlPipe, ControlState, FrontRequests, SshVersionSource};
-use gate::{Gate, GateSetup};
+use gate::{Gate, GateSetup, WeakGate};
 use generated_config::{ConfigSettings, ConfigTarget, ConfigWriteError, ConfigWriter};
 use settings_rows::{RowsCommand, RowsView, SettingsRows};
 
@@ -155,33 +155,46 @@ pub fn penssh_command_next_to(app_exe: &std::path::Path) -> Option<PathBuf> {
     command.is_file().then_some(command)
 }
 
+/// What the toast thread calls. The gate holds the sink that keeps that thread running, so the
+/// thread must not keep the gate alive.
+struct ToastCallbacks {
+    on_click: Arc<dyn Fn() + Send + Sync>,
+    problem: Arc<dyn Fn(String) + Send + Sync>,
+}
+
+impl ToastCallbacks {
+    fn of(gate_cell: &Arc<OnceLock<WeakGate>>) -> ToastCallbacks {
+        let click_cell = gate_cell.clone();
+        let problem_cell = gate_cell.clone();
+        ToastCallbacks {
+            on_click: Arc::new(move || {
+                if let Some(gate) = click_cell.get().and_then(WeakGate::upgrade) {
+                    gate.command(AccessCommand::Show);
+                }
+            }),
+            problem: Arc::new(move |reason: String| {
+                if let Some(gate) = problem_cell.get().and_then(WeakGate::upgrade) {
+                    gate.toast_problem(&reason);
+                }
+            }),
+        }
+    }
+}
+
 fn start_toasts(
     icon: Option<&'static [u8]>,
-    gate_cell: &Arc<std::sync::OnceLock<Gate>>,
+    callbacks: ToastCallbacks,
 ) -> Arc<dyn toast::ToastSink> {
-    match icon {
-        Some(icon) => {
-            let click_cell = gate_cell.clone();
-            let problem_cell = gate_cell.clone();
-            let started = toast::WindowsToasts::start(
-                icon,
-                crate::paths::local_data_dir().map(|dir| dir.join("penssh-64.png")),
-                Arc::new(move || {
-                    if let Some(gate) = click_cell.get() {
-                        gate.command(AccessCommand::Show);
-                    }
-                }),
-                Arc::new(move |reason: String| {
-                    if let Some(gate) = problem_cell.get() {
-                        gate.toast_problem(&reason);
-                    }
-                }),
-            );
-            match started {
-                Some(sink) => Arc::new(sink),
-                None => Arc::new(toast::NoToasts),
-            }
-        }
+    let started = icon.and_then(|icon| {
+        toast::WindowsToasts::start(
+            icon,
+            crate::paths::local_data_dir().map(|dir| dir.join("penssh-64.png")),
+            callbacks.on_click,
+            callbacks.problem,
+        )
+    });
+    match started {
+        Some(sink) => Arc::new(sink),
         None => Arc::new(toast::NoToasts),
     }
 }
@@ -232,12 +245,25 @@ impl OtherPrograms {
         setup: OtherProgramsSetup,
         notify: Notify,
     ) -> OtherPrograms {
+        let icon = setup.toast_icon;
+        OtherPrograms::start_with(engine, agent, setup, notify, |callbacks| {
+            start_toasts(icon, callbacks)
+        })
+    }
+
+    fn start_with(
+        engine: &Engine,
+        agent: AgentLink,
+        setup: OtherProgramsSetup,
+        notify: Notify,
+        toasts: impl FnOnce(ToastCallbacks) -> Arc<dyn toast::ToastSink>,
+    ) -> OtherPrograms {
         let profiles = Arc::new(Mutex::new(Vec::new()));
         let known_hosts = setup.known_hosts();
         let front = FrontRequests::new(notify.clone());
         // The toast's click and problems reach the gate made just after the toast thread.
-        let gate_cell: Arc<std::sync::OnceLock<Gate>> = Arc::new(std::sync::OnceLock::new());
-        let toasts = start_toasts(setup.toast_icon, &gate_cell);
+        let gate_cell = Arc::new(OnceLock::new());
+        let toasts = toasts(ToastCallbacks::of(&gate_cell));
         let gate = Gate::start(
             GateSetup {
                 profiles: profiles.clone(),
@@ -270,7 +296,7 @@ impl OtherPrograms {
             },
             engine.handle().clone(),
         );
-        let _ = gate_cell.set(gate.clone());
+        let _ = gate_cell.set(gate.downgrade());
         match agent.programs.write() {
             Ok(mut slot) => *slot = Some(gate.clone()),
             Err(poisoned) => *poisoned.into_inner() = Some(gate.clone()),

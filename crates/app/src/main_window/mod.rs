@@ -654,6 +654,14 @@ impl MainWindow {
         self.programs = programs;
     }
 
+    /// Wipes the unlocked keys and the kept passwords and ends the grants of other programs. Call
+    /// it when the engine has stopped.
+    pub fn wipe_secrets(&mut self) {
+        self.agent.wipe_keys();
+        self.programs
+            .send_access(penssh_core::other_programs::access::AccessCommand::EndGrants);
+    }
+
     /// Sets the widths of the host list columns, as the file had them at start.
     ///
     /// @param columns the widths.

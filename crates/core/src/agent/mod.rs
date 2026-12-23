@@ -551,6 +551,13 @@ impl AgentLink {
     }
 }
 
+fn clear_ring(ring: &KeyRing) {
+    match ring.write() {
+        Ok(mut keys) => keys.clear(),
+        Err(poisoned) => poisoned.into_inner().clear(),
+    }
+}
+
 /// The outcomes of terminal requests, shared by the engine and the UI.
 pub type TerminalOutcomes = Arc<Mutex<Vec<(u64, TerminalOutcome)>>>;
 
@@ -737,6 +744,12 @@ impl KeyAgent {
             }
             None => self.sent.push(command),
         }
+    }
+
+    /// Wipes every unlocked key at once, whoever still holds the ring. Call it when the engine has
+    /// stopped: until then a running unlock can add a key again.
+    pub fn wipe_keys(&self) {
+        clear_ring(&self.ring);
     }
 
     /// The commands sent to a fixed snapshot.

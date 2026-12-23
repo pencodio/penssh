@@ -7,18 +7,20 @@ use super::{
 use crate::agent::keys::tests::{ED25519_ENCRYPTED, ED25519_PLAIN};
 use crate::agent::list::LockAfter;
 use crate::agent::state::AgentCore;
-use crate::agent::{AgentCommand, AgentKeys, AgentSnapshot, AgentView};
+use crate::agent::{AgentCommand, AgentKeys, AgentSnapshot, AgentView, KeyAgent};
 use crate::engine::Engine;
 use crate::other_programs::access::{
-    AccessCommand, AccessResult, AccessTimes, AllowScope, CardKind, HostKeyDecision, SshOutcome,
-    ToastAction,
+    AccessCommand, AccessResult, AccessTimes, AllowScope, CardKind, CardRequest, HostKeyDecision,
+    ProfileRef, SshOutcome, ToastAction,
 };
 use crate::other_programs::control::{FrontRequests, HostNeed, PasswordRefusal};
 use crate::other_programs::process::tests::FakeProcesses;
 use crate::other_programs::process::{Requester, walk};
 use crate::other_programs::process_exit::ExitWait;
 use crate::other_programs::signer::Signer;
+use crate::other_programs::toast::ToastSink;
 use crate::other_programs::toast::tests::RecordedToasts;
+use crate::other_programs::{AccessLink, OtherPrograms, OtherProgramsSetup};
 use crate::profiles::{Login, Profile};
 use crate::secrets::{MemorySecrets, Secret, SecretStore};
 use russh::keys::ssh_key::{HashAlg, PrivateKey, PublicKey};
@@ -1684,4 +1686,103 @@ fn the_view_and_log_are_built_again_only_after_a_change() {
     assert!(!Arc::ptr_eq(&log, &changed));
     assert_eq!(changed[0].result, "test");
     assert!(!Arc::ptr_eq(&view, &fixture.gate.view()));
+}
+
+/// Stands in for the toast thread: it holds the callbacks until its sink is dropped.
+struct ToastThread(std::sync::mpsc::Sender<ToastAction>);
+
+impl ToastSink for ToastThread {
+    fn act(&self, action: ToastAction) {
+        let _ = self.0.send(action);
+    }
+}
+
+fn with_toasts_on(engine: &Engine, agent: &KeyAgent, test_id: &str) -> OtherPrograms {
+    let setup = OtherProgramsSetup {
+        control_pipe: format!(r"\\.\pipe\penssh-test-control-{test_id}"),
+        agent_pipe: format!(r"\\.\pipe\penssh-test-agent-{test_id}"),
+        config_file: None,
+        public_dir: None,
+        home: None,
+        system_ssh: None,
+        own_pid: std::process::id(),
+        known_hosts_command: None,
+        copy_folder: None,
+        toast_icon: None,
+        access_times: AccessTimes::default(),
+        secrets: Arc::new(MemorySecrets::default()),
+    };
+    let notify = Arc::new(|| {});
+    OtherPrograms::start_with(engine, agent.link(), setup, notify, |callbacks| {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _held = callbacks;
+            while receiver.recv().is_ok() {}
+        });
+        Arc::new(ToastThread(sender))
+    })
+}
+
+fn keep_a_password(gate: &Gate, asking: &Requester) {
+    let mut state = gate.state();
+    let opened = state.open_card(
+        CardRequest {
+            requester: asking,
+            profiles: vec![ProfileRef {
+                id: "id-vault".to_owned(),
+                name: "vault".to_owned(),
+                user: "root".to_owned(),
+                address: "root@vault.example.com".to_owned(),
+            }],
+            key: None,
+            command: None,
+            kind: CardKind::Access,
+            needs_passphrase: false,
+            needs_password: true,
+            password_rejected: false,
+            from_request: true,
+            signer: None,
+        },
+        Instant::now(),
+    );
+    state.keep_password_for_card(opened.card, Secret::from("typed"), Instant::now());
+}
+
+#[test]
+fn no_secret_outlives_the_app_when_toasts_are_on() {
+    let test_id = crate::profiles::new_id(&[]);
+    let engine = Engine::start().unwrap();
+    let agent = KeyAgent::start_with_pipe(
+        &engine,
+        LockAfter::Hour1,
+        &format!(r"\\.\pipe\penssh-test-keys-{test_id}"),
+        None,
+        Arc::new(|| {}),
+    );
+    let mut programs = with_toasts_on(&engine, &agent, &test_id);
+    let AccessLink::Live(gate) = &programs.access else {
+        panic!("a live gate");
+    };
+    let gate = gate.clone();
+    let keys = agent.keys();
+    let key = PrivateKey::from_openssh(ED25519_PLAIN).unwrap();
+    keys.add_unlocked(PathBuf::from(r"C:\no such folder\key"), Arc::new(key));
+    wait_until("the key", || !keys.unlocked().is_empty());
+    let asking = table().requester(100, OWN);
+    keep_a_password(&gate, &asking);
+    let has_password = || {
+        gate.state()
+            .has_kept_password(&asking.program.grant_key(), "id-vault", Instant::now())
+    };
+    assert!(has_password());
+
+    drop(engine);
+    agent.wipe_keys();
+    programs.send_access(AccessCommand::EndGrants);
+    assert!(keys.unlocked().is_empty());
+    assert!(!has_password());
+
+    let weak = gate.downgrade();
+    drop((gate, programs, agent, keys));
+    assert!(weak.upgrade().is_none(), "something still holds the gate");
 }

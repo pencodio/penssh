@@ -10,7 +10,9 @@ use tokio::sync::mpsc;
 
 use super::pipe::AgentPipe;
 use super::state::AgentCore;
-use super::{AgentCommand, AgentSnapshot, AgentStatus, KeyRing, Notify, SharedSnapshot};
+use super::{
+    AgentCommand, AgentSnapshot, AgentStatus, KeyRing, Notify, SharedSnapshot, clear_ring,
+};
 
 /// Runs the agent on the engine thread until the UI's handle is dropped.
 ///
@@ -158,10 +160,7 @@ async fn off_thread<T: Send + 'static>(
 /// @param shared where the snapshot is published.
 /// @param notify wakes the UI.
 fn stop_after_failure(ring: &KeyRing, shared: &SharedSnapshot, notify: &Notify) {
-    match ring.write() {
-        Ok(mut keys) => keys.clear(),
-        Err(poisoned) => poisoned.into_inner().clear(),
-    }
+    clear_ring(ring);
     if let Ok(mut snapshot) = shared.lock() {
         let mut stopped = AgentSnapshot::clone(&snapshot);
         stopped.keys.clear();

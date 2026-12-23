@@ -236,7 +236,6 @@ fn plan() -> RestartPlan {
     }
 }
 
-/// Runs one whole frame, as eframe does for a window that is shown.
 fn whole_frame(app: &mut PensshApp, close_requested: bool) -> Vec<egui::ViewportCommand> {
     let ctx = egui::Context::default();
     crate::ui::fonts::install(&ctx);
@@ -277,6 +276,67 @@ fn closing_is_ignored_while_the_files_are_replaced() {
     app.quit_now(&egui::Context::default());
     assert!(!app.quit_confirmed);
     assert_eq!(app.sftp_windows.len(), 1);
+}
+
+#[test]
+fn no_sftp_window_opens_once_the_restart_has_nothing_left_to_ask() {
+    let target = HostRef::Profile("no-such-profile".to_owned());
+    let states = [
+        (
+            UpdateState::Ready {
+                version: new_version(),
+            },
+            1,
+        ),
+        (
+            UpdateState::Installing {
+                version: new_version(),
+            },
+            0,
+        ),
+        (UpdateState::Installed(plan()), 0),
+    ];
+    for (state, windows) in states {
+        let mut app = PensshApp::with_fixtures();
+        app.main.updates = Updater::fixed(update_view(state.clone()));
+        app.open_sftp(&target);
+        assert_eq!(app.sftp_windows.len(), windows, "{state:?}");
+    }
+}
+
+#[test]
+fn no_unlocked_key_is_left_for_the_time_main_watches_the_new_version() {
+    let engine = Engine::start().expect("an engine");
+    let pipe = format!(
+        r"\\.\pipe\penssh-test-keys-{}",
+        penssh_core::profiles::new_id(&[])
+    );
+    let mut agent = KeyAgent::start_with_pipe(
+        &engine,
+        penssh_core::agent::list::LockAfter::default(),
+        &pipe,
+        None,
+        Arc::new(|| {}),
+    );
+    let key_file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../core/src/agent/test_keys/ed25519_plain");
+    agent.send(penssh_core::agent::AgentCommand::AddAndUnlock(key_file));
+    let held_by_a_leak = agent.keys();
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+    while held_by_a_leak.unlocked().is_empty() {
+        assert!(Instant::now() < deadline, "the key did not unlock");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let mut app = PensshApp::with_fixtures();
+    app.main.agent = agent;
+    app._engine = Some(engine);
+    eframe::App::on_exit(&mut app, None);
+    assert!(app._engine.is_none(), "nothing can unlock a key any more");
+    assert!(held_by_a_leak.unlocked().is_empty());
+    assert!(matches!(
+        app.main.access_sent().as_slice(),
+        [penssh_core::other_programs::access::AccessCommand::EndGrants]
+    ));
 }
 
 #[test]

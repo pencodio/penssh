@@ -63,9 +63,8 @@ pub struct PensshApp {
     pub minimize_at_start: bool,
     /// Wakes the UI when core changes something (an SFTP window, the agent).
     repaint: Option<egui::Context>,
-    /// The engine thread (the agent's pipe, the SFTP windows' tasks). Declared last, so it stops
-    /// after the windows are gone and waits for their clean-up; stopping it wipes the unlocked
-    /// keys.
+    /// The engine thread (the agent's pipe, the SFTP windows' tasks). Declared last, so also when
+    /// `on_exit` did not run it stops after the windows are gone and waits for their clean-up.
     _engine: Option<Engine>,
 }
 
@@ -213,10 +212,18 @@ impl PensshApp {
         }
     }
 
-    /// Opens an SFTP window for a profile or config host; it starts connecting at once.
+    /// Opens an SFTP window for a profile or config host; it starts connecting at once. Not while
+    /// an update is installed: the restart would close the window without the 1.5c question.
     ///
     /// @param target the profile or config host.
     pub fn open_sftp(&mut self, target: &HostRef) {
+        // Not `self.installing`: the quit after the installation can begin in this very frame.
+        if matches!(
+            self.main.updates.view().state,
+            UpdateState::Installing { .. } | UpdateState::Installed(_)
+        ) {
+            return;
+        }
         self.opened += 1;
         let id = egui::ViewportId::from_hash_of(("sftp", self.opened));
         let (title, plan) = self.main.sftp_plan(target);
@@ -446,6 +453,15 @@ impl PensshApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
+    /// After an update this process lives on to watch the new version, so nothing may depend on
+    /// what is dropped when.
+    fn stop_engine_and_wipe_secrets(&mut self) {
+        self.sftp_windows.clear();
+        // First, because a running unlock could add a key after the wipe.
+        drop(self._engine.take());
+        self.main.wipe_secrets();
+    }
+
     /// Takes what the SFTP windows handed back since the main window's last frame: actions,
     /// layouts to save and closes. A closed window is dropped, which ends its connection.
     fn follow_sftp_events(&mut self) {
@@ -584,12 +600,14 @@ impl eframe::App for PensshApp {
         self.deliver_terminal_reports();
     }
 
-    /// Writes the window positions and the settings changes still pending before the app ends.
+    /// Writes the window positions and the settings changes still pending, stops the engine and
+    /// wipes the secrets before the app ends.
     ///
     /// @param _gl the OpenGL context, unused.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.places.finish();
         self.main.finish_settings();
+        self.stop_engine_and_wipe_secrets();
     }
 }
 

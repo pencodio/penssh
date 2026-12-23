@@ -6105,7 +6105,10 @@ deleted, and PenSSH runs on:
 - "Another PenSSH is still working on these files. Try again in a minute."
 - "The files are already replaced. Quit PenSSH and start it again."
 
-While the files are replaced (about a second) closing the main window is ignored.
+While the files are replaced (about a second) closing the main window is ignored, and so is opening an
+SFTP window, until PenSSH has closed: the restart would close it without asking. `penssh open` and the
+control pipe open no SFTP window; `Open` only brings the main window to the front and is answered
+`opened` as always.
 
 The copy of the command in `%LOCALAPPDATA%\penssh\cli` needs nothing here: the new version makes
 it again at its start (`command_copy::install`,
@@ -6114,7 +6117,9 @@ it again at its start (`command_copy::install`,
 ### Restart and watch (`update/restart.rs`)
 
 After the replacement the app closes as `quit_now` does (`crates/app/src/app.rs:378`): layouts
-saved, transfers paused, copies of edited files removed, keys wiped. `main()` then does the rest
+saved, transfers paused, copies of edited files removed. `on_exit` stops the engine and then wipes
+the unlocked keys and the kept passwords and ends the grants, all by name and not by what is
+dropped when: this process lives on for the watch. `main()` then does the rest
 after `eframe::run_native` returned (`crates/app/src/main.rs:79`), when the engine and its pipes
 are gone:
 1. Wait until the control pipe is free (at most 10 s): a new PenSSH that finds the pipe answering
@@ -6127,6 +6132,11 @@ are gone:
 4. It **has not started** when Windows cannot start it, when the started process ended and no
    PenSSH answers within 10 s after that, or when 120 s pass (an antivirus may read a new exe
    slowly).
+
+The started process may also end with exit code 0 while a PenSSH of another version answers: it found
+that one running and only brought it to the front. That is no failed start: the watch ends, the new
+files stay, and the next start of the new version says that it was updated and cleans up. Another
+exit code, or 0 with nobody answering, is a failure as above.
 
 Started: the old process ends. Not started: the old process ends the process it started, writes
 the reason to `failed` in `pending.json`, puts every `.old` file back (`penssh.exe` first; a new
@@ -6158,7 +6168,11 @@ one, or when `app_dir` is another folder, nothing happens. Otherwise:
   (`ProcessExit`, `crates/core/src/other_programs/process_exit.rs:27`), then deletes the `.old`,
   `.new` and `.bad` files of the seven names, and last `pending.json`. A file still in use keeps
   `pending.json` for the next start, marked so that the banner does not show again. The `.old`
-  files stay until the watch ended, because an undo needs them.
+  files stay until the watch ended, because an undo needs them. This holds only while the undo has
+  not taken the new `penssh.exe` away: a new version that waited for the mutex during the undo finds
+  its own file as `penssh.exe.bad`. It then shows and changes nothing, and the note stays for the next
+  start of the old version. After an undo that stopped with the new `penssh.exe` in place, it is
+  updated.
 - **own version is `from`, with `failed`**: undone. `.old` files that are still there go back.
   Banner 1.1n; `hidden` becomes `to`; the same clean-up.
 - **own version is `from`, without `failed`**: the PC went off during the replacement. The `.old`
