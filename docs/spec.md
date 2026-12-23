@@ -6138,8 +6138,8 @@ one, or when `app_dir` is another folder, nothing happens. Otherwise:
   files stay until the watch ended, because an undo needs them.
 - **own version is `to`, with `failed`**: the undo could not put `penssh.exe` back, so the new
   version runs beside files of the old one. No "updated" banner: a banner like 1.1n says "The update
-  to PenSSH <to> is not complete: some files are still from PenSSH <from>. Install it again from
-  Help > Check for updates, or unpack the release by hand." `penssh.exe.old` stays.
+  to PenSSH <to> is not complete: some files are still from PenSSH <from>. Unpack the release by
+  hand." with Release page (the check would find nothing newer). `penssh.exe.old` stays.
 - **own version is `from`, with `failed`**: undone. `.old` files that are still there go back.
   Banner 1.1n; `hidden` becomes `to`; the same clean-up.
 - **own version is `from`, without `failed`**: the PC went off during the replacement. The `.old`
