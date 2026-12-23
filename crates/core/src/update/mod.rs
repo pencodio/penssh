@@ -1,13 +1,81 @@
-//! PenSSH updates itself (docs/spec.md, Milestone 19): asking GitHub for the newest release.
+//! PenSSH updates itself (docs/spec.md, Milestone 19): asking GitHub for the newest release and
+//! replacing its own files.
 //!
 //! `http.rs` holds every WinHTTP call, `release.rs` decides whether GitHub's answer may be used,
-//! `state.rs` keeps when PenSSH last asked.
+//! `state.rs` keeps when PenSSH last asked. `verify.rs` checks the download, `swap.rs` replaces
+//! the files and puts them back, `pending.rs` holds the note about it and the work at each start,
+//! `disk.rs` the single file operations.
 
+mod disk;
 pub mod http;
+pub mod pending;
 pub mod release;
 pub mod state;
+pub mod swap;
+#[cfg(test)]
+mod test_files;
+pub mod verify;
+
+use std::path::{Path, PathBuf};
 
 use release::{CheckError, LatestRelease, Version};
+
+/// The file name of the app.
+const APP_EXE: &str = "penssh.exe";
+
+/// The files of a release, as they are named in the zip and next to `penssh.exe`, in the order
+/// they are replaced: a new `penssh.exe` means that all of them are new.
+pub const FILES: [&str; 7] = [
+    "penssh-cli.exe",
+    "penssh-askpass.exe",
+    "LICENSE",
+    "LICENSES/e-sh-MIT.txt",
+    "LICENSES/Noto-fonts-OFL.txt",
+    "THIRD-PARTY-NOTICES.html",
+    APP_EXE,
+];
+
+/// The files an update works with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdatePlaces {
+    /// The running exe; the other files are next to it.
+    pub exe: PathBuf,
+    /// `%LOCALAPPDATA%\penssh\update\pending.json`.
+    pub pending: PathBuf,
+    /// `%LOCALAPPDATA%\penssh\update\check.json`.
+    pub check: PathBuf,
+}
+
+impl UpdatePlaces {
+    /// The places of the running PenSSH.
+    ///
+    /// @return the places, or None when `LOCALAPPDATA` is not set or the exe is unknown.
+    pub fn from_environment() -> Option<UpdatePlaces> {
+        Some(UpdatePlaces {
+            exe: std::env::current_exe().ok()?,
+            pending: crate::paths::update_pending_file()?,
+            check: crate::paths::update_check_file()?,
+        })
+    }
+
+    /// The folder of the running exe.
+    pub fn app_dir(&self) -> &Path {
+        self.exe.parent().unwrap_or_else(|| Path::new(""))
+    }
+
+    /// The file name of the running exe.
+    fn exe_name(&self) -> String {
+        self.exe
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    /// Whether the running exe is the `penssh.exe` that an update replaces.
+    fn runs_as_app(&self) -> bool {
+        self.exe_name().eq_ignore_ascii_case(APP_EXE)
+    }
+}
 
 /// Asks GitHub for the latest release and judges the answer.
 ///

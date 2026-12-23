@@ -170,6 +170,14 @@ struct Asset {
     digest: Option<String>,
 }
 
+/// The name of a release's zip without `.zip`, which is also its top folder.
+///
+/// @param version the version.
+/// @return "penssh-0.7.0-windows-x64".
+pub(super) fn package_name(version: Version) -> String {
+    format!("penssh-{version}-windows-x64")
+}
+
 /// Decides what GitHub's answer means for the running version.
 ///
 /// @param answer the body of GitHub's answer.
@@ -202,7 +210,7 @@ fn installable(answer: &Answer, version: Version) -> Result<Release, String> {
     if answer.prerelease {
         return Err("it is a pre-release".to_owned());
     }
-    let name = format!("penssh-{version}-windows-x64.zip");
+    let name = format!("{}.zip", package_name(version));
     let mut zips = answer.assets.iter().filter(|asset| asset.name == name);
     let zip = zips
         .next()

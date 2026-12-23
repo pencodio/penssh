@@ -82,6 +82,14 @@ pub fn update_check_file() -> Option<PathBuf> {
     local_data_dir().map(|dir| dir.join("update").join("check.json"))
 }
 
+/// The note about an update that is being installed:
+/// `%LOCALAPPDATA%\penssh\update\pending.json`.
+///
+/// @return the file path, or None when `LOCALAPPDATA` is not set.
+pub fn update_pending_file() -> Option<PathBuf> {
+    local_data_dir().map(|dir| dir.join("update").join("pending.json"))
+}
+
 /// The profile store: `%APPDATA%\penssh\profiles.toml`.
 ///
 /// @return the file path, or None when `APPDATA` is not set.

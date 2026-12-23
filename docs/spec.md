@@ -6231,6 +6231,21 @@ go into `docs/release.md`; `scripts/check-package.ps1` already checks the zip's 
   - `update::state::CheckState` (`read`, `write`, `is_due`, `banner_version`) with
     `paths::update_check_file()`;
   - `settings::read_daily_check(path)` and `settings::save_daily_check(path, on)`.
+- From step 2, for the update thread and `main()`:
+  - `UpdatePlaces::from_environment()`: the running exe, `pending.json` and `check.json`;
+  - `update::verify::verify(&release, bytes)` giving a `VerifiedZip`, which nothing else makes;
+  - `update::swap::replace(&places, &zip, own, own_pipe_answers)` giving the `Pending` that was
+    written, for the restart plan. `own_pipe_answers` asks the control pipe and is true when this
+    process id answered; it is called before anything is written;
+  - `update::swap::undo(&places, &pending, reason)` writes `failed` and puts the files back; it
+    gives a sentence for each thing it could not do. The process of the new version must have
+    ended before;
+  - `update::pending::at_start(&places, own)` giving `banner` (`Updated`, `Undone`,
+    `Interrupted`), `stuck` (files that could not be put back) and `clean_up`. Call it before the
+    copy of the command is made. `clean_up.run()` waits for nothing: wait for
+    `clean_up.watcher_pid()` first;
+  - `VerifyError`, `SwapError` and `StuckFile` print the texts of 1.12e. `pending.json` also has
+    `shown`: the user has been told, only files are left to clean up.
 
 ### Secrets
 
