@@ -73,8 +73,9 @@ The **Updates** dialog then has only **Close**, and PenSSH does no daily check.
 
 ## When something fails
 
-The dialog shows the reason, with **Release page**, **Close** and **Try again**. When a download or
-a replacement fails, your version keeps running. Some reasons tell you what to do:
+The dialog shows the reason, with **Close**, **Try again** and, when a newer version is known,
+**Release page**. When a download or a replacement fails, your version keeps running. Some reasons
+tell you what to do:
 
 - "PenSSH cannot write to its own folder, …": move the folder to a place you can write to, or
   [unpack the new version by hand](#unpack-a-release-by-hand).
