@@ -17,6 +17,7 @@ pub mod process;
 pub mod process_exit;
 pub mod settings_rows;
 pub mod signer;
+pub mod start_app;
 pub mod system_ssh;
 pub mod toast;
 pub mod user_path;

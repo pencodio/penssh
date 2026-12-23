@@ -35,14 +35,6 @@ use penssh_core::other_programs::system_ssh::SshVersion;
 /// The system as it is: the real control pipe, processes and console.
 struct RealSystem;
 
-/// `CreateProcess` flags for the started app: no console of ours (a debug build of the app is a
-/// console program), and Ctrl+C in this console does not reach it.
-const DETACHED_PROCESS: u32 = 0x0000_0008;
-const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-/// Lets the app outlive a job that ends with the program that ran `penssh` (an AI tool's
-/// shell); not every job allows it, so the start is tried again without it.
-const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-
 impl System for RealSystem {
     fn ask(
         &self,
@@ -54,29 +46,7 @@ impl System for RealSystem {
     }
 
     fn start_app(&self, exe: &Path, minimized: bool) -> io::Result<()> {
-        use std::os::windows::process::CommandExt;
-        use std::process::{Command, Stdio};
-
-        let start = |flags: u32| {
-            let mut command = Command::new(exe);
-            command
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(flags);
-            if let Some(folder) = exe.parent() {
-                command.current_dir(folder);
-            }
-            if minimized {
-                // winit shows its window with its own ShowWindow flags, so the app minimizes
-                // itself when asked.
-                command.arg(penssh_core::other_programs::MINIMIZED_ARGUMENT);
-            }
-            // The app runs on by itself; it is not waited for.
-            command.spawn().map(drop)
-        };
-        let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
-        start(flags | CREATE_BREAKAWAY_FROM_JOB).or_else(|_| start(flags))
+        penssh_core::other_programs::start_app::start_app(exe, minimized).map(drop)
     }
 
     fn run_ssh(
