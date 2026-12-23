@@ -175,6 +175,11 @@ pub(super) fn at_start_on(disk: &dyn Disk, places: &UpdatePlaces, own: Version) 
     if !pending.is_for(places) {
         return Start::default();
     }
+    let folder = AppFolder::new(places.app_dir(), disk);
+    if own == pending.to && folder.new_app_was_moved_away() {
+        // This process waited for the lock during an undo: the note is for the old version now.
+        return Start::default();
+    }
     let mut stuck = Vec::new();
     let mut banner = None;
     if own == pending.to {
@@ -182,7 +187,7 @@ pub(super) fn at_start_on(disk: &dyn Disk, places: &UpdatePlaces, own: Version) 
     } else if own == pending.from {
         // The running penssh.exe is the old version already.
         let others = FILES.iter().copied().filter(|name| *name != APP_EXE);
-        stuck = AppFolder::new(places.app_dir(), disk).put_back(others);
+        stuck = folder.put_back(others);
         banner = Some(match &pending.failed {
             Some(reason) => {
                 hide_banner_of(pending.to, &places.check);

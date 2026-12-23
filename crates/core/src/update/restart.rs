@@ -132,11 +132,14 @@ fn watch(system: &dyn System, started: &mut dyn Started, to: Version) -> Result<
         if ended.is_none() {
             ended = started.exit_code().map(|code| (code, now));
         }
-        if let Some((code, since)) = ended
-            && answering.is_none()
-            && now.saturating_sub(since) >= WAIT_AFTER_EXIT
-        {
-            return Err(format!("PenSSH {to} ended with exit code {code}."));
+        if let Some((code, since)) = ended {
+            let found_a_running_penssh = code == 0 && answering.is_some() && new_pid.is_none();
+            if found_a_running_penssh {
+                return Ok(());
+            }
+            if answering.is_none() && now.saturating_sub(since) >= WAIT_AFTER_EXIT {
+                return Err(format!("PenSSH {to} ended with exit code {code}."));
+            }
         }
         if answers_since.is_none() && now.saturating_sub(begun) >= START_WAIT {
             return Err(format!(

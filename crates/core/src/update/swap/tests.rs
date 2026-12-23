@@ -342,6 +342,42 @@ fn an_undo_moves_a_new_penssh_that_still_runs_out_of_the_way() {
 }
 
 #[test]
+fn a_new_version_that_waited_for_the_undo_leaves_the_note_to_the_old_one() {
+    let under_a_running_process = |operation: &Operation| {
+        operation.renames("penssh.exe.old", "penssh.exe")
+            && matches!(operation, Operation::Rename(_, to) if to.is_file())
+    };
+    let only_a_copy_goes_back = |operation: &Operation| matches!(operation, Operation::Rename(from, _) if from.ends_with("penssh.exe.old"));
+    let refusals: [&dyn Fn(&Operation) -> bool; 2] =
+        [&under_a_running_process, &only_a_copy_goes_back];
+    for refuses in refusals {
+        let installed = Installed::new();
+        let pending = replace(&installed.places, &new_zip(), old_version(), &answers).unwrap();
+        Stoppable::refusing(refuses)
+            .run(|disk| undo_on(disk, &installed.places, &pending, "It ended."));
+        installed.assert_all("old", "after the undo");
+        let note = std::fs::read(&installed.places.pending).unwrap();
+        let leftovers = installed.leftovers();
+
+        let start = at_start(&installed.places, new_version());
+        assert_eq!(start.banner, None);
+        assert!(start.clean_up.is_none());
+        assert_eq!(std::fs::read(&installed.places.pending).unwrap(), note);
+        assert_eq!(installed.leftovers(), leftovers);
+
+        let start = at_start(&installed.places, old_version());
+        assert_eq!(
+            start.banner,
+            Some(StartBanner::Undone {
+                from: old_version(),
+                to: new_version(),
+                reason: "It ended.".to_owned(),
+            })
+        );
+    }
+}
+
+#[test]
 fn an_undo_that_cannot_be_noted_still_puts_the_files_back() {
     let installed = Installed::new();
     let pending = replace(&installed.places, &new_zip(), old_version(), &answers).unwrap();

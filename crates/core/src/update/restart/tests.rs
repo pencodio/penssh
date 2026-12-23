@@ -243,6 +243,56 @@ fn an_answer_of_another_version_does_not_count_as_started() {
 }
 
 #[test]
+fn a_new_version_that_only_brought_a_running_penssh_to_the_front_did_not_fail() {
+    let (installed, plan) = replaced();
+    let child = Child {
+        exits_at: Some((seconds(1), 0)),
+        ..Child::default()
+    };
+    let system = system(&installed, child, |now| {
+        (now >= seconds(2)).then(|| answer(OLD_VERSION, SOMEBODY_ELSE))?
+    });
+    assert_eq!(run_on(&system, &plan), Vec::<String>::new());
+    assert_eq!(system.clock.get(), seconds(2), "the watch ends at once");
+    assert_eq!(system.starts.borrow().len(), 1);
+    installed.assert_all("new", "no undo");
+    let start = at_start(&installed.places, new_version());
+    assert_eq!(
+        start.banner,
+        Some(StartBanner::Updated { to: new_version() })
+    );
+    assert!(start.clean_up.unwrap().run());
+    assert_eq!(installed.leftovers(), Vec::<String>::new());
+}
+
+#[test]
+fn a_crash_is_undone_although_another_version_answers() {
+    let (installed, plan) = replaced();
+    let child = Child {
+        exits_at: Some((seconds(1), 3)),
+        ..Child::default()
+    };
+    let system = system(&installed, child, |_| answer(OLD_VERSION, SOMEBODY_ELSE));
+    assert_eq!(run_on(&system, &plan), Vec::<String>::new());
+    assert_undone(
+        &system,
+        "PenSSH 9.8.7 did not finish starting in 120 seconds.",
+    );
+}
+
+#[test]
+fn a_new_version_that_ends_without_an_error_and_without_a_penssh_is_undone() {
+    let (installed, plan) = replaced();
+    let child = Child {
+        exits_at: Some((seconds(0), 0)),
+        ..Child::default()
+    };
+    let system = system(&installed, child, |_| None);
+    assert_eq!(run_on(&system, &plan), Vec::<String>::new());
+    assert_undone(&system, "PenSSH 9.8.7 ended with exit code 0.");
+}
+
+#[test]
 fn a_new_version_that_windows_cannot_start_is_undone_at_once() {
     let (installed, plan) = replaced();
     let mut system = system(&installed, Child::default(), |_| None);

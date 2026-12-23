@@ -275,6 +275,13 @@ impl<'a> AppFolder<'a> {
         self.path.join(format!("{name}.bad"))
     }
 
+    /// Whether an undo took the new `penssh.exe` away from under the process that runs it. Windows
+    /// never lets the file of a running process be replaced or deleted, so its `.bad` file stays
+    /// as long as that process.
+    pub(super) fn new_app_was_moved_away(&self) -> bool {
+        self.bad_file(APP_EXE).is_file()
+    }
+
     /// Puts the files back that an earlier update left behind when it could not be undone: their
     /// `.old` files are the only old copies, and this update would delete them.
     fn finish_earlier_undo(
