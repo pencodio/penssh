@@ -1,7 +1,9 @@
-// Design screens: 1.5 (quit with work left), 1.5b (quit with SFTP windows open).
+// Design screens: 1.5 (quit with work left), 1.5b (quit with SFTP windows open), 1.5c and 1.5d
+// (the same two before the restart of an update).
 
-//! The dialogs shown when PenSSH quits while SFTP windows are open: 1.5 when they still have
-//! transfers or files open for editing, 1.5b when they have nothing left to do. They are drawing
+//! The dialogs shown when PenSSH quits, or restarts for an update, while SFTP windows are open:
+//! 1.5 and 1.5c when they still have transfers or files open for editing, 1.5b and 1.5d when they
+//! have nothing left to do. They are drawing
 //! functions over plain values: the SFTP windows' names and counts go in, the user's answer comes
 //! out.
 
@@ -59,8 +61,29 @@ pub enum QuitAnswer {
 pub const TRANSFERS_HINT: &str =
     "Quitting pauses transfers, which can be resumed the next time you open the host.";
 
+const RESTART_TRANSFERS_HINT: &str =
+    "Restarting pauses transfers, which can be resumed the next time you open the host.";
+
 /// The sentence about compress, extract, copy, move and delete jobs in the hint: they cannot be paused.
 pub const ARCHIVES_HINT: &str = "Compress, extract, copy, move and delete jobs stop.";
+
+struct Question {
+    title: &'static str,
+    confirm: &'static str,
+}
+
+const QUIT: Question = Question {
+    title: "Quit PenSSH?",
+    confirm: "Quit",
+};
+
+const RESTART: Question = Question {
+    title: "Restart PenSSH to update?",
+    confirm: "Restart",
+};
+
+const BUSY_INTRO: &str = "Work in these SFTP windows has not finished:";
+const OPEN_INTRO: &str = "These SFTP windows are open:";
 
 /// Draws the "Quit PenSSH?" dialog (screen 1.5). Cancel is the default: Enter and Escape give it.
 ///
@@ -75,13 +98,18 @@ pub fn quit_busy_dialog(
 ) -> Option<QuitAnswer> {
     let lines: Vec<String> = windows.iter().filter_map(busy_line).collect();
     let hint = quit_hint(windows);
-    quit_dialog(
-        ctx,
-        id,
-        "Work in these SFTP windows has not finished:",
-        &lines,
-        hint.as_deref(),
-    )
+    quit_dialog(ctx, id, &QUIT, BUSY_INTRO, &lines, hint.as_deref())
+}
+
+/// Screen 1.5c; [`QuitAnswer::Quit`] means Restart.
+pub fn restart_busy_dialog(
+    ctx: &egui::Context,
+    id: egui::Id,
+    windows: &[BusyWindow],
+) -> Option<QuitAnswer> {
+    let lines: Vec<String> = windows.iter().filter_map(busy_line).collect();
+    let hint = hint_with(RESTART_TRANSFERS_HINT, windows);
+    quit_dialog(ctx, id, &RESTART, BUSY_INTRO, &lines, hint.as_deref())
 }
 
 /// Draws the "Quit PenSSH?" dialog for SFTP windows that are open with nothing left to do
@@ -96,17 +124,22 @@ pub fn quit_open_dialog(
     id: egui::Id,
     titles: &[String],
 ) -> Option<QuitAnswer> {
-    quit_dialog(
-        ctx,
-        id,
-        "These SFTP windows are open:",
-        titles,
-        Some("Quitting closes them."),
-    )
+    let hint = Some("Quitting closes them.");
+    quit_dialog(ctx, id, &QUIT, OPEN_INTRO, titles, hint)
 }
 
-/// Draws a "Quit PenSSH?" dialog: an intro, the windows' lines, an optional hint, Quit and
-/// Cancel.
+/// Screen 1.5d; [`QuitAnswer::Quit`] means Restart.
+pub fn restart_open_dialog(
+    ctx: &egui::Context,
+    id: egui::Id,
+    titles: &[String],
+) -> Option<QuitAnswer> {
+    let hint = Some("Restarting closes them.");
+    quit_dialog(ctx, id, &RESTART, OPEN_INTRO, titles, hint)
+}
+
+/// Draws a "Quit PenSSH?" or "Restart PenSSH to update?" dialog: an intro, the windows' lines,
+/// an optional hint, the button that goes on and Cancel.
 ///
 /// @param ctx the egui context.
 /// @param id the dialog id.
@@ -117,6 +150,7 @@ pub fn quit_open_dialog(
 fn quit_dialog(
     ctx: &egui::Context,
     id: egui::Id,
+    question: &Question,
     intro: &str,
     lines: &[String],
     hint: Option<&str>,
@@ -125,7 +159,7 @@ fn quit_dialog(
     let mut answer = None;
     let head = Head {
         badge: Badge::Icon(Icon::Warn, theme.error_dot, theme.error_box),
-        title: "Quit PenSSH?",
+        title: question.title,
         subtitle: &[],
     };
     let escape = dialog::show(
@@ -141,7 +175,7 @@ fn quit_dialog(
             }
         },
         |ui| {
-            if Button::new("Quit")
+            if Button::new(question.confirm)
                 .kind(ButtonKind::DangerSolid)
                 .show(ui)
                 .clicked()
@@ -168,9 +202,13 @@ fn quit_dialog(
 /// @return the hint, or None when no window has transfers or archive jobs (only files open for
 /// editing).
 pub fn quit_hint(windows: &[BusyWindow]) -> Option<String> {
+    hint_with(TRANSFERS_HINT, windows)
+}
+
+fn hint_with(transfers_hint: &'static str, windows: &[BusyWindow]) -> Option<String> {
     let mut sentences = Vec::new();
     if windows.iter().any(|window| window.transfers > 0) {
-        sentences.push(TRANSFERS_HINT);
+        sentences.push(transfers_hint);
     }
     if windows.iter().any(|window| window.archives > 0) {
         sentences.push(ARCHIVES_HINT);

@@ -1,7 +1,7 @@
 // Design screens: 1.1, 1.1b, 1.1c, 1.1d, 1.1e, 1.1f, 1.1g, 1.1h (menu bar, window layout and status
 // bar, with the programs part of 1.8g and 1.9), 1.2, 1.2b, 1.2c (dialogs), 1.4, 1.4b, 1.5, 1.6, 1.6b,
-// 1.7, 1.7b (status bar; 1.7c to 1.7f are in settings.rs); its
-// drop-down lists look like 2.6c.
+// 1.7, 1.7b (status bar; 1.7c to 1.7f are in settings.rs), 1.1l, 1.5c, 1.5d, 1.12 (opened here,
+// drawn in updates.rs); its drop-down lists look like 2.6c.
 
 //! The main window: the menu bar, the Hosts page at the full width of the window, the status bar
 //! with the unlocked keys, and the dialogs over them. The Hosts page and the profile dialogs are
@@ -28,6 +28,7 @@ mod ssh_setup;
 mod status_bar;
 mod unfinished;
 mod unlock;
+mod updates;
 
 pub use status_bar::*;
 
@@ -77,6 +78,8 @@ pub enum MainDialog {
     Settings,
     /// The Program access log (screen 1.9).
     ProgramAccess,
+    /// Screens 1.12 to 1.12e, and 1.5c and 1.5d over them.
+    Updates,
 }
 
 /// Which list or menu is open.
@@ -99,6 +102,10 @@ mod file_menu {
     pub const SETTINGS: usize = 2;
     pub const PROGRAM_ACCESS: usize = 3;
     pub const QUIT: usize = 5;
+}
+
+mod help_menu {
+    pub const CHECK_FOR_UPDATES: usize = 0;
 }
 
 /// What the window asks the app to do.
@@ -263,6 +270,8 @@ pub struct MainWindow {
     /// PenSSH's own updates (docs/spec.md, Milestone 19); not available for the fixtures.
     pub updates: Updater,
     pub restart: RestartRequest,
+    /// Opens the release pages of the banners and the Updates dialog.
+    pub update_links: about::AboutLinks,
 }
 
 impl MainWindow {
@@ -424,6 +433,7 @@ impl MainWindow {
             access: access::AccessState::default(),
             updates: Updater::fixed(UpdateView::not_available(Unavailable::ThisBuild)),
             restart: RestartRequest::default(),
+            update_links: about::AboutLinks::new(record_links),
         }
     }
 
@@ -476,6 +486,7 @@ impl MainWindow {
         self.follow_front_request(ui.ctx());
         self.follow_key_box(ui.ctx());
         self.follow_config_open(ui.ctx());
+        self.follow_update_links(ui.ctx());
         self.follow_profile_save(ui.ctx());
         self.follow_password_check(ui.ctx());
         self.follow_agent_message();
@@ -534,6 +545,7 @@ impl MainWindow {
                 Some(MainDialog::About) => self.about_dialog(ui.ctx()),
                 Some(MainDialog::Settings) => self.settings_dialog(ui.ctx()),
                 Some(MainDialog::ProgramAccess) => self.program_access_dialog(ui.ctx()),
+                Some(MainDialog::Updates) => self.updates_dialog(ui.ctx()),
                 Some(dialog @ (MainDialog::QuitBusy | MainDialog::QuitOpen)) => {
                     let answer = if dialog == MainDialog::QuitBusy {
                         let id = pen::id("quit-busy-dialog");

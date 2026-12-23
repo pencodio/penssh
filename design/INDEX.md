@@ -56,11 +56,11 @@ The files in `screens/` are built by `build-screens.js`. Change the script, then
 | 1.9 | Program access log, with the status bar's programs part and Activity (milestone 11) | [`screens/1.9-program-access.html`](screens/1.9-program-access.html) | new `crates/app/src/main_window/access.rs`, `crates/app/src/main_window/mod.rs` |
 | 1.11 | Unknown host key met by another program's ssh (milestone 11, drawn like 2.3) | [`screens/1.11-program-host-key.html`](screens/1.11-program-host-key.html) | new `crates/app/src/main_window/access.rs`, `crates/app/src/ui/dialog.rs` |
 | 1.11b | Changed host key met by another program's ssh (milestone 11, drawn like 2.3b; Cancel is the default) | [`screens/1.11b-program-host-key-changed.html`](screens/1.11b-program-host-key-changed.html) | new `crates/app/src/main_window/access.rs`, `crates/app/src/ui/dialog.rs` |
-| 1.12 | Updates dialog, nothing newer, with the daily check box (milestone 19) | [`screens/1.12-updates.html`](screens/1.12-updates.html) | new `crates/app/src/main_window/updates.rs`, `crates/app/src/ui/dialog.rs` |
-| 1.12b | Updates, a newer version: Download (milestone 19) | [`screens/1.12b-updates-available.html`](screens/1.12b-updates-available.html) | new `crates/app/src/main_window/updates.rs`, `crates/app/src/ui/dialog.rs` |
-| 1.12c | Updates, downloading: Cancel and Hide (milestone 19) | [`screens/1.12c-updates-downloading.html`](screens/1.12c-updates-downloading.html) | new `crates/app/src/main_window/updates.rs`, `crates/app/src/ui/dialog.rs` |
-| 1.12d | Updates, downloaded and checked: Restart now (milestone 19) | [`screens/1.12d-updates-ready.html`](screens/1.12d-updates-ready.html) | new `crates/app/src/main_window/updates.rs`, `crates/app/src/ui/dialog.rs` |
-| 1.12e | Updates, a check, download or install failed (milestone 19) | [`screens/1.12e-updates-failed.html`](screens/1.12e-updates-failed.html) | new `crates/app/src/main_window/updates.rs`, `crates/app/src/ui/dialog.rs` |
+| 1.12 | Updates dialog, nothing newer, with the daily check box (milestone 19) | [`screens/1.12-updates.html`](screens/1.12-updates.html) | `crates/app/src/main_window/updates.rs`, `crates/app/src/ui/dialog.rs` |
+| 1.12b | Updates, a newer version: Download (milestone 19) | [`screens/1.12b-updates-available.html`](screens/1.12b-updates-available.html) | `crates/app/src/main_window/updates.rs`, `crates/app/src/ui/dialog.rs` |
+| 1.12c | Updates, downloading: Cancel and Hide (milestone 19) | [`screens/1.12c-updates-downloading.html`](screens/1.12c-updates-downloading.html) | `crates/app/src/main_window/updates.rs`, `crates/app/src/ui/dialog.rs` |
+| 1.12d | Updates, downloaded and checked: Restart now (milestone 19) | [`screens/1.12d-updates-ready.html`](screens/1.12d-updates-ready.html) | `crates/app/src/main_window/updates.rs`, `crates/app/src/ui/dialog.rs` |
+| 1.12e | Updates, a check, download or install failed (milestone 19) | [`screens/1.12e-updates-failed.html`](screens/1.12e-updates-failed.html) | `crates/app/src/main_window/updates.rs`, `crates/app/src/ui/dialog.rs` |
 
 ## SFTP window (1100×640)
 

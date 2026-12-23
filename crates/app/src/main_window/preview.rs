@@ -1,12 +1,21 @@
 // Design screens: 1.1, 1.1b, 1.1c, 1.1d, 1.1e, 1.1f, 1.1g, 1.1h, 1.1i, 1.1j, 1.2, 1.2b, 1.2c, 1.4, 1.4b, 1.5, 1.5b,
-// 1.6, 1.6b, 1.7, 1.7b (every screen of the main window that `show_screen` can draw).
+// 1.6, 1.6b, 1.7, 1.7b, 1.1k, 1.1l, 1.1m, 1.1n, 1.5c, 1.5d, 1.12, 1.12b to 1.12e (every screen of
+// the main window that `show_screen` can draw).
 
 //! The design-preview and test side of the main window: `show_screen` and the accessors the
 //! tests read.
 
+use penssh_core::update::pending::StartBanner;
+use penssh_core::update::release::Version;
+use penssh_core::update::updater::{
+    FailedStep, Unavailable, UpdateBanner, UpdateFailure, UpdateState, UpdateView, Updater,
+};
+
+use super::menus::help_menu_items;
+use super::quit::OpenWork;
 use super::{
-    AgentStatus, Banner, BusyWindow, HostColumns, MainDialog, MainWindow, TerminalKind, about,
-    fixtures, hosts, ssh_setup,
+    AgentStatus, Banner, BusyWindow, HostColumns, MainDialog, MainWindow, Menu, OpenList, Pos2,
+    TerminalKind, about, fixtures, hosts, ssh_setup,
 };
 
 #[cfg(test)]
@@ -238,25 +247,106 @@ impl MainWindow {
                 self.open_dialog(MainDialog::About);
                 self.about.note = Some(about::MISSING_NOTE.to_owned());
             }
-            "1.5" => {
-                self.ask_quit(vec![
-                    BusyWindow {
-                        title: "web-01".to_owned(),
-                        transfers: 3,
-                        editing: 1,
-                        archives: 2,
-                    },
-                    BusyWindow {
-                        title: "storage".to_owned(),
-                        transfers: 1,
-                        editing: 0,
-                        archives: 0,
-                    },
-                ]);
-            }
+            "1.5" => self.ask_quit(busy_fixture()),
             "1.5b" => self.ask_quit_open(vec!["web-01".to_owned(), "storage".to_owned()]),
-            other => return self.show_access_screen(other),
+            other => return self.show_update_screen(other) || self.show_access_screen(other),
         }
         true
     }
+
+    #[cfg(any(test, feature = "design-preview"))]
+    fn show_update_screen(&mut self, screen: &str) -> bool {
+        let (Some(new), Some(old)) = (Version::parse("0.8.0"), Version::parse("0.7.0")) else {
+            return false;
+        };
+        let size = 10_380_000;
+        let mut view = UpdateView {
+            own: old.to_string(),
+            daily_check: true,
+            ..UpdateView::not_available(Unavailable::ThisBuild)
+        };
+        view.state = match screen {
+            "1.1k" => {
+                view.banner = Some(UpdateBanner::Available(new));
+                UpdateState::Idle
+            }
+            "1.1l" => {
+                self.menu = Some((
+                    OpenList::Help,
+                    Menu {
+                        pos: Pos2::new(45.0, 30.0),
+                        width: 200.0,
+                        items: help_menu_items(),
+                        opened_at: 0,
+                        scrolling_lines: 0,
+                    },
+                ));
+                UpdateState::Idle
+            }
+            "1.1m" => {
+                self.lock_every_key();
+                view.banner = Some(UpdateBanner::LastUpdate(StartBanner::Updated { to: new }));
+                UpdateState::Idle
+            }
+            "1.1n" => {
+                self.lock_every_key();
+                view.banner = Some(UpdateBanner::LastUpdate(StartBanner::Undone {
+                    from: old,
+                    to: new,
+                    reason: "PenSSH 0.8.0 ended with exit code 3.".to_owned(),
+                }));
+                UpdateState::Idle
+            }
+            "1.12" => {
+                view.last_check = Some(penssh_core::time::unix_time(2026, 12, 23, 14, 5, 0));
+                UpdateState::NothingNewer
+            }
+            "1.12b" => UpdateState::Newer { version: new, size },
+            "1.12c" => UpdateState::Downloading {
+                version: new,
+                received: 4_404_000,
+                size,
+            },
+            "1.12d" | "1.5c" | "1.5d" => UpdateState::Ready { version: new },
+            "1.12e" => UpdateState::Failed(UpdateFailure {
+                step: FailedStep::Download,
+                version: Some(new),
+                reason: "The download does not match the SHA-256 that GitHub gives for it, \
+                         so it was thrown away."
+                    .to_owned(),
+            }),
+            _ => return false,
+        };
+        self.updates = Updater::fixed(view);
+        if screen.starts_with("1.12") || screen.starts_with("1.5") {
+            self.open_dialog(MainDialog::Updates);
+        }
+        self.restart.question = match screen {
+            "1.5c" => Some(OpenWork::Busy(busy_fixture())),
+            "1.5d" => Some(OpenWork::Idle(vec![
+                "web-01".to_owned(),
+                "storage".to_owned(),
+            ])),
+            _ => None,
+        };
+        true
+    }
+}
+
+#[cfg(any(test, feature = "design-preview"))]
+fn busy_fixture() -> Vec<BusyWindow> {
+    vec![
+        BusyWindow {
+            title: "web-01".to_owned(),
+            transfers: 3,
+            editing: 1,
+            archives: 2,
+        },
+        BusyWindow {
+            title: "storage".to_owned(),
+            transfers: 1,
+            editing: 0,
+            archives: 0,
+        },
+    ]
 }

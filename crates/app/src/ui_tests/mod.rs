@@ -55,6 +55,7 @@ mod sftp_panes;
 mod sftp_viewport;
 mod terminal;
 mod transfers;
+mod updates;
 
 /// Frames to run after an input; the spinner and menus keep asking for more, so the harness
 /// never settles by itself.

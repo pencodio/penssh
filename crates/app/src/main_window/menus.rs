@@ -1,12 +1,20 @@
-// Design screens: 1.1, 1.4, 1.4b (menu bar and About), 2.6c (the drop-down lists look alike).
+// Design screens: 1.1, 1.1l, 1.4, 1.4b (menu bar and About), 2.6c (the drop-down lists look
+// alike).
 
 //! The menu bar of the main window (File, Help), its menu items and the About dialog.
 
 use super::{
     Badge, Button, Head, Icon, LockAfter, MainAction, MainDialog, MainWindow, Menu, MenuItem,
     MenuOutcome, OpenList, Pos2, Rect, Sense, TerminalKind, Ui, Vec2, config_open, dialog, egui,
-    file_menu, pen, theme,
+    file_menu, help_menu, pen, theme,
 };
+
+pub(super) fn help_menu_items() -> Vec<MenuItem> {
+    vec![
+        MenuItem::new("Check for updates…", "", Some(Icon::Download)),
+        MenuItem::new("About PenSSH", "", Some(Icon::Info)),
+    ]
+}
 
 impl MainWindow {
     // ------------------------------------------------------------------ menu bar
@@ -48,7 +56,7 @@ impl MainWindow {
             if response.clicked() {
                 let items = match list {
                     OpenList::File => self.file_menu_items(),
-                    _ => vec![MenuItem::new("About PenSSH", "", Some(Icon::Info))],
+                    _ => help_menu_items(),
                 };
                 self.menu = Some((
                     list,
@@ -198,7 +206,10 @@ impl MainWindow {
                             self.settings_dialog.terminal = *kind;
                         }
                     }
-                    OpenList::Help => self.open_dialog(MainDialog::About),
+                    OpenList::Help => match index {
+                        help_menu::CHECK_FOR_UPDATES => self.open_updates(true),
+                        _ => self.open_dialog(MainDialog::About),
+                    },
                     OpenList::ProfileRow => return self.run_profile_menu(ctx, index),
                     OpenList::File => match index {
                         file_menu::NEW_PROFILE => self.open_new_profile(),

@@ -309,7 +309,7 @@ pub fn tab(
 /// @param rect the bar.
 /// @param progress from 0 to 1.
 /// @param color the colour of the done part.
-fn progress_bar(ui: &Ui, rect: Rect, progress: f32, color: Color32) {
+pub(crate) fn progress_bar(ui: &Ui, rect: Rect, progress: f32, color: Color32) {
     let theme = theme();
     ui.painter().rect_filled(rect, 3.0, theme.divider);
     if progress > 0.0 {

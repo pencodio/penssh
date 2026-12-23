@@ -2,7 +2,8 @@
 
 //! What the About dialog's two links do: open `THIRD-PARTY-NOTICES.html` from the folder of the
 //! exe, or the project page in the default browser. Core opens them (`penssh_core::local`); this
-//! keeps the state: the note under the links and the open call that is still running.
+//! keeps the state: the note under the links and the open call that is still running. The release
+//! pages of the updater open the same way.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -105,6 +106,14 @@ impl AboutLinks {
         }
         self.note = None;
         self.start(OpenTarget::Url(PROJECT_URL.to_owned()));
+    }
+
+    pub fn open_url(&mut self, url: String) {
+        if self.running.is_some() {
+            return;
+        }
+        self.note = None;
+        self.start(OpenTarget::Url(url));
     }
 
     /// Starts the open call on a short-lived thread, or records it while showing fixtures.
