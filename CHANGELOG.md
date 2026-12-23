@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.0 - unreleased
+## 0.7.0 - 2026-12-23
 
 - PenSSH updates itself. It asks GitHub once a day for a newer release and shows a banner;
   **Help** > **Check for updates…** asks at once. **Download** gets the zip and checks its size and
