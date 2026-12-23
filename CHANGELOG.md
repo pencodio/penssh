@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1 - 2026-12-23
+
+- Counts of 1,000 and more are written with a comma ("10,512 items") instead of a space, everywhere:
+  the pane footers, the Queue, dialogs, banners and the Log. Some texts had no separator at all.
+
 ## 0.6.0 - 2026-12-18
 
 - Uploads and downloads count every file first ("Counting files…" with a sliding bar and the
