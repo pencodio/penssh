@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.0 - unreleased
+
+- PenSSH updates itself. It asks GitHub once a day for a newer release and shows a banner;
+  **Help** > **Check for updates…** asks at once. **Download** gets the zip and checks its size and
+  SHA-256, and **Restart now** replaces the files and restarts. If the new version does not start,
+  the old one comes back. You can turn the daily check off in the **Updates** dialog.
+- Install this version by hand: PenSSH 0.6.1 and older cannot update themselves.
+
 ## 0.6.1 - 2026-12-23
 
 - Counts of 1,000 and more are written with a comma ("10,512 items") instead of a space, everywhere:

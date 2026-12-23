@@ -45,6 +45,28 @@ Everything below runs on the owner's PC except the GitHub steps. The GitHub repo
 Decided: portable zip only (no installer for now), no code signing (the README says how to get
 past SmartScreen), first version `0.1.0`.
 
+## Rules for every later release
+
+An installed PenSSH updates itself with its own old code (docs/spec.md, Milestone 19), so each
+release must keep these rules. `scripts/check-package.ps1` checks the file list of the zip.
+
+1. The repository stays `pencodio/penssh`, public. Tags are `v` and three numbers. Releases for
+   users are published as the latest.
+2. The zip keeps its name (`penssh-<version>-windows-x64.zip`), its top folder of the same name
+   and the seven files. A new version must run without any other file, because an old updater does
+   not copy it.
+3. The control pipe keeps its name and answers `Status` with `version` and `pid`.
+4. The new version reads `pending.json` as docs/spec.md describes it, and cleans up.
+
+A new version must also read the data files of the version before it, and must not write them in a
+way that version cannot read: an undo gives them back to the old version.
+
+The updater installs only a zip for which GitHub gives a SHA-256 digest. Whoever can publish or
+change a release decides what every updating PenSSH runs.
+
+Optional: turn on immutable releases in the settings of the GitHub repository. A published release
+can then not be changed, so nobody can replace a published zip.
+
 ## Dry run (no GitHub needed)
 
 1. Once: `cargo install cargo-about --locked --features cli`.

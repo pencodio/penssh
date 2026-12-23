@@ -118,8 +118,12 @@ To get the `penssh` command in your terminals, open **Settings** and, in the sec
 programs**, press **Add to PATH…**. PenSSH copies the command into `%LOCALAPPDATA%\penssh\cli`
 and adds that folder to your user `PATH`. The app folder never goes on `PATH`.
 
-To upgrade, close PenSSH, unpack the new zip (in a new folder, or over the old one) and run its
-`penssh.exe`. If the command is on your `PATH`, PenSSH updates its copy each time it starts. A
+PenSSH updates itself from version 0.7.0: it checks GitHub once a day, and downloads and restarts
+only when you click. See [Updates](docs/guide/updates.md). PenSSH 0.6.1 and older cannot do this,
+so install the first version with the updater by hand: close PenSSH, unpack the new zip (in a new
+folder, or over the old one) and run its `penssh.exe`. You can still upgrade this way later.
+
+If the command is on your `PATH`, PenSSH updates its copy each time it starts. A
 `cli` folder of PenSSH 0.1.0 that is on your `PATH` is replaced by the new folder at the first
 start.
 
@@ -133,7 +137,8 @@ PenSSH keeps its data here:
 - `%LOCALAPPDATA%\penssh`: window positions, temporary copies of opened remote files, public key
   files for `ssh.exe` (`public`), the list of unfinished transfers (`queue`), the ssh config that
   PenSSH writes for other programs (`ssh_config`), the icon of its Windows notifications
-  (`penssh-64.png`) and, after **Add to PATH…**, the copy of the `penssh` command (`cli`).
+  (`penssh-64.png`), the files of the updater (`update`) and, after **Add to PATH…**, the copy of
+  the `penssh` command (`cli`).
 - Windows Credential Manager: saved passwords (`penssh/<profile id>`) and key passphrases
   (`penssh/key/<fingerprint>`). Keys stay in memory only.
 
@@ -169,6 +174,7 @@ The pages of [docs/guide](docs/guide) explain each feature.
 - [Last folders and bookmarks](docs/guide/places.md)
 - [Open a terminal from the SFTP window](docs/guide/open-terminal.md)
 - [Terminal window position](docs/guide/terminals.md)
+- [Updates: the daily check, restarting into a new version and repair by hand](docs/guide/updates.md)
 - [Installing OpenSSH Client](docs/guide/openssh-client.md) (terminals need `ssh.exe`; SFTP does not)
 
 ## Building from source
