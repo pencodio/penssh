@@ -6019,8 +6019,8 @@ State: `%LOCALAPPDATA%\penssh\update\check.json`, written with `file_write::writ
 (`crates/core/src/file_write.rs:11`): `last_ok`, `last_try` (Unix seconds), `newest` (the version
 last found, so the banner shows at start without a request) and `hidden` (the version whose banner
 the user closed). A file that is missing or cannot be read means "never checked". The switch is
-`[updates] daily_check` in `settings.toml`, default true, saved through `SettingsChange`
-(`crates/core/src/settings.rs:215`).
+`[updates] daily_check` in `settings.toml`, default true, saved with
+`settings::save_daily_check`, like `save_path_folders`, not through `SettingsChange`.
 
 A daily check that fails stays quiet and is tried again after an hour. A check the user asked for
 shows the reason (1.12e, title "Could not check for updates."):
