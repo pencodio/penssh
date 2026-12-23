@@ -53,9 +53,7 @@ fn the_about_links_open_the_notices_file_or_the_project_page() {
     );
     assert_eq!(harness.state().about.note, None);
 
-    harness
-        .get_by_label("github.com/pencodio/penssh")
-        .click();
+    harness.get_by_label("github.com/pencodio/penssh").click();
     harness.run_steps(STEPS);
     assert_eq!(
         harness.state().about.recorded[1],
