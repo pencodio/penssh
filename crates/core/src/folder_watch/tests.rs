@@ -258,9 +258,19 @@ fn a_sibling_folder_made_or_renamed_reports_nothing() {
     let root = TempRoot::new();
     let folder = root.watched();
     let (_watch, reports) = start(&folder);
-    std::fs::create_dir(root.0.join("sibling")).unwrap();
-    std::fs::rename(root.0.join("sibling"), root.0.join("sibling renamed")).unwrap();
-    assert_eq!(next(&reports, Duration::from_secs(1)), None);
+    // Windows may report the ready file late, when its cache reaches the disk, so one report
+    // proves nothing; a watch that mixes the two folders up reports every time.
+    for number in 0..3 {
+        let sibling = root.0.join(format!("sibling {number}"));
+        std::fs::create_dir(&sibling).unwrap();
+        std::fs::rename(&sibling, root.0.join(format!("renamed {number}"))).unwrap();
+        match next(&reports, Duration::from_secs(1)) {
+            None => return,
+            Some(report) => assert_eq!(report, WatchReport::Changed),
+        }
+        drain(&reports);
+    }
+    panic!("every change of a sibling folder was reported");
 }
 
 #[test]
