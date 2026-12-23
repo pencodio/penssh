@@ -1,6 +1,6 @@
-//! The named mutex around all file work of an update: the old and the new PenSSH are two
-//! processes, and both may put files back or clean up (docs/spec.md, Milestone 19, "Restart and
-//! watch").
+//! The named mutexes of an update (docs/spec.md, Milestone 19, "Restart and watch"): one around all
+//! file work, because the old and the new PenSSH are two processes and both may put files back or
+//! clean up, and the one under which the `penssh` command starts PenSSH.
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::time::Duration;
@@ -16,20 +16,20 @@ use crate::secrets::wide;
 pub(super) const LOCK_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
 
 /// The mutex, held by this thread until it is dropped.
-pub(super) struct FilesLock {
+pub(super) struct NamedLock {
     mutex: OwnedHandle,
     /// Windows lets only the thread that took a mutex release it.
     _stays_on_its_thread: std::marker::PhantomData<*const ()>,
 }
 
-impl FilesLock {
+impl NamedLock {
     /// Waits for the mutex. One that a process left behind when it ended in the middle of its
     /// work is taken over: the files and the note say what is left to do, as after a power loss.
     ///
     /// @param name the mutex name.
     /// @param wait how long to wait.
     /// @return the lock, or None when the time is up or Windows refuses the mutex.
-    pub(super) fn take(name: &str, wait: Duration) -> Option<FilesLock> {
+    pub(super) fn take(name: &str, wait: Duration) -> Option<NamedLock> {
         let name = wide(name);
         // Without it, the mutex of an elevated PenSSH would refuse the same user's normal one.
         let security = PipeSecurity::current_user_only().ok()?;
@@ -43,14 +43,14 @@ impl FilesLock {
         let milliseconds = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX);
         // SAFETY: the handle is open for the whole call.
         let waited = unsafe { WaitForSingleObject(mutex.as_raw_handle(), milliseconds) };
-        matches!(waited, WAIT_OBJECT_0 | WAIT_ABANDONED).then(|| FilesLock {
+        matches!(waited, WAIT_OBJECT_0 | WAIT_ABANDONED).then(|| NamedLock {
             mutex,
             _stays_on_its_thread: std::marker::PhantomData,
         })
     }
 }
 
-impl Drop for FilesLock {
+impl Drop for NamedLock {
     fn drop(&mut self) {
         // SAFETY: the handle is open, and this thread holds the mutex.
         unsafe { ReleaseMutex(self.mutex.as_raw_handle()) };
@@ -59,7 +59,7 @@ impl Drop for FilesLock {
 
 #[cfg(test)]
 mod tests {
-    use super::FilesLock;
+    use super::NamedLock;
     use std::time::Duration;
 
     const SHORT: Duration = Duration::from_millis(50);
@@ -70,7 +70,7 @@ mod tests {
 
     fn is_free_for_another_thread(name: &str) -> bool {
         let name = name.to_owned();
-        std::thread::spawn(move || FilesLock::take(&name, SHORT).is_some())
+        std::thread::spawn(move || NamedLock::take(&name, SHORT).is_some())
             .join()
             .unwrap()
     }
@@ -78,7 +78,7 @@ mod tests {
     #[test]
     fn only_one_at_a_time_holds_the_lock_and_the_wait_ends() {
         let name = name();
-        let held = FilesLock::take(&name, SHORT).unwrap();
+        let held = NamedLock::take(&name, SHORT).unwrap();
         assert!(!is_free_for_another_thread(&name));
         drop(held);
         assert!(is_free_for_another_thread(&name));
@@ -94,7 +94,7 @@ mod tests {
             ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
         };
 
-        let lock = FilesLock::take(&name(), SHORT).unwrap();
+        let lock = NamedLock::take(&name(), SHORT).unwrap();
         let user = UserSid::current().unwrap();
         assert_eq!(
             object_owner_sddl(&lock.mutex).unwrap(),
@@ -138,9 +138,9 @@ mod tests {
         let name = name();
         let other = name.clone();
         // Windows sees a thread that ends without releasing the mutex like a process that died.
-        std::thread::spawn(move || std::mem::forget(FilesLock::take(&other, SHORT).unwrap()))
+        std::thread::spawn(move || std::mem::forget(NamedLock::take(&other, SHORT).unwrap()))
             .join()
             .unwrap();
-        assert!(FilesLock::take(&name, SHORT).is_some());
+        assert!(NamedLock::take(&name, SHORT).is_some());
     }
 }

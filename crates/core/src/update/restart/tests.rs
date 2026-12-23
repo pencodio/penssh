@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use super::{Answering, RestartPlan, Started, System, run_on};
+use crate::update::lock::NamedLock;
 use crate::update::pending::{StartBanner, at_start};
 use crate::update::swap::replace;
 use crate::update::test_files::{
@@ -26,6 +27,7 @@ struct Child {
 
 struct FakeSystem<'a> {
     installed: &'a Installed,
+    start_mutex: String,
     clock: Rc<Cell<Duration>>,
     pipe_free_at: Duration,
     child: Rc<Child>,
@@ -51,7 +53,20 @@ impl Started for FakeStarted {
     }
 }
 
+impl FakeSystem<'_> {
+    fn a_command_may_start_penssh(&self) -> bool {
+        let name = self.start_mutex.clone();
+        std::thread::spawn(move || NamedLock::take(&name, Duration::ZERO).is_some())
+            .join()
+            .unwrap()
+    }
+}
+
 impl System for FakeSystem<'_> {
+    fn lock_start(&self) -> Option<NamedLock> {
+        NamedLock::take(&self.start_mutex, Duration::ZERO)
+    }
+
     fn pipe_is_taken(&self) -> bool {
         self.clock.get() < self.pipe_free_at
     }
@@ -61,6 +76,7 @@ impl System for FakeSystem<'_> {
     }
 
     fn start(&self, exe: &Path) -> io::Result<Box<dyn Started>> {
+        assert!(!self.a_command_may_start_penssh());
         assert_eq!(exe, self.installed.places.exe);
         if self.starts.borrow().is_empty() {
             self.installed.assert_all("new", "at the first start");
@@ -88,6 +104,7 @@ impl System for FakeSystem<'_> {
     }
 
     fn sleep(&self, time: Duration) {
+        assert!(!self.a_command_may_start_penssh());
         self.clock.set(self.clock.get() + time);
     }
 }
@@ -113,6 +130,7 @@ fn system<'a>(
 ) -> FakeSystem<'a> {
     FakeSystem {
         installed,
+        start_mutex: format!(r"Local\penssh-start-test-{}", crate::profiles::new_id(&[])),
         clock: Rc::default(),
         pipe_free_at: Duration::ZERO,
         child: Rc::new(child),
@@ -161,6 +179,17 @@ fn a_new_version_that_answers_for_three_seconds_has_started() {
     );
     assert!(!system.child.ended_by_us.get());
     installed.assert_all("new", "started");
+}
+
+#[test]
+fn a_command_starts_no_second_penssh_until_the_watch_has_ended() {
+    let (installed, plan) = replaced();
+    let system = system(&installed, Child::default(), |_| {
+        answer(NEW_VERSION, OUR_CHILD)
+    });
+    assert!(system.a_command_may_start_penssh());
+    assert_eq!(run_on(&system, &plan), Vec::<String>::new());
+    assert!(system.a_command_may_start_penssh());
 }
 
 #[test]

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use super::UpdatePlaces;
 use super::disk::WindowsDisk;
+use super::lock::NamedLock;
 use super::pending::Pending;
 use super::release::Version;
 use super::swap::undo_files_on;
@@ -17,6 +18,8 @@ use crate::other_programs::control::{ControlAnswer, ControlRequest, ask_blocking
 use crate::other_programs::start_app::start_app;
 
 const PIPE_FREE_WAIT: Duration = Duration::from_secs(10);
+/// The `penssh` command holds the start mutex for up to 15 s while it starts PenSSH.
+const START_LOCK_WAIT: Duration = Duration::from_secs(20);
 const POLL_TIME: Duration = Duration::from_millis(250);
 const MUST_ANSWER_FOR: Duration = Duration::from_secs(3);
 const WAIT_AFTER_EXIT: Duration = Duration::from_secs(10);
@@ -49,6 +52,7 @@ struct Answering {
 }
 
 trait System {
+    fn lock_start(&self) -> Option<NamedLock>;
     fn pipe_is_taken(&self) -> bool;
     fn who_answers(&self) -> Option<Answering>;
     fn start(&self, exe: &Path) -> io::Result<Box<dyn Started>>;
@@ -64,6 +68,9 @@ trait Started {
 
 fn run_on(system: &dyn System, plan: &RestartPlan) -> Vec<String> {
     let RestartPlan { places, pending } = plan;
+    // A `penssh ssh` or `penssh open` in the gap waits for this start instead of making its own:
+    // two PenSSH that start at once do not see each other. Without the lock the update goes on.
+    let _start_lock = system.lock_start();
     wait_until_pipe_is_free(system);
     let reason = match system.start(&places.exe) {
         Err(error) => cannot_start(pending.to, &error),
@@ -157,6 +164,10 @@ struct WindowsSystem {
 }
 
 impl System for WindowsSystem {
+    fn lock_start(&self) -> Option<NamedLock> {
+        NamedLock::take(&crate::pipe_names::start_mutex(), START_LOCK_WAIT)
+    }
+
     fn pipe_is_taken(&self) -> bool {
         pipe_taken(&self.pipe)
     }

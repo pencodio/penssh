@@ -6122,6 +6122,9 @@ the unlocked keys and the kept passwords and ends the grants, all by name and no
 dropped when: this process lives on for the watch. `main()` then does the rest
 after `eframe::run_native` returned (`crates/app/src/main.rs:79`), when the engine and its pipes
 are gone:
+0. Take the per-user start mutex (`pipe_names::start_mutex`, at most 20 s; without it the update
+   goes on) and hold it until the watch and the undo are over. A `penssh ssh` or `penssh open` in
+   the gap then waits for this start and makes no second one.
 1. Wait until the control pipe is free (at most 10 s): a new PenSSH that finds the pipe answering
    only brings the old one to the front and ends (`front_running_penssh`, `main.rs:95`).
 2. Start the new `penssh.exe` on its own (the flags of `start_app`, `crates/cli/src/main.rs:56`;

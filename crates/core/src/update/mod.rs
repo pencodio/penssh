@@ -22,7 +22,7 @@ pub mod verify;
 
 use std::path::{Path, PathBuf};
 
-use lock::{FilesLock, LOCK_WAIT};
+use lock::{LOCK_WAIT, NamedLock};
 use release::{CheckError, LatestRelease, Version};
 
 /// The file name of the app.
@@ -78,8 +78,8 @@ impl UpdatePlaces {
     /// Waits for the other PenSSH to finish its file work.
     ///
     /// @return the lock, or None when it takes too long.
-    fn lock_files(&self) -> Option<FilesLock> {
-        FilesLock::take(&self.lock, LOCK_WAIT)
+    fn lock_files(&self) -> Option<NamedLock> {
+        NamedLock::take(&self.lock, LOCK_WAIT)
     }
 
     /// The file name of the running exe.

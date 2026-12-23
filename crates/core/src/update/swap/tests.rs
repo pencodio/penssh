@@ -2,7 +2,7 @@
 //! together with the start that repairs it.
 
 use super::{FILES, StuckFile, SwapError, replace, replace_on, undo, undo_on};
-use crate::update::lock::FilesLock;
+use crate::update::lock::NamedLock;
 use crate::update::pending::{Pending, StartBanner, at_start};
 use crate::update::test_files::{
     Installed, Operation, Stoppable, new_version, new_zip, new_zip_with, old_version,
@@ -624,7 +624,7 @@ fn nothing_is_touched_while_another_penssh_works_on_the_files() {
         let (done, wait_until_done) = std::sync::mpsc::channel::<()>();
         std::thread::scope(|scope| {
             scope.spawn(move || {
-                let lock = FilesLock::take(&places.lock, std::time::Duration::ZERO);
+                let lock = NamedLock::take(&places.lock, std::time::Duration::ZERO);
                 taken.send(lock.is_some()).unwrap();
                 let _ = wait_until_done.recv();
             });
