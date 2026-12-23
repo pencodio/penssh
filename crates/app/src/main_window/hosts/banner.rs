@@ -1,5 +1,5 @@
 // Design screens: 1.1b (the search box), 1.1c, 1.1d, 1.1e, 1.1f, 1.1g (the banner and the note),
-// 1.1k, 1.1m, 1.1n (the banner about an update).
+// 1.1k, 1.1m, 1.1n, 1.1o (the banners about an update).
 
 //! The top of the Hosts page: the error banner, the banner about an update, the note after an
 //! install and the search box.
@@ -46,6 +46,7 @@ impl MainWindow {
         if height > 0.0 {
             content.min.y += height + 12.0;
         }
+        self.stuck_banner(ui, content);
         self.update_banner(ui, content);
         open_unfinished
     }
@@ -101,6 +102,24 @@ impl MainWindow {
         draw_banner(ui, area, &look, content, id_salt)
     }
 
+    /// The files that an undo of another start could not put back. At the start right after the undo
+    /// the banner about the last update names them.
+    fn stuck_banner(&mut self, ui: &mut Ui, content: &mut Rect) {
+        let view = self.updates.view();
+        if view.stuck.is_empty() || matches!(view.banner, Some(UpdateBanner::LastUpdate(_))) {
+            return;
+        }
+        let banner = Banner {
+            title: "An earlier update needs your help.".to_owned(),
+            detail: view.stuck.join("\n"),
+        };
+        let events = self.banner(ui, *content, &banner, None, "stuck-banner");
+        if events.closed {
+            self.updates.send(UpdateCommand::HideStuck);
+        }
+        content.min.y += events.height + 12.0;
+    }
+
     fn update_banner(&mut self, ui: &mut Ui, content: &mut Rect) {
         let view = self.updates.view();
         let Some(banner) = view.banner else {
@@ -134,6 +153,7 @@ impl MainWindow {
             hover: theme.error_border,
             min_height: 38.0,
         };
+        let is_about_the_last_update = matches!(banner, UpdateBanner::LastUpdate(_));
         let (look, title, detail, button, click) = match banner {
             UpdateBanner::Ready(version) => (
                 info,
@@ -172,7 +192,9 @@ impl MainWindow {
             ),
         };
         let mut lines = vec![detail];
-        lines.extend(view.stuck);
+        if is_about_the_last_update {
+            lines.extend(view.stuck);
+        }
         let detail = lines.join("\n");
         let banner_content = BannerContent {
             title: &title,

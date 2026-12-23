@@ -1,4 +1,4 @@
-// Design screens: 1.1k, 1.1l, 1.1m, 1.1n, 1.5c, 1.5d, 1.12 to 1.12e (the updater).
+// Design screens: 1.1k, 1.1l, 1.1m, 1.1n, 1.1o, 1.5c, 1.5d, 1.12 to 1.12e (the updater).
 
 //! UI tests of the updater: the Help line, the banners, the Updates dialog's buttons and keys and
 //! the question before the restart.
@@ -173,6 +173,89 @@ fn enter_takes_the_default_button_and_escape_closes() {
     assert!(harness.state().restart.clicked);
 }
 
+// The harness moves the clock by a quarter of a second for each frame unless it gets the time.
+fn step_after(harness: &mut Harness<'_, MainWindow>, seconds: f64, events: Vec<Event>) {
+    let now = harness.ctx.input(|input| input.time);
+    harness.input_mut().time = Some(now + seconds);
+    harness.input_mut().events.extend(events);
+    harness.step();
+}
+
+fn change_by_itself(harness: &mut Harness<'_, MainWindow>, state: UpdateState) {
+    harness.state_mut().updates = Updater::fixed(view(state));
+    step_after(harness, 0.01, Vec::new());
+}
+
+fn click_events(harness: &Harness<'_, MainWindow>, label: &str) -> Vec<Event> {
+    let pos = harness.get_by_label(label).rect().center();
+    let button = |pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    vec![Event::PointerMoved(pos), button(true), button(false)]
+}
+
+fn enter_events() -> Vec<Event> {
+    vec![Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }]
+}
+
+#[test]
+fn a_press_on_hide_does_not_restart_when_the_download_ended_a_moment_before() {
+    for by_mouse in [true, false] {
+        let mut harness = dialog_in(UpdateState::Verifying {
+            version: new_version(),
+        });
+        change_by_itself(&mut harness, ready());
+        // The dialog has another height now and takes its place in the next frame.
+        step_after(&mut harness, 0.01, Vec::new());
+        let events = if by_mouse {
+            click_events(&harness, "Restart now")
+        } else {
+            enter_events()
+        };
+        step_after(&mut harness, 0.4, events.clone());
+        assert!(!harness.state().restart.clicked);
+        assert_eq!(harness.state().dialog, Some(MainDialog::Updates));
+        step_after(&mut harness, 0.2, events);
+        assert!(harness.state().restart.clicked, "by mouse: {by_mouse}");
+    }
+}
+
+#[test]
+fn a_press_on_close_does_not_download_when_the_check_ended_a_moment_before() {
+    for by_mouse in [true, false] {
+        let mut harness = dialog_in(UpdateState::Checking);
+        change_by_itself(&mut harness, newer());
+        // The dialog has another height now and takes its place in the next frame.
+        step_after(&mut harness, 0.01, Vec::new());
+        let events = if by_mouse {
+            click_events(&harness, "Download")
+        } else {
+            enter_events()
+        };
+        step_after(&mut harness, 0.4, events.clone());
+        assert_eq!(harness.state().updates.sent(), []);
+        step_after(&mut harness, 0.2, events);
+        assert_eq!(harness.state().updates.sent(), [UpdateCommand::Download]);
+    }
+}
+
+#[test]
+fn escape_closes_the_dialog_also_right_after_a_change() {
+    let mut harness = dialog_in(downloading());
+    change_by_itself(&mut harness, ready());
+    press(&mut harness, Key::Escape);
+    assert_eq!(harness.state().dialog, None);
+}
+
 #[test]
 fn the_enter_that_opens_the_dialog_does_not_download_too() {
     let mut harness = window_with(UpdateView {
@@ -217,6 +300,38 @@ fn the_x_of_the_update_banner_hides_it() {
     });
     click(&mut harness, "Dismiss");
     assert_eq!(harness.state().updates.sent(), [UpdateCommand::HideBanner]);
+}
+
+#[test]
+fn files_an_earlier_undo_left_have_a_banner_of_their_own() {
+    let undone = UpdateBanner::LastUpdate(StartBanner::Interrupted {
+        from: Version::parse("9.8.0").expect("a version"),
+        to: new_version(),
+    });
+    let cases = [
+        (None, 1),
+        (Some(UpdateBanner::Available(new_version())), 2),
+        (Some(UpdateBanner::Ready(new_version())), 2),
+        (Some(undone), 1),
+    ];
+    for (banner, banners) in cases {
+        let is_about_the_last_update = matches!(banner, Some(UpdateBanner::LastUpdate(_)));
+        let mut harness = window_with(UpdateView {
+            banner,
+            stuck: vec!["Could not put LICENSE back.".to_owned()],
+            ..view(UpdateState::Idle)
+        });
+        assert_eq!(harness.get_all_by_label("Dismiss").count(), banners);
+        let first = harness.get_all_by_label("Dismiss").next();
+        first.expect("a banner").click();
+        harness.run_steps(STEPS);
+        let hidden = if is_about_the_last_update {
+            UpdateCommand::HideBanner
+        } else {
+            UpdateCommand::HideStuck
+        };
+        assert_eq!(harness.state().updates.sent(), [hidden]);
+    }
 }
 
 #[test]

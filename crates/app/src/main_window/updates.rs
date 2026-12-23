@@ -4,6 +4,8 @@
 //! The Updates dialog: what the updater's state says, the buttons that send its commands, the
 //! daily check box, and the release pages the dialog and the banners open.
 
+use std::mem::{Discriminant, discriminant};
+
 use eframe::egui::{self, Key, Sense, Ui, Vec2};
 use penssh_core::transfer::queue::format_size;
 use penssh_core::update::release::Version;
@@ -20,9 +22,39 @@ use crate::ui::icons::Icon;
 use crate::ui::pen::{self, Button};
 use crate::ui::theme::theme;
 
+/// Seconds without the foot buttons and Enter after the state changed by itself: a press meant for
+/// Hide must not land on the Restart now that took its place.
+const SETTLE_TIME: f64 = 0.5;
+
+/// Which kind of state the open dialog shows, and since when.
+#[derive(Default)]
+pub struct ShownState {
+    kind: Option<Discriminant<UpdateState>>,
+    settled_at: f64,
+}
+
+impl ShownState {
+    fn is_settled(&mut self, state: &UpdateState, ctx: &egui::Context) -> bool {
+        let now = ctx.input(|input| input.time);
+        let kind = discriminant(state);
+        if self.kind.is_some_and(|shown| shown != kind) {
+            self.settled_at = now + SETTLE_TIME;
+        }
+        self.kind = Some(kind);
+        let left = self.settled_at - now;
+        if left > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+        }
+        left <= 0.0
+    }
+
+    fn follow_own_press(&mut self, state: &UpdateState) {
+        self.kind = Some(discriminant(state));
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Choice {
-    /// Close, Later or Hide.
     Close,
     Send(UpdateCommand),
     Restart,
@@ -33,6 +65,7 @@ impl MainWindow {
     pub(super) fn open_updates(&mut self, check_now: bool) {
         self.open_dialog(MainDialog::Updates);
         self.restart.question = None;
+        self.shown_update = ShownState::default();
         if check_now || self.updates.view().state == UpdateState::Idle {
             self.updates.send(UpdateCommand::Check);
         }
@@ -64,6 +97,7 @@ impl MainWindow {
         let view = self.updates.view();
         // The Enter that opened the dialog must not press its default button too.
         let just_opened = std::mem::take(&mut self.focus_dialog);
+        let settled = self.shown_update.is_settled(&view.state, ctx);
         let last_checked = view.last_check.map(|time| match self.source {
             Source::Fixtures => penssh_core::time::format_minutes(time),
             Source::Files { .. } => penssh_core::time::format_local_minutes(time),
@@ -84,16 +118,23 @@ impl MainWindow {
             |ui| foot_choice = foot(ui, &view.state),
         );
         let installing = is_installing(&view.state);
-        let mut choice = foot_choice.or(body_choice);
+        let mut choice = foot_choice.filter(|_| settled).or(body_choice);
         if choice.is_none() && escape && !installing {
             choice = Some(Choice::Close);
         }
-        if choice.is_none() && !just_opened && ctx.input(|input| input.key_pressed(Key::Enter)) {
+        let enter = ctx.input(|input| input.key_pressed(Key::Enter));
+        if choice.is_none() && settled && !just_opened && enter {
             choice = default_choice(&view.state);
         }
         match choice {
             Some(Choice::Close) => self.dialog = None,
-            Some(Choice::Send(command)) => self.updates.send(command),
+            Some(Choice::Send(command)) => {
+                self.updates.send(command);
+                if !matches!(command, UpdateCommand::SetDaily(_)) {
+                    self.shown_update
+                        .follow_own_press(&self.updates.view().state);
+                }
+            }
             Some(Choice::Restart) => {
                 // The app asks about open SFTP windows before it sends Install.
                 self.restart.clicked = true;

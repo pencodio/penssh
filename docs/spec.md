@@ -6220,6 +6220,9 @@ one before cannot read: an undo gives them back to the old version.
     hides the banner for this version for good; the Help menu still offers it.
   - 1.1m "PenSSH was updated to <version>." with What's new.
   - 1.1n "PenSSH <to> did not start. PenSSH <from> is back. <reason>" with Release page.
+  Files that could not go back are named in 1.1m or 1.1n. At a later start, when neither shows,
+  they have a red banner of their own (1.1o) above the available or ready one: "An earlier update
+  needs your help. <sentences>". Its x hides it until the next start.
 - **Updates dialog**: "You have PenSSH <own>.", the state, and the check box "Check for updates
   once a day", which saves at once.
   - checking: a spinner and "Checking for updates…", button Close;
@@ -6233,6 +6236,9 @@ one before cannot read: an undo gives them back to the old version.
     the zip in memory, a failed download from the start;
   - not available: "Updates are not available in this build." or "This PenSSH was not installed
     from the release zip, so it cannot update itself."; no check box, no daily check, only Close.
+- When the kind of state changes by itself while the dialog is open (not by the user's own press),
+  Enter and the buttons at the bottom do nothing for half a second: a press meant for Hide or Close
+  must not land on the Restart now or Download that took its place.
 - Escape does what Close, Later or Hide does. A download goes on while the dialog is closed; when
   it ends the banner changes and no dialog opens by itself.
 - The links open `https://github.com/pencodio/penssh/releases/tag/v<version>`, built from the
@@ -6263,7 +6269,7 @@ go into `docs/release.md`; `scripts/check-package.ps1` already checks the zip's 
     `MainWindow::updates`;
   - `Updater::view() -> UpdateView`: `own`, `state`, `newest`, `last_check`, `daily_check`,
     `daily_check_error` (the switch could not be saved), `banner` and `stuck` (sentences for the
-    banner about the last update);
+    banner about the last update, or for 1.1o when another banner or none shows);
   - `UpdateState`: `NotAvailable(ThisBuild | NotFromZip)`, `Idle` (nothing checked since the start:
     send `Check`), `Checking`, `NothingNewer`, `Newer { version, size }`, `Downloading { version,
     received, size }`, `Verifying`, `Ready`, `Installing`, `Installed(RestartPlan)` and
@@ -6272,9 +6278,9 @@ go into `docs/release.md`; `scripts/check-package.ps1` already checks the zip's 
   - `UpdateBanner`, one at a time: `Ready`, then `LastUpdate(StartBanner)`, then `Available`.
     `HideBanner` hides the one that shows;
   - `Updater::send(UpdateCommand)`: `Check`, `Download`, `Cancel`, `Install`, `SetDaily(bool)`,
-    `HideBanner`. It never waits, the view changes at once, and a command that does not fit the
-    state does nothing. `Check` with a zip in memory shows `Ready` again and asks nothing; there is
-    no daily check then either;
+    `HideBanner`, `HideStuck` (the x of 1.1o). It never waits, the view changes at once, and a
+    command that does not fit the state does nothing. `Check` with a zip in memory shows `Ready`
+    again and asks nothing; there is no daily check then either;
   - `Updater::fixed(view)` for fixtures and tests starts no thread and no request, and `sent()`
     lists its commands.
 - From step 3, in the app: Restart now sets `MainWindow::restart.clicked`, it does not send

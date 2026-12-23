@@ -270,6 +270,7 @@ pub struct MainWindow {
     /// PenSSH's own updates (docs/spec.md, Milestone 19); not available for the fixtures.
     pub updates: Updater,
     pub restart: RestartRequest,
+    pub shown_update: updates::ShownState,
     /// Opens the release pages of the banners and the Updates dialog.
     pub update_links: about::AboutLinks,
 }
@@ -433,6 +434,7 @@ impl MainWindow {
             access: access::AccessState::default(),
             updates: Updater::fixed(UpdateView::not_available(Unavailable::ThisBuild)),
             restart: RestartRequest::default(),
+            shown_update: updates::ShownState::default(),
             update_links: about::AboutLinks::new(record_links),
         }
     }

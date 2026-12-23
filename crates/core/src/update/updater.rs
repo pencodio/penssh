@@ -40,6 +40,7 @@ pub enum UpdateCommand {
     Install,
     SetDaily(bool),
     HideBanner,
+    HideStuck,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,8 +136,8 @@ pub struct UpdateView {
     /// Why the switch could not be saved; it holds until PenSSH quits.
     pub daily_check_error: Option<String>,
     pub banner: Option<UpdateBanner>,
-    /// Files that could not be put back at this start, one sentence each, for the banner
-    /// [`UpdateBanner::LastUpdate`].
+    /// Files that could not be put back at this start, one sentence each: part of the banner
+    /// [`UpdateBanner::LastUpdate`], or a banner of their own when another one or none shows.
     pub stuck: Vec<String>,
 }
 

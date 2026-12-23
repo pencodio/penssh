@@ -1,5 +1,5 @@
 // Design screens: 1.1, 1.1b, 1.1c, 1.1d, 1.1e, 1.1f, 1.1g, 1.1h, 1.1i, 1.1j, 1.2, 1.2b, 1.2c, 1.4, 1.4b, 1.5, 1.5b,
-// 1.6, 1.6b, 1.7, 1.7b, 1.1k, 1.1l, 1.1m, 1.1n, 1.5c, 1.5d, 1.12, 1.12b to 1.12e (every screen of
+// 1.6, 1.6b, 1.7, 1.7b, 1.1k, 1.1l, 1.1m, 1.1n, 1.1o, 1.5c, 1.5d, 1.12, 1.12b to 1.12e (every screen of
 // the main window that `show_screen` can draw).
 
 //! The design-preview and test side of the main window: `show_screen` and the accessors the
@@ -295,6 +295,16 @@ impl MainWindow {
                     to: new,
                     reason: "PenSSH 0.8.0 ended with exit code 3.".to_owned(),
                 }));
+                UpdateState::Idle
+            }
+            "1.1o" => {
+                self.lock_every_key();
+                view.banner = Some(UpdateBanner::Available(new));
+                view.stuck = vec![
+                    "Could not put penssh-cli.exe back: the file is in use. Rename \
+                     penssh-cli.exe.old to penssh-cli.exe by hand."
+                        .to_owned(),
+                ];
                 UpdateState::Idle
             }
             "1.12" => {

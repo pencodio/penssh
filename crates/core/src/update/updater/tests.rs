@@ -17,7 +17,7 @@ use crate::update::http::{HttpError, Watch};
 use crate::update::pending::{Pending, Start, StartBanner, at_start};
 use crate::update::release::{CheckError, LatestRelease, Release, Version};
 use crate::update::state::CheckState;
-use crate::update::swap::replace;
+use crate::update::swap::{StuckFile, replace};
 use crate::update::test_files::{
     Installed, content, new_version, new_zip, old_version, path_in_zip, release_for, zip_of,
 };
@@ -609,4 +609,29 @@ fn the_old_files_stay_until_the_watching_penssh_has_ended() {
     watcher.wait().unwrap();
     wait_until("the clean-up", || !places.pending.exists());
     assert_eq!(installed.leftovers(), Vec::<String>::new());
+}
+
+#[test]
+fn the_files_an_undo_left_can_be_hidden_without_hiding_the_newer_version() {
+    let stuck = StuckFile {
+        name: "LICENSE",
+        reason: "in use".to_owned(),
+    };
+    let start = Start {
+        stuck: vec![stuck],
+        ..Start::default()
+    };
+    let installed = Installed::new();
+    CheckState {
+        newest: Some(new_version()),
+        ..CheckState::default()
+    }
+    .write(&installed.places.check)
+    .unwrap();
+    let mut updater = updater(&installed, &github(), Duration::from_secs(60), start);
+    assert_eq!(updater.view().stuck.len(), 1);
+    updater.send(UpdateCommand::HideStuck);
+    let view = updater.view();
+    assert_eq!(view.stuck, Vec::<String>::new());
+    assert_eq!(view.banner, Some(UpdateBanner::Available(new_version())));
 }

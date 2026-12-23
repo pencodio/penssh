@@ -2482,6 +2482,13 @@ screens.push({
 });
 
 screens.push({
+  number: '1.1o', file: '1.1o-main-update-stuck.html', title: 'Main window · Hosts, an earlier update needs help', size: [900, 600],
+  description: 'Milestone 19: a later start after an undo that could not put every file back. The red banner names the files and stays above the one about a newer version; the x hides it until the next start. At the first start after the undo the sentences are part of 1.1n.',
+  css: MAIN_CSS,
+  body: mainWindow({ search: '', keys: 'none', banner: updateBanner('err', 'An earlier update needs your help.', 'Could not put penssh-cli.exe back: the file is in use. Rename penssh-cli.exe.old to penssh-cli.exe by hand.', '') + updateBanner('info', 'PenSSH 0.8.0 is available.', 'You have 0.7.0.', 'Update…') })
+});
+
+screens.push({
   number: '1.12', file: '1.12-updates.html', title: 'Updates, nothing newer', size: [900, 600],
   description: 'Milestone 19: the Updates dialog after a check that found nothing newer. The check box saves at once. Close is the default.',
   css: MAIN_CSS,

@@ -174,9 +174,13 @@ impl Shared {
     pub fn accept(&self, command: UpdateCommand) -> Option<Job> {
         let mut facts = lock(&self.facts);
         if matches!(facts.state, UpdateState::NotAvailable(_)) {
-            if command == UpdateCommand::HideBanner {
-                facts.last_update = None;
-                facts.stuck.clear();
+            match command {
+                UpdateCommand::HideBanner => {
+                    facts.last_update = None;
+                    facts.stuck.clear();
+                }
+                UpdateCommand::HideStuck => facts.stuck.clear(),
+                _ => {}
             }
             return None;
         }
@@ -220,6 +224,10 @@ impl Shared {
                 facts.daily_check_unsaved = true;
                 facts.daily_check_error = None;
                 Some(Job::save())
+            }
+            UpdateCommand::HideStuck => {
+                facts.stuck.clear();
+                None
             }
             UpdateCommand::HideBanner => {
                 match facts.banner(self.own)? {
