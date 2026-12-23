@@ -40,4 +40,13 @@ pub const APP_NAME: &str = "penssh";
 pub const DISPLAY_NAME: &str = "PenSSH";
 
 /// The version of this build, the same for the app, the command and the control pipe: "0.6.1".
+#[cfg(not(feature = "update-test"))]
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+#[cfg(feature = "update-test")]
+pub const VERSION: &str = match option_env!("PENSSH_TEST_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+#[cfg(all(feature = "update-test", not(debug_assertions)))]
+compile_error!("the feature update-test is only for debug builds");

@@ -6352,7 +6352,12 @@ PenSSH:
 - old to 99.0.0: it runs, all files are new, no leftovers;
 - a zip whose `penssh.exe` is the askpass helper, which ends at once: the old version is back and
   names the reason;
-- a wrong digest: nothing changes.
+- a wrong digest: nothing changes;
+- `penssh open` in the gap between the two versions: one PenSSH runs at the end.
+
+`penssh.exe --update-test-isolation` prints the folders, pipes and mutexes that it would use and
+ends. The test asks this before it starts a PenSSH and stops when one is not its own. The feature
+does not compile without debug assertions (`compile_error!`), so no release or dist build has it.
 
 It opens windows, so it does not run in CI. Because the test server is plain HTTP on this PC, a
 second `#[ignore]` test asks the real GitHub once through WinHTTP and downloads the latest zip.

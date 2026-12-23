@@ -6,7 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
-#[cfg(feature = "design-preview")]
+#[cfg(any(feature = "design-preview", feature = "update-test"))]
 mod dev;
 mod main_window;
 mod sftp;
@@ -29,6 +29,11 @@ pub const SFTP_WINDOW_SIZE: [f32; 2] = [1100.0, 640.0];
 pub const WINDOW_ICON: &[u8] = include_bytes!("../assets/penssh-64.png");
 
 fn main() -> eframe::Result {
+    #[cfg(feature = "update-test")]
+    if dev::update_test::print_isolation_if_asked() {
+        return Ok(());
+    }
+
     #[cfg(feature = "design-preview")]
     {
         let arguments: Vec<String> = std::env::args().collect();

@@ -39,6 +39,8 @@ rfd.workspace = true
 # `--preview <screen> [--screenshot <png>]`: opens a design screen with fixture data
 # (docs/brief.md, "Design first"). Never part of a release build.
 design-preview = []
+# The local test of a whole update: see the feature of penssh-core. Debug builds only.
+update-test = ["penssh-core/update-test"]
 
 [dev-dependencies]
 egui_kittest.workspace = true

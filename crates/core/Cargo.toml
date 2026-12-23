@@ -67,6 +67,10 @@ workspace = true
 # `SftpCommand::DropConnectionForTests`, which cuts a window's connection on purpose so the real
 # transfer tests can check resuming. Never part of a release build.
 test-hooks = []
+# The local test of a whole update (docs/spec.md, Milestone 19, "Tests"; scripts/test-update.ps1).
+# Without its variables it changes nothing, and it does not compile without debug assertions, so no
+# release or dist build can have it.
+update-test = []
 
 [[test]]
 name = "transfer_real"
@@ -75,3 +79,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "delete_real"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "update_real"
+required-features = ["update-test"]

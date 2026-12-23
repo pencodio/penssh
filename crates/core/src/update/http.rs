@@ -114,6 +114,31 @@ impl Address {
     }
 }
 
+/// Where a request for an address is sent.
+struct Endpoint<'a> {
+    host: &'a str,
+    port: u16,
+    flags: u32,
+}
+
+impl Endpoint<'_> {
+    fn of(address: &Address) -> Endpoint<'_> {
+        #[cfg(feature = "update-test")]
+        if let Some(port) = super::local_test::server_port() {
+            return Endpoint {
+                host: "127.0.0.1",
+                port,
+                flags: 0,
+            };
+        }
+        Endpoint {
+            host: &address.host,
+            port: INTERNET_DEFAULT_HTTPS_PORT,
+            flags: WINHTTP_FLAG_SECURE,
+        }
+    }
+}
+
 /// The answer to one request, before its body is read.
 enum Reply<Body> {
     Ok(Body),
@@ -289,15 +314,11 @@ impl Client {
     /// @param headers more header lines, each with its line end; "" for none.
     /// @return the response.
     fn get(&self, address: &Address, headers: &str) -> Result<Response, HttpError> {
-        let host = wide(&address.host);
+        let endpoint = Endpoint::of(address);
+        let host = wide(endpoint.host);
         // SAFETY: the session handle is open; host ends with a zero and lives for the whole call.
         let connection = Handle::new(unsafe {
-            WinHttpConnect(
-                self.session.0,
-                host.as_ptr(),
-                INTERNET_DEFAULT_HTTPS_PORT,
-                0,
-            )
+            WinHttpConnect(self.session.0, host.as_ptr(), endpoint.port, 0)
         })?;
         let method = wide("GET");
         let path = wide(&address.path);
@@ -311,7 +332,7 @@ impl Client {
                 std::ptr::null(),
                 std::ptr::null(),
                 std::ptr::null(),
-                WINHTTP_FLAG_SECURE,
+                endpoint.flags,
             )
         })?;
         request.set_option(
@@ -495,8 +516,8 @@ fn reason(code: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        API_ADDRESS, Address, HttpError, READ_SIZE, Reply, follow_redirects, read_exactly,
-        read_limited, reason,
+        API_ADDRESS, Address, Endpoint, HttpError, READ_SIZE, Reply, WINHTTP_FLAG_SECURE,
+        follow_redirects, read_exactly, read_limited, reason,
     };
     use std::ops::ControlFlow;
 
@@ -653,6 +674,15 @@ mod tests {
         let result = read_limited(100, &mut ten_at_a_time, &mut cancel_after_some);
         assert_eq!(result, Err(HttpError::Cancelled));
         assert_eq!(seen, [0, 10, 20]);
+    }
+
+    #[test]
+    fn a_request_goes_to_its_own_host_over_https() {
+        let address = Address::parse(ZIP).unwrap();
+        let endpoint = Endpoint::of(&address);
+        assert_eq!(endpoint.host, "github.com");
+        assert_eq!(endpoint.port, 443);
+        assert_eq!(endpoint.flags, WINHTTP_FLAG_SECURE);
     }
 
     #[test]

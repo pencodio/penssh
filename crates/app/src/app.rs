@@ -59,6 +59,8 @@ pub struct PensshApp {
     /// The design preview of an SFTP screen draws that window in the main window's place.
     #[cfg(feature = "design-preview")]
     pub root_sftp: Option<SftpWindow>,
+    #[cfg(feature = "update-test")]
+    update_driver: Option<crate::dev::update_test::UpdateDriver>,
     /// Started with `--minimized` (by `penssh ssh`): the first frame minimizes the main window.
     pub minimize_at_start: bool,
     /// Wakes the UI when core changes something (an SFTP window, the agent).
@@ -91,6 +93,8 @@ impl PensshApp {
             restart_slot,
             #[cfg(feature = "design-preview")]
             root_sftp: None,
+            #[cfg(feature = "update-test")]
+            update_driver: None,
             minimize_at_start: false,
             repaint: None,
             _engine: None,
@@ -206,6 +210,8 @@ impl PensshApp {
             restart_slot,
             #[cfg(feature = "design-preview")]
             root_sftp: None,
+            #[cfg(feature = "update-test")]
+            update_driver: crate::dev::update_test::UpdateDriver::start(),
             minimize_at_start: false,
             repaint: Some(ctx.clone()),
             _engine: engine,
@@ -594,6 +600,10 @@ impl eframe::App for PensshApp {
             Some(MainAction::QuitNow) => self.quit_now(&ctx),
             Some(MainAction::OpenSftp(target)) => self.open_sftp(&target),
             None => {}
+        }
+        #[cfg(feature = "update-test")]
+        if let Some(driver) = self.update_driver.as_mut() {
+            driver.follow(&mut self.main);
         }
         self.follow_restart_request(&ctx);
         self.show_sftp_windows(&ctx);

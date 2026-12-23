@@ -9,6 +9,8 @@
 
 mod disk;
 pub mod http;
+#[cfg(feature = "update-test")]
+pub mod local_test;
 mod lock;
 pub mod pending;
 pub mod release;
@@ -59,7 +61,7 @@ impl UpdatePlaces {
     /// @return the places; None in a debug build, which never updates itself, and when
     ///   `LOCALAPPDATA` is not set or the exe is unknown.
     pub fn from_environment() -> Option<UpdatePlaces> {
-        if cfg!(debug_assertions) {
+        if cfg!(debug_assertions) && !is_local_test() {
             return None;
         }
         Some(UpdatePlaces {
@@ -94,6 +96,16 @@ impl UpdatePlaces {
     fn runs_as_app(&self) -> bool {
         self.exe_name().eq_ignore_ascii_case(APP_EXE)
     }
+}
+
+#[cfg(feature = "update-test")]
+fn is_local_test() -> bool {
+    local_test::server_port().is_some()
+}
+
+#[cfg(not(feature = "update-test"))]
+fn is_local_test() -> bool {
+    false
 }
 
 /// Asks GitHub for the latest release and judges the answer.
