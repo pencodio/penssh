@@ -2407,6 +2407,160 @@ screens.push({
   body: sftpWindow({ status: 'connected', bottom: 'queue', queue: deleteQueue })
 });
 
+// ---------------------------------------------------------------- milestone 19
+
+/**
+ * Builds a banner of the Hosts page about an update.
+ * @param {string} kind - 'info', 'ok' or 'err'.
+ * @param {string} title - bold first sentence.
+ * @param {string} detail - the rest.
+ * @param {string} button - label of the button, or ''.
+ * @returns {string} HTML of the banner.
+ */
+function updateBanner(kind, title, detail, button) {
+  var looks = {
+    info: ['note-info" style="border:1px solid #E7E6E0', 'download', '#4E4E4A'],
+    ok: ['note-ok', 'check', '#267A4A'],
+    err: ['note-err', 'warn', '#C2372B']
+  };
+  var look = looks[kind];
+  return '<div class="banner ' + look[0] + '">' + icon(look[1], 16, look[2]) +
+    '<span><b style="font-weight:600">' + title + '</b> ' + detail + '</span><span style="flex:1"></span>' +
+    (button ? '<span class="btn btn-t">' + button + '</span>' : '') +
+    '<span class="btn btn-t btn-i" style="width:24px;background:transparent;border-color:transparent" aria-label="Dismiss">' + icon('x', 14, look[2]) + '</span></div>';
+}
+
+/**
+ * Builds the Updates dialog over the main window.
+ * @param {string} body - HTML between the version line and the daily check box.
+ * @param {string} foot - HTML of the buttons.
+ * @returns {string} HTML of the window.
+ */
+function updatesWindow(body, foot) {
+  return mainWindow({
+    search: '',
+    overlay: dialog({
+      title: 'Updates', icon: icon('download', 20, '#2E54B8'), iconBg: '#E8EEFB', width: 460,
+      body: '<div class="muted">You have PenSSH 0.7.0.</div>' + body +
+        '<div class="check"><span class="box on">' + icon('check', 12) + '</span>Check for updates once a day</div>',
+      foot: foot
+    })
+  });
+}
+
+var RELEASE_LINK = '<a style="color:#2E54B8;font-size:12px">What\'s new on GitHub</a>';
+
+screens.push({
+  number: '1.1k', file: '1.1k-main-update.html', title: 'Main window · Hosts, update available', size: [900, 600],
+  description: 'Milestone 19: a check found a newer release. Update… opens the Updates dialog (1.12b); nothing is downloaded before that. The x hides the banner for this version. Once the update is downloaded the banner reads "PenSSH 0.8.0 is ready to install." with Restart….',
+  css: MAIN_CSS,
+  body: mainWindow({ search: '', banner: updateBanner('info', 'PenSSH 0.8.0 is available.', 'You have 0.7.0.', 'Update…') })
+});
+
+screens.push({
+  number: '1.1l', file: '1.1l-main-help-menu.html', title: 'Main window · Help menu', size: [900, 600],
+  description: 'The Help menu with Check for updates… (milestone 19), which opens the Updates dialog and checks at once.',
+  css: MAIN_CSS,
+  body: mainWindow({
+    search: '', menuOpen: true,
+    overlay: menu([['Check for updates…', '', '', 'download'], ['About PenSSH', '', '', 'info']], 45, 30, 200)
+  })
+});
+
+screens.push({
+  number: '1.1m', file: '1.1m-main-updated.html', title: 'Main window · Hosts, updated', size: [900, 600],
+  description: 'Milestone 19: the first start after an update. The note stays until the x or the next start. All keys are locked, so there is no status bar.',
+  css: MAIN_CSS,
+  body: mainWindow({ search: '', keys: 'none', banner: updateBanner('ok', 'PenSSH was updated to 0.8.0.', '', 'What\'s new') })
+});
+
+screens.push({
+  number: '1.1n', file: '1.1n-main-update-undone.html', title: 'Main window · Hosts, update undone', size: [900, 600],
+  description: 'Milestone 19: the new version did not start, so the old one put its files back and started again. The daily check does not offer that version again; Help > Check for updates… still does.',
+  css: MAIN_CSS,
+  body: mainWindow({ search: '', keys: 'none', banner: updateBanner('err', 'PenSSH 0.8.0 did not start.', 'PenSSH 0.7.0 is back. PenSSH 0.8.0 ended with exit code 3.', 'Release page') })
+});
+
+screens.push({
+  number: '1.12', file: '1.12-updates.html', title: 'Updates, nothing newer', size: [900, 600],
+  description: 'Milestone 19: the Updates dialog after a check that found nothing newer. The check box saves at once. Close is the default.',
+  css: MAIN_CSS,
+  body: updatesWindow(
+    '<div class="note note-ok">' + icon('check', 16, '#267A4A') + '<div>This is the newest version. Last checked 2026-12-23 14:05.</div></div>',
+    '<span class="btn">Check now</span><span style="flex:1"></span><span class="btn btn-p">Close</span>')
+});
+
+screens.push({
+  number: '1.12b', file: '1.12b-updates-available.html', title: 'Updates, a newer version', size: [900, 600],
+  description: 'Milestone 19: a newer version. Download gets the zip and checks it; PenSSH stays usable and restarts only after another click (1.12d).',
+  css: MAIN_CSS,
+  body: updatesWindow(
+    '<div style="display:flex;align-items:baseline;gap:10px"><b style="font-weight:600">PenSSH 0.8.0 is available</b><span class="muted small">9.9 MB</span><span style="flex:1"></span>' + RELEASE_LINK + '</div>' +
+    '<div class="hint">PenSSH downloads it from GitHub, checks it, and asks before it restarts.</div>',
+    '<span style="flex:1"></span><span class="btn">Later</span><span class="btn btn-p">' + icon('download', 14) + 'Download</span>')
+});
+
+screens.push({
+  number: '1.12c', file: '1.12c-updates-downloading.html', title: 'Updates, downloading', size: [900, 600],
+  description: 'Milestone 19: the download. Hide closes the dialog and the download goes on; Cancel drops it. After the last byte the line reads "Checking the download…". A check with no answer yet has the same shape: a spinner and "Checking for updates…".',
+  css: MAIN_CSS,
+  body: updatesWindow(
+    '<div style="display:flex;flex-direction:column;gap:6px"><div style="display:flex"><span>Downloading PenSSH 0.8.0…</span><span style="flex:1"></span><span class="muted">4.2 MB of 9.9 MB</span></div>' +
+    '<div style="height:6px;border-radius:3px;background:#EFEEE8;overflow:hidden"><i style="display:block;height:100%;width:42%;background:#2E54B8"></i></div></div>',
+    '<span class="btn">Cancel</span><span style="flex:1"></span><span class="btn btn-p">Hide</span>')
+});
+
+screens.push({
+  number: '1.12d', file: '1.12d-updates-ready.html', title: 'Updates, ready to install', size: [900, 600],
+  description: 'Milestone 19: downloaded and checked. Restart now replaces the files and restarts PenSSH; with SFTP windows open 1.5c or 1.5d asks first. While the files are replaced both buttons are off and Restart now reads "Installing…".',
+  css: MAIN_CSS,
+  body: updatesWindow(
+    '<div><b style="font-weight:600">PenSSH 0.8.0 is ready to install</b></div>' +
+    '<div class="note note-info" style="font-size:12px">' + icon('info', 16, '#6B6B66') + '<div>Restarting locks every key, and programs ask again before they use a profile. Terminals that are already connected stay open.</div></div>' +
+    '<div class="hint">If you quit PenSSH before restarting here, the update is downloaded again next time.</div>',
+    '<span style="flex:1"></span><span class="btn">Later</span><span class="btn btn-p">Restart now</span>')
+});
+
+screens.push({
+  number: '1.12e', file: '1.12e-updates-failed.html', title: 'Updates, failed', size: [900, 600],
+  description: 'Milestone 19: a check, download or install that failed, with the reason. Nothing was changed. Release page opens the release on GitHub. Try again repeats the step that failed.',
+  css: MAIN_CSS,
+  body: updatesWindow(
+    '<div class="note note-err">' + icon('warn', 16, '#C2372B') + '<div><b style="font-weight:600">PenSSH 0.8.0 was not installed.</b> The download does not match the SHA-256 that GitHub gives for it, so it was thrown away.</div></div>',
+    '<span class="btn">Release page</span><span style="flex:1"></span><span class="btn">Close</span><span class="btn btn-p">Try again</span>')
+});
+
+/**
+ * Builds the question before the restart of an update.
+ * @param {string} body - HTML of the body.
+ * @returns {string} HTML of the window.
+ */
+function restartWindow(body) {
+  return mainWindow({
+    search: '',
+    overlay: dialog({
+      title: 'Restart PenSSH to update?', icon: icon('warn', 20, '#C2372B'), iconBg: '#FBEAE7', width: 440,
+      body: body,
+      foot: '<span class="btn btn-dp">Restart</span><span style="flex:1"></span><span class="btn btn-p">Cancel</span>'
+    })
+  });
+}
+
+screens.push({
+  number: '1.5c', file: '1.5c-restart-busy.html', title: 'Restart for an update with transfers running', size: [900, 600],
+  description: 'Milestone 19: 1.5 for Restart now of an update, with its own title, button and hint. Cancel is the default and keeps the downloaded update.',
+  css: MAIN_CSS,
+  body: restartWindow(quitBody.replace('Quitting pauses', 'Restarting pauses'))
+});
+
+screens.push({
+  number: '1.5d', file: '1.5d-restart-open.html', title: 'Restart for an update with SFTP windows open', size: [900, 600],
+  description: 'Milestone 19: 1.5b for Restart now of an update. The SFTP windows are not opened again after the restart. Cancel is the default.',
+  css: MAIN_CSS,
+  body: restartWindow('<div>These SFTP windows are open:</div>' +
+    '<div class="code" style="display:flex;flex-direction:column;gap:2px">web-01<br>storage</div>' +
+    '<div class="hint">Restarting closes them.</div>')
+});
 // ---------------------------------------------------------------- write
 
 /**

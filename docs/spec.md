@@ -5470,7 +5470,7 @@ After this milestone:
   start.
 
 Nothing about SSH, SFTP, the agent, access control or the generated ssh config changes for the
-user. Left for later: an installer, an updater (PenDevo's "replace in place"), winget or Scoop.
+user. Left for later: an installer, an updater (planned in Milestone 19), winget or Scoop.
 
 Needs M8 (packaging) and M11 (the command, Add to PATH). Changes screens 1.7e and 1.7f and adds
 1.7g.
@@ -5940,3 +5940,349 @@ icon.
   (terminal request, SFTP action, Edit profile, New profile with the copy and nothing saved, the
   two clipboard texts, Delete… asks and Cancel closes it, Delete removes); Copy ssh command is
   off for a profile without a key.
+
+## Milestone 19: PenSSH updates itself
+
+Asked by the owner on 2026-12-23: PenSSH downloads the new release zip, checks it, replaces its
+own files and restarts; no code signing, the check is against GitHub's release metadata; it looks
+for updates every day.
+
+After this milestone:
+- PenSSH asks GitHub once a day whether a newer release exists and shows a banner when one does;
+  Help > Check for updates… asks at once;
+- Download gets the zip, checks its size and SHA-256 and keeps it in memory;
+- Restart now replaces the files next to `penssh.exe`, starts the new version and watches it. If
+  the new version does not start, the old files go back and the old version starts again.
+
+Left out: release channels, delta updates, a background service, an installer, opening the SFTP
+windows again after the restart. The first version with the updater must be installed by hand
+(README, upgrade): the versions before it cannot update themselves.
+
+**Trust limit**: whoever can publish or change a release in `pencodio/penssh` on GitHub decides
+what every updating PenSSH runs; the SHA-256 check only catches a damaged, cut or swapped download.
+
+Needs M8 (packaging) and M17 (the flat zip, the copy of the command). Learned from PenDevo's
+updater: the swap by renaming, the watch by the old version, the release rules. Not taken: its
+manifest file (GitHub gives size and digest), its list of things to start again, its launch
+counting. Adds screens 1.1k to 1.1n, 1.5c, 1.5d and 1.12 to 1.12e.
+
+### Decisions
+
+- **Two clicks, Download then Restart now**: a download can take minutes, and PenSSH must not
+  close by itself while the user works.
+- **WinHTTP through `windows-sys`** (already used, 0.61; add the features `Win32_Networking` and
+  `Win32_Networking_WinHttp`), not `ureq`. WinHTTP adds no crate and no licence, uses Windows'
+  certificate store and TLS updates, and follows the system proxy including PAC and automatic
+  detection. `ureq` 3.5.2 would need less `unsafe`, but brings rustls and its root certificates,
+  and reads only a fixed proxy (`ProxyServer`) from the registry. All WinHTTP calls sit in one
+  file.
+- **SHA-256 with `sha2` 0.11**, already in `Cargo.lock` through russh; it becomes a direct
+  dependency of `penssh-core`.
+- **The zip stays in memory** (about 10 MB) until the restart. No file waits on disk between the
+  check and the install, and nothing has to be cleaned up.
+- **The old version watches the new one.** It needs nothing new from later releases: the control
+  pipe's `Status` answer already has the version and process id
+  (`crates/core/src/other_programs/control/messages.rs:118`).
+- **The daily check has a switch**, in the Updates dialog and not in Settings: the Settings
+  dialog already fills the smallest window (screen 1.7).
+- **Not available** in a debug build (`cfg!(debug_assertions)`, as
+  `CommandPlaces::from_environment`, `crates/core/src/other_programs/settings_rows.rs:208`), and
+  in a PenSSH without `THIRD-PARTY-NOTICES.html` next to it: only the zip has that file, so a
+  release build from source never replaces itself.
+
+### The check (core, new `crates/core/src/update/`)
+
+One thread of its own, "penssh-update", does every check, download and install; the UI sends
+commands and reads a snapshot. PenSSH does not wait for it when it quits, except during an
+install.
+
+When: a check is due when the daily check is on, the last good check is 24 hours old or more (or
+there is none), and the last try is at least 1 hour old. The thread looks 10 s after the start and
+then at least once an hour, by the clock on the wall, so a PC that slept is handled. A saved time
+in the future counts as "never". Check for updates… and Check now ignore these times.
+
+Request: `GET https://api.github.com/repos/pencodio/penssh/releases/latest` with
+`Accept: application/vnd.github+json` and `User-Agent: PenSSH`, no cookies, no token. GitHub sees
+the PC's internet address, as with any web request; PenSSH sends no version, user, machine or
+profile data.
+
+The answer is used only when all of this holds:
+- `draft` and `prerelease` are false; `tag_name` is `v` and three plain numbers;
+- the version is higher than the running one, compared number by number (0.10.0 is higher than
+  0.9.0). The same or a lower version means "nothing newer"; PenSSH never goes back to a lower one;
+- exactly one asset is named `penssh-<version>-windows-x64.zip`, its `browser_download_url` is
+  exactly `https://github.com/pencodio/penssh/releases/download/v<version>/<name>`, its `size` is
+  1 byte to 64 MiB, and its `digest` is `sha256:` and 64 hex digits. **No digest means no
+  install.**
+
+State: `%LOCALAPPDATA%\penssh\update\check.json`, written with `file_write::write_replacing`
+(`crates/core/src/file_write.rs:11`): `last_ok`, `last_try` (Unix seconds), `newest` (the version
+last found, so the banner shows at start without a request) and `hidden` (the version whose banner
+the user closed). A file that is missing or cannot be read means "never checked". The switch is
+`[updates] daily_check` in `settings.toml`, default true, saved through `SettingsChange`
+(`crates/core/src/settings.rs:215`).
+
+A daily check that fails stays quiet and is tried again after an hour. A check the user asked for
+shows the reason (1.12e, title "Could not check for updates."):
+- no connection: "GitHub could not be reached: <reason>. Check the internet connection and try
+  again."
+- HTTP 403 or 429: "GitHub limits how often this internet address may ask. Try again in an hour."
+- another status: "GitHub answered with HTTP <status>. Try again later."
+- an unusable answer: "GitHub's answer could not be read."
+- a newer release that breaks a rule above: "PenSSH <version> is out, but it cannot be installed
+  from here: <reason>." with Release page. No digest gives the reason "GitHub gives no SHA-256 for
+  its zip".
+
+### HTTP rules (`update/http.rs`)
+
+- HTTPS only, TLS 1.2 or newer, certificate errors are never ignored.
+- WinHTTP's own redirects are off; PenSSH follows them itself. The API request follows none. The
+  download starts at `github.com` and follows at most 3, each to an `https` address on
+  `github.com` or a host that ends in `.githubusercontent.com` (today
+  `release-assets.githubusercontent.com`). Anything else ends with "The download was sent to an
+  unexpected address."
+- System proxy: `WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY`. A proxy that asks for a password fails with
+  the HTTP status.
+- Limits: the API answer 1 MiB; the download exactly the asset's `size`, stopped at the first
+  byte too many. Timeouts: 10 s to resolve, connect and send, 30 s without data.
+- Cancel is looked at between reads. The dialog reacts at once, and the thread drops the
+  connection at the next read or timeout.
+
+### Download and verify
+
+Download (1.12b) asks GitHub again first, so size and digest are current. If a newer version
+came out meanwhile, that one is downloaded and named. Then: the zip into memory, its size, its
+SHA-256, and a full read of the zip (names, sizes, CRC).
+
+The zip must hold these seven files in its one top folder `penssh-<version>-windows-x64/`, each
+once: `penssh.exe`, `penssh-cli.exe`, `penssh-askpass.exe`, `LICENSE`, `LICENSES/e-sh-MIT.txt`,
+`LICENSES/Noto-fonts-OFL.txt`, `THIRD-PARTY-NOTICES.html`. PenSSH looks these names up and never
+builds a path from a name in the zip. Other entries are ignored. The seven files together may
+unpack to 256 MiB at most, counted while reading.
+
+Errors (1.12e, title "PenSSH <version> was not installed."):
+- "The download does not match the SHA-256 that GitHub gives for it, so it was thrown away."
+- "The download was cut off." / "The download is larger than GitHub says."
+- "The zip has no <name>." / "The zip cannot be read: <reason>." / "The zip unpacks to too much
+  data."
+
+### Replacing the files (`update/swap.rs`)
+
+Restart now does this on the update thread, while PenSSH still runs, so a failure closes nothing:
+1. Checks: the exe is named `penssh.exe`; this PenSSH answers on its own control pipe
+   (`ask_blocking`, `crates/core/src/other_programs/control.rs:612`) with its own process id, since
+   without that the new version could not be watched; a probe file can be made in the folder.
+2. Each new file is written next to the old one as `<name>.new` and flushed to disk.
+3. An `<name>.old` left by an earlier update is deleted. If one is still in use, the update stops.
+4. `%LOCALAPPDATA%\penssh\update\pending.json` is written: `from`, `to`, `app_dir`, `watcher_pid`
+   (this process) and `failed` (none yet).
+5. Per file, `<name>` is renamed to `<name>.old` and `<name>.new` to `<name>`. Windows allows this
+   for a running exe, so a running `penssh-cli.exe` or `penssh-askpass.exe` is no obstacle and
+   keeps running from its `.old` file. **`penssh.exe` goes last**, so a new `penssh.exe` means
+   everything is in place. A rename refused because the file is open (error 5, 32 or 33, an
+   antivirus for example) is tried 5 times, 100 ms apart.
+
+When any step fails, the files already moved go back, the `.new` files and `pending.json` are
+deleted, and PenSSH runs on:
+- "PenSSH cannot write to its own folder, <folder>: <reason>. Move the folder to a place you can
+  write to, or unpack the new version by hand." PenSSH never asks for administrator rights.
+- "<name>.old from an earlier update is still in use. Close the terminals that use penssh and try
+  again."
+- "PenSSH runs as <file name>, not as penssh.exe, so it cannot replace itself."
+- "PenSSH's control pipe does not answer. Quit PenSSH, start it again and try again."
+- "Could not replace <name>: <reason>."
+
+While the files are replaced (about a second) closing the main window is ignored.
+
+The copy of the command in `%LOCALAPPDATA%\penssh\cli` needs nothing here: the new version makes
+it again at its start (`command_copy::install`,
+`crates/core/src/other_programs/command_copy.rs:112`), and after an undo the old version does.
+
+### Restart and watch (`update/restart.rs`)
+
+After the replacement the app closes as `quit_now` does (`crates/app/src/app.rs:378`): layouts
+saved, transfers paused, copies of edited files removed, keys wiped. `main()` then does the rest
+after `eframe::run_native` returned (`crates/app/src/main.rs:79`), when the engine and its pipes
+are gone:
+1. Wait until the control pipe is free (at most 10 s): a new PenSSH that finds the pipe answering
+   only brings the old one to the front and ends (`front_running_penssh`, `main.rs:95`).
+2. Start the new `penssh.exe` on its own (the flags of `start_app`, `crates/cli/src/main.rs:56`;
+   that code moves to core and both use it).
+3. Ask the control pipe for `Status` every 250 ms. The new version **has started** when `version`
+   is `to`, and the same process id still answers 3 s later. Who started it does not matter: a
+   `penssh open` may have been quicker.
+4. It **has not started** when Windows cannot start it, when the started process ended and no
+   PenSSH answers within 10 s after that, or when 120 s pass (an antivirus may read a new exe
+   slowly).
+
+Started: the old process ends. Not started: the old process ends the process it started, writes
+the reason to `failed` in `pending.json`, puts every `.old` file back (`penssh.exe` first; a new
+file that cannot be deleted is renamed to `<name>.bad`), starts `penssh.exe` again and ends.
+Reasons: "PenSSH <to> ended with exit code <code>.", "PenSSH <to> did not finish starting in 120
+seconds.", "Windows could not start PenSSH <to>: <reason>."
+
+### At each start (power loss, clean-up)
+
+After the check for a running PenSSH and before the window, PenSSH reads `pending.json`. Without
+one, or when `app_dir` is another folder, nothing happens. Otherwise:
+- **own version is `to`**: updated. Banner 1.1m. A thread waits until `watcher_pid` has ended
+  (`ProcessExit`, `crates/core/src/other_programs/process_exit.rs:27`), then deletes the `.old`,
+  `.new` and `.bad` files of the seven names, and last `pending.json`. A file still in use keeps
+  `pending.json` for the next start, marked so that the banner does not show again. The `.old`
+  files stay until the watch ended, because an undo needs them.
+- **own version is `from`, with `failed`**: undone. `.old` files that are still there go back.
+  Banner 1.1n; `hidden` becomes `to`; the same clean-up.
+- **own version is `from`, without `failed`**: the PC went off during the replacement. The `.old`
+  files go back, then the clean-up. Banner like 1.1n: "The update to PenSSH <to> was interrupted.
+  PenSSH <from> is still installed."
+- **another version**: the user unpacked one by hand. Only the clean-up.
+
+Two rare cases need the user, and the guide says how to fix them. If the power fails in the moment
+between the two renames of `penssh.exe`, there is only `penssh.exe.old`: rename it back. If it
+fails after the replacement and the new version also cannot start, no old process is left to undo
+it: unpack a release by hand.
+
+### Restart safety
+
+Nothing is downloaded, replaced or restarted without a click. Restart now with SFTP windows open
+asks first, with the counts of the quit dialogs (`PensshApp::ask_before_quitting`,
+`crates/app/src/app.rs:350`): 1.5c with work left, 1.5d without. With none open, the click is
+enough. Cancel keeps the download.
+
+What the restart does to:
+- **transfers**: as Quit: they pause, and the note 1.1h offers them after the restart. Compress,
+  extract, copy, move and delete jobs stop;
+- **files open for editing**: as Quit: counted in 1.5c; their copies are deleted, and later saves
+  are not uploaded;
+- **unlocked keys**: wiped, never handed to the new process; the user unlocks them again;
+- **terminals and programs**: connected `ssh` sessions go on. An `ssh` that still needs the agent
+  or a password fails and must be run again. Grants "until PenSSH closes" end, and waiting access
+  requests are dropped;
+- **SFTP windows**: closed, not opened again.
+
+A new version must read the data files of the one before it, and must not write them in a way the
+one before cannot read: an undo gives them back to the old version.
+
+### Screens
+
+- **Help menu** (1.1l): "Check for updates…" opens Updates and checks at once, then "About PenSSH".
+- **Banners on Hosts**, under the existing ones (`crates/app/src/main_window/hosts.rs:182`-`:206`),
+  one at a time:
+  - 1.1k "PenSSH <version> is available. You have <own>." with Update…, which opens 1.12b. Once
+    downloaded: "PenSSH <version> is ready to install." with Restart…, which opens 1.12d. The x
+    hides the banner for this version for good; the Help menu still offers it.
+  - 1.1m "PenSSH was updated to <version>." with What's new.
+  - 1.1n "PenSSH <to> did not start. PenSSH <from> is back. <reason>" with Release page.
+- **Updates dialog**: "You have PenSSH <own>.", the state, and the check box "Check for updates
+  once a day", which saves at once.
+  - checking: a spinner and "Checking for updates…", button Close;
+  - 1.12 nothing newer: "This is the newest version. Last checked <date and time>."; Check now,
+    Close (default);
+  - 1.12b newer: version, size, "What's new on GitHub"; Later, Download (default);
+  - 1.12c downloading: the bytes and a bar; Cancel, Hide (default). Then "Checking the download…";
+  - 1.12d ready: Later, Restart now (default). While installing both are off and Restart now reads
+    "Installing…";
+  - 1.12e failed: Release page, Close, Try again (default). A failed install is tried again with
+    the zip in memory, a failed download from the start;
+  - not available: "Updates are not available in this build." or "This PenSSH was not installed
+    from the release zip, so it cannot update itself."; no check box, no daily check, only Close.
+- Escape does what Close, Later or Hide does. A download goes on while the dialog is closed; when
+  it ends the banner changes and no dialog opens by itself.
+- The links open `https://github.com/pencodio/penssh/releases/tag/v<version>`, built from the
+  checked version and never taken from the answer, with `local::open_url`
+  (`crates/core/src/local.rs:543`).
+- Sizes use `format_size` (`crates/core/src/transfer/queue/view.rs:285`); counts of 1,000 and more
+  in 1.5c have the comma (`group_thousands`, `view.rs:217`).
+
+### Rules for every later release
+
+An installed PenSSH updates with its own old code, so each release must keep to these rules. They
+go into `docs/release.md`; `scripts/check-package.ps1` already checks the zip's file list:
+1. The repository stays `pencodio/penssh`, public. Tags are `v` and three numbers. Releases for
+   users are published as the latest.
+2. The zip keeps its name, its top folder and the seven files. A new version must run without any
+   other file, because an old updater does not copy it.
+3. The control pipe keeps its name and answers `Status` with `version` and `pid`.
+4. The new version reads `pending.json` as written here and cleans up.
+
+### Core API for the UI
+
+- `penssh_core::VERSION`, used where the app, the command and the control pipe use
+  `CARGO_PKG_VERSION` today (`crates/app/src/main_window/menus.rs:109`,
+  `crates/cli/src/commands.rs:43`, `crates/core/src/other_programs/mod.rs:300`).
+- `Updater::start(places, notify)`, `Updater::view() -> UpdateView` (own version, state, newest,
+  last check, daily switch, banner) and `Updater::send(UpdateCommand)`: `Check`, `Download`,
+  `Cancel`, `Install`, `SetDaily(bool)`, `HideBanner`.
+- After a good install the state is `Installed(RestartPlan)`; the app closes and hands the plan to
+  `main()`, which calls `update::restart::run(plan)`.
+- `Updater::fixed(view)` for fixtures and tests: it starts no thread and no request.
+
+### Secrets
+
+None. The update files hold versions, times, a folder and a process id. The new process gets no
+key, password or argument from the old one.
+
+### Tests
+
+Core, unit:
+- versions: higher, same, lower, 0.10.0 over 0.9.0, bad tags; draft and prerelease;
+- the answer: a saved real answer of GitHub; no zip, two zips, no digest, another algorithm, a
+  wrong address, size 0 and too large;
+- due times: never, 23 and 24 hours, one hour after a failure, a time in the future, switched off;
+- redirects: allowed hosts, `http`, `github.com.evil.example`, a fourth hop;
+- verify: wrong size, wrong SHA-256, a missing file, an unpacked size that lies, extra entries
+  and `..` names ignored;
+- the replacement in a temporary folder, with a running copy of `ping.exe` as one of the exes: all
+  seven replaced; a failure at each file puts everything back; an `.old` in use stops before any
+  change; a folder without write access;
+- the start: each case of "At each start", and an interrupted replacement after every rename;
+- the watch, with a fake start, pipe and clock: started, started by somebody else, ended at once,
+  gone within 3 s, never answers; the undo.
+
+UI (`ui_tests/updates.rs`): the Help line; the buttons of each state send their command; both
+buttons are off while installing; Restart now with an SFTP window open asks, Cancel keeps the
+download, Restart installs; closing is ignored while installing; the x hides the banner.
+
+The whole path on this PC, without a release: a feature `update-test` of `penssh-core` (never in a
+release build, like `test-hooks`) allows updates in a debug build, takes the server from
+`PENSSH_UPDATE_TEST_URL` (only `http://127.0.0.1:<port>`), the version from
+`PENSSH_TEST_VERSION` at build time, and, only while that server is set, clicks Download and
+Restart now by itself. CI builds with every feature, so without these variables it changes
+nothing. `scripts/test-update.ps1` builds this source twice (its own version and 99.0.0) and runs
+the `#[ignore]` test `crates/core/tests/update_real.rs`. The test serves a release from a local
+server, with its own `APPDATA`, `LOCALAPPDATA` and pipe suffix, so it never touches the user's
+PenSSH:
+- old to 99.0.0: it runs, all files are new, no leftovers;
+- a zip whose `penssh.exe` is the askpass helper, which ends at once: the old version is back and
+  names the reason;
+- a wrong digest: nothing changes.
+
+It opens windows, so it does not run in CI. Because the test server is plain HTTP on this PC, a
+second `#[ignore]` test asks the real GitHub once through WinHTTP and downloads the latest zip.
+
+By hand (owner), with real releases: install the first version with the updater, publish the next
+one, then update with an SFTP upload running, with a key unlocked, and with a terminal connected;
+look at whether the new window comes to the front, and what SmartScreen and the antivirus say.
+
+### Questions for the owner
+
+1. After the first release with the updater, publish a small one right away to try a real update?
+   Recommended: yes. Otherwise the first real update is the next normal release.
+2. Turn on immutable releases for the repository on GitHub (a published release can then not be
+   changed)? Recommended: yes. Otherwise a published zip can still be replaced, and PenSSH would
+   take the replaced one.
+
+### Steps
+
+Each step needs the one before it, and only one agent runs tests at a time.
+1. Core, the check: `update/http.rs`, `update/release.rs`, `update/state.rs`, the setting,
+   `VERSION`, the `sha2` and WinHTTP features (Opus).
+2. Core, the files: `update/verify.rs`, `update/swap.rs`, `update/pending.rs`, the start cases
+   (Opus).
+3. Core and `main.rs`, the restart: `update/restart.rs`, the update thread and its API,
+   `start_app` in core, the wiring in `app.rs` (Opus).
+4. UI: Help line, banners, Updates dialog, 1.5c and 1.5d, previews, UI tests (Sonnet).
+5. The local end-to-end test: the `update-test` feature, `scripts/test-update.ps1`,
+   `update_real.rs` (Opus).
+6. Docs: README (upgrade), a guide page, `docs/release.md` with the release rules, CHANGELOG
+   (penssh-docs, Sonnet).

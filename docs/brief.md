@@ -191,10 +191,11 @@ big).
   `SftpEvent` shape, listing, mkdir, rename, recursive delete, realpath, cancel (the 64 KB
   upload/download loops are replaced); in `connection.rs`, host, port, user, auth, jump chain,
   keepalive. Read `ui/sftp_tab.rs` for behaviour only; penssh's egui UI is written anew.
-- Not taken: RDP, VNC, built-in terminal and PTY, tunnels, X11, scripts, recording, updater,
-  `age` secrets, command palette, e-sh's egui fonts, theme and widgets, and crates penssh does not
-  need (egui_dock, alacritty_terminal, portable-pty, des, image, age, nucleo-matcher, reqwest,
-  semver, arboard).
+- Not taken: RDP, VNC, built-in terminal and PTY, tunnels, X11, scripts, recording, e-sh's
+  updater (PenSSH gets its own, docs/spec.md, Milestone 19), `age` secrets,
+  command palette, e-sh's egui fonts, theme and widgets, and crates penssh does not need
+  (egui_dock, alacritty_terminal, portable-pty, des, image, age, nucleo-matcher, reqwest, semver,
+  arboard).
 - External programs the app runs (not ours): `ssh.exe` (Windows OpenSSH), `wt.exe` / `pwsh` /
   `powershell`; on the server, the `sftp` subsystem, `tar`/`mkdir` for the tar stream and, for compress
   and extract (milestone 12), `sh`, `tar`, `gzip`, `zip`, `unzip` and `kill`. No PuTTY or
