@@ -30,6 +30,7 @@ pub mod ssh;
 pub mod terminal;
 pub mod time;
 pub mod transfer;
+pub mod update;
 pub mod window_layout;
 
 /// The app's name for per-user folders, pipes and the exe (`%APPDATA%\penssh`).

@@ -81,6 +81,9 @@ zip = { version = "9.9.0", default-features = false, features = [
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 # Passphrases are wiped from memory after use.
 zeroize = "1.9"
+# The SHA-256 of a downloaded release (docs/spec.md, Milestone 19): the version russh already
+# builds.
+sha2 = "0.11"
 # The Browse… file picker of Edit profile.
 rfd = { version = "0.15", default-features = false }
 # The app icon and version info in penssh.exe, as pendevo does it.

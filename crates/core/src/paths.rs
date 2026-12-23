@@ -75,6 +75,13 @@ pub fn queue_dir() -> Option<PathBuf> {
     local_data_dir().map(|dir| dir.join("queue"))
 }
 
+/// When PenSSH last looked for an update: `%LOCALAPPDATA%\penssh\update\check.json`.
+///
+/// @return the file path, or None when `LOCALAPPDATA` is not set.
+pub fn update_check_file() -> Option<PathBuf> {
+    local_data_dir().map(|dir| dir.join("update").join("check.json"))
+}
+
 /// The profile store: `%APPDATA%\penssh\profiles.toml`.
 ///
 /// @return the file path, or None when `APPDATA` is not set.

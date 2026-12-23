@@ -6216,6 +6216,19 @@ go into `docs/release.md`; `scripts/check-package.ps1` already checks the zip's 
 - After a good install the state is `Installed(RestartPlan)`; the app closes and hands the plan to
   `main()`, which calls `update::restart::run(plan)`.
 - `Updater::fixed(view)` for fixtures and tests: it starts no thread and no request.
+- From step 1, for the update thread:
+  - `update::release::Version` (`parse`, `own`, ordered, prints as "0.7.0") and `Release`
+    (`version`, `zip_url`, `size`, `sha256`). Only `release::judge` makes a `Release`, so one that
+    exists passed every rule;
+  - `update::http::Client::new()`, `update::check(&client, own, watch)` giving
+    `LatestRelease::NothingNewer` or `Newer(Release)`, and `client.download(&release, watch)`
+    giving the zip with its size checked, not its SHA-256. `watch` gets the bytes received so far
+    and returns `ControlFlow::Break(())` to cancel, which ends in `HttpError::Cancelled`. A client
+    stays on the thread that made it;
+  - `CheckError` and `HttpError` print the texts of 1.12e;
+  - `update::state::CheckState` (`read`, `write`, `is_due`, `banner_version`) with
+    `paths::update_check_file()`;
+  - `settings::read_daily_check(path)` and `settings::save_daily_check(path, on)`.
 
 ### Secrets
 
