@@ -54,12 +54,12 @@ fn the_about_links_open_the_notices_file_or_the_project_page() {
     assert_eq!(harness.state().about.note, None);
 
     harness
-        .get_by_label("github.com/trananhmanh89/penssh")
+        .get_by_label("github.com/pencodio/penssh")
         .click();
     harness.run_steps(STEPS);
     assert_eq!(
         harness.state().about.recorded[1],
-        OpenTarget::Url("https://github.com/trananhmanh89/penssh".to_owned())
+        OpenTarget::Url("https://github.com/pencodio/penssh".to_owned())
     );
     assert_eq!(harness.state().about.recorded.len(), 2);
     std::fs::remove_dir_all(&folder).unwrap();

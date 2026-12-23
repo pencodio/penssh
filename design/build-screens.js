@@ -1022,7 +1022,7 @@ var aboutBody =
   '<div style="display:flex;flex-direction:column;gap:4px"><div>Version 0.1.0 · MIT License · © 2026 trananhmanh89</div>' +
   '<div class="muted small">An SSH profile manager and two-pane SFTP client for Windows.</div></div>' +
   '<div class="note note-info" style="font-size:12px;display:block">Contains code based on e-sh (github.com/Nexetry/e-sh), Copyright (c) 2026 Nexetry, MIT License. Built with egui (MIT or Apache-2.0). Fonts: Noto Sans, SIL Open Font License 1.1.</div>' +
-  '<div style="display:flex;gap:14px;font-size:12px"><a style="color:#2E54B8">Third-party licences</a><a style="color:#2E54B8">github.com/trananhmanh89/penssh</a></div>';
+  '<div style="display:flex;gap:14px;font-size:12px"><a style="color:#2E54B8">Third-party licences</a><a style="color:#2E54B8">github.com/pencodio/penssh</a></div>';
 
 /**
  * Builds the body of the Unlock key dialog.

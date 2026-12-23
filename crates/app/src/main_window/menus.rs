@@ -134,7 +134,7 @@ impl MainWindow {
                     }
                     let project = pen::link(
                         ui,
-                        "github.com/trananhmanh89/penssh",
+                        "github.com/pencodio/penssh",
                         theme.body(12.0),
                         theme.primary,
                     );

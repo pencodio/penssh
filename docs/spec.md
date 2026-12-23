@@ -1588,7 +1588,7 @@ penssh-0.1.0-windows-x64\
 ### About dialog links (screens 1.4, 1.4b)
 
 `about_dialog` (`crates/app/src/main_window/mod.rs:812`) draws "Third-party licences" and
-"github.com/trananhmanh89/penssh" as plain coloured text (`mod.rs:851`, `:854`); screen 1.4
+"github.com/pencodio/penssh" as plain coloured text (`mod.rs:851`, `:854`); screen 1.4
 shows them as links. They become links:
 
 - Both: pointing-hand cursor and underline on hover; one click acts once.
@@ -1597,7 +1597,7 @@ shows them as links. They become links:
   `penssh_core::local::open_with_app` (`crates/core/src/local.rs:476`). Missing: a warning note
   under the links (screen 1.4b): "THIRD-PARTY-NOTICES.html is not next to penssh.exe. It comes
   in the release zip." (A `cargo run` build, or an exe copied alone.)
-- "github.com/trananhmanh89/penssh": opens `https://github.com/trananhmanh89/penssh` in the
+- "github.com/pencodio/penssh": opens `https://github.com/pencodio/penssh` in the
   default browser through a new core function `penssh_core::local::open_url(url)`
   (`ShellExecuteExW`, verb "open", `SEE_MASK_FLAG_NO_UI`); it accepts only `https://` URLs.
   The app passes only this fixed URL.

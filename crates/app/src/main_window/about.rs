@@ -11,7 +11,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 pub const NOTICES_FILE: &str = "THIRD-PARTY-NOTICES.html";
 
 /// The project page the second link opens.
-pub const PROJECT_URL: &str = "https://github.com/trananhmanh89/penssh";
+pub const PROJECT_URL: &str = "https://github.com/pencodio/penssh";
 
 /// The note of screen 1.4b: the notices file is not next to the exe.
 pub const MISSING_NOTE: &str =
