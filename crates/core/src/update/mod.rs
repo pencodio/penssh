@@ -4,17 +4,20 @@
 //! `http.rs` holds every WinHTTP call, `release.rs` decides whether GitHub's answer may be used,
 //! `state.rs` keeps when PenSSH last asked. `verify.rs` checks the download, `swap.rs` replaces
 //! the files and puts them back, `pending.rs` holds the note about it and the work at each start,
-//! `disk.rs` the single file operations, `lock.rs` the mutex between two PenSSH.
+//! `disk.rs` the single file operations, `lock.rs` the mutex between two PenSSH. `updater.rs` is
+//! what the app uses, `restart.rs` what the old PenSSH does after its window closed.
 
 mod disk;
 pub mod http;
 mod lock;
 pub mod pending;
 pub mod release;
+pub mod restart;
 pub mod state;
 pub mod swap;
 #[cfg(test)]
 mod test_files;
+pub mod updater;
 pub mod verify;
 
 use std::path::{Path, PathBuf};
@@ -53,8 +56,12 @@ pub struct UpdatePlaces {
 impl UpdatePlaces {
     /// The places of the running PenSSH.
     ///
-    /// @return the places, or None when `LOCALAPPDATA` is not set or the exe is unknown.
+    /// @return the places; None in a debug build, which never updates itself, and when
+    ///   `LOCALAPPDATA` is not set or the exe is unknown.
     pub fn from_environment() -> Option<UpdatePlaces> {
+        if cfg!(debug_assertions) {
+            return None;
+        }
         Some(UpdatePlaces {
             exe: std::env::current_exe().ok()?,
             pending: crate::paths::update_pending_file()?,

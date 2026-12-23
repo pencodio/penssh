@@ -3,6 +3,7 @@
 //! ssh` keeps its request open for the whole ssh session (up to days), so the gate waits this way
 //! instead of asking Windows every few milliseconds whether the ssh still runs.
 
+use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
 use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
@@ -35,10 +36,15 @@ impl ProcessExit {
     /// @param pid the process id.
     /// @return the wait, or None when the process does not run or Windows refuses.
     pub fn open(pid: u32) -> Option<ProcessExit> {
+        ProcessExit::try_open(pid).ok()
+    }
+
+    /// [`ProcessExit::open`] with the error of Windows: 87 when no such process runs.
+    pub fn try_open(pid: u32) -> io::Result<ProcessExit> {
         // SAFETY: a plain call; the returned handle is owned below.
         let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
         if raw.is_null() {
-            return None;
+            return Err(io::Error::last_os_error());
         }
         // SAFETY: `raw` is a valid process handle that nothing else owns.
         let process = unsafe { OwnedHandle::from_raw_handle(raw) };
@@ -46,11 +52,11 @@ impl ProcessExit {
         // SAFETY: no security attributes and no name: plain pointers that may be null.
         let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
         if event.is_null() {
-            return None;
+            return Err(io::Error::last_os_error());
         }
         // SAFETY: `event` is a valid event handle that nothing else owns.
         let stop_event = unsafe { OwnedHandle::from_raw_handle(event) };
-        Some(ProcessExit {
+        Ok(ProcessExit {
             process,
             stop_event,
         })

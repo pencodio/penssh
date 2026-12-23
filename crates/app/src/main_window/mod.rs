@@ -46,12 +46,13 @@ use penssh_core::profiles::watch::{CHECK_INTERVAL, ConfigToWatch, FileChange, Fi
 use penssh_core::profiles::{FieldErrors, ProfileFields};
 use penssh_core::ssh::plan::HostRef;
 use penssh_core::terminal::{TerminalCommand, TerminalKind};
+use penssh_core::update::updater::{Unavailable, UpdateView, Updater};
 use penssh_core::window_layout::HostColumns;
 
 use crate::main_window::config_open::ConfigOpen;
 use crate::main_window::folder_terminal::{TerminalReport, TerminalWait};
 use crate::main_window::key_field::KeyBox;
-use crate::main_window::quit::{BusyWindow, QuitAnswer};
+use crate::main_window::quit::{BusyWindow, QuitAnswer, RestartRequest};
 use crate::main_window::settings::{SettingsDialog, SettingsSaver};
 use crate::main_window::ssh_setup::SshSetup;
 use crate::ui::dialog::{self, Badge, Head};
@@ -259,6 +260,9 @@ pub struct MainWindow {
     programs: OtherPrograms,
     /// What the prompts of other programs show and what the user is typing in them.
     access: access::AccessState,
+    /// PenSSH's own updates (docs/spec.md, Milestone 19); not available for the fixtures.
+    pub updates: Updater,
+    pub restart: RestartRequest,
 }
 
 impl MainWindow {
@@ -418,6 +422,8 @@ impl MainWindow {
             places: Places::in_memory(PlacesData::default()),
             programs: OtherPrograms::inactive(),
             access: access::AccessState::default(),
+            updates: Updater::fixed(UpdateView::not_available(Unavailable::ThisBuild)),
+            restart: RestartRequest::default(),
         }
     }
 

@@ -14,7 +14,7 @@ use crate::ui::pen::{self, Button, ButtonKind};
 use crate::ui::theme::theme;
 
 /// What one SFTP window still has to do.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BusyWindow {
     /// The profile or host name: "web-01".
     pub title: String,
@@ -24,6 +24,26 @@ pub struct BusyWindow {
     pub archives: usize,
     /// Files open for editing.
     pub editing: usize,
+}
+
+/// The SFTP windows that closing PenSSH would close.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenWork {
+    /// The windows with work left.
+    Busy(Vec<BusyWindow>),
+    /// The titles of all windows: none has anything left to do.
+    Idle(Vec<String>),
+}
+
+/// Restart now of the Updates dialog, between the dialog and the app.
+#[derive(Debug, Default)]
+pub struct RestartRequest {
+    /// Restart now was clicked: the app installs, or asks `question` first.
+    pub clicked: bool,
+    /// What to ask before the restart (screens 1.5c and 1.5d); Cancel sets it to None.
+    pub question: Option<OpenWork>,
+    /// The question was answered with Restart.
+    pub confirmed: bool,
 }
 
 /// What the user chose when quitting with work left.

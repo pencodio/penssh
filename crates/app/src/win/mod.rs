@@ -130,3 +130,22 @@ fn own_windows(title: &str) -> Vec<windows_sys::Win32::Foundation::HWND> {
     unsafe { EnumWindows(Some(look), &raw mut search as LPARAM) };
     search.found
 }
+
+/// Shows a Windows message box and waits for OK: for the time when PenSSH has no window.
+pub fn show_warning(title: &str, text: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MessageBoxW,
+    };
+
+    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
+    let (title, text) = (wide(title), wide(text));
+    // SAFETY: both texts end with a zero and live for the whole call; no window owns the box.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONWARNING | MB_SETFOREGROUND,
+        );
+    }
+}

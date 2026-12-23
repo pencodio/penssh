@@ -6144,9 +6144,11 @@ waits at most 30 s. When the time is up nothing is touched and the note stays: t
 the undo say so, a start looks again the next time. A mutex left by a process that died is taken
 over, because the files and the note say what is left to do.
 
-The undo starts only after the process that was started has ended. When a file could not go back,
-the old process has no window left, so it shows the sentences in a Windows message box before it
-ends.
+The undo starts only after the process that was started has ended. If it cannot be ended within
+10 s, no file goes back. When a file could not go back, the old process has no window left, so it
+shows the reason and the sentences in a Windows message box before it ends. It starts `penssh.exe`
+again before that, unless that is still the new one: it would fail again, and while it runs the
+user cannot rename the files by hand.
 
 ### At each start (power loss, clean-up)
 
@@ -6238,12 +6240,33 @@ go into `docs/release.md`; `scripts/check-package.ps1` already checks the zip's 
 - `penssh_core::VERSION`, used where the app, the command and the control pipe use
   `CARGO_PKG_VERSION` today (`crates/app/src/main_window/menus.rs:109`,
   `crates/cli/src/commands.rs:43`, `crates/core/src/other_programs/mod.rs:300`).
-- `Updater::start(places, notify)`, `Updater::view() -> UpdateView` (own version, state, newest,
-  last check, daily switch, banner) and `Updater::send(UpdateCommand)`: `Check`, `Download`,
-  `Cancel`, `Install`, `SetDaily(bool)`, `HideBanner`.
-- After a good install the state is `Installed(RestartPlan)`; the app closes and hands the plan to
-  `main()`, which calls `update::restart::run(plan)`.
-- `Updater::fixed(view)` for fixtures and tests: it starts no thread and no request.
+- From step 3, in `update::updater`, for the UI:
+  - `look_at_start()` runs `at_start`; `main()` calls it before the window and gives the result to
+    `Updater::start(found, notify)`, which also starts the clean-up. The handle is
+    `MainWindow::updates`;
+  - `Updater::view() -> UpdateView`: `own`, `state`, `newest`, `last_check`, `daily_check`,
+    `daily_check_error` (the switch could not be saved), `banner` and `stuck` (sentences for the
+    banner about the last update);
+  - `UpdateState`: `NotAvailable(ThisBuild | NotFromZip)`, `Idle` (nothing checked since the start:
+    send `Check`), `Checking`, `NothingNewer`, `Newer { version, size }`, `Downloading { version,
+    received, size }`, `Verifying`, `Ready`, `Installing`, `Installed(RestartPlan)` and
+    `Failed(UpdateFailure)` with `title()`, `reason`, `retry()` (the command of Try again) and
+    `version` (for Release page);
+  - `UpdateBanner`, one at a time: `Ready`, then `LastUpdate(StartBanner)`, then `Available`.
+    `HideBanner` hides the one that shows;
+  - `Updater::send(UpdateCommand)`: `Check`, `Download`, `Cancel`, `Install`, `SetDaily(bool)`,
+    `HideBanner`. It never waits, the view changes at once, and a command that does not fit the
+    state does nothing. `Check` with a zip in memory shows `Ready` again and asks nothing; there is
+    no daily check then either;
+  - `Updater::fixed(view)` for fixtures and tests starts no thread and no request, and `sent()`
+    lists its commands.
+- From step 3, in the app: Restart now sets `MainWindow::restart.clicked`, it does not send
+  `Install`. The app then sends it, or sets `restart.question` to the SFTP windows (`OpenWork::Busy`
+  for 1.5c, `OpenWork::Idle` for 1.5d). Restart in that dialog sets `restart.confirmed`; Cancel sets
+  `restart.question` to None. The app ignores closing while installing, and closes and hands the
+  plan to `main()` when the state is `Installed`.
+- `main()` calls `update::restart::run(&plan)` after the window is gone and shows the sentences it
+  returns in a message box.
 - From step 1, for the update thread:
   - `update::release::Version` (`parse`, `own`, ordered, prints as "0.7.0") and `Release`
     (`version`, `zip_url`, `size`, `sha256`). Only `release::judge` makes a `Release`, so one that
@@ -6259,14 +6282,12 @@ go into `docs/release.md`; `scripts/check-package.ps1` already checks the zip's 
   - `settings::read_daily_check(path)` and `settings::save_daily_check(path, on)`.
 - From step 2, for the update thread and `main()`:
   - `UpdatePlaces::from_environment()`: the running exe, `pending.json`, `check.json` and the name
-    of the mutex;
+    of the mutex; None in a debug build;
   - `update::verify::verify(&release, bytes)` giving a `VerifiedZip`, which nothing else makes;
   - `update::swap::replace(&places, &zip, own, own_pipe_answers)` giving the `Pending` that was
     written, for the restart plan. `own_pipe_answers` asks the control pipe and is true when this
     process id answered; it is called before anything is written;
-  - `update::swap::undo(&places, &pending, reason)` writes `failed` and puts the files back; it
-    gives a sentence for each thing it could not do. The process of the new version must have
-    ended before;
+  - the undo is private to `update::restart`;
   - `update::pending::at_start(&places, own)` giving `banner` (`Updated`, `Undone`,
     `Interrupted`), `stuck` (files that could not be put back) and `clean_up`. Call it before the
     copy of the command is made. `clean_up.run()` waits for nothing: wait for

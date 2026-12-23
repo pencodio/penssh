@@ -87,7 +87,7 @@ fn stuck_text(stuck: &[StuckFile]) -> String {
 /// @param own the running version.
 /// @param own_pipe_answers asks PenSSH's control pipe for `Status` and says whether this very
 ///   process answered; without that nobody could watch the new version start.
-/// @return the note that was written, for [`undo`]; or why nothing was replaced.
+/// @return the note that was written, for the undo; or why nothing was replaced.
 pub fn replace(
     places: &UpdatePlaces,
     zip: &VerifiedZip,
@@ -160,30 +160,55 @@ pub(super) fn replace_on(
     Ok(pending)
 }
 
-/// Puts the old files back after the new version did not start. When the new `penssh.exe` cannot
-/// be moved away, or the old one is gone, every file stays new. After an error with another file
-/// the rest still goes back, and the start of the old version tries again. The process of the new
-/// version should have ended.
-///
-/// @param places the files of the update.
-/// @param pending the note that [`replace`] returned.
-/// @param reason why the new version did not start, as the banner says it.
-/// @return what could not be done, one sentence each; empty when everything is back.
-pub fn undo(places: &UpdatePlaces, pending: &Pending, reason: &str) -> Vec<String> {
+/// How an undo ended.
+pub(super) struct Undone {
+    /// What could not be done, one sentence each; empty when everything is back.
+    pub problems: Vec<String>,
+    /// `penssh.exe` is not the new version any more.
+    pub old_app_is_back: bool,
+}
+
+impl Undone {
+    fn stays_new(problems: Vec<String>) -> Undone {
+        Undone {
+            problems,
+            old_app_is_back: false,
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn undo(places: &UpdatePlaces, pending: &Pending, reason: &str) -> Vec<String> {
     undo_on(&WindowsDisk, places, pending, reason)
 }
 
-/// [`undo`] on any disk.
+#[cfg(test)]
 pub(super) fn undo_on(
     disk: &dyn Disk,
     places: &UpdatePlaces,
     pending: &Pending,
     reason: &str,
 ) -> Vec<String> {
+    undo_files_on(disk, places, pending, reason).problems
+}
+
+/// Puts the old files back after the new version did not start. When the new `penssh.exe` cannot
+/// be moved away, or the old one is gone, every file stays new. After an error with another file
+/// the rest still goes back, and the start of the old version tries again. The process of the new
+/// version must have ended.
+///
+/// @param pending the note that [`replace`] returned.
+/// @param reason why the new version did not start, as the banner says it.
+pub(super) fn undo_files_on(
+    disk: &dyn Disk,
+    places: &UpdatePlaces,
+    pending: &Pending,
+    reason: &str,
+) -> Undone {
     let Some(_lock) = places.lock_files() else {
-        return vec![
+        return Undone::stays_new(vec![
             "The old files were not put back: another PenSSH is still working on them.".to_owned(),
-        ];
+        ]);
     };
     let folder = AppFolder::new(places.app_dir(), disk);
     let old_app_is_there = folder.old_file(APP_EXE).is_file();
@@ -193,7 +218,10 @@ pub(super) fn undo_on(
         Err(_) => false,
     };
     if dealt_with {
-        return Vec::new();
+        return Undone {
+            problems: Vec::new(),
+            old_app_is_back: true,
+        };
     }
     let failed = Pending {
         failed: Some(reason.to_owned()),
@@ -210,11 +238,14 @@ pub(super) fn undo_on(
              hand."
                 .to_owned(),
         );
-        return problems;
+        return Undone::stays_new(problems);
     }
     let stuck = folder.put_all_back();
     problems.extend(stuck.iter().map(StuckFile::to_string));
-    problems
+    Undone {
+        problems,
+        old_app_is_back: stuck.iter().all(|file| file.name != APP_EXE),
+    }
 }
 
 /// The folder of `penssh.exe`.

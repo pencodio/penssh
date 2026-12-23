@@ -53,6 +53,7 @@ fn main() -> eframe::Result {
     if !start_minimized && front_running_penssh() {
         return Ok(());
     }
+    let last_update = penssh_core::update::updater::look_at_start();
     // Before the window exists, so it opens where it was left, without a jump.
     let layout = window_layout::LayoutStart::read();
     let mut viewport = window_layout::placed_builder(
@@ -76,16 +77,30 @@ fn main() -> eframe::Result {
         clipboard_shortcuts: false,
         ..Default::default()
     };
-    eframe::run_native(
+    let restart_slot = app::RestartSlot::default();
+    let app_restart_slot = restart_slot.clone();
+    let result = eframe::run_native(
         penssh_core::DISPLAY_NAME,
         options,
         Box::new(move |creation_context| {
             ui::fonts::install(&creation_context.egui_ctx);
-            let mut app = app::PensshApp::load(&creation_context.egui_ctx, layout);
+            let mut app = app::PensshApp::load(
+                &creation_context.egui_ctx,
+                layout,
+                last_update,
+                app_restart_slot,
+            );
             app.minimize_at_start = start_minimized;
             Ok(Box::new(app))
         }),
-    )
+    );
+    if let Some(plan) = restart_slot.take() {
+        let problems = penssh_core::update::restart::run(&plan);
+        if !problems.is_empty() {
+            win::show_warning(penssh_core::DISPLAY_NAME, &problems.join("\n\n"));
+        }
+    }
+    result
 }
 
 /// Asks a PenSSH that already has the control pipe to bring its main window to the front.

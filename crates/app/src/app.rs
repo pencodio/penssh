@@ -2,6 +2,8 @@
 //! window of its own (a deferred egui viewport, `sftp_viewport`), so it repaints on its own. The
 //! app also remembers where its windows were (`window_layout`).
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
@@ -15,16 +17,22 @@ use penssh_core::places::Places;
 use penssh_core::sftp::Side;
 use penssh_core::ssh::plan::HostRef;
 use penssh_core::transfer::journal::Instances;
+use penssh_core::update::restart::RestartPlan;
+use penssh_core::update::updater::{FoundAtStart, UpdateCommand, UpdateState, Updater};
 use penssh_core::window_layout::{SavedWindow, WindowKind};
 
 use crate::main_window::folder_terminal::TerminalOrigin;
-use crate::main_window::quit::BusyWindow;
+use crate::main_window::quit::{BusyWindow, OpenWork};
 use crate::main_window::{Banner, MainAction, MainWindow};
 use crate::sftp::clipboard::Clipboard;
 use crate::sftp::window::{SftpAction, SftpWindow};
 use crate::sftp_viewport::{EventSender, SftpEvent, SftpViewport};
 use crate::win::clipboard::WindowsClipboard;
 use crate::window_layout::{LayoutStart, PlacedWindow, WindowPlaces};
+
+/// Where the app leaves the plan of an installed update for `main()`, which carries it out once
+/// the app is gone.
+pub type RestartSlot = Rc<Cell<Option<RestartPlan>>>;
 
 /// Everything the app shows.
 pub struct PensshApp {
@@ -46,6 +54,8 @@ pub struct PensshApp {
     /// The user answered Quit in the 1.5 dialog (or nothing was left to stop): the next close
     /// request of the main window goes through.
     quit_confirmed: bool,
+    installing: bool,
+    restart_slot: RestartSlot,
     /// The design preview of an SFTP screen draws that window in the main window's place.
     #[cfg(feature = "design-preview")]
     pub root_sftp: Option<SftpWindow>,
@@ -66,6 +76,7 @@ impl PensshApp {
     #[cfg(any(test, feature = "design-preview"))]
     pub fn with_fixtures() -> PensshApp {
         let (sftp_sender, sftp_events) = channel();
+        let restart_slot = RestartSlot::default();
         PensshApp {
             main: MainWindow::with_fixtures(),
             sftp_windows: Vec::new(),
@@ -77,6 +88,8 @@ impl PensshApp {
             opened: 0,
             clipboard: Clipboard::new(),
             quit_confirmed: false,
+            installing: false,
+            restart_slot,
             #[cfg(feature = "design-preview")]
             root_sftp: None,
             minimize_at_start: false,
@@ -89,8 +102,15 @@ impl PensshApp {
     ///
     /// @param ctx the egui context, redrawn when the agent changes.
     /// @param layout the window positions `main()` read, and where the main window was placed.
+    /// @param last_update what `main()` found about the last update.
+    /// @param restart_slot where the plan of an installed update goes.
     /// @return the app.
-    pub fn load(ctx: &egui::Context, layout: LayoutStart) -> PensshApp {
+    pub fn load(
+        ctx: &egui::Context,
+        layout: LayoutStart,
+        last_update: FoundAtStart,
+        restart_slot: RestartSlot,
+    ) -> PensshApp {
         // The lock time and the default terminal; the old keys.toml gives its lock time once.
         let settings = penssh_core::settings::read_at_start(
             penssh_core::paths::settings_file().as_deref(),
@@ -154,6 +174,11 @@ impl PensshApp {
             ));
             main.set_other_programs(programs);
         }
+        let repaint = ctx.clone();
+        main.updates = Updater::start(
+            last_update,
+            Arc::new(move || repaint.request_repaint_of(egui::ViewportId::ROOT)),
+        );
         // The journals of earlier runs are read on a thread of their own.
         let instances = engine
             .as_ref()
@@ -178,6 +203,8 @@ impl PensshApp {
             opened: 0,
             clipboard: Clipboard::with_system(Box::new(WindowsClipboard)),
             quit_confirmed: false,
+            installing: false,
+            restart_slot,
             #[cfg(feature = "design-preview")]
             root_sftp: None,
             minimize_at_start: false,
@@ -343,29 +370,63 @@ impl PensshApp {
             .collect()
     }
 
+    fn open_work(&self, ctx: &egui::Context) -> Option<OpenWork> {
+        let busy = self.busy_windows(ctx.input(|input| input.time));
+        if !busy.is_empty() {
+            return Some(OpenWork::Busy(busy));
+        }
+        let titles = self.open_window_titles();
+        (!titles.is_empty()).then_some(OpenWork::Idle(titles))
+    }
+
     /// Asks before quitting when SFTP windows are open: 1.5 when any has work left, else 1.5b.
     ///
     /// @param ctx the egui context of the main window.
     /// @return true when a dialog opened; false when no SFTP window is open, so PenSSH may quit.
     fn ask_before_quitting(&mut self, ctx: &egui::Context) -> bool {
-        let busy = self.busy_windows(ctx.input(|input| input.time));
-        if !busy.is_empty() {
-            self.main.ask_quit(busy);
-            return true;
+        match self.open_work(ctx) {
+            Some(OpenWork::Busy(windows)) => self.main.ask_quit(windows),
+            Some(OpenWork::Idle(titles)) => self.main.ask_quit_open(titles),
+            None => return false,
         }
-        let titles = self.open_window_titles();
-        if titles.is_empty() {
-            return false;
-        }
-        self.main.ask_quit_open(titles);
         true
+    }
+
+    fn follow_restart_request(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.main.restart.confirmed)
+            && self.main.restart.question.take().is_some()
+        {
+            self.main.updates.send(UpdateCommand::Install);
+        }
+        if std::mem::take(&mut self.main.restart.clicked) {
+            self.main.restart.question = self.open_work(ctx);
+            if self.main.restart.question.is_none() {
+                self.main.updates.send(UpdateCommand::Install);
+            }
+        }
+    }
+
+    fn follow_install(&mut self, ctx: &egui::Context) {
+        let state = self.main.updates.view().state;
+        self.installing = matches!(state, UpdateState::Installing { .. });
+        if self.installing && ctx.input(|input| input.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        if let UpdateState::Installed(plan) = state {
+            self.restart_slot.set(Some(plan));
+            if !self.quit_confirmed {
+                self.quit_now(ctx);
+                // A minimized window has no other reason to take the Close.
+                ctx.request_repaint();
+            }
+        }
     }
 
     /// Quits, or asks first when SFTP windows are open (screens 1.5 and 1.5b).
     ///
     /// @param ctx the egui context of the main window.
     fn quit(&mut self, ctx: &egui::Context) {
-        if !self.ask_before_quitting(ctx) {
+        if !self.installing && !self.ask_before_quitting(ctx) {
             self.quit_now(ctx);
         }
     }
@@ -376,6 +437,9 @@ impl PensshApp {
     ///
     /// @param ctx the egui context of the main window.
     fn quit_now(&mut self, ctx: &egui::Context) {
+        if self.installing {
+            return;
+        }
         self.quit_confirmed = true;
         self.store_layouts_on_close();
         self.sftp_windows.clear();
@@ -479,6 +543,7 @@ impl eframe::App for PensshApp {
     /// @param _frame the eframe frame.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.follow_start_and_front_requests(ctx);
+        self.follow_install(ctx);
         for open in &self.sftp_windows {
             open.follow_undrawn(ctx, &self.sftp_sender);
         }
@@ -497,7 +562,7 @@ impl eframe::App for PensshApp {
         self.track_main_window(&ctx, now);
         self.follow_sftp_events();
         // Closing the main window with SFTP windows open asks first, like File > Quit.
-        if ctx.input(|input| input.viewport().close_requested()) {
+        if !self.installing && ctx.input(|input| input.viewport().close_requested()) {
             if self.quit_confirmed || !self.ask_before_quitting(&ctx) {
                 // The close goes through: this is the last frame.
                 self.store_layouts_on_close();
@@ -514,6 +579,7 @@ impl eframe::App for PensshApp {
             Some(MainAction::OpenSftp(target)) => self.open_sftp(&target),
             None => {}
         }
+        self.follow_restart_request(&ctx);
         self.show_sftp_windows(&ctx);
         self.deliver_terminal_reports();
     }

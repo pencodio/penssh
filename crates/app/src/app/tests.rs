@@ -2,6 +2,10 @@
 
 use super::*;
 use crate::main_window::MainDialog;
+use penssh_core::update::UpdatePlaces;
+use penssh_core::update::pending::Pending;
+use penssh_core::update::release::Version;
+use penssh_core::update::updater::{Unavailable, UpdateView};
 use penssh_core::window_layout::WindowLayout;
 
 #[test]
@@ -199,6 +203,147 @@ fn quitting_with_an_sftp_window_open_asks_first() {
     let commands = quit_frame(&mut app);
     assert!(!commands.contains(&egui::ViewportCommand::Close));
     assert_eq!(app.main.dialog, Some(MainDialog::QuitBusy));
+}
+
+fn update_view(state: UpdateState) -> UpdateView {
+    UpdateView {
+        state,
+        ..UpdateView::not_available(Unavailable::ThisBuild)
+    }
+}
+
+fn new_version() -> Version {
+    Version::parse("9.8.7").expect("a version")
+}
+
+fn plan() -> RestartPlan {
+    let folder = std::path::PathBuf::from(r"C:\no such folder");
+    RestartPlan {
+        places: UpdatePlaces {
+            exe: folder.join("penssh.exe"),
+            pending: folder.join("pending.json"),
+            check: folder.join("check.json"),
+            lock: String::new(),
+        },
+        pending: Pending {
+            from: Version::parse("9.8.0").expect("a version"),
+            to: new_version(),
+            app_dir: folder,
+            watcher_pid: 1,
+            failed: None,
+            shown: false,
+        },
+    }
+}
+
+/// Runs one whole frame, as eframe does for a window that is shown.
+fn whole_frame(app: &mut PensshApp, close_requested: bool) -> Vec<egui::ViewportCommand> {
+    let ctx = egui::Context::default();
+    crate::ui::fonts::install(&ctx);
+    let mut input = egui::RawInput::default();
+    if close_requested {
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events
+            .push(egui::ViewportEvent::Close);
+    }
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut output = ctx.run_ui(input, |ui| {
+        eframe::App::logic(app, ui.ctx(), &mut frame);
+        eframe::App::ui(app, ui, &mut frame);
+    });
+    output.textures_delta.clear();
+    output
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .map(|viewport| viewport.commands.clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn closing_is_ignored_while_the_files_are_replaced() {
+    let id = egui::ViewportId::from_hash_of("sftp-installing");
+    let mut app = app_with_windows(&[id]);
+    app.main.updates = Updater::fixed(update_view(UpdateState::Installing {
+        version: new_version(),
+    }));
+    let commands = whole_frame(&mut app, true);
+    assert!(commands.contains(&egui::ViewportCommand::CancelClose));
+    assert_eq!(app.main.dialog, None, "nothing is asked either");
+    assert!(!quit_frame(&mut app).contains(&egui::ViewportCommand::Close));
+    assert_eq!(app.main.dialog, None);
+    app.quit_now(&egui::Context::default());
+    assert!(!app.quit_confirmed);
+    assert_eq!(app.sftp_windows.len(), 1);
+}
+
+#[test]
+fn an_installed_update_quits_as_quit_does_and_leaves_the_plan_for_main() {
+    let id = egui::ViewportId::from_hash_of("sftp-installed");
+    let mut app = app_with_windows(&[id]);
+    let slot = app.restart_slot.clone();
+    app.main.updates = Updater::fixed(update_view(UpdateState::Ready {
+        version: new_version(),
+    }));
+    assert!(!whole_frame(&mut app, false).contains(&egui::ViewportCommand::Close));
+    assert!(!app.quit_confirmed, "a ready update waits for the user");
+
+    app.main.updates = Updater::fixed(update_view(UpdateState::Installed(plan())));
+    assert!(whole_frame(&mut app, false).contains(&egui::ViewportCommand::Close));
+    assert!(app.quit_confirmed);
+    assert!(app.sftp_windows.is_empty());
+    assert_eq!(app.main.dialog, None);
+    let commands = whole_frame(&mut app, true);
+    assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
+    drop(app);
+    assert_eq!(slot.take(), Some(plan()));
+}
+
+#[test]
+fn restart_now_asks_first_only_when_sftp_windows_are_open() {
+    let restart = |app: &mut PensshApp| {
+        app.main.restart.clicked = true;
+        whole_frame(app, false);
+    };
+    let ready = || {
+        Updater::fixed(update_view(UpdateState::Ready {
+            version: new_version(),
+        }))
+    };
+    let mut app = PensshApp::with_fixtures();
+    app.main.updates = ready();
+    whole_frame(&mut app, false);
+    assert_eq!(app.main.updates.sent(), []);
+    restart(&mut app);
+    assert_eq!(app.main.updates.sent(), [UpdateCommand::Install]);
+
+    let id = egui::ViewportId::from_hash_of("sftp-restart");
+    let mut app = app_with_windows(&[id]);
+    app.main.updates = ready();
+    restart(&mut app);
+    assert_eq!(
+        app.main.restart.question,
+        Some(OpenWork::Idle(vec!["web-01".to_owned()]))
+    );
+    assert_eq!(app.main.updates.sent(), []);
+    app.main.restart.question = None;
+    app.main.restart.confirmed = true;
+    whole_frame(&mut app, false);
+    assert_eq!(app.main.updates.sent(), [], "the question was cancelled");
+
+    for open in &app.sftp_windows {
+        open.with_window(|window| {
+            window.change_core_snapshot(|snapshot| snapshot.busy.running = 1);
+        });
+    }
+    restart(&mut app);
+    assert!(matches!(app.main.restart.question, Some(OpenWork::Busy(_))));
+    app.main.restart.confirmed = true;
+    whole_frame(&mut app, false);
+    assert_eq!(app.main.updates.sent(), [UpdateCommand::Install]);
+    assert_eq!(app.main.restart.question, None);
 }
 
 /// Runs one frame of the start and front logic.
