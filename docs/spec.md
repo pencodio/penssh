@@ -6095,8 +6095,10 @@ deleted, and PenSSH runs on:
 - "PenSSH's control pipe does not answer. Quit PenSSH, start it again and try again."
 - "Could not replace <name>: <reason>."
 - "The update of the PenSSH in <folder> is not finished. Start that PenSSH once, then try again."
-  There is one `pending.json` for all folders: a note for another folder that still exists is not
-  written over, unless it only waits for the clean-up.
+  There is one `pending.json` for all folders: a note for another folder that still has a
+  `penssh.exe` or `penssh.exe.old` is not written over, unless it only waits for the clean-up.
+- "<path of pending.json> cannot be read: <reason>. Delete that file, then try again." Only a
+  missing note means that no update is under way.
 - "An earlier update is not undone yet. Could not put <name> back: <reason>. Rename <name>.old to
   <name> by hand." When `from` of the note is the running version, its files go back before the
   `.old` files are deleted, and the update is refused when one cannot.
@@ -6134,6 +6136,8 @@ seconds.", "Windows could not start PenSSH <to>: <reason>."
 
 When the new `penssh.exe` cannot be moved away, the undo stops there and all seven files stay new:
 the two versions are never mixed. If that version starts later after all, it counts as updated.
+The same holds when `penssh.exe.old` is gone: "penssh.exe.old is missing, so the old files were not
+put back. Unpack a release by hand."
 Replacing, undoing, repairing at a start and cleaning up hold one named mutex, because the old and
 the new PenSSH are two processes: `Global\penssh-update-<user>`, with the test pipe suffix. Each
 waits at most 30 s. When the time is up nothing is touched and the note stays: the replacement and

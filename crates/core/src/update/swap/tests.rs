@@ -663,3 +663,63 @@ fn a_start_of_the_old_version_waits_for_the_undo_of_the_other_process() {
     installed.assert_all("old", "after both");
     assert_eq!(installed.leftovers(), Vec::<String>::new());
 }
+
+#[test]
+fn a_note_for_a_folder_without_a_penssh_does_not_block_updates_for_ever() {
+    let mine = Installed::new();
+    let other = Installed::new();
+    replace(&other.places, &new_zip(), old_version(), &answers).unwrap();
+    let mut places = mine.places.clone();
+    places.pending = other.places.pending.clone();
+    std::fs::remove_file(other.file("penssh.exe")).unwrap();
+    let error = replace(&places, &new_zip(), old_version(), &answers).unwrap_err();
+    assert!(
+        matches!(error, SwapError::UnfinishedElsewhere(_)),
+        "its penssh.exe.old can still go back"
+    );
+    std::fs::remove_file(other.file("penssh.exe.old")).unwrap();
+    replace(&places, &new_zip(), old_version(), &answers).unwrap();
+    mine.assert_all("new", "the other PenSSH was moved away");
+}
+
+#[test]
+fn an_undo_without_the_old_penssh_exe_mixes_nothing_and_says_so() {
+    let installed = Installed::new();
+    let pending = replace(&installed.places, &new_zip(), old_version(), &answers).unwrap();
+    std::fs::remove_file(installed.file("penssh.exe.old")).unwrap();
+    assert_eq!(
+        undo(&installed.places, &pending, "It ended."),
+        [
+            "penssh.exe.old is missing, so the old files were not put back. Unpack a release by \
+             hand."
+        ]
+    );
+    installed.assert_all("new", "nothing went back");
+}
+
+#[test]
+fn a_note_that_cannot_be_read_stops_the_replacement_and_names_the_file() {
+    let installed = Installed::new();
+    let note = &installed.places.pending;
+    std::fs::create_dir_all(note.parent().unwrap()).unwrap();
+    let refused = || {
+        let error = replace(&installed.places, &new_zip(), old_version(), &answers).unwrap_err();
+        assert!(matches!(error, SwapError::UnreadableNote { .. }));
+        installed.assert_all("old", "refused");
+        assert_eq!(installed.leftovers(), Vec::<String>::new());
+        error.to_string()
+    };
+    std::fs::write(note, "{ half").unwrap();
+    assert_eq!(
+        refused(),
+        format!(
+            "{} cannot be read: the file is damaged. Delete that file, then try again.",
+            note.display()
+        )
+    );
+    std::fs::remove_file(note).unwrap();
+    std::fs::create_dir(note).unwrap();
+    refused();
+    std::fs::remove_dir(note).unwrap();
+    replace(&installed.places, &new_zip(), old_version(), &answers).unwrap();
+}

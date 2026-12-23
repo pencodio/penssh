@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use super::disk::{Disk, Target, WindowsDisk, remove_patiently, rename_patiently};
-use super::pending::{Pending, finish, unfinished_elsewhere};
+use super::pending::{Note, Pending, finish, unfinished_elsewhere};
 use super::release::Version;
 use super::verify::VerifiedZip;
 use super::{APP_EXE, FILES, UpdatePlaces};
@@ -49,6 +49,9 @@ pub enum SwapError {
         "The update of the PenSSH in {0} is not finished. Start that PenSSH once, then try again."
     )]
     UnfinishedElsewhere(String),
+    /// `pending.json` is there, so an update may be unfinished, but it does not say which.
+    #[error("{path} cannot be read: {reason}. Delete that file, then try again.")]
+    UnreadableNote { path: String, reason: String },
     /// Old files of an earlier update still cannot go back.
     #[error("An earlier update is not undone yet.{}", stuck_text(.0))]
     NotUndone(Vec<StuckFile>),
@@ -109,11 +112,17 @@ pub(super) fn replace_on(
         return Err(SwapError::PipeSilent);
     }
     let _lock = places.lock_files().ok_or(SwapError::Busy)?;
-    if let Some(other) = unfinished_elsewhere(places) {
-        return Err(SwapError::UnfinishedElsewhere(other.display().to_string()));
-    }
+    let note = Note::read(&places.pending).map_err(|error| SwapError::UnreadableNote {
+        path: places.pending.display().to_string(),
+        reason: io_reason(&error),
+    })?;
     let folder = AppFolder::new(places.app_dir(), disk);
-    folder.finish_earlier_undo(places, own)?;
+    if let Some(note) = &note {
+        if let Some(other) = unfinished_elsewhere(places, note) {
+            return Err(SwapError::UnfinishedElsewhere(other.display().to_string()));
+        }
+        folder.finish_earlier_undo(places, &note.pending, own)?;
+    }
     folder.check_all_there()?;
     let pending = Pending {
         from: own,
@@ -152,8 +161,8 @@ pub(super) fn replace_on(
 }
 
 /// Puts the old files back after the new version did not start. When the new `penssh.exe` cannot
-/// be moved away, it stops there and every file stays new. After an error with another file the
-/// rest still goes back, and the start of the old version tries again. The process of the new
+/// be moved away, or the old one is gone, every file stays new. After an error with another file
+/// the rest still goes back, and the start of the old version tries again. The process of the new
 /// version should have ended.
 ///
 /// @param places the files of the update.
@@ -177,9 +186,11 @@ pub(super) fn undo_on(
         ];
     };
     let folder = AppFolder::new(places.app_dir(), disk);
-    let dealt_with = match Pending::read(&places.pending) {
-        Some(note) => !note.is_same_update(pending),
-        None => !folder.old_file(APP_EXE).is_file(),
+    let old_app_is_there = folder.old_file(APP_EXE).is_file();
+    let dealt_with = match Note::read(&places.pending) {
+        Ok(Some(note)) => !note.pending.is_same_update(pending),
+        Ok(None) => !old_app_is_there,
+        Err(_) => false,
     };
     if dealt_with {
         return Vec::new();
@@ -192,6 +203,14 @@ pub(super) fn undo_on(
     if let Err(error) = failed.write(disk, &places.pending) {
         let path = places.pending.display();
         problems.push(format!("{path} could not be saved: {}.", io_reason(&error)));
+    }
+    if !old_app_is_there && folder.current(APP_EXE).is_file() {
+        problems.push(
+            "penssh.exe.old is missing, so the old files were not put back. Unpack a release by \
+             hand."
+                .to_owned(),
+        );
+        return problems;
     }
     let stuck = folder.put_all_back();
     problems.extend(stuck.iter().map(StuckFile::to_string));
@@ -227,10 +246,12 @@ impl<'a> AppFolder<'a> {
 
     /// Puts the files back that an earlier update left behind when it could not be undone: their
     /// `.old` files are the only old copies, and this update would delete them.
-    fn finish_earlier_undo(&self, places: &UpdatePlaces, own: Version) -> Result<(), SwapError> {
-        let Some(note) = Pending::read(&places.pending) else {
-            return Ok(());
-        };
+    fn finish_earlier_undo(
+        &self,
+        places: &UpdatePlaces,
+        note: &Pending,
+        own: Version,
+    ) -> Result<(), SwapError> {
         if own != note.from || !note.is_for(places) {
             return Ok(());
         }

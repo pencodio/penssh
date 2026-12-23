@@ -8,6 +8,7 @@ use std::time::Duration;
 use windows_sys::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 
+use crate::agent::security::PipeSecurity;
 use crate::secrets::wide;
 
 /// How long to wait for the other process. Its work takes about a second, and some more when an
@@ -30,9 +31,10 @@ impl FilesLock {
     /// @return the lock, or None when the time is up or Windows refuses the mutex.
     pub(super) fn take(name: &str, wait: Duration) -> Option<FilesLock> {
         let name = wide(name);
-        // SAFETY: name ends with a zero and lives for the whole call; no security attributes
-        // means the default, this user.
-        let raw = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        // Without it, the mutex of an elevated PenSSH would refuse the same user's normal one.
+        let security = PipeSecurity::current_user_only().ok()?;
+        // SAFETY: name ends with a zero; it and the attributes live for the whole call.
+        let raw = unsafe { CreateMutexW(security.as_attributes_ptr().cast(), 0, name.as_ptr()) };
         if raw.is_null() {
             return None;
         }
@@ -80,6 +82,55 @@ mod tests {
         assert!(!is_free_for_another_thread(&name));
         drop(held);
         assert!(is_free_for_another_thread(&name));
+    }
+
+    #[test]
+    fn an_elevated_penssh_shares_the_lock_because_it_belongs_to_the_user() {
+        use crate::agent::security::{UserSid, object_owner_sddl};
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+        use windows_sys::Win32::Security::{
+            ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
+        };
+
+        let lock = FilesLock::take(&name(), SHORT).unwrap();
+        let user = UserSid::current().unwrap();
+        assert_eq!(
+            object_owner_sddl(&lock.mutex).unwrap(),
+            user.to_sddl().unwrap()
+        );
+
+        let mut rights: *mut ACL = std::ptr::null_mut();
+        let mut descriptor = std::ptr::null_mut();
+        // SAFETY: the handle is open; rights points into descriptor, which is freed below.
+        let status = unsafe {
+            GetSecurityInfo(
+                lock.mutex.as_raw_handle(),
+                SE_KERNEL_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &raw mut rights,
+                std::ptr::null_mut(),
+                &raw mut descriptor,
+            )
+        };
+        assert_eq!(status, 0);
+        assert!(!rights.is_null());
+        // SAFETY: rights is a valid ACL while descriptor lives.
+        let count = unsafe { (*rights).AceCount };
+        assert_eq!(count, 1);
+        let mut entry = std::ptr::null_mut();
+        // SAFETY: rights is a valid ACL; entry receives a pointer into it.
+        assert_ne!(unsafe { GetAce(rights, 0, &raw mut entry) }, 0);
+        let allowed = entry.cast::<ACCESS_ALLOWED_ACE>();
+        // SAFETY: the entry is an ACCESS_ALLOWED_ACE; only the address of its SID is taken.
+        let sid = unsafe { &raw mut (*allowed).SidStart };
+        // SAFETY: both SIDs are valid for the call.
+        assert_ne!(unsafe { EqualSid(sid.cast(), user.as_psid()) }, 0);
+        // SAFETY: descriptor came from GetSecurityInfo and is freed once.
+        unsafe { LocalFree(descriptor) };
     }
 
     #[test]

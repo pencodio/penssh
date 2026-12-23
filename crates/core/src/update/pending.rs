@@ -37,7 +37,7 @@ impl Pending {
     /// @param path the file.
     /// @return the note, or None when it is missing or cannot be read.
     pub fn read(path: &Path) -> Option<Pending> {
-        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+        Some(Note::read(path).ok()??.pending)
     }
 
     /// Writes the note so that it is on the disk when this returns, whole or not at all.
@@ -55,7 +55,7 @@ impl Pending {
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder)?;
         }
-        let text = serde_json::to_string_pretty(&NoteWithStuck {
+        let text = serde_json::to_string_pretty(&Note {
             pending: self.clone(),
             stuck: stuck.iter().map(|name| (*name).to_owned()).collect(),
         })?;
@@ -81,25 +81,41 @@ impl Pending {
 /// The whole file: the note, and which files still have to go back. Only a PenSSH in another
 /// folder needs the names, to see that the note must not be written over.
 #[derive(Serialize, Deserialize)]
-struct NoteWithStuck {
+pub(super) struct Note {
     #[serde(flatten)]
-    pending: Pending,
+    pub(super) pending: Pending,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     stuck: Vec<String>,
+}
+
+impl Note {
+    pub(super) fn read(path: &Path) -> io::Result<Option<Note>> {
+        match std::fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(|_| io::Error::other("the file is damaged")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 /// The folder of another PenSSH whose update still needs a start there: writing over its note
 /// would leave its files as they are.
 ///
 /// @param places the files of the update.
-/// @return the folder; None when the note is for this folder, for one that is gone, or only
+/// @param note the note.
+/// @return the folder; None when the note is for this folder, for one without a PenSSH, or only
 ///   waits for the clean-up.
-pub(super) fn unfinished_elsewhere(places: &UpdatePlaces) -> Option<PathBuf> {
-    let bytes = std::fs::read(&places.pending).ok()?;
-    let note: NoteWithStuck = serde_json::from_slice(&bytes).ok()?;
+pub(super) fn unfinished_elsewhere<'note>(
+    places: &UpdatePlaces,
+    note: &'note Note,
+) -> Option<&'note Path> {
+    let folder = &note.pending.app_dir;
     let unfinished = !note.pending.shown || !note.stuck.is_empty();
-    let elsewhere = !note.pending.is_for(places) && note.pending.app_dir.is_dir();
-    (unfinished && elsewhere).then_some(note.pending.app_dir)
+    let has_a_penssh =
+        folder.join(APP_EXE).is_file() || folder.join(format!("{APP_EXE}.old")).is_file();
+    (unfinished && has_a_penssh && !note.pending.is_for(places)).then_some(folder)
 }
 
 /// The banner about the last update.
