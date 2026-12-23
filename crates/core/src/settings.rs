@@ -10,12 +10,15 @@
 //!
 //! [terminal]
 //! default = "windows-terminal"   # or "pwsh", "powershell"
+//!
+//! [updates]
+//! daily_check = true             # Milestone 19
 //! ```
 //!
 //! A missing file or key, or a value PenSSH does not know, means the default; a wrong `parallel`
-//! gives a warning for the window's Log. PenSSH writes the file when the Settings dialog saves,
-//! and once at start to take `lock_after` over from the old `keys.toml`: the other values stay,
-//! comments do not. A file that cannot be read is never overwritten.
+//! gives a warning for the window's Log. PenSSH writes the file when the Settings dialog, the
+//! Other programs rows or the Updates dialog save, and once at start to take `lock_after` over
+//! from the old `keys.toml`: the other values stay, comments do not. A file that cannot be read is never overwritten.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -388,9 +391,32 @@ pub fn save_path_folders(path: &Path, folders: &[PathBuf]) -> Result<(), String>
     })
 }
 
+/// Reads `[updates] daily_check`: whether PenSSH looks for a new release once a day
+/// (docs/spec.md, Milestone 19).
+///
+/// @param path the file: `%APPDATA%\penssh\settings.toml`.
+/// @return the switch; true when the file, the key or a usable value is missing.
+pub fn read_daily_check(path: &Path) -> bool {
+    read_for_writing(path)
+        .ok()
+        .and_then(|table| value_in(&table, "updates", "daily_check")?.as_bool())
+        .unwrap_or(true)
+}
+
+/// Writes `[updates] daily_check`, keeping the file's other values.
+///
+/// @param path the file.
+/// @param daily_check the switch.
+/// @return the message when the file could not be read or written.
+pub fn save_daily_check(path: &Path, daily_check: bool) -> Result<(), String> {
+    change_file(path, &|table| {
+        set_value(table, "updates", "daily_check", Some(daily_check))
+    })
+}
+
 /// Every change of `settings.toml` in this process goes through this lock: the Settings
-/// dialog's writer thread and the Other programs rows' thread both change the file, and each
-/// must read it again and write it without the other in between.
+/// dialog's writer thread, the Other programs rows' thread and the updater change the file, and
+/// each must read it again and write it without the other in between.
 static FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Reads `settings.toml`, changes the table and writes it, all under [`FILE_LOCK`].

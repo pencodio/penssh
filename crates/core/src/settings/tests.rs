@@ -333,3 +333,21 @@ fn lock_times_have_labels_and_durations() {
         Some(std::time::Duration::from_secs(900))
     );
 }
+
+#[test]
+fn the_daily_update_check_is_on_until_the_user_turns_it_off() {
+    let folder = Folder::new();
+    let path = folder.0.join("settings.toml");
+    assert!(super::read_daily_check(&path));
+    std::fs::write(&path, "[updates]\ndaily_check = \"no\"\n").unwrap();
+    assert!(super::read_daily_check(&path));
+
+    std::fs::write(&path, "[transfers]\nparallel = 6\n").unwrap();
+    super::save_daily_check(&path, false).unwrap();
+    assert!(!super::read_daily_check(&path));
+    save(&path, LockAfter::Hours4, None).unwrap();
+    assert!(!super::read_daily_check(&path));
+    assert_eq!(read(Some(&path)).transfers.parallel, 6);
+    super::save_daily_check(&path, true).unwrap();
+    assert!(super::read_daily_check(&path));
+}
