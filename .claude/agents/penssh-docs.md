@@ -42,5 +42,5 @@ Rules:
 - Where the task does not settle wording or layout, choose and list it in the report; stop only
   for choices that would change what the docs promise about behaviour.
 
-Report back in under 200 words: the commit(s), the files written, every place where the
+Report back only: the commit(s), the files written, every place where the
 documents and the code disagree, and questions for the owner.

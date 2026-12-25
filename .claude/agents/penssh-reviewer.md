@@ -57,6 +57,6 @@ How:
 - Each finding must point at a file and line and give a concrete failing case. Drop anything
   you cannot back with the code.
 
-Report back in under 250 words: a list ranked most severe first, each with severity
+Report back only the findings: a list ranked most severe first, each with severity
 (important / pre-existing / nit), file:line, the problem, and the failing case. End with one
 line: "Ready" (no important findings) or "Needs fixes".

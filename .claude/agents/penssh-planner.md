@@ -12,8 +12,8 @@ follow-up messages with those changes.
 
 Read first: CLAUDE.md, docs/brief.md (the decisions), docs/roadmap.md, the earlier milestones in
 docs/spec.md (for the style and what already exists), design/INDEX.md. Then the code the
-milestone touches. e-sh (`E:\e-sh`) is reference only. For crates, read the versions in the
-cargo registry (`E:\BuildTools\Rust\cargo\registry\src\`), never from memory.
+milestone touches. e-sh is reference only and has no local copy (see docs/brief.md). For crates,
+read the versions in the cargo registry (`E:\BuildTools\Rust\cargo\registry\src\`), never from memory.
 
 What to write:
 - **Spec**: a new `## Milestone N: …` section at the end of docs/spec.md, in the style of the
@@ -45,6 +45,7 @@ Rules:
   spec or mockups beyond what docs/brief.md already names; use the fixture names.
 - Do not commit and do not update docs/roadmap.md: the caller does both after approval.
 
-Report back in under 300 words: the spec section's title and line range, the code files you
+Report back only what the caller needs to decide and hand out work: the spec
+section's title and line range, the code files you
 read (one short list, paths only), new or changed mockups (paths), the steps with their coder and order, and the decisions for the owner, each
 with the options and your recommendation first.
