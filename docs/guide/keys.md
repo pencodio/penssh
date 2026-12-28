@@ -182,7 +182,9 @@ If the key file is gone or cannot be read, an error banner says "Could not open 
 
 The hosts of `~/.ssh/config` have no key field. A terminal runs `ssh <name>`, and `ssh.exe` reads
 the `IdentityFile` lines of the config itself. PenSSH does not unlock those keys first, so `ssh.exe`
-may ask for a passphrase in the terminal. SFTP windows of these hosts use their `IdentityFile`
+may ask for a passphrase in the terminal. The exception is a host with the same name as a PenSSH
+profile, when `~/.ssh/config` includes PenSSH's hosts: `ssh.exe` then uses the profile's key too, so
+PenSSH unlocks that key first and may ask for its passphrase. SFTP windows of these hosts use their `IdentityFile`
 keys and ask in PenSSH when a key is locked. Click **Import** on a host to make a profile from it.
 
 On the card "From ~/.ssh/config", **Open ~/.ssh/config** (also **File** > **Open SSH config…**)

@@ -56,6 +56,8 @@ pub struct SshConfig {
     pub exists: bool,
     /// What went wrong while reading, if anything.
     pub error: Option<String>,
+    /// True when it includes PenSSH's generated config, so ssh knows every profile by its alias.
+    pub includes_profiles: bool,
     /// Every file read and every folder of a wildcard `Include`, with its modified time then
     /// (None for a missing one).
     files: Vec<(PathBuf, Option<SystemTime>)>,
@@ -91,6 +93,7 @@ impl SshConfig {
             blocks: vec![Block::everything()],
             files: Vec::new(),
             error: None,
+            includes_profiles: false,
         };
         let exists = path.is_file();
         reader.read_file(path, 0);
@@ -99,6 +102,7 @@ impl SshConfig {
             hosts,
             exists,
             error: reader.error,
+            includes_profiles: reader.includes_profiles,
             files: reader.files,
         }
     }
@@ -112,6 +116,7 @@ impl SshConfig {
             hosts,
             exists: true,
             error: None,
+            includes_profiles: false,
             files: Vec::new(),
         }
     }
@@ -188,6 +193,7 @@ struct Reader<'a> {
     blocks: Vec<Block>,
     files: Vec<(PathBuf, Option<SystemTime>)>,
     error: Option<String>,
+    includes_profiles: bool,
 }
 
 impl Reader<'_> {
@@ -207,6 +213,7 @@ impl Reader<'_> {
         };
         // PenSSH's own generated config only repeats the profiles (docs/spec.md, Milestone 11).
         if depth > 0 && text.starts_with(GENERATED_CONFIG_HEADER) {
+            self.includes_profiles = true;
             return;
         }
         for line in text.lines() {
@@ -574,6 +581,11 @@ mod tests {
         let config = SshConfig::load(&folder.0.join("config"), &folder.0, None);
         let names: Vec<&str> = config.hosts.iter().map(|host| host.name.as_str()).collect();
         assert_eq!(names, ["bastion"]);
+        assert!(config.includes_profiles);
+
+        std::fs::write(folder.0.join("config"), "Host bastion\n").unwrap();
+        let config = SshConfig::load(&folder.0.join("config"), &folder.0, None);
+        assert!(!config.includes_profiles);
     }
 
     #[test]

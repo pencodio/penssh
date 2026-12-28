@@ -577,6 +577,95 @@ fn a_config_host_terminal_starts_in_the_folder_too() {
     assert_eq!(harness.state_mut().take_terminal_reports().len(), 1);
 }
 
+/// A main window whose first config host has the alias of the profile web-01.
+///
+/// @param includes_profiles whether `~/.ssh/config` includes PenSSH's generated config.
+/// @return the harness, after its terminal was asked for.
+fn terminal_of_a_host_named_like_a_profile(
+    includes_profiles: bool,
+) -> Harness<'static, MainWindow> {
+    let mut harness = main_window();
+    harness.run_steps(STEPS);
+    let window = harness.state_mut();
+    window.config.hosts[0].name = "web-01".to_owned();
+    window.config.includes_profiles = includes_profiles;
+    window.terminal_for(&HostRef::ConfigHost("web-01".to_owned()), remote_origin());
+    harness.run_steps(STEPS);
+    harness
+}
+
+/// Checks that the one terminal started is `ssh web-01` in the pane's folder.
+///
+/// @param harness the main window.
+fn assert_config_terminal_started(harness: &mut Harness<'static, MainWindow>) {
+    run_until(harness, |window| !window.launched.is_empty());
+    let args = &harness.state().launched[0].args;
+    assert_eq!(
+        args[args.len() - 3..],
+        ["-t", "web-01", "cd '/var/www/shop'\\; exec $SHELL -l"]
+    );
+    assert!(!args.contains(&"-i".to_owned()), "{args:?}");
+    assert_eq!(
+        harness.state_mut().take_terminal_reports(),
+        [TerminalReport {
+            origin: remote_origin(),
+            result: Ok(())
+        }]
+    );
+}
+
+#[test]
+fn a_config_host_named_like_a_profile_unlocks_its_key_so_ssh_does_not_load_the_public_file() {
+    let mut harness = terminal_of_a_host_named_like_a_profile(true);
+    assert!(harness.state().launched.is_empty());
+    let id = terminal_request(&harness, "web-01");
+    harness.state().agent.end_fixed_request(
+        id,
+        TerminalOutcome::Ready {
+            identity_file: PathBuf::from(r"C:\penssh\public\k.pub"),
+        },
+    );
+    assert_config_terminal_started(&mut harness);
+}
+
+#[test]
+fn a_config_host_still_opens_when_the_key_of_its_profile_is_gone_as_it_may_have_its_own() {
+    let mut harness = terminal_of_a_host_named_like_a_profile(true);
+    let id = terminal_request(&harness, "web-01");
+    harness.state().agent.end_fixed_request(
+        id,
+        TerminalOutcome::Failed("The key file is gone.".to_owned()),
+    );
+    assert_config_terminal_started(&mut harness);
+    assert!(harness.state().banner.is_none());
+}
+
+#[test]
+fn a_cancelled_passphrase_opens_no_terminal_for_a_config_host() {
+    let mut harness = terminal_of_a_host_named_like_a_profile(true);
+    let id = terminal_request(&harness, "web-01");
+    harness
+        .state()
+        .agent
+        .end_fixed_request(id, TerminalOutcome::Cancelled);
+    harness.run_steps(STEPS);
+    assert!(harness.state().launched.is_empty());
+    assert!(harness.state_mut().take_terminal_reports().is_empty());
+}
+
+#[test]
+fn a_config_without_penssh_hosts_asks_for_no_key_as_ssh_never_sees_the_profile() {
+    let mut harness = terminal_of_a_host_named_like_a_profile(false);
+    assert_config_terminal_started(&mut harness);
+    let asked = harness
+        .state()
+        .agent
+        .sent()
+        .iter()
+        .any(|command| matches!(command, AgentCommand::UnlockForTerminal(_)));
+    assert!(!asked);
+}
+
 #[test]
 fn the_login_folder_terminal_is_the_plain_terminal_of_the_hosts_page() {
     let mut harness = main_window();

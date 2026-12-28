@@ -10,6 +10,7 @@ use super::{
     TerminalRequest, egui, plan, profiles, secrets, terminal,
 };
 use crate::main_window::folder_terminal::{TerminalOrigin, TerminalWait};
+use penssh_core::other_programs::generated_config;
 
 impl MainWindow {
     // ------------------------------------------------------------------ actions
@@ -317,23 +318,36 @@ impl MainWindow {
             return;
         }
         if profile.login == Login::Key && self.agent_view.terminal_pipe().is_some() {
-            let home = penssh_core::paths::home_dir();
-            self.next_terminal_request += 1;
-            let id = self.next_terminal_request;
-            self.terminal_requests.push(TerminalWait {
-                id,
-                profile_id: profile.id.clone(),
-                origin,
-            });
-            self.agent
-                .send(AgentCommand::UnlockForTerminal(TerminalRequest {
-                    id,
-                    key_file: penssh_core::paths::expand_tilde(&profile.key_file, home.as_deref()),
-                    profile: profile.name.clone(),
-                }));
+            let target = HostRef::Profile(profile.id.clone());
+            self.unlock_for_terminal(&profile, target, origin);
             return;
         }
         self.launch_profile_terminal(&profile, None, origin);
+    }
+
+    /// Asks the agent to unlock a profile's key; [`MainWindow::take_terminal_outcomes`] starts the
+    /// terminal once it is ready.
+    ///
+    /// @param profile the profile whose key ssh will use.
+    /// @param target the profile or config host the terminal is for.
+    /// @param origin the SFTP window's pane and folder, or None for the Hosts page.
+    fn unlock_for_terminal(
+        &mut self,
+        profile: &Profile,
+        target: HostRef,
+        origin: Option<TerminalOrigin>,
+    ) {
+        let home = penssh_core::paths::home_dir();
+        self.next_terminal_request += 1;
+        let id = self.next_terminal_request;
+        self.terminal_requests
+            .push(TerminalWait { id, target, origin });
+        self.agent
+            .send(AgentCommand::UnlockForTerminal(TerminalRequest {
+                id,
+                key_file: penssh_core::paths::expand_tilde(&profile.key_file, home.as_deref()),
+                profile: profile.name.clone(),
+            }));
     }
 
     /// Opens Edit profile with the key marked when a key profile has no key file yet (the
@@ -394,7 +408,8 @@ impl MainWindow {
     }
 
     /// Takes how the agent ended terminal requests: a ready key starts its terminal, a key file
-    /// that is gone or unreadable shows the error banner, Cancel starts nothing.
+    /// that is gone or unreadable shows the error banner, Cancel starts nothing. A config host
+    /// starts without the key too: its own IdentityFile may still log in.
     pub(in super::super) fn take_terminal_outcomes(&mut self) {
         for (id, outcome) in self.agent.take_terminal_outcomes() {
             let Some(place) = self
@@ -404,9 +419,16 @@ impl MainWindow {
             else {
                 continue;
             };
-            let TerminalWait {
-                profile_id, origin, ..
-            } = self.terminal_requests.remove(place);
+            let TerminalWait { target, origin, .. } = self.terminal_requests.remove(place);
+            let profile_id = match target {
+                HostRef::Profile(id) => id,
+                HostRef::ConfigHost(name) => {
+                    if !matches!(outcome, TerminalOutcome::Cancelled) {
+                        self.launch_config_terminal(&name, origin);
+                    }
+                    continue;
+                }
+            };
             let Some(profile) = self
                 .store
                 .profiles()
@@ -447,7 +469,9 @@ impl MainWindow {
     }
 
     /// Opens `ssh <name>` for a host of `~/.ssh/config`. With an origin (an SFTP window's pane)
-    /// the terminal starts in the pane's folder and its end is reported to the window.
+    /// the terminal starts in the pane's folder and its end is reported to the window. When ssh
+    /// also reads a profile of this name (PenSSH's Include), that profile's key is unlocked first:
+    /// ssh would otherwise try to load its public file as a private key.
     ///
     /// @param index the host's place in the config list.
     /// @param origin the SFTP window's pane and folder, or None for the Hosts page.
@@ -460,16 +484,49 @@ impl MainWindow {
             return;
         };
         let name = host.name.clone();
+        if self.agent_view.terminal_pipe().is_some()
+            && let Some(profile) = self.key_profile_ssh_reads_for(&name)
+        {
+            self.unlock_for_terminal(&profile, HostRef::ConfigHost(name), origin);
+            return;
+        }
+        self.launch_config_terminal(&name, origin);
+    }
+
+    /// The key profile whose block in PenSSH's generated config ssh applies to a host name.
+    ///
+    /// @param name the host name given to ssh.
+    /// @return the profile, or None when `~/.ssh/config` does not include the generated config.
+    fn key_profile_ssh_reads_for(&self, name: &str) -> Option<Profile> {
+        if !self.config.includes_profiles {
+            return None;
+        }
+        let profiles = self.store.profiles();
+        profiles
+            .iter()
+            .find(|profile| {
+                profile.login == Login::Key
+                    && generated_config::config_alias(profiles, &profile.id)
+                        .is_ok_and(|alias| alias == name)
+            })
+            .cloned()
+    }
+
+    /// Starts `ssh <name>` for a config host in the default terminal of Settings.
+    ///
+    /// @param name the host name in the config.
+    /// @param origin the SFTP window's pane and folder, or None for the Hosts page.
+    fn launch_config_terminal(&mut self, name: &str, origin: Option<TerminalOrigin>) {
         let remote_command = origin
             .as_ref()
             .and_then(|origin| origin.remote_command.as_deref());
         let args = terminal::ssh_args_for_config_host(
-            &name,
+            name,
             self.agent_view.terminal_pipe(),
             remote_command,
         );
         self.ssh
-            .ask_terminal(&name, self.default_terminal, args, origin);
+            .ask_terminal(name, self.default_terminal, args, origin);
     }
 
     /// Builds what an SFTP window connects to.

@@ -2177,7 +2177,12 @@ Every point below was approved by the owner on 2026-12-10.
   (`ssh_args_for_profile` passes the private file, `crates/core/src/terminal.rs:122`-`:128`).
 - **Config hosts stay as today**: `ssh <name>` with `-o IdentityAgent=<pipe>`
   (`ssh_args_for_config_host`, `terminal.rs:152`); ssh reads their IdentityFile itself, and SFTP
-  windows use their IdentityFiles as M6 says.
+  windows use their IdentityFiles as M6 says. One exception (owner, 2026-12-28): when
+  `~/.ssh/config` includes PenSSH's generated config (M11) and the host has the alias of a key
+  profile, ssh reads that profile's block too, with its public key file. PenSSH then unlocks the
+  profile's key first, as for the profile; with a locked key ssh would print `Load key
+  "….pub": invalid format`. Cancel opens no terminal; a key file that is gone or unreadable
+  opens it anyway, as the host's own IdentityFile may still log in.
 - **Lock timer** (owner, 2026-12-10): 15 minutes, 1 hour (the default, as today), 4 hours or
   "Until PenSSH closes" (today "Never", `LockAfter::label`, `crates/core/src/agent/list.rs:43`;
   only the label changes, the stored value stays `never`). Closing PenSSH always wipes every key.

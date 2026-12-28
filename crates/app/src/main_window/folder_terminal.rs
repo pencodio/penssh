@@ -125,8 +125,8 @@ impl MainWindow {
 pub(super) struct TerminalWait {
     /// The request id the agent answers with.
     pub id: u64,
-    /// The profile the terminal is for.
-    pub profile_id: String,
+    /// The profile or config host the terminal is for.
+    pub target: HostRef,
     /// The SFTP window's pane and folder when the terminal comes from one: it starts in that
     /// folder once the key is ready.
     pub origin: Option<TerminalOrigin>,
