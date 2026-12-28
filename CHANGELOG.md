@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.2 - 2026-12-28
+
+- **Terminal** on a host of `~/.ssh/config` with the same name as a PenSSH profile unlocks the
+  profile's key first. `ssh` no longer prints `Load key "….pub": invalid format` when the key is
+  locked.
+
 ## 0.7.1 - 2026-12-23
 
 - Starting `penssh.exe` twice at almost the same moment no longer opens two windows.
