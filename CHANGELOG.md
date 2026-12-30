@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.3 - 2026-12-30
+
+- Lists that are longer than their box show it: the rows fade out at the edge that hides more, and
+  a thin scroll bar always shows. This covers the hosts, the file lists, the Queue, the Log, long
+  menus, the path suggestions and the access requests.
+- The host list runs down to the status bar, so its last row no longer looks cut off above an empty
+  strip.
+- Moving through a file list or the path suggestions with the keys keeps the chosen row clear of the
+  fade.
+
 ## 0.7.2 - 2026-12-28
 
 - **Terminal** on a host of `~/.ssh/config` with the same name as a PenSSH profile unlocks the
