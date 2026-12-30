@@ -9,6 +9,7 @@ use super::{
     Instant, LogLevel, Pos2, Rect, ScrollArea, Segment, Sense, SftpCommand, SftpDialog, SftpWindow,
     Ui, Vec2, bottom_resize, egui, pen, queue_view, restored, theme,
 };
+use crate::ui::scroll;
 
 /// The tabs of the bottom panel, in their order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -560,12 +561,17 @@ impl SftpWindow {
         ui.painter()
             .rect_filled(log, theme.corner(theme.radius_control), theme.log_bg);
         let lines = &self.snapshot.log;
-        pen::place(
+        scroll::place(
             ui,
             log.shrink2(Vec2::new(10.0, 6.0)),
-            egui::Layout::top_down(egui::Align::Min),
+            theme.log_bg,
             "log",
             |ui| {
+                let visuals = ui.visuals_mut();
+                visuals.extreme_bg_color = theme.log_bg;
+                visuals.widgets.inactive.fg_stroke.color = theme.log_text;
+                visuals.widgets.hovered.fg_stroke.color = theme.log_text;
+                visuals.widgets.active.fg_stroke.color = theme.log_text;
                 ScrollArea::both()
                     .id_salt("log-lines")
                     .auto_shrink(false)

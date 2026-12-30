@@ -51,6 +51,7 @@ mod other_programs;
 mod permissions;
 mod profile_menu;
 mod quiet_listings;
+mod scroll_lists;
 mod sftp_panes;
 mod sftp_viewport;
 mod terminal;

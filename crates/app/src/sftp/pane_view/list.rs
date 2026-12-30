@@ -4,6 +4,8 @@
 
 use penssh_core::sftp::Side;
 
+use crate::ui::scroll;
+
 use super::{
     Button, ButtonKind, ButtonSize, FileRow, Icon, Pane, PaneEvent, PaneView, Pos2, Rect, RowKind,
     ScrollArea, Sense, SortColumn, StrokeKind, Ui, Vec2, egui, pen, theme,
@@ -237,79 +239,71 @@ pub(super) fn draw_list(
     if std::mem::take(&mut view.scroll_to_cursor)
         && let Some(cursor) = pane.cursor
     {
-        let top = pen::count_f32(cursor) * row_height;
-        let visible = rect.height();
-        let offset = if top < view.offset {
-            top
-        } else if top + row_height > view.offset + visible {
-            top + row_height - visible
-        } else {
-            view.offset
-        };
+        let offset = scroll::offset_showing(
+            cursor,
+            pane.row_count(),
+            row_height,
+            rect.height(),
+            view.offset,
+        );
         scroll = scroll.vertical_scroll_offset(offset);
     }
     let edges = column_edges(rect, pane.side == Side::Remote);
     let cursor = if view.show_cursor { pane.cursor } else { None };
-    let output = pen::place(
-        ui,
-        rect,
-        egui::Layout::top_down(egui::Align::Min),
-        ("list", pane.side),
-        |ui| {
-            // show_rows counts the item spacing of this ui into every row, so it must be zero
-            // here too; otherwise it draws too few rows and leaves a gap at the bottom.
+    let output = scroll::place(ui, rect, theme.surface, ("list", pane.side), |ui| {
+        // show_rows counts the item spacing of this ui into every row, so it must be zero
+        // here too; otherwise it draws too few rows and leaves a gap at the bottom.
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        scroll.show_rows(ui, row_height, pane.row_count(), |ui, range| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            scroll.show_rows(ui, row_height, pane.row_count(), |ui, range| {
-                ui.spacing_mut().item_spacing = Vec2::ZERO;
-                for index in range {
-                    let Some(row) = pane.row(index) else { continue };
-                    let selected = pane.is_selected(index);
-                    let (line, response) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), row_height),
-                        Sense::click_and_drag(),
-                    );
-                    let state = RowState {
-                        selected,
-                        cursor: cursor == Some(index),
-                        active,
-                        cut: pane.is_cut(&row.name),
-                    };
-                    draw_row(ui, line, row, edges, state);
-                    if let Some((permissions_x, _)) = edges.rights
-                        && response
-                            .hover_pos()
-                            .is_some_and(|point| point.x >= permissions_x - 4.0)
-                        && (!row.permissions.is_empty() || !row.owner.is_empty())
-                        && let Some(entry) = pane.entry_at_row(index)
-                    {
-                        let tip = entry.rights_tooltip();
-                        if !tip.is_empty() {
-                            response.clone().on_hover_text(tip);
-                        }
-                    }
-                    if response.hovered() && pressed {
-                        events.push(PaneEvent::Pressed {
-                            row: Some(index),
-                            control,
-                            shift,
-                        });
-                    }
-                    if response.double_clicked() {
-                        events.push(PaneEvent::Opened(index));
-                    }
-                    if response.secondary_clicked() {
-                        events.push(PaneEvent::ContextMenu {
-                            row: Some(index),
-                            pos: pointer.unwrap_or(line.center()),
-                        });
-                    }
-                    if response.drag_started_by(egui::PointerButton::Primary) && selected {
-                        events.push(PaneEvent::DragStarted);
+            for index in range {
+                let Some(row) = pane.row(index) else { continue };
+                let selected = pane.is_selected(index);
+                let (line, response) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), row_height),
+                    Sense::click_and_drag(),
+                );
+                let state = RowState {
+                    selected,
+                    cursor: cursor == Some(index),
+                    active,
+                    cut: pane.is_cut(&row.name),
+                };
+                draw_row(ui, line, row, edges, state);
+                if let Some((permissions_x, _)) = edges.rights
+                    && response
+                        .hover_pos()
+                        .is_some_and(|point| point.x >= permissions_x - 4.0)
+                    && (!row.permissions.is_empty() || !row.owner.is_empty())
+                    && let Some(entry) = pane.entry_at_row(index)
+                {
+                    let tip = entry.rights_tooltip();
+                    if !tip.is_empty() {
+                        response.clone().on_hover_text(tip);
                     }
                 }
-            })
-        },
-    );
+                if response.hovered() && pressed {
+                    events.push(PaneEvent::Pressed {
+                        row: Some(index),
+                        control,
+                        shift,
+                    });
+                }
+                if response.double_clicked() {
+                    events.push(PaneEvent::Opened(index));
+                }
+                if response.secondary_clicked() {
+                    events.push(PaneEvent::ContextMenu {
+                        row: Some(index),
+                        pos: pointer.unwrap_or(line.center()),
+                    });
+                }
+                if response.drag_started_by(egui::PointerButton::Primary) && selected {
+                    events.push(PaneEvent::DragStarted);
+                }
+            }
+        })
+    });
     view.offset = output.state.clamped_offset().y;
 
     // A press is remembered until the button comes up, so the pane can tell a click from a drag.

@@ -7,4 +7,5 @@ pub mod fonts;
 pub mod icons;
 pub mod menu;
 pub mod pen;
+pub mod scroll;
 pub mod theme;

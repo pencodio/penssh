@@ -53,6 +53,9 @@ const LOG_HEADER_HEIGHT: f32 = 28.0;
 /// The width of the label column of the grey box of a card.
 const LABEL_WIDTH: f32 = 80.0;
 
+/// Puts the scroll bar of the requests in the dialog's padding, beside the cards.
+const SCROLL_BAR_MARGIN: f32 = -12.0;
+
 /// What the user is typing for one card or host key dialog.
 #[derive(Default)]
 struct Typed {
@@ -394,6 +397,7 @@ impl MainWindow {
             600.0,
             &head,
             |ui| {
+                ui.spacing_mut().scroll.bar_outer_margin = SCROLL_BAR_MARGIN;
                 ScrollArea::vertical()
                     .max_height(max_height)
                     .auto_shrink([false, true])

@@ -1,5 +1,5 @@
-// Design screens: 1.1, 1.1b, 1.1c, 1.1d, 1.1e, 1.1f, 1.1g, 1.1h, 1.1i (Hosts page), 1.2, 1.2b, 1.2d,
-// 1.2e, 1.2f (profile dialog), 1.2c (Delete profile), 1.1j (profile row menu); the Terminal list
+// Design screens: 1.1, 1.1b, 1.1c, 1.1d, 1.1e, 1.1f, 1.1g, 1.1h, 1.1i, 1.1p (Hosts page), 1.2, 1.2b,
+// 1.2d, 1.2e, 1.2f (profile dialog), 1.2c (Delete profile), 1.1j (profile row menu); the Terminal list
 // looks like 2.6c.
 
 //! The Hosts page of the main window: the profiles, the hosts of `~/.ssh/config`, the error
@@ -33,6 +33,7 @@ mod host_columns;
 mod profile_actions;
 mod profile_dialog;
 mod row_menu;
+mod scroll_list;
 
 #[cfg(test)]
 use host_card::split_match;
@@ -41,6 +42,7 @@ pub(super) use host_columns::ColumnState;
 #[cfg(any(test, feature = "design-preview"))]
 pub(super) use host_columns::Handle;
 pub(super) use row_menu::ProfileMenu;
+use scroll_list::{GUTTER, scroll_list};
 
 /// What the save thread needs: a copy of the store and the fields to check.
 struct SaveWork {
@@ -176,8 +178,8 @@ impl MainWindow {
         }
 
         let mut content = Rect::from_min_max(
-            Pos2::new(rect.left() + 12.0, toolbar.bottom() + 12.0),
-            Pos2::new(rect.right() - 12.0, rect.bottom() - 12.0),
+            Pos2::new(rect.left() + GUTTER, toolbar.bottom() + GUTTER),
+            Pos2::new(rect.right() - GUTTER, rect.bottom() - GUTTER),
         );
         let open_unfinished = self.page_banners(ui, &mut content);
 
@@ -212,74 +214,64 @@ impl MainWindow {
         };
         // The cards scroll when they do not fit; the banners and notes above stay in place.
         let total_height = card_height(profile_rows.len()) + 12.0 + card_height(config_rows.len());
-        let clicked = ui
-            .scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let origin = ui.cursor().min;
-                        let width = ui.available_width();
-                        ui.allocate_exact_size(Vec2::new(width, total_height), Sense::hover());
-                        let card = Rect::from_min_size(
-                            origin,
-                            Vec2::new(width, card_height(profile_rows.len())),
-                        );
-                        let config_card = Rect::from_min_size(
-                            Pos2::new(origin.x, card.bottom() + 12.0),
-                            Vec2::new(width, card_height(config_rows.len())),
-                        );
-                        // The handles of both cards are handled first, so a drag moves both.
-                        let with_head: Vec<Rect> =
-                            [(card, profile_rows.len()), (config_card, config_rows.len())]
-                                .into_iter()
-                                .filter(|(_, rows)| *rows > 0)
-                                .map(|(rect, _)| rect)
-                                .collect();
-                        self.host_columns.interact(ui, &with_head);
-                        let mut clicked = self
-                            .host_card(
-                                ui,
-                                card,
-                                ("Profiles", &profile_title),
-                                &profile_rows,
-                                false,
-                                &search,
-                                &profile_empty,
-                            )
-                            .map(|action| (false, action));
+        let clicked = scroll_list(ui, content, total_height, |ui, list| {
+            let origin = list.min;
+            let width = list.width();
+            let card =
+                Rect::from_min_size(origin, Vec2::new(width, card_height(profile_rows.len())));
+            let config_card = Rect::from_min_size(
+                Pos2::new(origin.x, card.bottom() + 12.0),
+                Vec2::new(width, card_height(config_rows.len())),
+            );
+            // The handles of both cards are handled first, so a drag moves both.
+            let with_head: Vec<Rect> =
+                [(card, profile_rows.len()), (config_card, config_rows.len())]
+                    .into_iter()
+                    .filter(|(_, rows)| *rows > 0)
+                    .map(|(rect, _)| rect)
+                    .collect();
+            self.host_columns.interact(ui, &with_head);
+            let mut clicked = self
+                .host_card(
+                    ui,
+                    card,
+                    ("Profiles", &profile_title),
+                    &profile_rows,
+                    false,
+                    &search,
+                    &profile_empty,
+                )
+                .map(|action| (false, action));
 
-                        let config_count = self.config.hosts.len();
-                        let config_title = if search.is_empty() {
-                            format!(" · {config_count} · read only, Import makes a profile")
-                        } else {
-                            format!(
-                                " · {} of {config_count} · read only, Import makes a profile",
-                                config_rows.len()
-                            )
-                        };
-                        let config_empty = if !self.config.exists {
-                            "No ~/.ssh/config file.".to_owned()
-                        } else if config_count == 0 {
-                            "No Host entries in ~/.ssh/config.".to_owned()
-                        } else {
-                            format!("No host in ~/.ssh/config matches \"{search}\".")
-                        };
-                        if let Some(action) = self.host_card(
-                            ui,
-                            config_card,
-                            ("From ~/.ssh/config", &config_title),
-                            &config_rows,
-                            true,
-                            &search,
-                            &config_empty,
-                        ) {
-                            clicked = Some((true, action));
-                        }
-                        clicked
-                    })
-                    .inner
-            })
-            .inner;
+            let config_count = self.config.hosts.len();
+            let config_title = if search.is_empty() {
+                format!(" · {config_count} · read only, Import makes a profile")
+            } else {
+                format!(
+                    " · {} of {config_count} · read only, Import makes a profile",
+                    config_rows.len()
+                )
+            };
+            let config_empty = if !self.config.exists {
+                "No ~/.ssh/config file.".to_owned()
+            } else if config_count == 0 {
+                "No Host entries in ~/.ssh/config.".to_owned()
+            } else {
+                format!("No host in ~/.ssh/config matches \"{search}\".")
+            };
+            if let Some(action) = self.host_card(
+                ui,
+                config_card,
+                ("From ~/.ssh/config", &config_title),
+                &config_rows,
+                true,
+                &search,
+                &config_empty,
+            ) {
+                clicked = Some((true, action));
+            }
+            clicked
+        });
 
         match clicked {
             Some((false, RowAction::Sftp(index))) => return self.profile_sftp(index),

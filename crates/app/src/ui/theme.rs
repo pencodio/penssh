@@ -84,6 +84,16 @@ pub struct Theme {
     /// The most lines the path suggestion list shows before it scrolls (screen 2.14).
     pub suggestion_rows: usize,
     pub pane_footer: f32,
+    /// The fade over the rows at an edge of a list that hides more.
+    pub scroll_fade_height: f32,
+    /// That fade on the Hosts page, whose rows are taller (screen 1.1p).
+    pub page_fade_height: f32,
+    /// The opacity of that fade at the edge.
+    pub scroll_fade_strength: f32,
+    /// A scroll bar without the pointer on it.
+    pub scroll_bar_width: f32,
+    pub scroll_bar_margin: f32,
+    pub scroll_bar_opacity: f32,
     pub stroke_line: f32,
     pub stroke_control: f32,
     pub hatch_spacing: f32,
@@ -156,6 +166,12 @@ pub const PENSSH: Theme = Theme {
     cut_row_opacity: 0.5,
     suggestion_rows: 10,
     pane_footer: 28.0,
+    scroll_fade_height: 16.0,
+    page_fade_height: 32.0,
+    scroll_fade_strength: 0.95,
+    scroll_bar_width: 4.0,
+    scroll_bar_margin: 4.0,
+    scroll_bar_opacity: 0.35,
     stroke_line: 1.0,
     stroke_control: 1.5,
     hatch_spacing: 7.0,
@@ -305,6 +321,11 @@ impl Theme {
             style.spacing.item_spacing = egui::vec2(6.0, 6.0);
             style.spacing.scroll.bar_width = 8.0;
             style.spacing.scroll.floating = true;
+            style.spacing.scroll.floating_width = self.scroll_bar_width;
+            style.spacing.scroll.bar_outer_margin = self.scroll_bar_margin;
+            style.spacing.scroll.dormant_handle_opacity = self.scroll_bar_opacity;
+            style.spacing.scroll.fade.size = self.scroll_fade_height;
+            style.spacing.scroll.fade.strength = self.scroll_fade_strength;
             style.interaction.selectable_labels = false;
             style.url_in_tooltip = false;
         });

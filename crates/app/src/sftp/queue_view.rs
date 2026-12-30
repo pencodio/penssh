@@ -17,6 +17,7 @@ use penssh_core::transfer::queue::{
 use crate::sftp::queue_follow::{QueueFollow, follow_target, offset_of};
 use crate::ui::icons::Icon;
 use crate::ui::pen::{self, Button, ButtonSize};
+use crate::ui::scroll;
 use crate::ui::theme::theme;
 
 /// The tooltip of a Resume button that cannot be used yet: the row stopped because the
@@ -245,42 +246,36 @@ pub fn tab(
     let theme = theme();
     // Each row has a 1-point line on top of its 30 points (`.job` border-top).
     let height = theme.queue_row_height + 1.0;
-    let target =
-        follow_target(rows).map(|index| offset_of(index, height, rows.len(), rect.height()));
+    let target = follow_target(rows).map(|index| {
+        let clear_of_fade = pen::count_f32(index) * height - theme.scroll_fade_height;
+        offset_of(index, height, rows.len(), rect.height()).min(clear_of_fade.max(0.0))
+    });
     let mut action = None;
-    pen::place(
-        ui,
-        rect,
-        egui::Layout::top_down(egui::Align::Min),
-        "queue",
-        |ui| {
-            // show_rows counts the item spacing of this ui into every row, so it must be zero
-            // here too; otherwise a row steps more than `height` and the target is not drawn.
+    scroll::place(ui, rect, theme.surface, "queue", |ui| {
+        // show_rows counts the item spacing of this ui into every row, so it must be zero
+        // here too; otherwise a row steps more than `height` and the target is not drawn.
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        let mut area = ScrollArea::vertical()
+            .id_salt("queue-rows")
+            .auto_shrink(false);
+        if let (true, Some(target)) = (follow.following(), target) {
+            area = area.vertical_scroll_offset(target);
+        }
+        let output = area.show_rows(ui, height, rows.len(), |ui, range| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            let mut area = ScrollArea::vertical()
-                .id_salt("queue-rows")
-                .auto_shrink(false);
-            if let (true, Some(target)) = (follow.following(), target) {
-                area = area.vertical_scroll_offset(target);
-            }
-            let output = area.show_rows(ui, height, rows.len(), |ui, range| {
-                ui.spacing_mut().item_spacing = Vec2::ZERO;
-                for index in range {
-                    let Some(row) = rows.get(index) else {
-                        continue;
-                    };
-                    let (line, _) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), height),
-                        Sense::hover(),
-                    );
-                    if let Some(clicked) = queue_row(ui, line, row, index) {
-                        action = Some(clicked);
-                    }
+            for index in range {
+                let Some(row) = rows.get(index) else {
+                    continue;
+                };
+                let (line, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+                if let Some(clicked) = queue_row(ui, line, row, index) {
+                    action = Some(clicked);
                 }
-            });
-            follow.after_frame(target, output.state.clamped_offset().y);
-        },
-    );
+            }
+        });
+        follow.after_frame(target, output.state.clamped_offset().y);
+    });
     if !follow.following() {
         let button = Rect::from_min_size(
             Pos2::new(

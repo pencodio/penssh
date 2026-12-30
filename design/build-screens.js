@@ -569,6 +569,11 @@ var CONFIG_HOSTS = [
   ['pi-home', 'pi@192.168.1.40', '22', ['', 'Default'], '']
 ];
 
+// The hosts that make the list longer than the window (screen 1.1p).
+var MORE_CONFIG_HOSTS = ['nas', 'git-mirror', 'lab-vm', 'printer', 'camera', 'router'].map(function (name) {
+  return [name, 'admin@' + name + '.example.com', '22', ['', 'Default'], ''];
+});
+
 /**
  * Builds one host row.
  * @param {Array} h - [name, user@host, port, [chip class, chip html], terminal].
@@ -632,7 +637,7 @@ function mainWindow(o) {
  * @param {object} columns - optional (host list column widths, screen 1.1i): nameWidth (default
  *   136), line (true draws the hover line of the Name handle in both head rows), tip (text of the
  *   tooltip of the cut address in the second profile row), selected (index of the selected profile
- *   row, default 0; screen 1.1j).
+ *   row, default 0; screen 1.1j), long (true lists MORE_CONFIG_HOSTS too; screen 1.1p).
  * @returns {string} HTML of the page.
  */
 function hostsPage(search, banner, columns) {
@@ -644,7 +649,7 @@ function hostsPage(search, banner, columns) {
     '<span style="flex:1"></span>' + searchBox + '<span class="btn">' + icon('gear', 16) + 'Settings</span></div>';
 
   var profiles = PROFILES;
-  var hosts = CONFIG_HOSTS;
+  var hosts = columns.long ? CONFIG_HOSTS.concat(MORE_CONFIG_HOSTS) : CONFIG_HOSTS;
   if (search) {
     profiles = PROFILES.filter(function (h) { return (h[0] + h[1]).indexOf(search) >= 0; });
     hosts = CONFIG_HOSTS.filter(function (h) { return (h[0] + h[1]).indexOf(search) >= 0; });
@@ -663,7 +668,8 @@ function hostsPage(search, banner, columns) {
     (hosts.length ? cols + hostRows : '<div class="empty hatch" style="height:64px;margin:8px"><span>No host in ~/.ssh/config matches "' + search + '".</span></div>') + '</div>';
   // The tooltip of a cut address: below the address cell of the second profile row.
   var tip = columns.tip ? '<div class="tip" style="left:' + (nameWidth + 34) + 'px;top:232px">' + columns.tip + '</div>' : '';
-  return toolbar + '<div class="content">' + banner + profileCard + configCard + '</div>' + tip;
+  var scroll = columns.long ? '<i class="fade"></i><i class="bar"></i>' : '';
+  return toolbar + '<div class="content">' + banner + profileCard + configCard + scroll + '</div>' + tip;
 }
 
 /**
@@ -2568,6 +2574,22 @@ screens.push({
     '<div class="code" style="display:flex;flex-direction:column;gap:2px">web-01<br>storage</div>' +
     '<div class="hint">Restarting closes them.</div>')
 });
+
+// The list is 680 points tall in a 491-point page: the bar's handle takes the same share of the page.
+var LONG_LIST_CSS = [
+  ".content{position:relative;overflow:hidden;padding-bottom:0}",
+  ".card{flex:none}",
+  ".fade{position:absolute;left:0;right:0;bottom:0;height:32px;background:linear-gradient(to top,rgba(252,251,248,.95),rgba(252,251,248,0))}",
+  ".bar{position:absolute;top:0;right:4px;width:4px;height:355px;border-radius:2px;background:rgba(43,43,40,.35)}"
+].join('\n');
+
+screens.push({
+  number: '1.1p', file: '1.1p-main-long-list.html', title: 'Main window · Hosts, list longer than the window', size: [900, 600],
+  description: 'Hosts page with more hosts than fit. The list runs from the toolbar (or the last banner) to the status bar and fades out at an edge that hides more rows; there is no fade at the start and the end of the list, where the 12-point gap shows. A thin scroll bar in the right gutter always shows while the list does not fit; it gets darker with the pointer over the list and wider with the pointer on the bar.',
+  css: MAIN_CSS + '\n' + LONG_LIST_CSS,
+  body: mainWindow({ search: '', columns: { long: true } })
+});
+
 // ---------------------------------------------------------------- write
 
 /**

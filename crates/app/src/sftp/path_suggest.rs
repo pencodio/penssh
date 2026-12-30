@@ -19,6 +19,7 @@ use std::sync::Arc;
 use crate::sftp::pane::Pane;
 use crate::ui::icons::Icon;
 use crate::ui::pen;
+use crate::ui::scroll::offset_showing;
 use crate::ui::theme::theme;
 
 /// Where a typed path is read from: the pane's side, folder and home folder.
@@ -467,8 +468,15 @@ impl Suggestions {
         );
         self.list_rect = Some(rect);
         let scroll_offset = if std::mem::take(&mut self.scroll_to_selected) {
-            self.selected
-                .map(|index| offset_showing(index, row_height, lines_height, self.list_offset))
+            self.selected.map(|index| {
+                offset_showing(
+                    index,
+                    offer.names.len(),
+                    row_height,
+                    lines_height,
+                    self.list_offset,
+                )
+            })
         } else {
             None
         };
@@ -515,24 +523,6 @@ impl Suggestions {
             });
         self.list_offset = offset;
         picked.and_then(|index| offer.path(index))
-    }
-}
-
-/// The scroll offset that shows a line of the list, moving as little as possible.
-///
-/// @param index the line.
-/// @param row_height the height of a line.
-/// @param visible the height of the list's inside.
-/// @param offset the scroll offset now.
-/// @return the new offset.
-fn offset_showing(index: usize, row_height: f32, visible: f32, offset: f32) -> f32 {
-    let top = pen::count_f32(index) * row_height;
-    if top < offset {
-        top
-    } else if top + row_height > offset + visible {
-        top + row_height - visible
-    } else {
-        offset
     }
 }
 

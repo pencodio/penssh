@@ -1,10 +1,11 @@
 // Design screens: 1.1, 1.1b, 1.1c, 1.1d, 1.1e, 1.1f, 1.1g, 1.1h, 1.1i, 1.1j, 1.2, 1.2b, 1.2c, 1.4, 1.4b, 1.5, 1.5b,
-// 1.6, 1.6b, 1.7, 1.7b, 1.1k, 1.1l, 1.1m, 1.1n, 1.1o, 1.5c, 1.5d, 1.12, 1.12b to 1.12e (every screen of
-// the main window that `show_screen` can draw).
+// 1.6, 1.6b, 1.7, 1.7b, 1.1k, 1.1l, 1.1m, 1.1n, 1.1o, 1.1p, 1.5c, 1.5d, 1.12, 1.12b to 1.12e (every screen
+// of the main window that `show_screen` can draw).
 
 //! The design-preview and test side of the main window: `show_screen` and the accessors the
 //! tests read.
 
+use penssh_core::profiles::ssh_config::ConfigHost;
 use penssh_core::update::pending::StartBanner;
 use penssh_core::update::release::Version;
 use penssh_core::update::updater::{
@@ -140,6 +141,16 @@ impl MainWindow {
             // Right-click on the second profile row.
             "1.1j" => self.open_profile_menu(0, 1, eframe::egui::Pos2::new(100.0, 218.0)),
             "1.1h" => self.unfinished.show_hosts(fixtures::left_over_hosts()),
+            "1.1p" => {
+                for name in ["nas", "git-mirror", "lab-vm", "printer", "camera", "router"] {
+                    self.config.hosts.push(ConfigHost {
+                        name: name.to_owned(),
+                        host_name: Some(format!("{name}.example.com")),
+                        user: Some("admin".to_owned()),
+                        ..ConfigHost::default()
+                    });
+                }
+            }
             "1.1i" => {
                 // The Name border dragged to 240, its line drawn, the cut address of the second
                 // profile with its tooltip.
